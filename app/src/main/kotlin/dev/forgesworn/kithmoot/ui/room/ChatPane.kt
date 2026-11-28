@@ -1022,7 +1022,7 @@ internal fun pendingStatus(state: PendingChatState, internetAllowed: Boolean = t
 
 /** A tick's size: a third and a bit larger than the time beside it, so it reads at a glance and still follows the chosen text size. */
 @Composable
-private fun tickSize(): androidx.compose.ui.unit.Dp =
+internal fun tickSize(): androidx.compose.ui.unit.Dp =
     with(androidx.compose.ui.platform.LocalDensity.current) { MaterialTheme.typography.labelMedium.fontSize.toDp() } * TICK_SCALE
 
 private const val TICK_SCALE = 1.35f
@@ -1036,7 +1036,7 @@ private const val TICK_SCALE = 1.35f
  * This person's newest message also carries a line of words, [StatusLine].
  */
 @Composable
-private fun DeliveryTick(state: TickState, tint: androidx.compose.ui.graphics.Color) {
+internal fun DeliveryTick(state: TickState, tint: androidx.compose.ui.graphics.Color) {
     val size = tickSize()
     Icon(when (state) {
         TickState.CHECKING -> Icons.Outlined.Schedule

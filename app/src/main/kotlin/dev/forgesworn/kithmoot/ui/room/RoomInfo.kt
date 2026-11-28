@@ -122,6 +122,7 @@ internal fun RoomInfo(
     onAddDevice: (() -> Unit)?,
     onRenewRoomAccess: (() -> Unit)?,
     onOpenCards: (() -> Unit)?,
+    onAllBoards: (() -> Unit)?,
     onLeave: () -> Unit,
     invite: @Composable () -> Unit,
     privacy: @Composable () -> Unit,
@@ -144,7 +145,7 @@ internal fun RoomInfo(
                 RoomInfoPage.INVITE -> Unit
                 RoomInfoPage.PRIVACY -> privacy()
                 RoomInfoPage.NAME -> name()
-                RoomInfoPage.MAIN -> MainPage(state, onPage, callLabel, onCall, onInvite, onSearch, onBoard, boardNeedsYou, canRename,
+                RoomInfoPage.MAIN -> MainPage(state, onPage, callLabel, onCall, onInvite, onSearch, onBoard, onAllBoards, boardNeedsYou, canRename,
                     onMessagePrivately, onAddDevice, onRenewRoomAccess, onOpenCards, onLeave, authority)
             }
         }
@@ -160,6 +161,7 @@ private fun MainPage(
     onInvite: (() -> Unit)?,
     onSearch: () -> Unit,
     onBoard: (() -> Unit)?,
+    onAllBoards: (() -> Unit)?,
     boardNeedsYou: Int,
     canRename: Boolean,
     onMessagePrivately: ((String) -> Unit)?,
@@ -207,6 +209,7 @@ private fun MainPage(
 
     InfoHeading("This room")
     if (onBoard != null) InfoRow(Icons.Outlined.ViewKanban, "Board", if (boardNeedsYou > 0) "$boardNeedsYou need${if (boardNeedsYou == 1) "s" else ""} you" else "", onBoard)
+    if (onAllBoards != null) InfoRow(Icons.Outlined.ViewKanban, if (onBoard != null) "All boards" else "Boards", "Every room's tasks, in one place", onAllBoards)
     if (onInvite != null) InfoRow(Icons.Outlined.Link, RoomInfoPage.INVITE.title, "") { onPage(RoomInfoPage.INVITE) }
     InfoRow(Icons.Outlined.Lock, RoomInfoPage.PRIVACY.title, roomInfoRoute(state)) { onPage(RoomInfoPage.PRIVACY) }
     if (canRename) InfoRow(Icons.Outlined.Edit, RoomInfoPage.NAME.title, if (state.privateConversation) "Your name for this chat" else "Anyone here can change them") { onPage(RoomInfoPage.NAME) }

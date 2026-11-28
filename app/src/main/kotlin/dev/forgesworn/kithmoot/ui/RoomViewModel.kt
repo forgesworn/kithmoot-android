@@ -3135,7 +3135,11 @@ class RoomViewModel @JvmOverloads constructor(
                     inbox.state.collect { value ->
                         if (peopleNostrInbox !== inbox || !accountCurrent()) return@collect
                         _start.update { it.copy(nostrPeople = value) }
+                        // A message request's sender is named by their short key, and nothing is
+                        // looked up about them until the account has replied (P6).
+                        val requests = dev.forgesworn.kithmoot.ui.start.peopleSections(_start.value).messages.filter { it.request }.mapTo(HashSet()) { it.pubkey }
                         val senders = value.threads.filter { thread -> thread.messages.any { it.author != actor.pubkey } }.map { it.peer }
+                            .filter { it !in requests }
                         if (peopleNostrForeground.value && senders.isNotEmpty()) {
                             if (_start.value.follows == null) lookUpFollows(false)
                             lookUpPeopleProfiles(senders)
@@ -3323,12 +3327,12 @@ class RoomViewModel @JvmOverloads constructor(
             }
             if (known != null) { openContactLink(known.roomId, known.link, actor, name); return@enter }
             val pair = nodeStore.pair(actor.pubkey)
-                ?: throw RoomRecoveryException("Pair your KithMoot node in Settings → Calls to invite someone to a private chat.")
+                ?: throw RoomRecoveryException(dev.forgesworn.kithmoot.ui.start.PeopleWords.INVITE_NEEDS_NODE)
             val routes = peopleNostrRelays(listOf(actor.pubkey, peer))
             val theirs = routes[peer].orEmpty()
             val ours = routes[actor.pubkey].orEmpty()
             dev.forgesworn.kithmoot.account.nostrInboxRelayProblem(ours, theirs)?.let {
-                throw RoomRecoveryException("$it Inbox relays are in People → Nostr messages → Inbox relays.")
+                throw RoomRecoveryException(it)
             }
             check(allowed() && nodeStore.pair(actor.pubkey) == pair)
             val creator = dev.forgesworn.kithmoot.node.NodeRoomCreator(nodeStore, nodeJoinIdentities,
@@ -3340,7 +3344,10 @@ class RoomViewModel @JvmOverloads constructor(
             val created = creator.complete(room.node.room, actor)
             val saved = created.saved(selectedWebApp.joinBase, name, epochSeconds())
             check(allowed())
-            inbox.enqueue(peer, saved.id, requireNotNull(saved.joinUrl), theirs, ours)
+            dev.forgesworn.kithmoot.ui.start.inviteWithNote({ noteBeforeInvitation(peer) }) {
+                check(allowed())
+                inbox.enqueue(peer, saved.id, requireNotNull(saved.joinUrl), theirs, ours)
+            }
             check(allowed())
             savedRooms.save(saved)
             contactsScope?.launch { inbox.retry() }
@@ -3350,33 +3357,52 @@ class RoomViewModel @JvmOverloads constructor(
 
     fun markPeopleNostrRead(ids: Set<String>) {
         val inbox = peopleNostrInbox ?: return
+        if (!peopleNostrForeground.value) return
         launchAccountNetwork(networkPolicy.token()) { runCatching { inbox.markRead(ids) } }
     }
 
     fun sendPeopleNostr(peer: String, text: String, parent: String?) {
         if (!peopleNostrForeground.value) { Log.i("KithMootNostr", "send skipped: People not in the foreground"); return }
+        if (accountSession == null) return
+        AccountWriteHold.process.personActed()
+        launchAccountNetwork(networkPolicy.token()) { sendPeopleNostrNow(peer, text, parent) }
+    }
+
+    /**
+     * One send through the account's own sockets, finished before it returns. The thread and the
+     * invitation note both use it, so a note is an ordinary message with its own outcome.
+     * Never a room's sockets: a room open in the background does not block it.
+     */
+    private suspend fun sendPeopleNostrNow(peer: String, text: String, parent: String?) {
         val account = accountSession ?: return
         val inbox = peopleNostrInbox ?: run {
-            // Send must never do nothing at all: say why, in the sheet the person is looking at.
+            // Send must never do nothing at all: say why, in the thread the person is looking at.
             Log.i("KithMootNostr", "send skipped: Nostr inbox not open")
             _start.update { it.copy(nostrPeople = it.nostrPeople.copy(sends = dev.forgesworn.kithmoot.account.NostrPeopleInbox.nextSerial(),
-                sendStatus = "Your Nostr inbox is not open yet. Wait for it to connect, or refresh, then send again. Nothing was sent.")) }
+                notSentTo = peer, sendStatus = "Your Nostr inbox is not open yet. Wait for it to connect, then try again.")) }
             return
         }
         val token = networkPolicy.token()
-        AccountWriteHold.process.personActed()
-        launchAccountNetwork(token) {
-            inbox.send(peer, text, parent, ::peopleNostrRelays) { event, relays, allowed ->
-                fun current() = peopleNostrInbox === inbox && accountSession === account && networkPolicy.current(token) &&
-                    !AccountWriteHold.process.isHeld && allowed() && relays.all { peoplePublicRelay(account.signer.pubkey, it) }
-                check(current())
-                val accepted = dev.forgesworn.kithmoot.account.deliverToInboxRelays(event, relays, ordinaryRelaySockets(), ::epochSeconds, ::current) {
-                    Log.i("KithMootNostr", it)
-                }
-                check(accepted.isNotEmpty()) { "No inbox relay accepted the message." }
-                accepted
+        inbox.send(peer, text, parent, ::peopleNostrRelays) { event, relays, allowed ->
+            fun current() = peopleNostrInbox === inbox && accountSession === account && networkPolicy.current(token) &&
+                !AccountWriteHold.process.isHeld && allowed() && relays.all { peoplePublicRelay(account.signer.pubkey, it) }
+            check(current())
+            val accepted = dev.forgesworn.kithmoot.account.deliverToInboxRelays(event, relays, ordinaryRelaySockets(), ::epochSeconds, ::current) {
+                Log.i("KithMootNostr", it)
             }
+            check(accepted.isNotEmpty()) { "No inbox relay accepted the message." }
+            accepted
         }
+    }
+
+    /**
+     * The one-line note that goes ahead of a new private-chat invitation (P8): its own message,
+     * sent and settled before the chat opens, since opening it switches rooms. It never stops the
+     * invitation, whatever becomes of it. Nothing is sent when the inbox is off.
+     */
+    private suspend fun noteBeforeInvitation(peer: String) {
+        if (peopleNostrInbox == null || !peopleNostrForeground.value) return
+        sendPeopleNostrNow(peer, dev.forgesworn.kithmoot.ui.start.PeopleWords.INVITE_NOTE, null)
     }
 
     fun refreshSignetContacts() {
@@ -12082,7 +12108,10 @@ class RoomViewModel @JvmOverloads constructor(
             val retained = SavedRoom.create(secret, who, link, relays, "Private with $name", at, host = host,
                 authority = host.invitation.canonicalInviter, roomRelays = roomRelays, roomRelaysSigned = roomRelays.isNotEmpty())
             savedRooms.save(retained); saved = true
-            inbox.enqueue(peer, derived.roomId, link, theirs.ifEmpty { fallback }, ours.ifEmpty { fallback }); queued = true
+            dev.forgesworn.kithmoot.ui.start.inviteWithNote({ noteBeforeInvitation(peer) }) {
+                check(permission())
+                inbox.enqueue(peer, derived.roomId, link, theirs.ifEmpty { fallback }, ours.ifEmpty { fallback }); queued = true
+            }
             contactsScope?.launch { inbox.retry() }
             check(permission())
             refreshSavedRooms()
@@ -13396,7 +13425,10 @@ class RoomViewModel @JvmOverloads constructor(
         val account = state.account?.pubkey ?: return
         if (!networkPolicy.allowsNostr || !state.publicProfiles || anonymousRoom) return
         synchronized(peopleProfileGate) {
-            val wanted = reservePeopleProfiles(keys, PEOPLE_PROFILE_BATCH)
+            // A message request's sender is never asked about until the account has replied (P6),
+            // whichever list or thread asks.
+            val requests = dev.forgesworn.kithmoot.ui.start.peopleSections(state).messages.filter { it.request }.mapTo(HashSet()) { it.pubkey }
+            val wanted = reservePeopleProfiles(keys.filter { it !in requests }, PEOPLE_PROFILE_BATCH)
             if (wanted.isEmpty()) return
             viewModelScope.launch(Dispatchers.IO + peopleProfileLifetime) { fetchPeopleProfiles(account, wanted) }
         }

@@ -129,7 +129,18 @@ class ShellCaptureTest {
     )))
 
     // Signed in with nothing linked yet: People's empty state offers Link Signet contacts.
-    private val unlinked = chats.copy(contactInbox = ContactInboxView(ready = true))
+    // No private chat either: a chat with someone puts them in Contacts, and the empty state needs none.
+    private val unlinked = chats.copy(savedRooms = chats.savedRooms.filter { it.privatePeer == null }, contactInbox = ContactInboxView(ready = true))
+
+    // Priya's Nostr thread, for the People capture.
+    private val threadState = people.copy(
+        nostrPeople = dev.forgesworn.kithmoot.account.NostrPeopleView(enabled = true, threads = listOf(
+            dev.forgesworn.kithmoot.account.NostrPeopleThread(priya, listOf(
+                dev.forgesworn.kithmoot.account.NostrDirectMessage("t1", priya, priya, "Did the invite link open for you?", now - 600),
+                dev.forgesworn.kithmoot.account.NostrDirectMessage("t2", me, priya, "Yes, straight in.", now - 500,
+                    outcome = dev.forgesworn.kithmoot.account.SendOutcome.SENT)), 0))),
+        dmRelays = listOf("wss://relay.example/"),
+    )
 
     private fun say(id: String, who: String, name: String?, text: String, ago: Long) =
         ChatMessage(id, who, who.take(2).repeat(32), text, now - ago, name = name)
@@ -245,9 +256,9 @@ class ShellCaptureTest {
                 ui.onNodeWithText("Open an invite link…").assertExists()
                 shoot("new-sheet", theme)
 
-                show { Phone(Destination.PEOPLE) { PeopleDestination(people, PeopleActions(), accountButton = { Account() }, initialSelected = priya) } }
-                ui.onNodeWithText("Message").assertExists()
-                ui.onNodeWithText("Block Priya", substring = true).assertExists()
+                show { Phone(Destination.PEOPLE) { PeopleDestination(threadState, PeopleActions(), accountButton = { Account() }, initialSelected = priya) } }
+                ui.onNodeWithContentDescription("Message Priya Natarajan on Nostr").assertExists()
+                ui.onNodeWithText("Yes, straight in.").assertExists()
                 shoot("people", theme)
 
                 show { Room() }

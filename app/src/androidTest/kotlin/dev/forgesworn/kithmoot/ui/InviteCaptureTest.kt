@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
@@ -202,9 +203,9 @@ class InviteCaptureTest {
             ui.onNodeWithText("Hide my IP address on calls").assertExists()
             shoot("privacy-hide-ip", theme)
 
-            // People: Invite beside Message, Voice and Video.
+            // People: Invite in Priya's thread header, beside Voice and Video.
             show { Phone(Destination.PEOPLE) { PeopleDestination(people, PeopleActions(), initialSelected = priya) } }
-            ui.onNodeWithText("Invite").assertExists()
+            ui.onNodeWithContentDescription("Invite to KithMoot").assertExists()
             shoot("people-invite", theme)
         }
     }

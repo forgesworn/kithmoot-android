@@ -11,12 +11,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.ViewKanban
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.ViewKanban
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,31 +50,29 @@ import dev.forgesworn.kithmoot.R
  * Chats, People and Boards, with Settings beside them. One vocabulary on all
  * three apps, so the labels here are the web's word for word.
  */
-enum class Destination(val label: String) { CHATS("Chats"), PEOPLE("People"), BOARDS("Boards") }
+enum class Destination(val label: String) { CHATS("Chats"), PEOPLE("People") }
 
 /**
  * Which destinations the navigation offers. People needs a Nostr sign-in
- * (Q14: hidden, not explained, when signed out). A Tor-only profile has no
+ * (Q14: hidden, not explained, when signed out). Boards is not a destination: it is reached from a room. A Tor-only profile has no
  * account and no cross-room activity, so it offers Chats alone, as the old
  * home row of Contacts, Inbox and All work did.
  */
 internal fun destinationsFor(signedIn: Boolean, anonymous: Boolean): List<Destination> = when {
     anonymous -> listOf(Destination.CHATS)
-    signedIn -> listOf(Destination.CHATS, Destination.PEOPLE, Destination.BOARDS)
-    else -> listOf(Destination.CHATS, Destination.BOARDS)
+    signedIn -> listOf(Destination.CHATS, Destination.PEOPLE)
+    else -> listOf(Destination.CHATS)
 }
 
 /** "3 unread" for the badge's spoken form, so a number is never read bare. */
 internal fun badgeDescription(destination: Destination, count: Int): String? = when {
     count <= 0 -> null
-    destination == Destination.BOARDS -> "$count need you"
     else -> "$count unread"
 }
 
 private fun Destination.icon(selected: Boolean): ImageVector = when (this) {
     Destination.CHATS -> if (selected) Icons.Filled.Forum else Icons.Outlined.Forum
     Destination.PEOPLE -> if (selected) Icons.Filled.People else Icons.Outlined.People
-    Destination.BOARDS -> if (selected) Icons.Filled.ViewKanban else Icons.Outlined.ViewKanban
 }
 
 @Composable

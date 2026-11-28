@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
@@ -61,6 +63,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -69,7 +72,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,7 +88,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
-/** One person People lists: under Contacts (Signet or a card) or under Following. */
+/** One person People lists: under Messages, Contacts or Following, or found on Nostr. */
 internal data class Person(
     val pubkey: String,
     /** The name this app was given for them: Signet's, else the one on their card. */
@@ -102,6 +104,10 @@ internal data class Person(
     val chatName: String? = null,
     val unread: Int = 0,
     val hasNostrThread: Boolean = false,
+    /** Their newest Nostr message, for the Messages row. */
+    val last: dev.forgesworn.kithmoot.account.NostrDirectMessage? = null,
+    /** Someone unknown who wrote first and has not been written to: named by short key, nothing looked up (P6). */
+    val request: Boolean = false,
     val publicResult: Boolean = false,
     val searchName: String? = null,
 )
@@ -113,17 +119,15 @@ internal data class Person(
  * once verified, and this app does not verify them, so it shows none.
  */
 internal fun personSubline(person: Person): String? = when {
-    person.unread > 0 -> "${person.unread} unread"
     person.publicResult -> person.name?.let { shortNpub(person.pubkey) }
     person.signet -> listOfNotNull(person.tier, "checked".takeIf { person.checked }).joinToString(" · ").ifEmpty { "Signet" }
     person.card -> "Contact card"
-    person.chatId != null && !person.follow -> "Private chat"
-    person.hasNostrThread && !person.follow -> "Nostr messages"
+    person.chatId != null -> PeopleWords.PRIVATE_CHAT
     else -> null
 }
 
-/** People's two sections, Contacts and Following, filtered by [query]. */
-internal data class PeopleSections(val contacts: List<Person>, val following: List<Person>, val conversations: List<Person>)
+/** People's three lists, filtered by [query]; a person is listed once, and Messages claims them first. */
+internal data class PeopleSections(val messages: List<Person>, val contacts: List<Person>, val following: List<Person>)
 
 /** Imported address placeholders are not a person's chosen contact name. */
 internal fun givenPersonName(pubkey: String, name: String?): String? = name?.trim()?.takeIf { clean ->
@@ -131,16 +135,16 @@ internal fun givenPersonName(pubkey: String, name: String?): String? = name?.tri
         dev.forgesworn.kithmoot.account.publicKeyFrom(clean.removePrefix("nostr:")) != pubkey
 }
 
-/** What a row says: the given name, else the public profile's, else a short key (never a full npub). */
+/** What a row says: the given name, else the public profile's, else a short key (never a full npub). A request is only ever its short key. */
 internal fun personLabel(person: Person, profiles: Map<String, PublicProfile>): String =
-    givenPersonName(person.pubkey, person.name) ?: profiles[person.pubkey]?.name ?: person.searchName ?: person.chatName ?: shortNpub(person.pubkey)
+    if (person.request) shortNpub(person.pubkey)
+    else givenPersonName(person.pubkey, person.name) ?: profiles[person.pubkey]?.name ?: person.searchName ?: person.chatName ?: shortNpub(person.pubkey)
 
 /**
- * People's lists (design-calm-shell 6.1): Contacts are the Signet directory
- * and the contact cards on this phone, merged by key, A to Z; Following is
- * the account's public follow list in its own order, without anyone already
- * under Contacts. Anyone blocked, in Signet or on this phone, is in neither;
- * Settings › Privacy lists this phone's blocks.
+ * People's lists: Messages are the people with a Nostr thread, newest first with unread on top;
+ * Contacts are the Signet directory, the cards on this phone and everyone with a private chat,
+ * A to Z; Following is the account's public follow list without anyone already above. Anyone
+ * blocked, in Signet or on this phone, is in none; Settings › Privacy lists this phone's blocks.
  */
 internal fun peopleSections(state: StartState, query: String = "", discovered: Map<String, String?> = emptyMap()): PeopleSections {
     val self = state.account?.pubkey
@@ -157,6 +161,7 @@ internal fun peopleSections(state: StartState, query: String = "", discovered: M
         val existing = byKey[peer] ?: Person(peer, null)
         byKey[peer] = existing.copy(follow = true)
     }
+    val order = ArrayList<String>()
     if (self != null) {
         for (room in mergeRooms(state.savedRooms, state.roomBookmarks.rooms, true, self)
             .filterNot { it.quiet }.sortedWith(compareByDescending<HomeRoom> { it.openedAt }.thenBy { it.id })) {
@@ -169,18 +174,24 @@ internal fun peopleSections(state: StartState, query: String = "", discovered: M
         for (thread in state.nostrPeople.threads) {
             if (thread.peer in blocked) continue
             val person = byKey[thread.peer] ?: Person(thread.peer, null)
-            byKey[thread.peer] = person.copy(hasNostrThread = true, unread = thread.unread)
+            val replied = thread.messages.any { it.author == self }
+            val known = person.signet || person.card || person.follow || person.chatId != null
+            byKey[thread.peer] = person.copy(hasNostrThread = true, unread = thread.unread, last = thread.messages.lastOrNull(),
+                request = !known && !replied)
+            order += thread.peer
         }
     }
     val profiles = if (state.publicProfiles) state.privateChatProfiles + state.followProfiles else emptyMap()
-    val contacts = byKey.values.filter { it.signet || it.card }
-        .sortedWith(compareBy<Person>({ personLabel(it, profiles).lowercase() }, { it.pubkey }))
+    val claimed = HashSet<String>()
+    fun claim(people: List<Person>) = people.filter { claimed.add(it.pubkey) }
+    val messages = claim(order.mapNotNull(byKey::get))
+    val contacts = claim(byKey.values.filter { it.signet || it.card || it.chatId != null }
+        .sortedWith(compareBy<Person>({ personLabel(it, profiles).lowercase() }, { it.pubkey })))
     // A to Z by the name on their public profile, as on the web; anyone not
     // yet named goes last, by key, and moves up as names arrive.
-    val following = byKey.values.filter { it.follow && !it.signet && !it.card }
+    val following = claim(byKey.values.filter { it.follow }
         .sortedWith(compareBy<Person>({ profiles[it.pubkey]?.name == null && it.chatName == null },
-            { personLabel(it, profiles).lowercase() }, { it.pubkey }))
-    val conversations = byKey.values.filter { !it.signet && !it.card && !it.follow }.sortedByDescending { it.unread > 0 }
+            { personLabel(it, profiles).lowercase() }, { it.pubkey })))
     val q = query.trim()
     val key = peopleSearchKey(q)
     fun matches(person: Person): Boolean {
@@ -189,14 +200,14 @@ internal fun peopleSections(state: StartState, query: String = "", discovered: M
             dev.forgesworn.kithmoot.account.npubOf(person.pubkey).startsWith(q, true) || person.pubkey.startsWith(q, true)
     }
     fun matching(people: List<Person>) = people.filter(::matches).map { it.copy(searchName = discovered[it.pubkey]) }
-    return PeopleSections(matching(contacts), matching(following), matching(conversations))
+    return PeopleSections(matching(messages), matching(contacts), matching(following))
 }
 
 /**
- * Whether Message, Voice and Video can reach [person] on today's plumbing:
- * a private inbox open, and either a Signet-granted contact or someone the
- * account follows (the owner's rule; the view model enforces the same rule
- * in `mayReachContact`). A card alone is not enough.
+ * Whether Voice and Video can reach [person] on today's plumbing: a private
+ * inbox open, and either a Signet-granted contact or someone the account
+ * follows (the owner's rule; the view model enforces the same rule in
+ * `mayReachContact`). A card alone is not enough.
  */
 internal fun canReach(state: StartState, person: Person): Boolean {
     if (!state.contactInbox.ready || person.pubkey in state.signetContacts.blocked || state.blockedHere.any { it.participant == person.pubkey }) return false
@@ -204,7 +215,7 @@ internal fun canReach(state: StartState, person: Person): Boolean {
     return granted || person.pubkey in state.follows.orEmpty()
 }
 
-/** What People does: the Signet contact actions, the follow list, the cards on this phone, and calls. */
+/** What People does: the Signet contact actions, the follow list, the cards on this phone, calls, and Nostr messages. */
 data class PeopleActions(
     val setPublicProfiles: (Boolean) -> Unit = {},
     val contacts: SignetContactActions = SignetContactActions(),
@@ -233,10 +244,18 @@ data class PeopleActions(
     val searchNostr: suspend (String) -> List<Pair<String, String?>> = { emptyList() },
 )
 
+/** One line of the list, in order, so the A to Z strip can point at where a row really sits. */
+private sealed interface ListLine {
+    val key: String
+    data class Heading(val text: String) : ListLine { override val key get() = "heading-$text" }
+    data class Row(val person: Person, val section: String) : ListLine { override val key get() = "$section-person-${person.pubkey}" }
+    data class Item(override val key: String) : ListLine
+}
+
 /**
- * People: the signed-in account's contacts as a destination, where the
- * account menu's Contacts used to be (design-calm-shell 6.1). Selecting a
- * person shows Message, Voice, Video and Invite under their row.
+ * People: the signed-in account's people, and a Nostr conversation with any of them. The list
+ * is the whole page on a phone; a tap on a person opens their thread as a full-screen page with
+ * its own top bar. Where there is room ([listWidth] set) the list stays and the thread sits beside it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -246,18 +265,27 @@ fun PeopleDestination(
     insets: WindowInsets = TopAppBarDefaults.windowInsets,
     accountButton: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
-    /** Opens with this person selected; for previews and captures. */
+    /** Opens with this person's thread; for previews and captures. */
     initialSelected: String? = null,
+    /** Opens Settings, for the bar that says Nostr networking is off. */
+    onOpenSettings: () -> Unit = {},
+    /** Set to put the list and the thread side by side; null is one pane. */
+    listWidth: androidx.compose.ui.unit.Dp? = null,
+    /** Whether a thread fills the page, so the shell can step its bottom bar out of the way. */
+    onThreadShown: (Boolean) -> Unit = {},
+    now: () -> Long = { System.currentTimeMillis() / 1000 },
 ) {
     var query by rememberSaveable(state.account?.pubkey) { mutableStateOf("") }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var selected by rememberSaveable(state.account?.pubkey) { mutableStateOf(initialSelected) }
+    var thread by rememberSaveable(state.account?.pubkey) { mutableStateOf(initialSelected) }
+    var infoOpen by rememberSaveable(state.account?.pubkey) { mutableStateOf(false) }
+    var inviteFor by rememberSaveable(state.account?.pubkey) { mutableStateOf<String?>(null) }
+    var relaysOpen by rememberSaveable { mutableStateOf(false) }
     var addOpen by rememberSaveable { mutableStateOf(false) }
     var cardsOpen by rememberSaveable { mutableStateOf(false) }
     var linkOpen by rememberSaveable { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
-    var nostrOpen by remember(state.account?.pubkey, state.accountNetworkMode) { mutableStateOf(false) }
-    var nostrPeer by remember(state.account?.pubkey, state.accountNetworkMode) { mutableStateOf<String?>(null) }
+    var notice by remember(state.account?.pubkey) { mutableStateOf("") }
     val canSearchNostr = state.account != null && state.publicProfiles && state.accountNetworkMode == AccountNetworkMode.NOSTR
     var submitted by remember(state.account?.pubkey, canSearchNostr) { mutableStateOf<String?>(null) }
     var publicResults by remember(state.account?.pubkey, canSearchNostr, query) { mutableStateOf<List<Pair<String, String?>>>(emptyList()) }
@@ -274,220 +302,80 @@ fun PeopleDestination(
         catch (_: Exception) { searchNote = "The Nostr search relay could not be reached. Try again." }
         submitted = null
     }
-    var nostrConfigure by remember(state.account?.pubkey) { mutableStateOf(false) }
-    fun openNostr(peer: String? = null, configure: Boolean = false) {
-        nostrConfigure = configure
-        nostrPeer = peer
-        nostrOpen = true
-    }
-    var privateInvite by remember(state.account?.pubkey, state.accountNetworkMode) { mutableStateOf<Pair<String, String>?>(null) }
-    if (nostrOpen && state.account != null) PeopleNostrDialog(state, actions, { peer, name -> privateInvite = peer to name }, nostrPeer, nostrConfigure) { nostrOpen = false }
-    LaunchedEffect(privateInvite) { if (privateInvite != null) actions.loadNostrRelays() }
-    privateInvite?.let { (peer, name) ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { privateInvite = null },
-            title = { Text("Invite $name to a private chat?") },
-            text = { Text(if (state.dmRelays?.isEmpty() == true)
-                "Set up your Nostr inbox first so you can receive invitations and keep your encrypted copy. The other person also needs published inbox relays."
-                else "KithMoot sends the encrypted invitation through Nostr. Your chat runs on your paired KithMoot node.") },
-            confirmButton = {
-                if (state.dmRelays?.isEmpty() == true) TextButton({
-                    privateInvite = null
-                    openNostr(peer, configure = true)
-                }) { Text("Set up inbox relays") }
-                else TextButton({
-                    privateInvite = null
-                    nostrOpen = false
-                    actions.invitePrivateChat(peer, name)
-                }, enabled = !state.profileBusy) { Text("Continue") }
-            },
-            dismissButton = { TextButton({ privateInvite = null }) { Text("Cancel") } },
-        )
-    }
-    val listState = rememberLazyListState()
-    // Names arrive while the list is read; a row under the finger keeps its
-    // place until scrolling stops, then the list settles A to Z.
+    val twoPane = listWidth != null
+    val shown = thread != null && !twoPane
+    androidx.compose.runtime.SideEffect { onThreadShown(shown) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onThreadShown(false) } }
+
     val sorted = peopleSections(state, query, publicResults.toMap())
-    val localKeys = (sorted.contacts + sorted.following + sorted.conversations).mapTo(HashSet()) { it.pubkey }
+    val everyone = peopleSections(state).let { it.messages + it.contacts + it.following }.associateBy { it.pubkey }
+    val localKeys = (sorted.messages + sorted.contacts + sorted.following).mapTo(HashSet()) { it.pubkey }
     val blocked = state.signetContacts.blocked + state.blockedHere.map { it.participant }
     val discovered = publicResults.filter { (key, _) -> key !in localKeys && key !in blocked && key != state.account?.pubkey }
         .map { (key, name) -> Person(key, name, publicResult = true) }
-    fun nostrAction(person: Person): (() -> Unit)? =
-        if (state.accountNetworkMode == AccountNetworkMode.NOSTR && (person.hasNostrThread || state.nostrPeople.enabled)) {
-            { openNostr(person.pubkey) }
-        } else null
-    var heldFollowing by remember { mutableStateOf<List<String>?>(null) }
-    val followingOrder = holdOrder(heldFollowing, sorted.following.map { it.pubkey }, listState.isScrollInProgress)
-    androidx.compose.runtime.SideEffect { heldFollowing = followingOrder }
-    val followingByKey = sorted.following.associateBy { it.pubkey }
-    val sections = sorted.copy(following = followingOrder.mapNotNull(followingByKey::get))
-
-    // The A to Z strip: where each character's first row sits in the list below.
-    val showNostrRow = state.account != null && state.accountNetworkMode == dev.forgesworn.kithmoot.account.AccountNetworkMode.NOSTR
-    val indexProfiles = if (state.publicProfiles) state.privateChatProfiles + state.followProfiles else emptyMap()
-    val followingShown = state.publicProfiles && !(state.followsLoading && state.follows == null) &&
-        !(state.followsError != null && state.follows == null)
-    val indexLabels = ArrayList<String>()
-    val indexPositions = ArrayList<Int>()
-    run {
-        var at = (if (showNostrRow) 1 else 0) + 1 // the Nostr messages row, then the notes
-        fun add(people: List<Person>) { for (p in people) { indexLabels += personLabel(p.copy(searchName = null), indexProfiles); indexPositions += at++ } }
-        if (sections.contacts.isNotEmpty()) { at++; add(sections.contacts) }
-        if (!followingShown) at += 2 else if (sections.following.isNotEmpty()) { at++; add(sections.following) }
-        if (sections.conversations.isNotEmpty()) { at++; add(sections.conversations) }
+    // Someone blocked leaves People, and their thread closes with a line in the list's status.
+    val blockedOpen = thread?.takeIf { it in blocked }
+    LaunchedEffect(blockedOpen) {
+        if (blockedOpen != null) { thread = null; infoOpen = false }
     }
-    val indexTargets = peopleIndexTargets(indexLabels, indexPositions)
-    val showIndex = query.isEmpty() && indexLabels.size >= PEOPLE_INDEX_MIN_PEOPLE
-    val indexScope = androidx.compose.runtime.rememberCoroutineScope()
-
-    // The follow list once per account, and the cards on this phone, when People opens.
-    LaunchedEffect(state.account?.pubkey, state.publicProfiles) { actions.lookUpFollows(false) }
-    LaunchedEffect(Unit) { actions.refreshCards() }
-    // Names and pictures for the rows on screen only, once the list settles.
-    LaunchedEffect(listState, state.account?.pubkey, state.publicProfiles) {
-        if (!state.publicProfiles) return@LaunchedEffect
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.substringAfter("person-", "")?.takeIf { k -> k.isNotEmpty() } } }
-            .collectLatest { keys -> delay(PROFILE_SETTLE_MS); if (keys.isNotEmpty()) actions.lookUpProfiles(keys) }
+    // Back: Contact info first, then the thread, then People itself. A menu or sheet takes its own back first.
+    PredictiveBackHandler(enabled = thread != null && inviteFor == null && !relaysOpen) { progress ->
+        try {
+            progress.collect { }
+            if (infoOpen) infoOpen = false else thread = null
+        } catch (cancelled: CancellationException) { /* the gesture was abandoned: stay put */ }
     }
+    val inbox = state.nostrPeople
+    LaunchedEffect(state.account?.pubkey) { actions.loadNostrRelays() }
 
-    Column(modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text("People", style = dev.forgesworn.kithmoot.ui.theme.cappedTitleStyle(), maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() }) },
-            actions = {
-                IconButton({ if (searchOpen) { query = ""; submitted = null }; searchOpen = !searchOpen }, Modifier.size(48.dp)) {
-                    Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, if (searchOpen) "Close search" else "Search people")
-                }
-                IconButton({ addOpen = true }, Modifier.size(48.dp)) { Icon(Icons.Outlined.PersonAdd, "Add a contact") }
-                accountButton?.invoke()
-            },
-            windowInsets = insets,
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        )
-        if (searchOpen || query.isNotEmpty()) Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(horizontal = 16.dp)) {
-                OutlinedTextField(query, { query = it; submitted = null }, Modifier.fillMaxWidth().padding(bottom = 8.dp), singleLine = true,
-                    label = { Text("Find a person") },
-                    trailingIcon = { if (query.isNotEmpty()) IconButton({ query = ""; submitted = null }) { Icon(Icons.Filled.Close, "Clear search") } })
-                val term = peopleSearchQuery(query)
-                if (canSearchNostr && term != null) TextButton({
-                    val now = android.os.SystemClock.elapsedRealtime()
-                    if (now - lastSearch >= 1_500) {
-                        lastSearch = now
-                        submitted = term
-                    } else searchNote = "Wait a moment and try again."
-                }, enabled = submitted == null) { Text("Search Nostr") }
+    val listPane: @Composable (Modifier) -> Unit = { paneModifier ->
+        PeopleList(state, actions, sorted, discovered, query, { query = it }, searchOpen, { searchOpen = it },
+            canSearchNostr, searchNote, { searchNote = it }, { submitted = it }, submitted, lastSearch, { lastSearch = it },
+            thread, notice, insets, accountButton, now, onOpen = { key -> thread = key; infoOpen = false; notice = "" },
+            onSetUp = { relaysOpen = true }, onAdd = { addOpen = true }, onLink = { linkOpen = true }, modifier = paneModifier)
+    }
+    val detail: @Composable (Modifier) -> Unit = { paneModifier ->
+        val peer = thread
+        if (peer == null) Box(paneModifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
+            Text(PeopleWords.PICK_SOMEONE, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            val person = everyone[peer] ?: discovered.find { it.pubkey == peer } ?: Person(peer, null)
+            val profiles = if (state.publicProfiles && !person.request) state.privateChatProfiles + state.followProfiles else emptyMap()
+            val label = personLabel(person, profiles)
+            val profile = profiles[peer]
+            val threadInsets = if (twoPane) insets else insets
+            val pane: @Composable (Modifier) -> Unit = { m ->
+                PeopleThreadPane(state, person, label, profile, actions, onBack = if (twoPane) null else ({ thread = null }),
+                    onContactInfo = { infoOpen = true }, onInvite = { inviteFor = peer }, onSetUp = { relaysOpen = true },
+                    onOpenSettings = onOpenSettings, insets = threadInsets, now = now, modifier = m)
             }
-        }
-        Box(Modifier.fillMaxSize().imePadding()) {
-        LazyColumn(Modifier.fillMaxSize(), state = listState,
-            contentPadding = PaddingValues(start = 8.dp, end = if (showIndex) 32.dp else 8.dp, top = 4.dp, bottom = 32.dp)) {
-            if (state.account != null && state.accountNetworkMode == dev.forgesworn.kithmoot.account.AccountNetworkMode.NOSTR) {
-                item(key = "public-profiles") {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Public profiles", style = MaterialTheme.typography.titleSmall)
-                            Text("Show who you follow, names and pictures. Uses public relays and picture hosts.",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(state.publicProfiles, actions.setPublicProfiles,
-                            modifier = Modifier.semantics { contentDescription = "Public profiles" })
-                    }
-                }
-                item(key = "nostr-messages") {
-                    val unread = state.nostrPeople.unread
-                    TextButton({ openNostr() }, Modifier.heightIn(min = 48.dp)) {
-                        Text(if (unread == 0) "Nostr messages" else "Nostr messages ($unread unread)")
-                    }
-                }
+            val info: @Composable (Modifier) -> Unit = { m ->
+                PeopleContactInfo(person, label, profile, actions, onBack = { infoOpen = false }, onInvite = { inviteFor = peer },
+                    insets = threadInsets, modifier = m)
             }
-            item(key = "notes") {
-                Column(Modifier.padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    state.contactsError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
-                    state.signetContacts.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    if (state.signetContacts.status == "stale") Text("Showing saved contact names. Link Signet again to update them.",
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (state.contactInbox.pending > 0) Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (state.contactInbox.pending == 1) "1 invitation waiting to send." else "${state.contactInbox.pending} invitations waiting to send.",
-                            Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        TextButton(actions.contacts.retry, Modifier.heightIn(min = 48.dp), enabled = state.contactInbox.ready) { Text("Try again") }
-                    }
-                }
-            }
-            val nobody = sections.contacts.isEmpty() && sections.following.isEmpty() && sections.conversations.isEmpty()
-            if (nobody && query.isBlank()) item(key = "empty") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("No contacts yet.", style = MaterialTheme.typography.titleMedium)
-                    Button({ addOpen = true }, Modifier.heightIn(min = 48.dp)) { Text("Add a contact") }
-                    OutlinedButton({ linkOpen = true }, Modifier.heightIn(min = 48.dp), enabled = state.account != null) { Text("Link Signet contacts") }
-                }
-            }
-            if (sections.contacts.isNotEmpty()) {
-                item(key = "heading-contacts") { PeopleHeading("Contacts") }
-                items(sections.contacts, key = { "contact-person-" + it.pubkey }) { person ->
-                    PersonRow(state, person, selected = selected == person.pubkey, actions = actions,
-                        onPrivateInvite = { privateInvite = person.pubkey to personLabel(person, state.followProfiles) },
-                        onSelect = { selected = if (selected == person.pubkey) null else person.pubkey }, onNostr = nostrAction(person))
-                }
-            }
-            if (!state.publicProfiles) {
-                item(key = "heading-following") { PeopleHeading("Following") }
-                item(key = "following-off") {
-                    Text(if (state.accountNetworkMode == AccountNetworkMode.NOSTR)
-                        "Public profiles are off. Turn them on above to see who you follow."
-                        else "Public profiles are paused while Nostr networking is off.", style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp))
-                }
-            } else if (state.followsLoading && state.follows == null) {
-                item(key = "heading-following") { PeopleHeading("Following") }
-                item(key = "following-loading") {
-                    Column(Modifier.padding(horizontal = 8.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Looking up the people you follow…", style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                    }
-                }
-            } else if (state.followsError != null && state.follows == null) {
-                item(key = "heading-following") { PeopleHeading("Following") }
-                item(key = "following-error") {
-                    Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(state.followsError, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        TextButton({ actions.lookUpFollows(true) }, Modifier.heightIn(min = 48.dp)) { Text("Try again") }
-                    }
-                }
-            } else if (sections.following.isNotEmpty()) {
-                item(key = "heading-following") { PeopleHeading("Following") }
-                items(sections.following, key = { "follow-person-" + it.pubkey }) { person ->
-                    PersonRow(state, person, selected = selected == person.pubkey, actions = actions,
-                        onPrivateInvite = { privateInvite = person.pubkey to personLabel(person, state.followProfiles) },
-                        onSelect = { selected = if (selected == person.pubkey) null else person.pubkey }, onNostr = nostrAction(person))
-                }
-            }
-            if (sections.conversations.isNotEmpty()) {
-                item(key = "heading-conversations") { PeopleHeading("Conversations") }
-                items(sections.conversations, key = { "conversation-person-" + it.pubkey }) { person ->
-                    PersonRow(state, person, selected = selected == person.pubkey, actions = actions,
-                        onPrivateInvite = {}, onSelect = { selected = if (selected == person.pubkey) null else person.pubkey }, onNostr = nostrAction(person))
-                }
-            }
-            if (discovered.isNotEmpty()) {
-                item(key = "heading-nostr-results") { PeopleHeading("Nostr results") }
-                items(discovered, key = { "nostr-result-" + it.pubkey }) { person ->
-                    PersonRow(state, person, selected = selected == person.pubkey, actions = actions,
-                        onPrivateInvite = {}, onSelect = { selected = if (selected == person.pubkey) null else person.pubkey }, onNostr = nostrAction(person))
-                }
-            }
-            if (searchNote.isNotEmpty() || query.isNotBlank() && nobody && discovered.isEmpty()) item(key = "search-status") {
-                Text(searchNote.ifEmpty { "No matching contacts or conversations." },
-                    Modifier.padding(horizontal = 8.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite })
-            }
-        }
-        if (showIndex) PeopleIndexStrip(indexTargets, { index -> indexScope.launch { listState.scrollToItem(index) } },
-            Modifier.align(Alignment.CenterEnd))
+            if (twoPane && infoOpen) Row(paneModifier.fillMaxSize()) {
+                pane(Modifier.weight(1f).fillMaxHeight())
+                androidx.compose.material3.VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                info(Modifier.width(360.dp).fillMaxHeight())
+            } else if (infoOpen) info(paneModifier) else pane(paneModifier)
         }
     }
+    if (twoPane) Row(modifier.fillMaxSize()) {
+        listPane(Modifier.width(listWidth!!).fillMaxHeight())
+        androidx.compose.material3.VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        detail(Modifier.weight(1f).fillMaxHeight())
+    } else if (thread != null) detail(modifier) else listPane(modifier)
 
+    // A person blocked from their thread: say so in the list.
+    val blockedNotice = blockedOpen?.let { key -> personLabel(everyone[key] ?: Person(key, null), emptyMap()) }
+    LaunchedEffect(blockedNotice) { if (blockedNotice != null) notice = "$blockedNotice is blocked on this device. Settings › Privacy lists who you have blocked." }
+
+    inviteFor?.let { peer ->
+        val person = everyone[peer] ?: Person(peer, null)
+        val label = personLabel(person, if (state.publicProfiles && !person.request) state.privateChatProfiles + state.followProfiles else emptyMap())
+        InviteMenu(state, person, label, actions, onSetUp = { relaysOpen = true }, onDismiss = { inviteFor = null })
+    }
+    if (relaysOpen) InboxRelaysSheet(state, actions) { relaysOpen = false }
     if (addOpen) AddContactSheet(
         onDismiss = { addOpen = false },
         onPaste = { addOpen = false; cardsOpen = true },
@@ -532,89 +420,267 @@ fun PeopleDestination(
 /** How long the list must sit still before its rows' names are looked up. */
 private const val PROFILE_SETTLE_MS = 350L
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PeopleList(
+    state: StartState, actions: PeopleActions, sections: PeopleSections, discovered: List<Person>,
+    query: String, onQuery: (String) -> Unit, searchOpen: Boolean, onSearchOpen: (Boolean) -> Unit,
+    canSearchNostr: Boolean, searchNote: String, onSearchNote: (String) -> Unit, onSubmit: (String?) -> Unit, submitted: String?,
+    lastSearch: Long, onLastSearch: (Long) -> Unit, openThread: String?, notice: String,
+    insets: WindowInsets, accountButton: (@Composable () -> Unit)?, now: () -> Long, onOpen: (String) -> Unit,
+    onSetUp: () -> Unit, onAdd: () -> Unit, onLink: () -> Unit, modifier: Modifier,
+) {
+    val listState = rememberLazyListState()
+    val self = state.account?.pubkey
+    // Names arrive while the list is read; a row under the finger keeps its place until
+    // scrolling stops, then the list settles A to Z. Messages are never held: what was read shows.
+    var heldFollowing by remember { mutableStateOf<List<String>?>(null) }
+    val followingOrder = holdOrder(heldFollowing, sections.following.map { it.pubkey }, listState.isScrollInProgress)
+    androidx.compose.runtime.SideEffect { heldFollowing = followingOrder }
+    val followingByKey = sections.following.associateBy { it.pubkey }
+    val following = followingOrder.mapNotNull(followingByKey::get)
+
+    val followingShown = state.publicProfiles && !(state.followsLoading && state.follows == null) &&
+        !(state.followsError != null && state.follows == null)
+    val term = peopleSearchQuery(query)
+    val nobody = sections.messages.isEmpty() && sections.contacts.isEmpty() && following.isEmpty()
+    val lines = ArrayList<ListLine>()
+    lines += ListLine.Item("inbox-line")
+    lines += ListLine.Item("notes")
+    if (nobody && query.isBlank()) lines += ListLine.Item("empty")
+    if (sections.messages.isNotEmpty()) { lines += ListLine.Heading(PeopleWords.MESSAGES); sections.messages.forEach { lines += ListLine.Row(it, "message") } }
+    if (sections.contacts.isNotEmpty()) { lines += ListLine.Heading(PeopleWords.CONTACTS); sections.contacts.forEach { lines += ListLine.Row(it, "contact") } }
+    if (!state.publicProfiles) { lines += ListLine.Heading(PeopleWords.FOLLOWING); lines += ListLine.Item("following-off") }
+    else if (state.followsLoading && state.follows == null) { lines += ListLine.Heading(PeopleWords.FOLLOWING); lines += ListLine.Item("following-loading") }
+    else if (state.followsError != null && state.follows == null) { lines += ListLine.Heading(PeopleWords.FOLLOWING); lines += ListLine.Item("following-error") }
+    else if (following.isNotEmpty()) { lines += ListLine.Heading(PeopleWords.FOLLOWING); following.forEach { lines += ListLine.Row(it, "follow") } }
+    if (discovered.isNotEmpty()) { lines += ListLine.Heading(PeopleWords.ON_NOSTR); discovered.forEach { lines += ListLine.Row(it, "nostr") } }
+    if (canSearchNostr && term != null) lines += ListLine.Item("search-row")
+    if (searchNote.isNotEmpty() || notice.isNotEmpty() || query.isNotBlank() && nobody && discovered.isEmpty()) lines += ListLine.Item("search-status")
+
+    // The A to Z strip: where each character's first row sits in the list.
+    val indexProfiles = if (state.publicProfiles) state.privateChatProfiles + state.followProfiles else emptyMap()
+    val indexLabels = ArrayList<String>()
+    val indexPositions = ArrayList<Int>()
+    lines.forEachIndexed { at, line ->
+        if (line is ListLine.Row && (line.section == "contact" || line.section == "follow")) {
+            indexLabels += personLabel(line.person.copy(searchName = null), indexProfiles); indexPositions += at
+        }
+    }
+    val indexTargets = peopleIndexTargets(indexLabels, indexPositions)
+    val showIndex = query.isEmpty() && indexLabels.size >= PEOPLE_INDEX_MIN_PEOPLE
+    val indexScope = androidx.compose.runtime.rememberCoroutineScope()
+
+    // The follow list once per account, and the cards on this phone, when People opens.
+    LaunchedEffect(state.account?.pubkey, state.publicProfiles) { actions.lookUpFollows(false) }
+    LaunchedEffect(Unit) { actions.refreshCards() }
+    // Names and pictures for the rows on screen only, once the list settles. A message request's
+    // sender is never asked about, until the account has written to them (P6).
+    val requests = (sections.messages).filter { it.request }.mapTo(HashSet()) { it.pubkey }
+    LaunchedEffect(listState, state.account?.pubkey, state.publicProfiles) {
+        if (!state.publicProfiles) return@LaunchedEffect
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.substringAfter("-person-", "")?.takeIf { k -> k.isNotEmpty() } } }
+            .collectLatest { keys -> delay(PROFILE_SETTLE_MS); keys.filter { it !in requests }.takeIf { it.isNotEmpty() }?.let(actions.lookUpProfiles) }
+    }
+
+    Column(modifier.fillMaxSize()) {
+        TopAppBar(
+            title = { Text("People", style = dev.forgesworn.kithmoot.ui.theme.cappedTitleStyle(), maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() }) },
+            actions = {
+                IconButton({ if (searchOpen) { onQuery(""); onSubmit(null) }; onSearchOpen(!searchOpen) }, Modifier.size(48.dp)) {
+                    Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, if (searchOpen) "Close search" else "Search people")
+                }
+                IconButton(onAdd, Modifier.size(48.dp)) { Icon(Icons.Outlined.PersonAdd, "Add a contact") }
+                accountButton?.invoke()
+            },
+            windowInsets = insets,
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        )
+        if (searchOpen || query.isNotEmpty()) Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                OutlinedTextField(query, { onQuery(it); onSubmit(null) }, Modifier.fillMaxWidth().padding(bottom = 8.dp), singleLine = true,
+                    label = { Text("Find a person") },
+                    trailingIcon = { if (query.isNotEmpty()) IconButton({ onQuery(""); onSubmit(null) }) { Icon(Icons.Filled.Close, "Clear search") } })
+            }
+        }
+        Box(Modifier.fillMaxSize().imePadding()) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState,
+            contentPadding = PaddingValues(start = 8.dp, end = if (showIndex) 32.dp else 8.dp, top = 4.dp, bottom = 32.dp)) {
+            items(lines, key = { it.key }) { line ->
+                when (line) {
+                    is ListLine.Heading -> PeopleHeading(line.text)
+                    is ListLine.Row -> MessageOrPersonRow(state, line.person, line.section == "message", self, now, open = openThread == line.person.pubkey,
+                        onClick = { onOpen(line.person.pubkey) })
+                    is ListLine.Item -> when (line.key) {
+                        "inbox-line" -> inboxLine(state)?.let { (words, action) ->
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(words, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                when (action) {
+                                    BarAction.TURN_ON_INBOX -> TextButton({ actions.enableNostrInbox(true) }, Modifier.heightIn(min = 48.dp)) { Text("Turn on") }
+                                    BarAction.SET_UP -> TextButton(onSetUp, Modifier.heightIn(min = 48.dp)) { Text(PeopleWords.SET_UP) }
+                                    else -> if (words == PeopleWords.INBOX_ALLOW_DECRYPT)
+                                        TextButton(actions.refreshNostrInbox, Modifier.heightIn(min = 48.dp)) { Text(PeopleWords.TRY_AGAIN) }
+                                }
+                            }
+                        }
+                        "notes" -> Column(Modifier.padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            state.contactsError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+                            state.signetContacts.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                            if (state.signetContacts.status == "stale") Text("Showing saved contact names. Link Signet again to update them.",
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (state.contactInbox.pending > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (state.contactInbox.pending == 1) "1 invitation waiting to send." else "${state.contactInbox.pending} invitations waiting to send.",
+                                    Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                TextButton(actions.contacts.retry, Modifier.heightIn(min = 48.dp), enabled = state.contactInbox.ready) { Text("Try again") }
+                            }
+                        }
+                        "empty" -> Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("No contacts yet.", style = MaterialTheme.typography.titleMedium)
+                            Button(onAdd, Modifier.heightIn(min = 48.dp)) { Text("Add a contact") }
+                            OutlinedButton(onLink, Modifier.heightIn(min = 48.dp), enabled = state.account != null) { Text("Link Signet contacts") }
+                        }
+                        "following-off" -> Column(Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
+                            if (state.accountNetworkMode == AccountNetworkMode.NOSTR) {
+                                Text(PeopleWords.FOLLOWING_OFF, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                TextButton({ actions.setPublicProfiles(true) }, Modifier.heightIn(min = 48.dp)) { Text(PeopleWords.TURN_ON_PROFILES) }
+                            } else Text("Public profiles are paused while Nostr networking is off.", style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        "following-loading" -> Column(Modifier.padding(horizontal = 8.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Looking for the people you follow…", style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                        "following-error" -> Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(state.followsError.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            TextButton({ actions.lookUpFollows(true) }, Modifier.heightIn(min = 48.dp)) { Text("Try again") }
+                        }
+                        "search-row" -> Column(Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                            .clickable(role = Role.Button, enabled = submitted == null) {
+                                val at = android.os.SystemClock.elapsedRealtime()
+                                if (at - lastSearch >= 1_500) { onLastSearch(at); onSubmit(term) } else onSearchNote("Wait a moment and try again.")
+                            }.padding(horizontal = 8.dp, vertical = 8.dp), verticalArrangement = Arrangement.Center) {
+                            Text(PeopleWords.searchRow(query.trim()), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(PeopleWords.SEARCH_SUB, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        "search-status" -> Text(searchNote.ifEmpty { notice.ifEmpty { "No matching contacts or conversations." } },
+                            Modifier.padding(horizontal = 8.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite })
+                    }
+                }
+            }
+        }
+        if (showIndex) PeopleIndexStrip(indexTargets, { index -> indexScope.launch { listState.scrollToItem(index) } },
+            Modifier.align(Alignment.CenterEnd))
+        }
+    }
+}
+
 @Composable
 private fun PeopleHeading(text: String) {
     Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 12.dp, bottom = 4.dp).semantics { heading() })
 }
 
-/** A person's row; selected, it holds their actions under it (the Android mock-up's inline actions). */
+/** A person's row. Under Messages it carries the newest words, the time and an unread count. */
 @Composable
-private fun PersonRow(state: StartState, person: Person, selected: Boolean, actions: PeopleActions, onPrivateInvite: () -> Unit, onSelect: () -> Unit,
-    onNostr: (() -> Unit)? = null) {
-    val profiles = if (state.publicProfiles && !person.publicResult) state.privateChatProfiles + state.followProfiles else emptyMap()
+private fun MessageOrPersonRow(state: StartState, person: Person, message: Boolean, self: String?, now: () -> Long, open: Boolean, onClick: () -> Unit) {
+    val profiles = if (state.publicProfiles && !person.publicResult && !person.request) state.privateChatProfiles + state.followProfiles else emptyMap()
     val label = personLabel(person, profiles)
-    val known = person.signet || person.card || person.follow || person.chatId != null
-    val replied = state.nostrPeople.threads.find { it.peer == person.pubkey }?.messages?.any { it.author == state.account?.pubkey } == true
-    val profile = profiles[person.pubkey].takeIf { known || replied }
-    val subline = personSubline(person)
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-        .then(if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
-            .clickable(onClickLabel = if (selected) "Hide actions" else "Show actions", role = Role.Button, onClick = onSelect)
-            .semantics(mergeDescendants = true) { this.selected = selected; if (selected) stateDescription = "Actions shown" }
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            PersonAvatar(person.pubkey, label, profile)
-            Column(Modifier.weight(1f)) {
-                Text(label, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                subline?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    val profile = profiles[person.pubkey]
+    val subline = if (message) {
+        if (person.request) PeopleWords.REQUEST else person.last?.let { previewOf(it, self.orEmpty()) }
+    } else personSubline(person)
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        .then(if (open) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
+        .heightIn(min = 64.dp).clickable(role = Role.Button, onClick = onClick)
+        .semantics(mergeDescendants = true) { if (person.unread > 0) stateDescription = "${person.unread} unread" }
+        .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        PersonAvatar(person.pubkey, label, profile)
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            subline?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        }
+        if (message) Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            person.last?.let { Text(rowTime(it.sentAt, now()), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (person.unread > 0) Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
+                Text("${person.unread}", Modifier.padding(horizontal = 8.dp, vertical = 2.dp), style = MaterialTheme.typography.labelMedium)
             }
         }
-        if (selected) {
-            onNostr?.let { TextButton(it) { Text(if (person.hasNostrThread) "Open Nostr messages" else "Message on Nostr") } }
-            person.chatId?.let { room -> TextButton({ actions.openChat(room) }) { Text("Open private chat") } }
-        }
-        if (selected && (person.signet || person.card || person.follow)) {
-            val reachable = canReach(state, person)
-            val enabled = reachable && !state.busy && !state.contactsBusy
-            // Side by side as in the mock-up; one per line once text is large, so no label is cut.
-            if (LocalDensity.current.fontScale >= 1.5f) Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PersonAction(Icons.Outlined.ChatBubbleOutline, "Message", enabled, Modifier.fillMaxWidth(), stacked = true) { actions.contacts.message(person.pubkey) }
-                PersonAction(Icons.Outlined.Call, "Voice", enabled, Modifier.fillMaxWidth(), stacked = true) { actions.call(person.pubkey, false) }
-                PersonAction(Icons.Outlined.Videocam, "Video", enabled, Modifier.fillMaxWidth(), stacked = true) { actions.call(person.pubkey, true) }
-                PersonAction(Icons.Outlined.GroupAdd, dev.forgesworn.kithmoot.ui.InvitationWords.PEOPLE_ACTION, enabled, Modifier.fillMaxWidth(), stacked = true) { actions.invite(person.pubkey) }
-            } else Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PersonAction(Icons.Outlined.ChatBubbleOutline, "Message", enabled, Modifier.weight(1f)) { actions.contacts.message(person.pubkey) }
-                PersonAction(Icons.Outlined.Call, "Voice", enabled, Modifier.weight(1f)) { actions.call(person.pubkey, false) }
-                PersonAction(Icons.Outlined.Videocam, "Video", enabled, Modifier.weight(1f)) { actions.call(person.pubkey, true) }
-                PersonAction(Icons.Outlined.GroupAdd, dev.forgesworn.kithmoot.ui.InvitationWords.PEOPLE_ACTION, enabled, Modifier.weight(1f)) { actions.invite(person.pubkey) }
+    }
+}
+
+/** Invite to KithMoot: a private chat or a room. Disabled choices say why, in words. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InviteMenu(state: StartState, person: Person, label: String, actions: PeopleActions, onSetUp: () -> Unit, onDismiss: () -> Unit) {
+    val isBlocked = person.pubkey in state.signetContacts.blocked || state.blockedHere.any { it.participant == person.pubkey }
+    val reach = canReach(state, person)
+    val encrypts = state.account?.method in setOf("local", "nip55", "bunker")
+    val chatReason = when {
+        isBlocked -> PeopleWords.INVITE_BLOCKED
+        !encrypts -> PeopleWords.INVITE_NEEDS_ENCRYPT
+        else -> null
+    }
+    // Without inbox relays of your own the invitation could not be answered: set them up first, before the sender is called.
+    val needsRelays = person.chatId == null && state.dmRelays?.isEmpty() == true
+    val roomReason = when {
+        isBlocked -> PeopleWords.INVITE_BLOCKED
+        !reach -> PeopleWords.INVITE_ROOM_KNOWN_ONLY
+        else -> null
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp)) {
+            Text(PeopleWords.inviteHeading(label), style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).semantics { heading() })
+            InviteChoice(PeopleWords.INVITE_CHAT, chatReason ?: if (person.chatId != null) PeopleWords.INVITE_CHAT_EXISTS
+                else if (needsRelays) PeopleWords.INVITE_SET_UP else PeopleWords.inviteChatStarts(label), chatReason == null) {
+                onDismiss()
+                if (needsRelays) { onSetUp(); return@InviteChoice }
+                // An existing chat is opened, with no note and no new invitation. A new one goes by the
+                // private-chat route for contacts and follows, and by the paired node for anyone else.
+                when {
+                    person.chatId != null -> actions.openChat(person.chatId)
+                    reach -> actions.contacts.message(person.pubkey)
+                    else -> actions.invitePrivateChat(person.pubkey, label)
+                }
             }
-            TextButton(onPrivateInvite, enabled = enabled) { Text("Invite to KithMoot chat") }
-            if (!reachable) Text(
-                if (!state.contactInbox.ready) "Opening your private inbox…"
-                else "Link Signet contacts or follow them on Nostr to message them here.",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
+            InviteChoice(PeopleWords.INVITE_ROOM, roomReason ?: PeopleWords.INVITE_ROOM_SUB, roomReason == null) { onDismiss(); actions.invite(person.pubkey) }
+            Text(PeopleWords.inviteNote(label), Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        // Block, last (design-calm-shell 6.1). They leave the list; Settings › Privacy undoes it.
-        if (selected && state.contactInbox.ready) Column(Modifier.fillMaxWidth()
-                .clickable(onClickLabel = "Block", role = Role.Button) { actions.block(person.pubkey) }
-                .semantics(mergeDescendants = true) {}
-                .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text("Block $label", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
-                Text("They aren’t told. Settings › Privacy undoes it.",
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
     }
 }
 
 @Composable
-private fun PersonAction(icon: ImageVector, label: String, enabled: Boolean, modifier: Modifier, stacked: Boolean = false, onClick: () -> Unit) {
-    Surface(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface, modifier = modifier.heightIn(min = if (stacked) 56.dp else 64.dp)) {
-        val tint = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-        if (stacked) Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Icon(icon, null, tint = tint)
-            Text(label, style = MaterialTheme.typography.labelLarge, color = tint)
-        } else Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Icon(icon, null, tint = tint)
-            Text(label, style = MaterialTheme.typography.labelLarge, color = tint, maxLines = 1)
-        }
+private fun InviteChoice(title: String, sub: String, enabled: Boolean, onClick: () -> Unit) {
+    val tint = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+    Column(Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        .semantics(mergeDescendants = true) {}.padding(horizontal = 24.dp, vertical = 8.dp), verticalArrangement = Arrangement.Center) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = tint)
+        Text(sub, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Where the account's Nostr inbox relays are published; opened over People so a draft survives. */
+@Composable
+private fun InboxRelaysSheet(state: StartState, actions: PeopleActions, onDone: () -> Unit) {
+    LaunchedEffect(Unit) { actions.loadNostrRelays() }
+    dev.forgesworn.kithmoot.ui.settings.SettingsSheet("Nostr inbox relays", onDone) {
+        Text("Choose one to three public Nostr relays that accept encrypted messages for your account. Publishing lets other Nostr apps find your inbox for messages and invitations. The relay addresses will be public.")
+        var relays by remember(state.account?.pubkey, state.dmRelays) { mutableStateOf(dev.forgesworn.kithmoot.account.nostrInboxRelayDraft(state.dmRelays)) }
+        OutlinedTextField(relays, { relays = it }, label = { Text("Published inbox relays") }, maxLines = 4,
+            modifier = Modifier.fillMaxWidth(), enabled = !state.profileBusy && state.dmRelays != null)
+        if (state.dmRelays?.isEmpty() == true) Text("Public defaults are ready. Publish them, or edit the list first.")
+        if (state.profileBusy) Text("Checking or publishing your inbox relays…")
+        state.profileMessage?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+        if (!state.profileBusy && state.dmRelays == null) TextButton(actions.loadNostrRelays) { Text("Retry lookup") }
+        Button({ actions.saveNostrRelays(relays.split(Regex("[,\\s]+")).filter(String::isNotBlank)) },
+            enabled = !state.profileBusy && state.dmRelays != null && relays.isNotBlank()) { Text("Publish relays") }
     }
 }
 
