@@ -2492,6 +2492,8 @@ class RoomViewModel @JvmOverloads constructor(
     @Volatile private var peopleNostrAccount: AccountSession? = null
     @Volatile private var peopleNostrInbox: dev.forgesworn.kithmoot.account.NostrPeopleInbox? = null
     private val peopleNostrForeground = MutableStateFlow(false)
+    /** A thread's read that came before [peopleNostrForeground] was raised. Main thread only. */
+    private var pendingPeopleRead: Set<String>? = null
     private var peopleNostrJob: Job? = null
     private var contactsScope: CoroutineScope? = null
     private var contactsLifecycle: Job? = null
@@ -3096,6 +3098,12 @@ class RoomViewModel @JvmOverloads constructor(
 
     fun setPeopleNostrForeground(active: Boolean) {
         peopleNostrForeground.value = active
+        // The open thread and this flag both wait for STARTED, and run in observer order: after picture in
+        // picture or a locked call the thread can ask first. Its read waits for the flag, and is dropped
+        // if the app goes to the background before then.
+        val pending = pendingPeopleRead
+        pendingPeopleRead = null
+        if (active && pending != null) markPeopleNostrRead(pending)
     }
 
     fun enablePeopleNostr(enabled: Boolean) {
@@ -3357,7 +3365,7 @@ class RoomViewModel @JvmOverloads constructor(
 
     fun markPeopleNostrRead(ids: Set<String>) {
         val inbox = peopleNostrInbox ?: return
-        if (!peopleNostrForeground.value) return
+        if (!peopleNostrForeground.value) { pendingPeopleRead = ids; return }
         launchAccountNetwork(networkPolicy.token()) { runCatching { inbox.markRead(ids) } }
     }
 
