@@ -79,25 +79,58 @@ class WorkspaceInboxRelayUiTest {
         }
         activity.scenario.onActivity { model.refreshSavedRooms() }
         ui.await("four retained fixture rooms") { !model.start.value.loadingRooms && model.start.value.savedRooms.size == 4 }
-        val protectedWrites = server.writes.count { it.kind == KIND_CHAT || it.kind == KIND_ROSTER }
-        ui.click("Boards")
+        // Boards is no longer on the home bar (Q4): open one admitted room, never the unopened one, and
+        // reach the board from its Room info. Opening that room may write its own roster, so the
+        // baseline for "the board publishes nothing" is taken once the room is open.
+        // The third admitted room, so that the task opened from the board below is in another room:
+        // room A, its boards, then a task in room B, the path that Q4 creates.
+        val opened = admissions[2]; val openedName = "Workspace fixture 3"
+        ui.click(openedName); ui.room()
+        ui.await("hand-opened room open") { model.stage.value == Stage.ROOM && model.room.value.roomId == opened.id }
+        ui.click(openedName)
+        ui.await("Room info offers the boards") { ui.hasText("All boards") || ui.hasText("Boards") }
+        // Only the rooms not opened by hand: the open room keeps writing its own roster and presence.
+        val untouchedKeys = admissions.filter { it.id != opened.id }.flatMap { saved ->
+            val root = deriveRoom(saved.secret)
+            listOf(saved.id, deriveChatChannel(saved.id, root.roomKey).id, deriveChatChannel(saved.id, root.roomKey, ASSIGNMENT_CHANNEL).id)
+        }.toSet()
+        fun untouchedWrites() = server.writes.count { event ->
+            (event.kind == KIND_CHAT || event.kind == KIND_ROSTER) && event.tags.any { it.size > 1 && it[0] == "d" && it[1] in untouchedKeys }
+        }
+        val openedKeys = deriveRoom(opened.secret).let { root ->
+            setOf(opened.id, deriveChatChannel(opened.id, root.roomKey).id, deriveChatChannel(opened.id, root.roomKey, ASSIGNMENT_CHANNEL).id)
+        }
+        fun openedWrites() = server.writes.count { event ->
+            (event.kind == KIND_CHAT || event.kind == KIND_ROSTER) && event.tags.any { it.size > 1 && it[0] == "d" && it[1] in openedKeys }
+        }
+        val protectedWrites = untouchedWrites()
+        ui.click(if (ui.hasText("All boards")) "All boards" else "Boards")
         ui.await("three admitted canonical task heads and recent messages") {
             val rows = model.workspace.value.rooms
             rows.size == 3 && rows.all { row -> row.activity.work.assignments.singleOrNull()?.head == canonicalHeads[row.room] && row.activity.messages.isNotEmpty() }
         }
         assertEquals(admissions.take(3).map { it.id }.toSet(), model.workspace.value.rooms.map { it.room }.toSet())
         assertTrue(model.workspace.value.rooms.all { it.activity.work.assignments.single().status == "blocked" })
-        assertEquals(protectedWrites, server.writes.count { it.kind == KIND_CHAT || it.kind == KIND_ROSTER })
-        for (saved in admissions) assertEquals(savedJournals[saved.id], AssignmentVault(app, saved.id, human.pubkey).load())
-        assertTrue(admissions.all { BackgroundInboxVault(app, it.id, it.participant, it.devicePubkey).inbox.state().readThrough == 0L })
+        assertEquals(protectedWrites, untouchedWrites())
+        // The same filter does see a room's own writes, so the unchanged count above is not 0 against 0.
+        assertTrue("no write recognised for the room opened by hand: " +
+            server.writes.map { e -> "${e.kind}:${e.tags.filter { it.firstOrNull() == "d" }}" }, openedWrites() > 0)
+        // The room opened by hand syncs its own task journal; the board leaves every other journal as it was.
+        for (saved in admissions.filter { it.id != opened.id }) assertEquals(savedJournals[saved.id], AssignmentVault(app, saved.id, human.pubkey).load())
+        // The room opened by hand is read by being open; every other room stays untouched.
+        assertTrue(admissions.filter { it.id != opened.id }.all { BackgroundInboxVault(app, it.id, it.participant, it.devicePubkey).inbox.state().readThrough == 0L })
         val unopened = admissions.last(); val unopenedRoot = deriveRoom(unopened.secret)
         val forbidden = setOf(unopened.id, deriveChatChannel(unopened.id, unopenedRoot.roomKey, ASSIGNMENT_CHANNEL).id)
         assertTrue(server.requests.none { request -> request["#d"]?.jsonArray?.any { it.jsonPrimitive.content in forbidden } == true })
-        ui.await("actual Inbox rendered") { ui.hasText("6 items need attention") }
-        ui.click("Open task in room"); ui.room()
+        // Each admitted room has a blocked task and a mention; the room opened by hand has had its mention read.
+        ui.await("actual Inbox rendered") { ui.hasText("5 items need attention") }
+        // The board lists the most recently opened room first, and opening room 3 by hand can move it
+        // there (only once a second has passed), so the task is chosen by its room, not its place.
+        ui.clickInCard("Open task in room", card = "Workspace fixture 1", marker = "Workspace fixture"); ui.room()
         ui.await("canonical originating task") { model.room.value.work.assignments.singleOrNull()?.head == canonicalHeads[model.room.value.roomId] }
         ui.await("selected task visible") { ui.hasText("Task opened from workspace") }
         val originRoom = model.room.value.roomId
+        assertEquals("the board's task opened another room than the one the board was reached from", admissions[0].id, originRoom)
         val origin = admissions.single { it.id == originRoom }; val originRoot = deriveRoom(origin.secret)
         ui.await("origin writer ready") { model.room.value.let { it.work.ready && !it.workBusy && it.work.pendingSends == 0 && !it.secondary && it.movedOn == null } }
         ui.replace("Your answer", "Use build 41", awaitValue = true)
@@ -112,8 +145,9 @@ class WorkspaceInboxRelayUiTest {
             }
         }
         // Back from a room opened on Boards returns to Boards, already selected.
-        ui.click("Back to chats"); ui.home()
-        if (!ui.hasText("Needs you")) ui.click("Boards")
+        // Boards is a page reached from a room, so the Chats bar is not on screen there.
+        ui.click("Back to chats")
+        ui.await("board shown again") { ui.hasText("Needs you") }
         ui.await("workspace returned") { model.workspace.value.rooms.size == 3 }
         activity.scenario.onActivity { model.signOut() }
         ui.await("sign out drops all activity") { model.start.value.account == null && model.workspace.value.rooms.isEmpty() }

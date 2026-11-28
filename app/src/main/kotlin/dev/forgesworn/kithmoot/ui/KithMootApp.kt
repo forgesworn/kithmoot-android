@@ -85,23 +85,21 @@ private const val VMLS_ROUND_INTERVAL_MILLIS = 20 * 1000L
 /** While a VMLS room is on screen its rounds run this often instead. */
 private const val VMLS_ROOM_ROUND_INTERVAL_MILLIS = 3 * 1000L
 
-/** Home's pages. ROOMS, PEOPLE and BOARDS are the list-level destinations
- *  (Chats, People, Boards; design-calm-shell section 5.1); the rest are pushed
- *  over them, and back returns to Chats. */
+/** Home's pages. ROOMS and PEOPLE are the list-level destinations (Chats,
+ *  People; design-calm-shell section 5.1); the rest, Boards included, are
+ *  pushed over them, and back returns to Chats. */
 enum class HomePage { ROOMS, PEOPLE, BOARDS, SETTINGS, PROJECTS, RESTORE_WITNESS, VMLS_BOXES, VMLS_ROOM }
 
 /** The list-level destination a home page is, or null for a pushed page. */
 internal fun HomePage.destination(): dev.forgesworn.kithmoot.ui.start.Destination? = when (this) {
     HomePage.ROOMS -> dev.forgesworn.kithmoot.ui.start.Destination.CHATS
     HomePage.PEOPLE -> dev.forgesworn.kithmoot.ui.start.Destination.PEOPLE
-    HomePage.BOARDS -> dev.forgesworn.kithmoot.ui.start.Destination.BOARDS
     else -> null
 }
 
 internal fun dev.forgesworn.kithmoot.ui.start.Destination.homePage(): HomePage = when (this) {
     dev.forgesworn.kithmoot.ui.start.Destination.CHATS -> HomePage.ROOMS
     dev.forgesworn.kithmoot.ui.start.Destination.PEOPLE -> HomePage.PEOPLE
-    dev.forgesworn.kithmoot.ui.start.Destination.BOARDS -> HomePage.BOARDS
 }
 
 /**
@@ -257,6 +255,7 @@ fun KithMootApp(
     // Settings and Projects are pushed over home; back returns to the rooms
     // list rather than leaving the app (design-home-rooms.md section 7).
     var homePage by rememberSaveable { mutableStateOf(HomePage.ROOMS) }
+    var peopleThreadShown by remember { mutableStateOf(false) }
     LaunchedEffect(workspaceProjectsRequest) { if (workspaceProjectsRequest > 0) homePage = HomePage.PROJECTS }
     val workspaceLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val anonymousWorkspace = roomState.anonymous || stage == Stage.START && startState.anonymousMode
@@ -1032,7 +1031,7 @@ fun KithMootApp(
                 Row(Modifier.fillMaxSize().padding(padding)) {
                     if (wide && shellChrome) rail(listDestination)
                     Column(Modifier.weight(1f).fillMaxHeight().then(if (wide && shellChrome) Modifier.consumeWindowInsets(RAIL_SIDE) else Modifier)) {
-                        val bar = !wide && shellChrome && listDestination != null
+                        val bar = !wide && shellChrome && listDestination != null && !peopleThreadShown
                         Box(Modifier.weight(1f).fillMaxWidth().then(if (bar) Modifier.consumeWindowInsets(WindowInsets.navigationBars) else Modifier)) {
                 when (homePage) {
                     HomePage.ROOMS -> if (shellLayout == dev.forgesworn.kithmoot.ui.start.HomeLayout.EXPANDED) Row(Modifier.fillMaxSize()) {
@@ -1067,11 +1066,14 @@ fun KithMootApp(
                         ),
                         insets = if (topCleared) WindowInsets(0, 0, 0, 0) else TopAppBarDefaults.windowInsets,
                         accountButton = if (wide && shellChrome) null else accountButton,
+                        onOpenSettings = ::openAppSettings,
+                        listWidth = if (shellLayout == dev.forgesworn.kithmoot.ui.start.HomeLayout.EXPANDED) LIST_PANE_WIDTH else null,
+                        onThreadShown = { peopleThreadShown = it },
                     )
                     HomePage.BOARDS -> dev.forgesworn.kithmoot.ui.start.WorkspaceScreen(
                         snapshot = workspaceSnapshot.takeIf { it.account == startState.account?.pubkey }
                             ?: dev.forgesworn.kithmoot.session.WorkspaceSnapshot(),
-                        initialInbox = true, onClose = null,
+                        initialInbox = true, onClose = { homePage = HomePage.ROOMS },
                         onRefresh = accountModel::openWorkspaceActivity,
                         onProjects = { homePage = HomePage.PROJECTS },
                         onOrigin = { target ->
@@ -1277,6 +1279,7 @@ fun KithMootApp(
                     onRenameRoom = model::renameRoomForEveryone,
                     onEditRoomLogo = model::openRoomLogoEditor,
                     onOpenCards = { cardsOpen = true },
+                    onOpenBoards = if (!roomState.anonymous && startState.account != null) ({ roomBack(); homePage = HomePage.BOARDS }) else null,
                     onSearch = { searchOpen = !searchOpen },
                     onProfilesEnabled = model::setProfilesEnabled,
                     onMirrorSelf = model::setMirrorSelf,

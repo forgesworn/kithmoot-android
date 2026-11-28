@@ -161,6 +161,33 @@ internal class RecoveryUi(
         }
     }
 
+    /**
+     * Clicks the [text] control in the card that shows [card], for lists whose cards repeat the same
+     * control. A card is the nearest container around the control that holds a text containing
+     * [marker], so a card's own label is never confused with a neighbour's.
+     */
+    fun clickInCard(text: String, card: String, marker: String) {
+        fun texts(node: AccessibilityNodeInfo): List<String> =
+            listOfNotNull(node.text?.toString()) + (0 until node.childCount).flatMap { i -> node.getChild(i)?.let(::texts).orEmpty() }
+        fun target(): AccessibilityNodeInfo? = nodes().asSequence()
+            .filter { it.text?.toString() == text || it.contentDescription?.toString() == text }
+            .mapNotNull { child ->
+                var node: AccessibilityNodeInfo? = child
+                while (node != null && !node.isClickable) node = node.parent
+                node?.takeIf { !it.isEditable && it.isVisibleToUser }
+            }
+            .firstOrNull { control ->
+                var container = control.parent
+                while (container != null && texts(container).none { it.contains(marker) }) container = container.parent
+                container != null && texts(container).any { it.contains(marker) && it.contains(card) }
+            }
+        reveal { target() }
+        await("$text in $card to accept a click") {
+            val node = target() ?: reveal { target() }
+            node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+    }
+
     /** The system back gesture, as a person pressing back: one page up in Settings. */
     fun back() {
         check(automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)) { "Back was refused" }

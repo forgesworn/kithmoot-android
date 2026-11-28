@@ -1,3 +1,25 @@
+## 0.6.190 (213): Each person in People opens as a chat
+
+Tap someone in **People** to open their page: your Nostr messages with them as
+a chat, with the days marked, and a box to reply in. The card at the top shows
+their picture, name and short key, and what relays can see. **Contact info**
+and **Invite to KithMoot**, or **Open private chat**, are on the page too.
+
+A message that was not sent says why, keeps your words and offers **Retry**.
+When the gap is inbox relays, it offers **Set up** for yours or **Invite** for
+theirs.
+
+Someone new arrives as a message request, named by their short key, with no
+picture, and nothing is looked up about them until you reply. A new private
+chat invitation sends a one-line note first; if the note fails, the invitation
+still goes. You can send while a room is open.
+
+**Boards** has left the bottom bar: open a room's board, or the boards across
+your rooms, from **Room info**.
+
+Searching emoji for vegetarian, mushroom or olive finds pizza (ForgeMoji
+0.2.2).
+
 ## 0.6.189 (212): Persona keys show both ends
 
 When two personas share a name, the persona menu and the join confirmation

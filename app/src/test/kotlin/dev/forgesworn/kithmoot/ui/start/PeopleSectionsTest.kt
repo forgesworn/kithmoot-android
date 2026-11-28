@@ -94,12 +94,12 @@ class PeopleSectionsTest {
         val foreign = visible.copy(id = "foreign", account = key(11), privatePeer = key(12))
         val here = state.copy(account = AccountView(self, "", "", "local"), publicProfiles = false,
             follows = emptyList(), savedRooms = listOf(visible, quiet, foreign))
-        val person = peopleSections(here, "ellis").conversations.single()
+        val person = peopleSections(here, "ellis").contacts.single()
         assertEquals(key(8), person.pubkey)
         assertEquals("chat", person.chatId)
         assertEquals("Ellis", personLabel(person, emptyMap()))
         val blocked = here.copy(signetContacts = here.signetContacts.copy(blocked = setOf(key(8))))
-        assertTrue(peopleSections(blocked, "ellis").conversations.isEmpty())
+        assertTrue(peopleSections(blocked, "ellis").contacts.isEmpty())
     }
 
     @Test fun `a Signet contact or a follow can be reached, a card alone cannot`() {
@@ -109,5 +109,41 @@ class PeopleSectionsTest {
         assertFalse(canReach(state, sections.contacts.first { it.pubkey == key(3) }))
         assertFalse(canReach(state.copy(contactInbox = ContactInboxView(ready = false)), sections.following.first()))
         assertFalse(canReach(state.copy(signetContacts = state.signetContacts.copy(status = "revoked")), sections.contacts.first { it.pubkey == key(2) }))
+    }
+
+    private fun thread(peer: String, vararg messages: dev.forgesworn.kithmoot.account.NostrDirectMessage) =
+        dev.forgesworn.kithmoot.account.NostrPeopleThread(peer, messages.toList(), messages.count { it.author == peer })
+    private fun msg(id: String, author: String, peer: String, at: Long) =
+        dev.forgesworn.kithmoot.account.NostrDirectMessage(id, author, peer, "hello $id", at)
+
+    @Test fun `messages list newest first, and a stranger who wrote first is a request`() {
+        val self = key(7)
+        val withThreads = state.copy(account = AccountView(self, "", "", "local"),
+            nostrPeople = dev.forgesworn.kithmoot.account.NostrPeopleView(threads = listOf(
+                thread(key(1), msg("a", key(1), key(1), 5)),
+                thread(key(20), msg("b", key(20), key(20), 9)),
+                thread(key(21), msg("c", key(21), key(21), 7), msg("d", self, key(21), 8)))))
+        val messages = peopleSections(withThreads).messages
+        assertEquals(listOf(key(1), key(20), key(21)), messages.map { it.pubkey })
+        assertFalse(messages[0].request)
+        assertTrue(messages[1].request)
+        assertFalse(messages[2].request)
+    }
+
+    @Test fun `a request is named by its short key even when a profile is known`() {
+        val stranger = Person(key(20), null, hasNostrThread = true, request = true)
+        val profiles = mapOf(key(20) to PublicProfile("Mallory", null, 1, "e"))
+        assertEquals(shortNpub(key(20)), personLabel(stranger, profiles))
+        assertEquals("Mallory", personLabel(stranger.copy(request = false), profiles))
+    }
+
+    @Test fun `someone with a thread is listed once, under Messages`() {
+        val self = key(7)
+        val here = state.copy(account = AccountView(self, "", "", "local"),
+            nostrPeople = dev.forgesworn.kithmoot.account.NostrPeopleView(threads = listOf(thread(key(1), msg("a", self, key(1), 5)))))
+        val sections = peopleSections(here)
+        assertEquals(listOf(key(1)), sections.messages.map { it.pubkey })
+        assertFalse(sections.contacts.any { it.pubkey == key(1) })
+        assertFalse(sections.following.any { it.pubkey == key(1) })
     }
 }

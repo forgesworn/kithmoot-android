@@ -10,6 +10,7 @@ import dev.forgesworn.kithmoot.account.*
 import dev.forgesworn.kithmoot.protocol.*
 import dev.forgesworn.kithmoot.storage.*
 import dev.forgesworn.kithmoot.ui.*
+import dev.forgesworn.kithmoot.ui.start.PeopleWords
 import dev.forgesworn.signet.contacts.wire.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
@@ -53,9 +54,16 @@ class SignetContactsUiTest {
         if (model.stage.value == Stage.ROOM) { activity.scenario.onActivity { model.leave() }; ui.await("room closed") { !model.start.value.busy } }
         activity.scenario.onActivity { model.signOut() }; ui.await("account signed out") { model.start.value.account == null && !model.start.value.signingIn }
     }
-    private fun contacts() { ui.click("People"); ui.await("People rendered") { ui.hasText("Contacts") } }
-    /** People › the contact › Message (design-calm-shell 6.1: the actions show under the selected row). */
-    private fun message(name: String) { contacts(); ui.click(name); ui.click("Message") }
+    /**
+     * People › the contact's page: Open private chat when this account already has one with them,
+     * otherwise Invite to KithMoot › A private chat, which sends a one-line note and then the invitation.
+     * The contact is listed once: under Contacts, or under Messages once that note has gone.
+     */
+    private fun message(name: String, peer: String) {
+        ui.click("People"); ui.await("People rendered") { ui.hasDescription("Search people") && ui.hasText(name) }; ui.click(name)
+        if (model.start.value.savedRooms.any { it.privatePeer == peer }) ui.click(PeopleWords.OPEN_PRIVATE_CHAT)
+        else { ui.click(PeopleWords.INVITE); ui.click(PeopleWords.INVITE_CHAT) }
+    }
     private fun screenshot(name: String) {
         val inst = InstrumentationRegistry.getInstrumentation()
         inst.uiAutomation.waitForIdle(500, 5_000)
@@ -83,7 +91,7 @@ class SignetContactsUiTest {
 
     @Test fun contactCreatesOnePrivateConversationAndRecipientOpensItWithSenderOffline() {
         signIn(61); assertTrue(model.start.value.savedRooms.isEmpty())
-        message("Bob Contact"); ui.room()
+        message("Bob Contact", bob.pubkey); ui.room()
         val room = model.room.value.roomId
         ui.await("private invitation deliveries acknowledged") { model.start.value.contactInbox.pending == 0 && relay.writes.count { it.kind == 1059 } >= 2 }
         assertEquals(alice.pubkey, model.room.value.selfParticipant)
@@ -107,13 +115,13 @@ class SignetContactsUiTest {
         screenshot("recipient-private-reply.png")
         signOut(); app.savedRooms.reset(); app.savedRooms.save(aliceRoom)
         activity.scenario.onActivity { model.refreshSavedRooms() }
-        signIn(61); message("Bob Contact"); ui.room()
+        signIn(61); message("Bob Contact", bob.pubkey); ui.room()
         assertEquals(room, model.room.value.roomId)
         ui.await("reply recovered") { model.room.value.chat.any { it.body == "Bob replied privately" } }
         val deliveries = relay.writes.filter { it.kind == 1059 }.map { it.id }.toSet()
         signOut(); activity.scenario.recreate()
         activity.scenario.onActivity { model = ViewModelProvider(it)[RoomViewModel::class.java] }
-        ui.home(); signIn(61); message("Bob Contact"); ui.room()
+        ui.home(); signIn(61); message("Bob Contact", bob.pubkey); ui.room()
         assertEquals(room, model.room.value.roomId)
         assertEquals(deliveries, relay.writes.filter { it.kind == 1059 }.map { it.id }.toSet())
         assertEquals(1, model.start.value.savedRooms.count { it.privatePeer == bob.pubkey })

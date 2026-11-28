@@ -248,7 +248,7 @@ fun SettingsSheet(
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.94f).imePadding()) {
             Row(Modifier.fillMaxWidth().padding(start = RowHorizontal, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).semantics { heading() })
                 TextButton(onDone, Modifier.heightIn(min = 48.dp), enabled = doneEnabled) { Text("Done") }
             }

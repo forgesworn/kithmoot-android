@@ -17,8 +17,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
@@ -202,9 +205,12 @@ class InviteCaptureTest {
             ui.onNodeWithText("Hide my IP address on calls").assertExists()
             shoot("privacy-hide-ip", theme)
 
-            // People: Invite beside Message, Voice and Video.
+            // People: Priya already has a private chat, so her intro card opens it; on a phone, Invite to KithMoot
+            // sits in the thread's More menu (beside Voice and Video on a wider screen).
             show { Phone(Destination.PEOPLE) { PeopleDestination(people, PeopleActions(), initialSelected = priya) } }
-            ui.onNodeWithText("Invite").assertExists()
+            ui.onNodeWithText("Open private chat").assertExists()
+            ui.onNodeWithContentDescription("More").performClick()
+            ui.onNode(hasText("Invite to KithMoot") and hasAnyAncestor(isPopup())).assertExists()
             shoot("people-invite", theme)
         }
     }

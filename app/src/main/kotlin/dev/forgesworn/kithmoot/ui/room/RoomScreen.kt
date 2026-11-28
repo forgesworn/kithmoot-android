@@ -191,6 +191,8 @@ fun RoomScreen(
      *  so the positional call sites in the instrumented tests keep working. */
     onChooseBackground: (SeaScene?, Boolean) -> Unit = { _, _ -> },
     onOpenCards: () -> Unit = {},
+    /** The account-wide Boards page; null where there is no account or the room is Tor-only. */
+    onOpenBoards: (() -> Unit)? = null,
     onSetVolume: (String, Float) -> Unit = { _, _ -> },
     onReadCallConnections: suspend () -> dev.forgesworn.kithmoot.media.CallConnectionsSnapshot = { dev.forgesworn.kithmoot.media.CallConnectionsSnapshot() },
     work: @Composable () -> Unit = {},
@@ -297,6 +299,7 @@ fun RoomScreen(
         onExpandScreen = onExpandScreen,
         onChooseBackground = onChooseBackground,
         onOpenCards = onOpenCards,
+        onOpenBoards = onOpenBoards,
         onSetVolume = onSetVolume,
         onReadCallConnections = onReadCallConnections,
         work = work,
@@ -380,6 +383,7 @@ private class RoomScreenActions(
     val onExpandScreen: (SharedScreen) -> Unit,
     val onChooseBackground: (SeaScene?, Boolean) -> Unit,
     val onOpenCards: () -> Unit,
+    val onOpenBoards: (() -> Unit)?,
     val onSetVolume: (String, Float) -> Unit,
     val onReadCallConnections: suspend () -> dev.forgesworn.kithmoot.media.CallConnectionsSnapshot = { dev.forgesworn.kithmoot.media.CallConnectionsSnapshot() },
     val work: @Composable () -> Unit,
@@ -717,6 +721,7 @@ private fun RoomScreenContent(
             onAddDevice = if (state.canAddDevice && !state.privateConversationBusy) ({ detailsOpen = false; actions.onAddDevice() }) else null,
             onRenewRoomAccess = actions.onRenewRoomAccess.takeIf { state.route.internet },
             onOpenCards = if (!state.anonymous) ({ detailsOpen = false; actions.onOpenCards() }) else null,
+            onAllBoards = actions.onOpenBoards?.let { open -> { detailsOpen = false; open() } },
             onLeave = { leaveAsked = true },
             invite = {
                 if (shareAllowed()) InviteSheet(
