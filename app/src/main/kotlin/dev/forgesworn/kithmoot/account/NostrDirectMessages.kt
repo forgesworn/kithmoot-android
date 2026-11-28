@@ -11,8 +11,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import java.util.Base64
 
+/** What is known about a message this account sent. Saved per message; a journal written before
+ *  it existed reads as null, which the thread words as "Send status not kept on this device". */
+enum class SendOutcome { SENT, COPY_WAITING, UNCONFIRMED }
+
 data class NostrDirectMessage(val id: String, val author: String, val peer: String, val text: String,
-    val sentAt: Long, val expiresAt: Long? = null)
+    val sentAt: Long, val expiresAt: Long? = null, val outcome: SendOutcome? = null)
 
 /** Two-person NIP-17 text. Signer, peer and route are supplied by the account,
  * never by event content. Invitations remain in the invitation journal. */

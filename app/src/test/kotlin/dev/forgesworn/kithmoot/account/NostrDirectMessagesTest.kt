@@ -45,8 +45,8 @@ class NostrDirectMessagesTest {
                     mapOf(sender.pubkey to if (own) relay else emptyList(), recipient.pubkey to if (theirs) relay else emptyList())
                 }) { _, _, _ -> error("A missing inbox must not publish") }
                 val status = inbox.state.value.sendStatus
-                assertTrue(status.contains(when { !own && !theirs -> "either account"; !own -> "for your account"; else -> "for this person" }))
-                assertTrue(status.endsWith("Nothing was sent."))
+                assertEquals(nostrInboxRelayProblem(if (own) relay else emptyList(), if (theirs) relay else emptyList()), status)
+                assertEquals(recipient.pubkey, inbox.state.value.notSentTo)
                 assertEquals(0, signed)
                 assertEquals(0, saved)
                 assertTrue(!inbox.state.value.pending)
@@ -78,8 +78,7 @@ class NostrDirectMessagesTest {
             }
             assertTrue(inbox.state.value.pending)
             inbox.send("", "", null, { mapOf(recipient.pubkey to relay) }) { _, _, _ -> error("Must not publish without our inbox") }
-            assertTrue(inbox.state.value.sendStatus.contains("Previously accepted copies may remain"))
-            assertTrue(!inbox.state.value.sendStatus.contains("Nothing was sent"))
+            assertEquals(nostrInboxRelayProblem(emptyList(), relay), inbox.state.value.sendStatus)
             assertTrue(inbox.state.value.pending)
             val retried = mutableListOf<NostrEvent>()
             inbox.send("", "", null, { authors -> authors.associateWith { relay } }) { event, _, _ -> retried += event; relay }
@@ -189,7 +188,7 @@ class NostrDirectMessagesTest {
             }
             assertEquals(1, attempts)
             assertEquals(0, inbox.state.value.unread)
-            assertTrue(inbox.state.value.status.contains("then refresh"))
+            assertTrue(inbox.state.value.status.contains("then try again"))
         } finally { inbox.close() }
     }
 
@@ -240,7 +239,7 @@ class NostrDirectMessagesTest {
             inbox.send(recipient.pubkey, "Hello", null, routes(listOf("wss://auth.example/", "wss://open.example/"))) { _, to, _ ->
                 to - "wss://auth.example/"
             }
-            val result = "${NostrPeopleInbox.SENT} auth.example did not accept it."
+            val result = "${NostrPeopleInbox.SENT}. auth.example did not accept it."
             assertEquals(result, inbox.state.value.sendStatus)
             assertNotEquals(0, inbox.state.value.sent)
             inbox.connectionStatus("Connecting to your Nostr inbox…")
@@ -275,15 +274,68 @@ class NostrDirectMessagesTest {
             }
             inbox.send(recipient.pubkey, "Hello", null, routes(listOf("wss://theirs.example/")), publish)
             assertTrue(inbox.state.value.pending)
-            assertTrue(inbox.state.value.sendStatus.startsWith("None of their inbox relays"))
+            assertTrue(inbox.state.value.sendStatus.startsWith("None of their inbox relays accepted it"))
             refuse = sender.pubkey
             inbox.send("", "", null, routes(listOf("wss://theirs.example/")), publish)
             assertTrue(inbox.state.value.pending)
-            assertTrue(inbox.state.value.sendStatus.startsWith("Sent, but your own copy is waiting"))
+            assertTrue(inbox.state.value.sendStatus.startsWith("Your copy didn't sync"))
             refuse = ""
             inbox.send("", "", null, routes(listOf("wss://theirs.example/")), publish)
             assertFalse(inbox.state.value.pending)
             assertEquals(NostrPeopleInbox.SENT, inbox.state.value.sendStatus)
+        } finally { inbox.close() }
+    }
+
+    @Test fun theWaitingMessageSitsInItsThreadWithAnOutcomeThatSaysWhatIsLeft() = runTest {
+        val inbox = NostrPeopleInbox(sender, memoryVault(), { true }, { false }, { now })
+        inbox.open()
+        try {
+            var refuse = recipient.pubkey
+            val publish: suspend (NostrEvent, List<String>, () -> Boolean) -> List<String> = { event, to, _ ->
+                check(event.tags.single()[1] != refuse) { "No inbox relay accepted the message." }
+                to
+            }
+            inbox.send(recipient.pubkey, "Hello", null, routes(listOf("wss://theirs.example/")), publish)
+            assertEquals(listOf(SendOutcome.UNCONFIRMED), inbox.state.value.threads.single().messages.map { it.outcome })
+            refuse = sender.pubkey
+            inbox.send("", "", null, routes(listOf("wss://theirs.example/")), publish)
+            assertEquals(listOf(SendOutcome.COPY_WAITING), inbox.state.value.threads.single().messages.map { it.outcome })
+            refuse = ""
+            inbox.send("", "", null, routes(listOf("wss://theirs.example/")), publish)
+            assertEquals(listOf(SendOutcome.SENT), inbox.state.value.threads.single().messages.map { it.outcome })
+            assertNull(inbox.state.value.notSentTo)
+        } finally { inbox.close() }
+    }
+
+    @Test fun aJournalWrittenBeforeOutcomesReadsWithoutOne() = runTest {
+        val vault = memoryVault()
+        val first = NostrPeopleInbox(sender, vault, { true }, { false }, { now })
+        first.open()
+        first.send(recipient.pubkey, "Hello", null, routes(listOf("wss://theirs.example/"))) { _, to, _ -> to }
+        first.close()
+        val saved = vault.load()!!
+        assertTrue(saved.contains("\"outcome\":\"SENT\""))
+        val old = saved.replace(Regex(",\"outcome\":\"[A-Z_]+\""), "")
+        assertFalse(old.contains("outcome"))
+        vault.save(old)
+        val again = NostrPeopleInbox(sender, vault, { true }, { false }, { now })
+        again.open()
+        try {
+            val message = again.state.value.threads.single().messages.single()
+            assertEquals("Hello", message.text)
+            assertNull(message.outcome)
+        } finally { again.close() }
+    }
+
+    @Test fun aSendThatCouldNotStartIsNotSentAndNeverSaved() = runTest {
+        val inbox = NostrPeopleInbox(sender, memoryVault(), { true }, { false }, { now })
+        inbox.open()
+        try {
+            inbox.send(recipient.pubkey, "Hello", null, routes(emptyList())) { _, to, _ -> to }
+            assertEquals(recipient.pubkey, inbox.state.value.notSentTo)
+            assertTrue(inbox.state.value.threads.isEmpty())
+            inbox.send(recipient.pubkey, "Hello", null, routes(listOf("wss://theirs.example/"))) { _, to, _ -> to }
+            assertNull(inbox.state.value.notSentTo)
         } finally { inbox.close() }
     }
 

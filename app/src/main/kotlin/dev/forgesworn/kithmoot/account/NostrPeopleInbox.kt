@@ -14,7 +14,9 @@ data class NostrPeopleThread(val peer: String, val messages: List<NostrDirectMes
  *  a reconnect after the signer screen cannot overwrite it. [sends] and [sent] change on each send
  *  attempt and each success, so a view opened earlier can tell a fresh result from an old one. */
 data class NostrPeopleView(val enabled: Boolean = false, val status: String = "", val threads: List<NostrPeopleThread> = emptyList(),
-    val sending: Boolean = false, val pending: Boolean = false, val sendStatus: String = "", val sends: Int = 0, val sent: Int = 0) {
+    val sending: Boolean = false, val pending: Boolean = false, val sendStatus: String = "", val sends: Int = 0, val sent: Int = 0,
+    /** The peer whose latest send ended Not sent, with the reason in [sendStatus]. Never saved: the text stays in the field. */
+    val notSentTo: String? = null) {
     val unread: Int get() = threads.sumOf { it.unread }
 }
 
@@ -44,6 +46,7 @@ internal class NostrPeopleInbox(
     private var sendStatus = ""
     private var sendCount = 0
     private var sentCount = 0
+    private var notSentTo: String? = null
     private val mutable = MutableStateFlow(NostrPeopleView(enabled = true, status = status))
     val state = mutable.asStateFlow()
 
@@ -52,14 +55,21 @@ internal class NostrPeopleInbox(
     private fun emit() {
         if (!current()) return
         val at = now()
-        val visible = journal.messages.filter { (it.expiresAt ?: Long.MAX_VALUE) > at && !blocked(it.peer) }
+        val waiting = journal.pending?.let { row ->
+            // The recipient's copy is last to go out unless only the account's own remains.
+            val theirs = row.copies.any { copy -> NostrEvent.fromJson(copy).tags.single().getOrNull(1) == row.message.peer }
+            row.message.copy(outcome = if (theirs) SendOutcome.UNCONFIRMED else SendOutcome.COPY_WAITING)
+        }
+        val visible = (journal.messages.filter { it.id != waiting?.id } + listOfNotNull(waiting))
+            .filter { (it.expiresAt ?: Long.MAX_VALUE) > at && !blocked(it.peer) }
+            .sortedWith(compareBy<NostrDirectMessage> { it.sentAt }.thenBy { it.id })
         val threads = visible.groupBy { it.peer }.map { (peer, messages) ->
             NostrPeopleThread(peer, messages, messages.count { it.author != actor.pubkey && it.id !in journal.read })
         }.sortedWith(compareByDescending<NostrPeopleThread> { it.unread > 0 }
             .thenByDescending { thread -> if (thread.unread > 0) 0 else thread.messages.count { it.author == actor.pubkey } }
             .thenByDescending { it.messages.last().sentAt }
             .thenBy { it.peer })
-        mutable.value = NostrPeopleView(true, status, threads, sends.isLocked, journal.pending != null, sendStatus, sendCount, sentCount)
+        mutable.value = NostrPeopleView(true, status, threads, sends.isLocked, journal.pending != null, sendStatus, sendCount, sentCount, notSentTo)
     }
 
     suspend fun open() {
@@ -94,7 +104,7 @@ internal class NostrPeopleInbox(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: SignerException) {
             signerNeedsAttention = true
-            connectionStatus("Allow KithMoot to decrypt Nostr messages in your signer, then refresh.")
+            connectionStatus(ALLOW_DECRYPT)
             return
         } catch (_: Exception) {
             // A signed wrap can still contain unusable ciphertext.
@@ -123,10 +133,10 @@ internal class NostrPeopleInbox(
     ) {
         try {
             sends.withLock {
-                lock.withLock { live(); sendStatus = ""; sendCount = nextSerial(); emit() }
+                lock.withLock { live(); sendStatus = ""; notSentTo = null; sendCount = nextSerial(); emit() }
                 val pending = lock.withLock { journal.pending }
                 if (pending != null && text.isNotEmpty()) {
-                    lock.withLock { sendStatus = "Retry the waiting Nostr message first."; emit() }
+                    lock.withLock { sendStatus = "Retry the waiting message first."; notSentTo = peer; emit() }
                     return@withLock
                 }
                 if (pending == null && text.isEmpty()) return@withLock
@@ -151,7 +161,7 @@ internal class NostrPeopleInbox(
                     lock.withLock {
                         live()
                         val rest = journal.pending!!.copies.filter { it != copy }
-                        if (rest.isEmpty()) save(withMessage(journal.copy(pending = null), original.message))
+                        if (rest.isEmpty()) save(withMessage(journal.copy(pending = null), original.message.copy(outcome = SendOutcome.SENT)))
                         else save(journal.copy(pending = original.copy(copies = rest)))
                     }
                 }
@@ -160,7 +170,7 @@ internal class NostrPeopleInbox(
                         // A retried copy for this account alone leaves [delivered] unknown.
                         val missing = delivered?.let { routes.getValue(target) - it.toSet() }.orEmpty()
                         sendStatus = if (missing.isEmpty()) SENT
-                            else "$SENT ${missing.joinToString { relayHost(it) }} did not accept it."
+                            else "$SENT. ${missing.joinToString { relayHost(it) }} did not accept it."
                         sentCount = nextSerial()
                         log("send accepted; missing=${missing.size}")
                         emit()
@@ -173,16 +183,15 @@ internal class NostrPeopleInbox(
             lock.withLock {
                 if (current()) {
                     val waiting = journal.pending
+                    notSentTo = if (waiting == null || error is MissingInbox) peer else null
                     sendStatus = if (error is MissingInbox) {
-                        if (waiting != null) error.message.orEmpty().removeSuffix("Nothing was sent.") +
-                            "Previously accepted copies may remain. Your waiting message is kept for retry."
-                        else error.message.orEmpty()
+                        error.message.orEmpty()
                     } else if (waiting != null) {
                         val theirs = waiting.copies.any { copy -> NostrEvent.fromJson(copy).tags.single().getOrNull(1) == waiting.message.peer }
-                        if (theirs) "None of their inbox relays accepted the message yet. Retry sends the same message."
-                        else "Sent, but your own copy is waiting. Retry to keep it in your inbox."
+                        if (theirs) "None of their inbox relays accepted it yet."
+                        else "Your copy didn't sync."
                     } else error.message?.takeIf { it == "The account or contact changed." }
-                        ?: "The Nostr message could not be prepared. Check your signer and try again."
+                        ?: "Your signer could not prepare it. Check it and try again."
                     emit()
                 }
             }
@@ -232,16 +241,19 @@ internal class NostrPeopleInbox(
         put("id", message.id); put("author", message.author); put("peer", message.peer)
         put("text", message.text); put("sent", message.sentAt)
         message.expiresAt?.let { put("expires", it) }
+        message.outcome?.let { put("outcome", it.name) }
     }
 
     private fun messageFrom(json: JsonObject): NostrDirectMessage = NostrDirectMessage(
         json.getValue("id").jsonPrimitive.content, json.getValue("author").jsonPrimitive.content,
         json.getValue("peer").jsonPrimitive.content, json.getValue("text").jsonPrimitive.content,
-        json.getValue("sent").jsonPrimitive.long, json["expires"]?.jsonPrimitive?.long)
+        json.getValue("sent").jsonPrimitive.long, json["expires"]?.jsonPrimitive?.long,
+        json["outcome"]?.jsonPrimitive?.content?.let { name -> SendOutcome.entries.firstOrNull { it.name == name } })
 
     companion object {
         const val MAX_MESSAGES = 128
-        const val SENT = "Sent to their inbox relays."
+        const val ALLOW_DECRYPT = "Allow KithMoot to decrypt Nostr messages in your signer, then try again."
+        const val SENT = "Sent to their inbox relay"
 
         internal fun relayHost(url: String): String = url.substringAfter("://").trimEnd('/')
 
