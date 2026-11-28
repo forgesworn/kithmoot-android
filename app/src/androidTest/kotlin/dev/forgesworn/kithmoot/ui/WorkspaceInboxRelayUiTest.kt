@@ -124,11 +124,13 @@ class WorkspaceInboxRelayUiTest {
         assertTrue(server.requests.none { request -> request["#d"]?.jsonArray?.any { it.jsonPrimitive.content in forbidden } == true })
         // Each admitted room has a blocked task and a mention; the room opened by hand has had its mention read.
         ui.await("actual Inbox rendered") { ui.hasText("5 items need attention") }
-        ui.click("Open task in room"); ui.room()
+        // The board lists the most recently opened room first, and opening room 3 by hand can move it
+        // there (only once a second has passed), so the task is chosen by its room, not its place.
+        ui.clickInCard("Open task in room", card = "Workspace fixture 1", marker = "Workspace fixture"); ui.room()
         ui.await("canonical originating task") { model.room.value.work.assignments.singleOrNull()?.head == canonicalHeads[model.room.value.roomId] }
         ui.await("selected task visible") { ui.hasText("Task opened from workspace") }
         val originRoom = model.room.value.roomId
-        assertTrue("the board's task opened the room the board was reached from", originRoom != opened.id)
+        assertEquals("the board's task opened another room than the one the board was reached from", admissions[0].id, originRoom)
         val origin = admissions.single { it.id == originRoom }; val originRoot = deriveRoom(origin.secret)
         ui.await("origin writer ready") { model.room.value.let { it.work.ready && !it.workBusy && it.work.pendingSends == 0 && !it.secondary && it.movedOn == null } }
         ui.replace("Your answer", "Use build 41", awaitValue = true)
