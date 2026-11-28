@@ -86,7 +86,13 @@ class NostrInboxSetupUiTest {
                     PeopleActions(invitePrivateChat = { _, _ -> invites++ }, invite = { rooms++ }), initialSelected = peer)
             }
         }
-        compose.onNodeWithContentDescription("Invite to KithMoot").performClick()
+        // On a phone Invite lives in the More menu; the intro card's button is the same action.
+        if (compose.onAllNodesWithContentDescription("Invite to KithMoot").fetchSemanticsNodes().isNotEmpty())
+            compose.onNodeWithContentDescription("Invite to KithMoot").performClick()
+        else {
+            compose.onNodeWithContentDescription("More").performClick()
+            compose.onNode(hasText("Invite to KithMoot") and hasAnyAncestor(isPopup())).performClick()
+        }
         compose.onNodeWithText("Only your contacts and the people you follow can be invited to a room.").assertExists()
         compose.onNodeWithText("A private chat").performClick()
         compose.runOnIdle { assertEquals(1, invites); assertEquals(0, rooms) }
@@ -97,7 +103,13 @@ class NostrInboxSetupUiTest {
         compose.setContent {
             KithMootTheme { PeopleDestination(state(), PeopleActions(invitePrivateChat = { _, _ -> invites++ }), initialSelected = peer) }
         }
-        compose.onNodeWithContentDescription("Invite to KithMoot").performClick()
+        // On a phone Invite lives in the More menu; the intro card's button is the same action.
+        if (compose.onAllNodesWithContentDescription("Invite to KithMoot").fetchSemanticsNodes().isNotEmpty())
+            compose.onNodeWithContentDescription("Invite to KithMoot").performClick()
+        else {
+            compose.onNodeWithContentDescription("More").performClick()
+            compose.onNode(hasText("Invite to KithMoot") and hasAnyAncestor(isPopup())).performClick()
+        }
         compose.onNodeWithText("A private chat").performClick()
         compose.onNodeWithText("Published inbox relays").assertIsDisplayed()
         compose.onNodeWithText("Publish relays").assertIsEnabled()
