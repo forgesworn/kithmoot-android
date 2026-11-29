@@ -2,6 +2,7 @@ package dev.forgesworn.kithmoot.ui.start
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,8 @@ import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,7 +72,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -274,6 +279,8 @@ fun PeopleDestination(
     /** Whether a thread fills the page, so the shell can step its bottom bar out of the way. */
     onThreadShown: (Boolean) -> Unit = {},
     now: () -> Long = { System.currentTimeMillis() / 1000 },
+    /** Whether the phone has a network; the inbox line says so when it has not. */
+    online: Boolean = rememberOnline(),
 ) {
     var query by rememberSaveable(state.account?.pubkey) { mutableStateOf("") }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
@@ -331,7 +338,9 @@ fun PeopleDestination(
     val listPane: @Composable (Modifier) -> Unit = { paneModifier ->
         PeopleList(state, actions, sorted, discovered, query, { query = it }, searchOpen, { searchOpen = it },
             canSearchNostr, searchNote, { searchNote = it }, { submitted = it }, submitted, lastSearch, { lastSearch = it },
-            thread, notice, insets, accountButton, now, onOpen = { key -> thread = key; infoOpen = false; notice = "" },
+            thread, notice, insets, accountButton, now, online, onOpen = { key -> thread = key; infoOpen = false; notice = "" },
+            onInfo = { key -> thread = key; infoOpen = true; notice = "" },
+            onBlock = { key, name -> actions.block(key); notice = PeopleWords.blockedHere(name) },
             onSetUp = { relaysOpen = true }, onAdd = { addOpen = true }, onLink = { linkOpen = true }, modifier = paneModifier)
     }
     val detail: @Composable (Modifier) -> Unit = { paneModifier ->
@@ -368,7 +377,7 @@ fun PeopleDestination(
 
     // A person blocked from their thread: say so in the list.
     val blockedNotice = blockedOpen?.let { key -> personLabel(everyone[key] ?: Person(key, null), emptyMap()) }
-    LaunchedEffect(blockedNotice) { if (blockedNotice != null) notice = "$blockedNotice is blocked on this device. Settings › Privacy lists who you have blocked." }
+    LaunchedEffect(blockedNotice) { if (blockedNotice != null) notice = PeopleWords.blockedHere(blockedNotice) }
 
     inviteFor?.let { peer ->
         val person = everyone[peer] ?: Person(peer, null)
@@ -427,7 +436,8 @@ private fun PeopleList(
     query: String, onQuery: (String) -> Unit, searchOpen: Boolean, onSearchOpen: (Boolean) -> Unit,
     canSearchNostr: Boolean, searchNote: String, onSearchNote: (String) -> Unit, onSubmit: (String?) -> Unit, submitted: String?,
     lastSearch: Long, onLastSearch: (Long) -> Unit, openThread: String?, notice: String,
-    insets: WindowInsets, accountButton: (@Composable () -> Unit)?, now: () -> Long, onOpen: (String) -> Unit,
+    insets: WindowInsets, accountButton: (@Composable () -> Unit)?, now: () -> Long, online: Boolean, onOpen: (String) -> Unit,
+    onInfo: (String) -> Unit, onBlock: (String, String) -> Unit,
     onSetUp: () -> Unit, onAdd: () -> Unit, onLink: () -> Unit, modifier: Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -511,9 +521,10 @@ private fun PeopleList(
                 when (line) {
                     is ListLine.Heading -> PeopleHeading(line.text)
                     is ListLine.Row -> MessageOrPersonRow(state, line.person, line.section == "message", self, now, open = openThread == line.person.pubkey,
-                        onClick = { onOpen(line.person.pubkey) })
+                        onClick = { onOpen(line.person.pubkey) }, onInfo = { onInfo(line.person.pubkey) },
+                        onBlock = { name -> onBlock(line.person.pubkey, name) })
                     is ListLine.Item -> when (line.key) {
-                        "inbox-line" -> inboxLine(state)?.let { (words, action) ->
+                        "inbox-line" -> inboxLine(state, online)?.let { (words, action) ->
                             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(words, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -585,17 +596,28 @@ private fun PeopleHeading(text: String) {
 
 /** A person's row. Under Messages it carries the newest words, the time and an unread count. */
 @Composable
-private fun MessageOrPersonRow(state: StartState, person: Person, message: Boolean, self: String?, now: () -> Long, open: Boolean, onClick: () -> Unit) {
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun MessageOrPersonRow(state: StartState, person: Person, message: Boolean, self: String?, now: () -> Long, open: Boolean, onClick: () -> Unit,
+    onInfo: () -> Unit, onBlock: (String) -> Unit) {
     val profiles = if (state.publicProfiles && !person.publicResult && !person.request) state.privateChatProfiles + state.followProfiles else emptyMap()
     val label = personLabel(person, profiles)
     val profile = profiles[person.pubkey]
     val subline = if (message) {
         if (person.request) PeopleWords.REQUEST else person.last?.let { previewOf(it, self.orEmpty()) }
     } else personSubline(person)
+    // The row menu: a long press, and for TalkBack the same two choices as custom actions (a tap is Open).
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
         .then(if (open) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
-        .heightIn(min = 64.dp).clickable(role = Role.Button, onClick = onClick)
-        .semantics(mergeDescendants = true) { if (person.unread > 0) stateDescription = "${person.unread} unread" }
+        .heightIn(min = 64.dp).combinedClickable(role = Role.Button, onLongClick = { menuOpen = true }, onClick = onClick)
+        .semantics(mergeDescendants = true) {
+            if (person.unread > 0) stateDescription = "${person.unread} unread"
+            customActions = listOf(
+                CustomAccessibilityAction(PeopleWords.CONTACT_INFO) { onInfo(); true },
+                CustomAccessibilityAction(PeopleWords.block(label)) { onBlock(label); true },
+            )
+        }
         .padding(horizontal = 8.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         PersonAvatar(person.pubkey, label, profile)
@@ -611,6 +633,12 @@ private fun MessageOrPersonRow(state: StartState, person: Person, message: Boole
                 Text("${person.unread}", Modifier.padding(horizontal = 8.dp, vertical = 2.dp), style = MaterialTheme.typography.labelMedium)
             }
         }
+    }
+    DropdownMenu(menuOpen, { menuOpen = false }) {
+        DropdownMenuItem({ Text(PeopleWords.OPEN) }, { menuOpen = false; onClick() })
+        DropdownMenuItem({ Text(PeopleWords.CONTACT_INFO) }, { menuOpen = false; onInfo() })
+        DropdownMenuItem({ Text(PeopleWords.block(label), color = MaterialTheme.colorScheme.error) }, { menuOpen = false; onBlock(label) })
+    }
     }
 }
 

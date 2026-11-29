@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -72,14 +73,14 @@ class PeopleThreadUiTest {
     }
 
     private fun content(state: () -> StartState, actions: PeopleActions = PeopleActions(), dark: Boolean = false, fontScale: Float? = null,
-        listWidth: Boolean = false, initial: String? = null) {
+        listWidth: Boolean = false, initial: String? = null, online: Boolean = true) {
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides if (fontScale != null) Density(density.density, fontScale) else density) {
                 KithMootTheme(darkTheme = dark) {
                     Box(Modifier) {
                         PeopleDestination(state(), actions, initialSelected = initial, now = { now },
-                            listWidth = if (listWidth) 360.dp else null)
+                            listWidth = if (listWidth) 360.dp else null, online = online)
                     }
                 }
             }
@@ -87,7 +88,24 @@ class PeopleThreadUiTest {
     }
 
     @Test fun tappingARowOpensAPageWithItsOwnTopBarAndNoSheet() {
-        content({ state() })
+        content({ state() }, online = false)
+        // Offline says so over the list, in the web's words, with nothing to press.
+        compose.onNodeWithText(PeopleWords.OFFLINE).assertExists()
+        // A long press opens the row menu; TalkBack reaches the same choices as custom actions (a tap is Open).
+        val row = compose.onNode(hasText(name) and hasClickAction())
+        assertEquals(listOf(PeopleWords.CONTACT_INFO, PeopleWords.block(name)),
+            row.fetchSemanticsNode().config[SemanticsActions.CustomActions].map { it.label })
+        row.performTouchInput { longClick() }
+        for (item in listOf(PeopleWords.OPEN, PeopleWords.CONTACT_INFO, PeopleWords.block(name)))
+            compose.onNode(hasText(item) and hasAnyAncestor(isPopup())).assertExists()
+        shoot("android-row-menu.png")
+        compose.onNode(hasText(PeopleWords.CONTACT_INFO) and hasAnyAncestor(isPopup())).performClick()
+        compose.onNodeWithContentDescription(PeopleWords.backTo(name)).assertExists()
+        shoot("android-contact-info.png")
+        androidx.test.espresso.Espresso.pressBack()
+        compose.onNodeWithContentDescription(PeopleWords.backTo(name)).assertDoesNotExist()
+        androidx.test.espresso.Espresso.pressBack()
+        shoot("android-people-offline.png")
         compose.onNode(hasText(name) and hasClickAction()).performClick()
         compose.onNode(hasText(name) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertExists()
         // The list is lazy: bring each bubble into view before asserting on it. TalkBack reads each
@@ -141,6 +159,11 @@ class PeopleThreadUiTest {
         compose.onNodeWithText("Video call").assertExists()
         // The intro card has a Contact info button too: the menu's item is the one in the popup.
         compose.onNode(hasText("Contact info") and hasAnyAncestor(isPopup())).assertExists()
+        // The menu's order is the spec's: Contact info, Open private chat (none here), the calls and Invite
+        // that the large size moved in, Copy public key, then Block.
+        assertEquals(listOf("Contact info", "Voice call", "Video call", "Invite to KithMoot", "Copy public key", "Block $name"),
+            compose.onAllNodes(hasAnyAncestor(isPopup()) and hasClickAction()).fetchSemanticsNodes()
+                .map { node -> node.config[SemanticsProperties.Text].joinToString("") })
         shoot("android-thread-phone-2x-dark.png")
     }
 
@@ -158,6 +181,9 @@ class PeopleThreadUiTest {
         // The refused words are in the field only: no bubble, and no new line claiming Sent
         // (the one "Sent" line belongs to the last message that really was).
         compose.onAllNodesWithText("Are you there?").assertCountEquals(1)
+        // Edit sits beside Retry and takes the line away, leaving the words in the field with the cursor.
+        compose.onNodeWithText(PeopleWords.RETRY).assertExists()
+        compose.onNodeWithText(PeopleWords.EDIT).assertExists()
         // The thread is lazy: bring its newest line into composition before counting.
         compose.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText("Sent to their inbox relay"))
         compose.onAllNodesWithText("Sent to their inbox relay").assertCountEquals(1)
@@ -165,5 +191,9 @@ class PeopleThreadUiTest {
         androidx.test.espresso.Espresso.closeSoftKeyboard()
         shoot("android-not-sent.png")
         assertEquals(reason, state.nostrPeople.sendStatus)
+        compose.onNodeWithText(PeopleWords.EDIT).performClick()
+        compose.onNodeWithText("Not sent. $reason").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Message $name on Nostr").assertTextContains("Are you there?").assertIsFocused()
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
     }
 }

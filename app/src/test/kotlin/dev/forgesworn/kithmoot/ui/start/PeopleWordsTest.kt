@@ -19,6 +19,7 @@ class PeopleWordsTest {
         "Connecting to your Nostr inbox…",
         "Set up your Nostr inbox to get messages.",
         "Allow KithMoot to decrypt Nostr messages in your signer, then try again.",
+        "Offline. New messages arrive when you reconnect.",
         "Encrypted Nostr messages. Relays can see who a message is for and when it arrives, not what it says.",
         "Older messages may not show on this device.",
         "You don’t follow this person. Their name and picture stay hidden unless you reply.",
@@ -46,6 +47,7 @@ class PeopleWordsTest {
         "Message {name}",
         "Back to {name}",
         "Block {name}",
+        "{name} is blocked on this device. Settings › Privacy lists who you have blocked.",
     )
 
     @Test fun `the thread's words are the web's words`() {
@@ -79,6 +81,16 @@ class PeopleWordsTest {
         assertEquals(PeopleWords.INBOX_OFF, composerBar(ready.copy(nostrPeople = ready.nostrPeople.copy(enabled = false)))?.words)
         assertEquals(PeopleWords.SET_UP_BEFORE_SENDING, composerBar(ready.copy(dmRelays = emptyList()))?.words)
         assertEquals(PeopleWords.CANNOT_ENCRYPT, composerBar(ready.copy(account = account.copy(method = "readonly")))?.words)
+    }
+
+    @Test fun `the inbox line says Offline after Off and before anything about the inbox itself`() {
+        assertNull(inboxLine(ready))
+        assertEquals(PeopleWords.OFFLINE to null, inboxLine(ready, online = false))
+        // Offline outranks a missing relay list or a connecting inbox, which cannot be put right without a network.
+        assertEquals(PeopleWords.OFFLINE to null, inboxLine(ready.copy(dmRelays = emptyList()), online = false))
+        assertEquals(PeopleWords.INBOX_OFF to BarAction.TURN_ON_INBOX,
+            inboxLine(ready.copy(nostrPeople = ready.nostrPeople.copy(enabled = false)), online = false))
+        assertNull(inboxLine(ready.copy(account = null), online = false))
     }
 
     @Test fun `a new invitation goes after its note, and still goes when the note fails`() {
