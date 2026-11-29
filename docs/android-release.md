@@ -1,3 +1,10 @@
+## 0.6.192 (215) — Give slower peers time to answer a node call
+
+When joining or reconnecting a call on a KithMoot node, Android gives the
+other device time to answer the offer before replacing the connection. This
+fixes a cycle where a new offer could overtake each answer on a slow link.
+Android still retries an unanswered offer and repairs a dropped connection.
+
 ## 0.6.191 (214): Press and hold someone in People
 
 Press and hold someone in **People** for **Open**, **Contact info** and
