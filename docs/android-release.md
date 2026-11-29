@@ -1,3 +1,16 @@
+## 0.6.191 (214): Press and hold someone in People
+
+Press and hold someone in **People** for **Open**, **Contact info** and
+**Block**; TalkBack offers the same choices as actions. When the phone has no
+network, People says **Offline. New messages arrive when you reconnect.**
+
+A message that was not sent offers **Edit** beside **Retry**. A thread's
+**More** menu now runs Contact info, Open private chat, Copy public key, then
+Block.
+
+TalkBack reads each message with its time, and an older sent message says it
+was sent to their inbox relay.
+
 ## 0.6.190 (213): Each person in People opens as a chat
 
 Tap someone in **People** to open their page: your Nostr messages with them as
