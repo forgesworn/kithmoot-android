@@ -1,3 +1,7 @@
+## 0.6.192 (29 November 2026)
+
+- Node calls give slower devices time to answer before Android replaces the connection. An unanswered offer still triggers a retry, and a dropped connection still starts recovery.
+
 ## 0.6.155 (15 November 2026)
 
 - Calls show measured activity for your microphone and incoming audio, including camera-off calls, chat and the call dock.
