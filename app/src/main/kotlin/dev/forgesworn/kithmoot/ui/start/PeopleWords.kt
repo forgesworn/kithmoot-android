@@ -29,6 +29,7 @@ internal object PeopleWords {
     const val INBOX_SET_UP = "Set up your Nostr inbox to get messages."
     const val INBOX_ALLOW_DECRYPT = "Allow KithMoot to decrypt Nostr messages in your signer, then try again."
     const val TRY_AGAIN = "Try again"
+    const val OFFLINE = "Offline. New messages arrive when you reconnect."
 
     // The thread.
     const val SUBLINE = "Nostr messages"
@@ -39,6 +40,8 @@ internal object PeopleWords {
     const val OPEN_PRIVATE_CHAT = "Open private chat"
     const val INVITE = "Invite to KithMoot"
     const val CONTACT_INFO = "Contact info"
+    /** The row menu's first item; a tap on the row does the same. */
+    const val OPEN = "Open"
     fun callsLine(name: String) = "Calls ring only if $name uses KithMoot."
     fun requestBar(short: String) = "$short isn’t in your contacts or follows. Replying lets them know this account reads messages."
     const val BLOCK = "Block"
@@ -52,6 +55,7 @@ internal object PeopleWords {
     const val OUTCOME_NOT_KEPT = "Send status not kept on this device"
     const val RETRY_SYNC = "Retry sync"
     const val RETRY = "Retry"
+    const val EDIT = "Edit"
     fun notSent(reason: String) = "Not sent. $reason"
     /** What TalkBack reads for a bubble: who, the words and the time, then what its tick means when no line under it says so. */
     fun bubble(who: String, text: String, time: String, tick: String? = null) = "$who: $text, $time" + (tick?.let { ", $it" } ?: "")
@@ -68,6 +72,8 @@ internal object PeopleWords {
     const val MORE = "More"
     const val COPY_KEY = "Copy public key"
     fun block(name: String) = "Block $name"
+    /** The list's status line once someone is blocked from a row or their thread. */
+    fun blockedHere(name: String) = "$name is blocked on this device. Settings › Privacy lists who you have blocked."
     const val PICK_SOMEONE = "Pick someone to message or call."
 
     // The invite menu.
@@ -103,11 +109,12 @@ internal object PeopleWords {
     /** Every fixed sentence the parity test compares with the web's list. */
     val SHARED: List<String> = listOf(
         INVITE_NOTE, NETWORK_OFF, CANNOT_ENCRYPT, INBOX_OFF, SET_UP_BEFORE_SENDING, SENDING_WAITS, INBOX_CONNECTING, INBOX_SET_UP,
-        INBOX_ALLOW_DECRYPT, INTRO, INTRO_OLDER, INTRO_REQUEST, OUTCOME_SENT, OUTCOME_SENT_DETAIL, OUTCOME_COPY_WAITING,
+        INBOX_ALLOW_DECRYPT, OFFLINE, INTRO, INTRO_OLDER, INTRO_REQUEST, OUTCOME_SENT, OUTCOME_SENT_DETAIL, OUTCOME_COPY_WAITING,
         OUTCOME_UNCONFIRMED, OUTCOME_SENDING, OUTCOME_NOT_KEPT, INVITE_CHAT_EXISTS, INVITE_ROOM_SUB, INVITE_NEEDS_NODE,
         INVITE_ROOM_KNOWN_ONLY, INVITE_NEEDS_ENCRYPT, INVITE_BLOCKED, BLOCK_SUB, FOLLOWING_OFF, SEARCH_SUB,
         callsLine("{name}"), requestBar("{short}"), notSent("{status}"), inviteNote("{name}"), inviteHeading("{name}"),
         inviteChatStarts("{name}"), fieldName("{name}"), placeholder("{name}"), backTo("{name}"), block("{name}"),
+        blockedHere("{name}"),
     )
 }
 
@@ -133,12 +140,13 @@ internal fun composerBar(state: StartState): ComposerBar? {
     }
 }
 
-/** The line over the list: the inbox's own state in the web's words, or null when all is well. */
-internal fun inboxLine(state: StartState): Pair<String, BarAction?>? {
+/** The line over the list: the inbox's own state in the web's words, or null when all is well. [online] is whether the phone has a network (the web's `navigator.onLine`). */
+internal fun inboxLine(state: StartState, online: Boolean = true): Pair<String, BarAction?>? {
     if (state.account == null || state.accountNetworkMode != AccountNetworkMode.NOSTR) return null
     val inbox = state.nostrPeople
     return when {
         !inbox.enabled -> PeopleWords.INBOX_OFF to BarAction.TURN_ON_INBOX
+        !online -> PeopleWords.OFFLINE to null
         state.dmRelays?.isEmpty() == true -> PeopleWords.INBOX_SET_UP to BarAction.SET_UP
         inbox.status == NostrPeopleInbox.ALLOW_DECRYPT -> PeopleWords.INBOX_ALLOW_DECRYPT to null
         inbox.status.isNotEmpty() && inbox.threads.isEmpty() -> inbox.status to null

@@ -50,6 +50,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -184,13 +185,13 @@ internal fun PeopleThreadPane(
                 Box {
                     IconButton({ menuOpen = true }, Modifier.size(48.dp)) { Icon(Icons.Filled.MoreVert, PeopleWords.MORE) }
                     DropdownMenu(menuOpen, { menuOpen = false }) {
+                        DropdownMenuItem({ Text(PeopleWords.CONTACT_INFO) }, { menuOpen = false; onContactInfo() })
+                        if (person.chatId != null) DropdownMenuItem({ Text(PeopleWords.OPEN_PRIVATE_CHAT) }, { menuOpen = false; actions.openChat(person.chatId) })
                         if (large) {
                             DropdownMenuItem({ Text(PeopleWords.VOICE_CALL) }, { menuOpen = false; actions.call(person.pubkey, false) }, enabled = reachable)
                             DropdownMenuItem({ Text(PeopleWords.VIDEO_CALL) }, { menuOpen = false; actions.call(person.pubkey, true) }, enabled = reachable)
                         }
                         if (large || compactBar) DropdownMenuItem({ Text(PeopleWords.INVITE) }, { menuOpen = false; onInvite() })
-                        DropdownMenuItem({ Text(PeopleWords.CONTACT_INFO) }, { menuOpen = false; onContactInfo() })
-                        if (person.chatId != null) DropdownMenuItem({ Text(PeopleWords.OPEN_PRIVATE_CHAT) }, { menuOpen = false; actions.openChat(person.chatId) })
                         DropdownMenuItem({ Text(PeopleWords.COPY_KEY) }, { menuOpen = false; clipboard.setText(AnnotatedString(npubOf(person.pubkey))) })
                         DropdownMenuItem({ Text(PeopleWords.block(label), color = MaterialTheme.colorScheme.error) }, { menuOpen = false; actions.block(person.pubkey) })
                     }
@@ -310,7 +311,11 @@ private fun Composer(
         lastSent = inbox.sent; lastPending = inbox.pending
     }
     val bar = composerBar(state)
-    val notSent = inbox.notSentTo == person.pubkey && inbox.sendStatus.isNotEmpty()
+    // Edit puts the failed words back to work: they never left the field, so it clears the line and
+    // returns the cursor there. The next send, which counts again, brings a new line if it fails.
+    var editedAt by remember(person.pubkey) { mutableStateOf(-1) }
+    val field = remember { androidx.compose.ui.focus.FocusRequester() }
+    val notSent = inbox.notSentTo == person.pubkey && inbox.sendStatus.isNotEmpty() && editedAt != inbox.sends
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).navigationBarsPadding().imePadding()) {
         if (request) BarLine(PeopleWords.requestBar(shortNpub(person.pubkey)), PeopleWords.BLOCK, { actions.block(person.pubkey) })
         if (inbox.sending && !notSent) BarLine(PeopleWords.OUTCOME_SENDING, null, {}, live = true)
@@ -319,6 +324,8 @@ private fun Composer(
             Row(Modifier.padding(horizontal = 8.dp)) {
                 if (draft.isNotBlank() && bar == null && !inbox.pending) TextButton({ actions.sendNostr(person.pubkey, draft, thread?.messages?.lastOrNull()?.id) },
                     Modifier.heightIn(min = 48.dp), enabled = !inbox.sending) { Text(PeopleWords.RETRY) }
+                if (draft.isNotBlank() && bar == null && !inbox.pending) TextButton({ editedAt = inbox.sends; field.requestFocus() },
+                    Modifier.heightIn(min = 48.dp)) { Text(PeopleWords.EDIT) }
                 // Our own inbox is the gap: offer the way to the fix. Theirs is not ours to fix: offer the invitation.
                 if (inbox.sendStatus.startsWith("You need usable inbox relays") || inbox.sendStatus.startsWith("Neither of you"))
                     TextButton(onSetUp, Modifier.heightIn(min = 48.dp)) { Text(PeopleWords.SET_UP) }
@@ -346,7 +353,7 @@ private fun Composer(
             val left = bytesLeft(draft)
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(draft, { draft = it }, Modifier.weight(1f).semantics { contentDescription = PeopleWords.fieldName(label) },
+                    OutlinedTextField(draft, { draft = it }, Modifier.weight(1f).focusRequester(field).semantics { contentDescription = PeopleWords.fieldName(label) },
                         placeholder = { Text(PeopleWords.placeholder(label), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         prefix = { Text(PeopleWords.LANE, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(end = 8.dp)) },
