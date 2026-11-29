@@ -915,7 +915,7 @@ class WebRtcEngine(
         @Volatile private var closed = false
         private var connection: PeerConnection? = null
         @Volatile private var connected = false
-        private var everConnected = false
+        @Volatile private var everConnected = false
         private var recoveryRequested = false
         private val gathering = nodeRoute?.let { route -> NodeGatheringFallback(
             schedule = { millis, action ->
@@ -1191,7 +1191,11 @@ class WebRtcEngine(
                 .map { it.role }
                 .toSet()
             val progress = runCatching { link.stats() }.getOrDefault(emptyList())
-            carry(health.sample(System.currentTimeMillis(), slots, live, progress))
+            val actions = health.sample(
+                System.currentTimeMillis(), slots, live, progress,
+                openingNodeConnection = nodeLease != null && !everConnected,
+            )
+            carry(actions)
         }
 
         /** Ask the node call for a fresh lease and a rebuild, and say why. */

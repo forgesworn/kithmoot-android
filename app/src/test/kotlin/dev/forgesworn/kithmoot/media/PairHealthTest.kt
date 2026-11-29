@@ -80,6 +80,44 @@ class PairHealthTest {
     }
 
     @Test
+    fun `an opening node connection can receive its delayed answer before the rebuild rung`() {
+        val pair = health()
+        val live = setOf(Roles.CAMERA)
+        // A five-device call produced a 10.6 s answer. The node maps RestartIce
+        // to a fresh generation, which would strand that answer on the old one.
+        for (now in 0L..10_000L step 2_000L) {
+            assertTrue(pair.sample(now, slots, live, emptyList(), openingNodeConnection = true).isEmpty())
+        }
+        pair.onConnectionState("connected", 10_600)
+        for (now in 12_000L..20_000L step 2_000L) {
+            assertTrue(pair.sample(now, slots, live, inbound("1" to now)).isEmpty())
+        }
+        pair.onConnectionState("disconnected", 22_000)
+        assertEquals(listOf(HealthAction.RestartIce), pair.sample(28_000, slots, live, emptyList()))
+    }
+
+    @Test
+    fun `an unanswered node offer still rebuilds at the existing second rung`() {
+        val pair = health()
+        val actions = (0L..16_000L step 2_000L).flatMap { now ->
+            pair.sample(now, slots, setOf(Roles.CAMERA), emptyList(), openingNodeConnection = true).map { now to it }
+        }
+        assertEquals(listOf(14_000L to HealthAction.Rebuild), actions)
+    }
+
+    @Test
+    fun `a failed transport still restarts while waiting for its first node answer`() {
+        val pair = health()
+        val live = setOf(Roles.CAMERA)
+        for (now in 0L..6_000L step 2_000L) {
+            assertTrue(pair.sample(now, slots, live, emptyList(), openingNodeConnection = true).isEmpty())
+        }
+        pair.onConnectionState("failed", 6_000)
+        assertEquals(listOf(HealthAction.RestartIce),
+            pair.sample(12_000, slots, live, emptyList(), openingNodeConnection = true))
+    }
+
+    @Test
     fun `one dead slot on a healthy transport is reported and nothing else`() {
         // Rebuilding a working connection because one camera stopped would cost
         // every other slot on it. The far end puts the track back instead.
