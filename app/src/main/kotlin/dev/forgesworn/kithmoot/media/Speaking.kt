@@ -116,6 +116,52 @@ class SpeakingSet(private val thresholds: SpeakingThresholds) {
 }
 
 /**
+ * Whether this device's own microphone has somebody speaking into it.
+ *
+ * The raw microphone buffer is taken before the echo canceller, so on a
+ * loudspeaker it also carries the far end's voice coming back round. The send
+ * statistics' level is measured after the canceller, so it has the echo taken
+ * out, but it is only there once a connection has a send stream and it arrives
+ * on the statistics poll rather than every record buffer. The cue therefore
+ * needs both to agree whenever a processed reading exists, and falls back to
+ * the raw microphone alone when there is none. A processed reading that stops
+ * arriving is dropped after [staleMs] rather than held, so a connection that
+ * has gone away cannot pin the cue off.
+ */
+class SelfSpeaking(private val staleMs: Long = 2_000) {
+    private val raw = SpeakingDetector(SpeakingLevels.RMS)
+    private val processed = SpeakingDetector(SpeakingLevels.STATS)
+    private var processedAt: Long? = null
+
+    /** A level from the send statistics, which is after echo cancellation. */
+    @Synchronized
+    fun updateProcessed(level: Double, now: Long) {
+        processed.update(level, now)
+        processedAt = now
+    }
+
+    /** A level from the raw microphone; returns whether this device is speaking. */
+    @Synchronized
+    fun update(level: Double, now: Long): Boolean {
+        val heard = raw.update(level, now)
+        val at = processedAt
+        if (at != null && now - at > staleMs) {
+            processed.reset()
+            processedAt = null
+        }
+        return heard && (processedAt == null || processed.speaking)
+    }
+
+    /** Forgets everything, for a microphone that has been muted or a call that has ended. */
+    @Synchronized
+    fun reset() {
+        raw.reset()
+        processed.reset()
+        processedAt = null
+    }
+}
+
+/**
  * The receive-side level over one polling interval, from two consecutive
  * readings of `totalAudioEnergy` and `totalSamplesDuration`. Null when no
  * audio arrived in between, or the counters went backwards because the

@@ -114,4 +114,81 @@ class SpeakingTest {
         meter.addPcm16(pcm(0.1))
         assertTrue(detector.update(meter.drain()!!, 200))
     }
+
+    // Raw levels are true RMS, processed levels are libwebrtc's peak-based scale.
+    private val rawSpeech = 0.1
+    private val rawQuiet = 0.003
+    private val processedSpeech = 0.2
+    private val processedQuiet = 0.005
+
+    @Test
+    fun `loudspeaker echo in the raw microphone alone is not speaking`() {
+        val self = SelfSpeaking()
+        for (t in 0L..2_000L step 50) {
+            if (t % 200 == 0L) self.updateProcessed(processedQuiet, t)
+            assertFalse(self.update(rawSpeech, t), "echo lit the cue at $t")
+        }
+    }
+
+    @Test
+    fun `real speech in both readings is speaking`() {
+        val self = SelfSpeaking()
+        self.updateProcessed(processedSpeech, 0)
+        assertTrue(self.update(rawSpeech, 0))
+        self.updateProcessed(processedSpeech, 200)
+        assertTrue(self.update(rawSpeech, 250))
+    }
+
+    @Test
+    fun `shared media sound only the processed reading hears is not speaking`() {
+        val self = SelfSpeaking()
+        for (t in 0L..1_000L step 50) {
+            if (t % 200 == 0L) self.updateProcessed(processedSpeech, t)
+            assertFalse(self.update(rawQuiet, t), "shared sound lit the cue at $t")
+        }
+    }
+
+    @Test
+    fun `without a processed reading the raw microphone decides`() {
+        val self = SelfSpeaking()
+        assertFalse(self.update(rawQuiet, 0))
+        assertTrue(self.update(rawSpeech, 50))
+        assertTrue(self.update(rawQuiet, 100), "the hangover carries the gap")
+        assertFalse(self.update(rawQuiet, 600))
+    }
+
+    @Test
+    fun `the cue follows the processed reading when speech starts and stops`() {
+        val self = SelfSpeaking()
+        self.updateProcessed(processedQuiet, 0)
+        assertFalse(self.update(rawSpeech, 0), "echo before the person talks")
+        self.updateProcessed(processedSpeech, 200)
+        assertTrue(self.update(rawSpeech, 200))
+        // Both go quiet: each detector's hangover runs out, then the cue is off.
+        self.updateProcessed(processedQuiet, 400)
+        assertTrue(self.update(rawQuiet, 400))
+        self.updateProcessed(processedQuiet, 600)
+        assertTrue(self.update(rawQuiet, 650))
+        self.updateProcessed(processedQuiet, 800)
+        assertFalse(self.update(rawQuiet, 850))
+    }
+
+    @Test
+    fun `a processed reading that stops arriving is dropped`() {
+        val self = SelfSpeaking(staleMs = 1_000)
+        self.updateProcessed(processedQuiet, 0)
+        assertFalse(self.update(rawSpeech, 500), "still confirming while fresh")
+        assertTrue(self.update(rawSpeech, 1_001), "the raw microphone decides once it is stale")
+    }
+
+    @Test
+    fun `reset forgets both readings`() {
+        val self = SelfSpeaking()
+        self.updateProcessed(processedQuiet, 0)
+        self.update(rawSpeech, 0)
+        self.reset()
+        assertTrue(self.update(rawSpeech, 100), "no processed reading is held after a reset")
+        self.reset()
+        assertFalse(self.update(rawQuiet, 200))
+    }
 }
