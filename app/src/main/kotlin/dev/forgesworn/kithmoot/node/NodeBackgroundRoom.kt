@@ -40,6 +40,15 @@ internal class NodeBackgroundRoom private constructor(
             }
         } }
     }
+    fun reconnect() {
+        if (!permitted()) return
+        try {
+            transport.reconnect()
+            inbox?.reconnect()
+        } catch (_: IllegalStateException) {
+            // Access expired or ownership changed between the check and the reconnect.
+        }
+    }
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         inbox?.close(); deskJob?.cancel(); transport.close(); access.close(); scope.cancel(); deviceKey.fill(0)

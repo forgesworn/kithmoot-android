@@ -1,4 +1,25 @@
 # Android notifications, 16 September 2026
+## When the phone changes network
+
+The background listener reconnects saved rooms when Android reports that its
+new default network is usable, or that the app can use the current network
+again. A phone that moves from Wi-Fi to mobile data while locked can then
+collect messages retained during the handover. Rooms sharing relays reconnect
+their shared pool once. Existing room filters, relay choices, refusal holds
+and private lock-screen previews still apply. The private invitation inbox
+also resumes its existing subscription.
+
+On a disposable API 35 AOSP emulator without Google Play,
+`LockedRoomHandoverTest` stores a signed message on a local relay, turns off
+Wi-Fi while the screen is locked and waits for validated mobile data. The
+previous build missed the alert for the entire 20-second check. With the fix
+the alert arrives before unlock, its public text reads “New message”, and a
+replay leaves the unread count unchanged.
+
+A message must reach a relay that retains it until the phone can reconnect.
+While Android blocks the app's network access, a room cannot deliver over
+that connection. Timely delivery during prolonged idle and battery use still
+need a physical GrapheneOS check.
 
 ## Through a rekey, 5 October 2026
 
