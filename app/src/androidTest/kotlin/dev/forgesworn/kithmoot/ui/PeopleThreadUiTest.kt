@@ -24,11 +24,14 @@ import dev.forgesworn.kithmoot.account.shortNpub
 import dev.forgesworn.kithmoot.ui.room.PublicProfile
 import dev.forgesworn.kithmoot.ui.start.PeopleActions
 import dev.forgesworn.kithmoot.ui.start.PeopleDestination
+import dev.forgesworn.kithmoot.ui.start.PeopleWords
 import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
+import java.text.DateFormat
+import java.util.Date
 
 /**
  * People's Nostr thread (design-people-nostr A31 to A33 and A38) over synthetic state: a
@@ -87,10 +90,20 @@ class PeopleThreadUiTest {
         content({ state() })
         compose.onNode(hasText(name) and hasClickAction()).performClick()
         compose.onNode(hasText(name) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertExists()
-        // The list is lazy: bring each bubble into view before asserting on it.
-        for (m in messages) {
+        // The list is lazy: bring each bubble into view before asserting on it. TalkBack reads each
+        // bubble's one description: who, the words and the time, and for the older sent message,
+        // which has no line under it, what its tick means.
+        val clock = { at: Long -> DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at * 1000)) }
+        val spoken = listOf(
+            "$name: ${messages[0].text}, ${clock(messages[0].sentAt)}",
+            "You: ${messages[1].text}, ${clock(messages[1].sentAt)}, ${PeopleWords.OUTCOME_SENT}",
+            "$name: ${messages[2].text}, ${clock(messages[2].sentAt)}",
+            "You: ${messages[3].text}, ${clock(messages[3].sentAt)}",
+        )
+        for ((m, words) in messages.zip(spoken)) {
             compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(m.text))
             compose.onNodeWithText(m.text).assertExists()
+            compose.onNodeWithContentDescription(words).assertExists()
         }
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(messages.last().text))
         compose.onNodeWithContentDescription("Message $name on Nostr").assertExists()

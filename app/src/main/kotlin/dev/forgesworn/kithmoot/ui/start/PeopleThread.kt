@@ -252,9 +252,13 @@ private fun Bubble(message: NostrDirectMessage, who: String, mine: Boolean, show
     val tokens = MaterialTheme.kithMoot
     val container = if (mine) tokens.mine else tokens.bubble
     val ink = if (mine) tokens.onMine else MaterialTheme.colorScheme.onSurface
+    // TalkBack reads only this description for the bubble, not the time or tick inside it, so it carries
+    // the time and, for an older sent message with no line under it, what the tick means.
+    val spoken = PeopleWords.bubble(who, message.text, timeLabel(message.sentAt),
+        PeopleWords.OUTCOME_SENT.takeIf { mine && !showOutcome && message.outcome == SendOutcome.SENT })
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
         Surface(shape = RoundedCornerShape(16.dp), color = container, contentColor = ink,
-            modifier = Modifier.widthIn(max = 520.dp).semantics(mergeDescendants = true) { contentDescription = "$who: ${message.text}" }) {
+            modifier = Modifier.widthIn(max = 520.dp).semantics(mergeDescendants = true) { contentDescription = spoken }) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Text(message.text, style = MaterialTheme.typography.bodyLarge)
                 Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
