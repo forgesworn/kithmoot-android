@@ -53,6 +53,8 @@ internal object PeopleWords {
     const val RETRY_SYNC = "Retry sync"
     const val RETRY = "Retry"
     fun notSent(reason: String) = "Not sent. $reason"
+    /** What TalkBack reads for a bubble: who, the words and the time, then what its tick means when no line under it says so. */
+    fun bubble(who: String, text: String, time: String, tick: String? = null) = "$who: $text, $time" + (tick?.let { ", $it" } ?: "")
 
     // The composer and header.
     fun bytesLeft(n: Int) = if (n < 0) "Too long by ${-n} bytes" else "$n bytes left"

@@ -56,6 +56,11 @@ class PeopleWordsTest {
         assertEquals("12 bytes left", PeopleWords.bytesLeft(12))
     }
 
+    @Test fun `a bubble is read as who, the words and the time, and an older sent one says what its tick means`() {
+        assertEquals("Priya Natarajan: Are you around?, 21:13", PeopleWords.bubble("Priya Natarajan", "Are you around?", "21:13"))
+        assertEquals("You: On my way., 21:15, Sent to their inbox relay", PeopleWords.bubble("You", "On my way.", "21:15", PeopleWords.OUTCOME_SENT))
+    }
+
     @Test fun `the retired words appear nowhere in the app`() {
         val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "app/src/main").isDirectory }
         val offenders = File(root, "app/src/main").walkTopDown().filter { it.isFile && it.extension == "kt" }
