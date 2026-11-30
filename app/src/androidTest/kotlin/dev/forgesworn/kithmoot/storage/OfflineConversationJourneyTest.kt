@@ -121,6 +121,11 @@ class OfflineConversationJourneyTest {
                 if (!ui.hasDescription("Search in room")) ui.click("More for this room")
                 ui.click("Search in room")
                 ui.replace("Search messages or people", "Minutes-90days", awaitValue = true)
+                // On a phone, the keyboard can cover the lower half of a matched reply.
+                activity.scenario.onActivity {
+                    it.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                        .hideSoftInputFromWindow(it.window.decorView.windowToken, 0)
+                }
                 ui.await("old saved file reference") { ui.hasText("Signed meeting record") }
                 ui.click("Show in conversation")
                 ui.await("context after jumping") { ui.hasText("Minutes from the previous quarter") }
