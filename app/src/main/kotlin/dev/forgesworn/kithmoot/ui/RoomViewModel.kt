@@ -2628,11 +2628,13 @@ class RoomViewModel @JvmOverloads constructor(
             }.distinctUntilChanged().collectLatest { selection ->
                 // One read of each room's inbox gives its newest message time
                 // and what it holds unread: no second reader, nothing fetched.
-                val inboxes = selection.second.mapNotNull { summary ->
+                val visible = selection.second.mapTo(mutableSetOf()) { it.id }
+                val addresses = try { savedRooms.inboxAddresses(visible, selection.first) }
+                    catch (_: RoomStorageException) { emptyList() }
+                val inboxes = addresses.mapNotNull { address ->
                     runCatching {
-                        val record = savedRooms.get(summary.id) ?: return@runCatching null
-                        if (record.anonymous || record.viaAccount && record.participant != selection.first) return@runCatching null
-                        record.id to dev.forgesworn.kithmoot.storage.BackgroundInboxVault(getApplication(), record.id, record.participant, record.devicePubkey).inbox.state()
+                        address.room to dev.forgesworn.kithmoot.storage.BackgroundInboxVault(getApplication(),
+                            address.room, address.participant, address.device).inbox.state()
                     }.getOrNull()
                 }
                 val times = inboxes.mapNotNull { (id, inbox) -> (id to inbox.latestMessageAt).takeIf { inbox.latestMessageAt > 0 } }.toMap()
@@ -4570,7 +4572,7 @@ class RoomViewModel @JvmOverloads constructor(
      * could not be read, which would sweep every room.
      */
     private fun sweepForgottenRooms() {
-        val saved = { savedRoomSummaries().mapTo(mutableSetOf()) { it.id }.apply { freshNearbyRoomId?.let { add(it) } } }
+        val saved = { savedRooms.roomIds() + listOfNotNull(freshNearbyRoomId) }
         runCatching { roomEpochs.retainOnly(saved) }
         runCatching { roomMembers.retainOnly(saved) }
     }
@@ -4578,10 +4580,9 @@ class RoomViewModel @JvmOverloads constructor(
     /** Finish a committed relay change after process death and discard every incomplete or orphaned route. */
     private fun recoverLinkActivation() {
         linkConsents.all().forEach { consent ->
-            val roomUsesLink = savedRooms.get(consent.roomId)?.relays == listOf(consent.canonicalUrl)
             when (consent.state) {
                 LinkConsentState.ACTIVE -> Unit
-                LinkConsentState.ACTIVATING -> if (roomUsesLink) {
+                LinkConsentState.ACTIVATING -> if (savedRooms.get(consent.roomId)?.relays == listOf(consent.canonicalUrl)) {
                     linkConsents.put(consent.copy(state = LinkConsentState.ACTIVE))
                 } else if (consent.grants.isEmpty()) discardLinkConsent(consent)
                 LinkConsentState.REVOKING -> Unit
@@ -4605,9 +4606,8 @@ class RoomViewModel @JvmOverloads constructor(
 
     private fun recoverStandaloneWokActivation() {
         standaloneWokConsents.all().forEach { consent ->
-            val roomUsesWok = savedRooms.get(consent.roomId)?.relays == listOf(consent.canonicalUrl)
             when (consent.state) {
-                StandaloneWokState.INSTALLING -> if (roomUsesWok) {
+                StandaloneWokState.INSTALLING -> if (savedRooms.get(consent.roomId)?.relays == listOf(consent.canonicalUrl)) {
                     standaloneWokConsents.put(consent.copy(state = StandaloneWokState.ACTIVE))
                 } else if (consent.grants.isEmpty()) standaloneWokConsents.remove(consent.accountPubkey, consent.roomId)
                 StandaloneWokState.ACTIVE -> Unit

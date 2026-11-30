@@ -14,6 +14,8 @@ interface RoomStorage {
 
 class RoomStorageException(cause: Exception) : Exception("Saved rooms are unavailable", cause)
 
+internal data class SavedInboxAddress(val room: String, val participant: String, val device: String)
+
 /** One instance per application. All read/modify/write operations share this lock. */
 class RoomRepository(private val storage: RoomStorage) {
     private val _revision = MutableStateFlow(0L)
@@ -21,6 +23,15 @@ class RoomRepository(private val storage: RoomStorage) {
     val revision = _revision.asStateFlow()
     @Synchronized fun list(): List<SavedRoomSummary> = read().map { it.summary() }.sortedByDescending { it.openedAt }
     @Synchronized fun get(id: String): SavedRoom? = read().firstOrNull { it.id == id }
+    @Synchronized internal fun roomIds(): Set<String> = read().mapTo(mutableSetOf()) { it.id }
+
+    /** Inspect the current encrypted index once per home refresh. Only inbox addresses leave this read. */
+    @Synchronized internal fun inboxAddresses(visible: Set<String>, account: String?): List<SavedInboxAddress> {
+        if (visible.isEmpty()) return emptyList()
+        return read().filter { it.id in visible && !it.anonymous && (!it.viaAccount || it.participant == account) }
+            .map { SavedInboxAddress(it.id, it.participant, it.devicePubkey) }
+    }
+
     @Synchronized fun findInvitation(url: String): SavedRoom? {
         val invitation = dev.forgesworn.kithmoot.protocol.decodeInvitationUrl(url)?.invitation ?: return null
         return read().firstOrNull { it.invitation?.invitation == invitation }

@@ -1,3 +1,7 @@
+## 0.6.194 (217) — Faster saved-room startup
+
+The home screen reads the encrypted room list once when updating unread counts, even with many saved rooms.
+
 ## 0.6.193 (216) — Recover room notifications on a locked phone
 
 Android reconnects room notifications when a locked phone switches networks, so messages can alert you while the screen stays off.
