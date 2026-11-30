@@ -27,7 +27,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.collectAsState
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -55,7 +54,14 @@ import kotlinx.coroutines.sync.withLock
 class MainActivity : ComponentActivity() {
 
     private val roomModel: RoomViewModel by viewModels()
-    private var traceVisitor: RoomViewModel? = null
+    // Opening another room beside a call needs its own model. Creating it at
+    // every launch also restores its encrypted stores and starts its observers.
+    private val visitorModel = lazy {
+        val factory = viewModelFactory {
+            initializer { RoomViewModel(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]!!, chatOnly = true) }
+        }
+        ViewModelProvider(this, factory)["chat-only", RoomViewModel::class.java]
+    }
     private var traceVisiting = false
 
     /** A link that has arrived and not yet been acted on. */
@@ -127,6 +133,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        StartupTiming.activityCreated()
         // A room's board opens lists and pickers over itself, which needs this screen's window.
         roomModel.attachScreen(this)
         dev.forgesworn.kithmoot.relay.OrbotTrace.enable(intent)
@@ -222,16 +229,14 @@ class MainActivity : ComponentActivity() {
                 // Beside a call, another room opens in a second, chat-only
                 // instance, so the call's session, engine and notifications
                 // carry on untouched. Nothing a person navigates to ends a call.
-                val visitor: RoomViewModel = viewModel(key = "chat-only", factory = viewModelFactory {
-                    initializer { RoomViewModel(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]!!, chatOnly = true) }
-                })
+                val visitor by visitorModel
                 var visiting by rememberSaveable { mutableStateOf(false) }
-                SideEffect { traceVisitor = visitor; traceVisiting = visiting }
+                SideEffect { traceVisiting = visiting }
                 val callStage by model.stage.collectAsState()
                 val callRoom by model.room.collectAsState()
                 val callVideos by model.videos.collectAsState()
                 val callAccount by model.start.collectAsState()
-                val visitorStage by visitor.stage.collectAsState()
+                val visitorStage = if (visiting) visitor.stage.collectAsState().value else Stage.START
                 // A link opened beside a docked call belongs to the displayed chat instance.
                 val nodeJoinModel = if (visiting) visitor else model
                 val nodeJoin by nodeJoinModel.nodeJoin.collectAsState()
@@ -394,10 +399,10 @@ class MainActivity : ComponentActivity() {
                     }
                     locked = false
                 }
-                val visitorRoom by visitor.room.collectAsState()
+                val visitedRoomId = if (visiting) visitor.room.collectAsState().value.roomId else null
                 val waitingKnocks by dev.forgesworn.kithmoot.node.NodeKnocks.all.collectAsState()
                 // The room on screen lists its own knocks; every other room's wait over it.
-                val shownRoom = if (visiting) visitorRoom.roomId.takeIf { visitorStage == Stage.ROOM } else callRoom.roomId.takeIf { callStage == Stage.ROOM }
+                val shownRoom = if (visiting) visitedRoomId.takeIf { visitorStage == Stage.ROOM } else callRoom.roomId.takeIf { callStage == Stage.ROOM }
                 androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
                 if (visiting) {
                     KithMootApp(
@@ -521,7 +526,7 @@ class MainActivity : ComponentActivity() {
         if (dev.forgesworn.kithmoot.relay.OrbotTrace.snapshotRequested(intent)) {
             dev.forgesworn.kithmoot.relay.OrbotTrace.beginSnapshot(intent)
             roomModel.recordTorTraceState(selected = !traceVisiting)
-            traceVisitor?.recordTorTraceState(selected = traceVisiting)
+            if (visitorModel.isInitialized()) visitorModel.value.recordTorTraceState(selected = traceVisiting)
             dev.forgesworn.kithmoot.relay.OrbotTrace.export(applicationContext, intent)
             return
         }
