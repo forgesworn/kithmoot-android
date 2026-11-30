@@ -26,6 +26,31 @@ class RoomRecoveryTest {
             name, now, host, host.invitation.canonicalInviter)
     }
 
+    @Test fun `home inbox addresses open the encrypted index once and reflect later changes`() {
+        val disk = MemoryStorage()
+        var reads = 0
+        val repository = RoomRepository(object : RoomStorage by disk {
+            override fun read(): ByteArray? { reads++; return disk.read() }
+        })
+        val first = room()
+        val second = room()
+        repository.save(first)
+        repository.save(second)
+        val selected = setOf(first.id, second.id)
+        reads = 0
+        assertTrue(repository.inboxAddresses(emptySet(), null).isEmpty())
+        assertEquals(0, reads)
+        assertEquals(setOf(SavedInboxAddress(first.id, first.participant, first.devicePubkey),
+            SavedInboxAddress(second.id, second.participant, second.devicePubkey)),
+            repository.inboxAddresses(selected, null).toSet())
+        assertEquals(1, reads)
+        repository.forget(first.id)
+        assertEquals(listOf(second.id), repository.inboxAddresses(selected, null).map { it.room })
+        disk.value = byteArrayOf(0)
+        assertFailsWith<RoomStorageException> { repository.inboxAddresses(selected, null) }
+        assertFailsWith<RoomStorageException> { repository.roomIds() }
+    }
+
     @Test fun `group members return days later without holding any inviter key`() {
         val original = room(persistent = true)
         val member = PrimaryIdentity.create(original.id, now + 3600, now)

@@ -1,3 +1,7 @@
+## 0.6.194 (30 November 2026)
+
+- The home screen reads the encrypted room list once when updating unread counts, even with many saved rooms.
+
 ## 0.6.193 (29 November 2026)
 
 - Android reconnects room notifications when a locked phone switches networks, so messages can alert you while the screen stays off.
