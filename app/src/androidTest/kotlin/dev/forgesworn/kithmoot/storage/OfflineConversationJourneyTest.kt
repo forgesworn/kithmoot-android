@@ -126,9 +126,12 @@ class OfflineConversationJourneyTest {
                     it.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
                         .hideSoftInputFromWindow(it.window.decorView.windowToken, 0)
                 }
-                ui.await("old saved file reference") { ui.hasText("Signed meeting record") }
+                ui.await("old saved file reference") { ui.hasDescription("File, Minutes-90days.pdf") }
                 ui.click("Show in conversation")
-                ui.await("context after jumping") { ui.hasText("Minutes from the previous quarter") }
+                ui.await("context after jumping") {
+                    !ui.hasText("Search messages or people") && ui.hasDescription("File, Minutes-90days.pdf") &&
+                        (ui.hasText("Minutes from the previous quarter") || ui.hasDescription("Go to Somebody's message: Minutes from the previous quarter"))
+                }
             }
             ui.click("Back to chats")
             ui.await("room teardown") { model.stage.value == Stage.START && !model.start.value.busy }
