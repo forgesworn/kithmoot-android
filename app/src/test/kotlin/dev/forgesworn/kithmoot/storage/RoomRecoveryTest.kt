@@ -26,6 +26,12 @@ class RoomRecoveryTest {
             name, now, host, host.invitation.canonicalInviter)
     }
 
+    @Test fun `conversation retention follows saved group lifetime`() {
+        assertFalse(room(persistent = false).keepsConversation())
+        assertTrue(room(persistent = true).keepsConversation())
+        assertFalse(room(persistent = true).withRoomLifetime(now + 3600, false, now).keepsConversation())
+    }
+
     @Test fun `home inbox addresses open the encrypted index once and reflect later changes`() {
         val disk = MemoryStorage()
         var reads = 0

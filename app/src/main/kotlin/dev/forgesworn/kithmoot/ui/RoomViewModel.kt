@@ -29,6 +29,10 @@ import dev.forgesworn.kithmoot.epoch.NativeHostingStatus
 import dev.forgesworn.kithmoot.epoch.NativeHostingLifecycle
 import dev.forgesworn.kithmoot.epoch.NativeKeeperEndpoints
 import dev.forgesworn.kithmoot.storage.NativeKeeperVault
+import dev.forgesworn.kithmoot.storage.ConversationHistory
+import dev.forgesworn.kithmoot.storage.SavedConversation
+import dev.forgesworn.kithmoot.storage.keepsConversation
+import dev.forgesworn.kithmoot.session.MessageRef
 import dev.forgesworn.kithmoot.storage.NativeRoomCreation
 import dev.forgesworn.kithmoot.storage.RoomRekeyVault
 
@@ -404,7 +408,11 @@ data class RendezvousView(
     val message: String? = null,
 )
 
+data class OfflineRoomView(val room: String, val name: String, val participant: String, val account: String?, val epoch: Int,
+    val expires: Long, val history: SavedConversation)
+
 data class StartState(
+    val offlineRoom: OfflineRoomView? = null,
     val signetContacts: SignetDirectoryView = SignetDirectoryView(),
     val contactInbox: ContactInboxView = ContactInboxView(),
     val nostrPeople: dev.forgesworn.kithmoot.account.NostrPeopleView = dev.forgesworn.kithmoot.account.NostrPeopleView(),
@@ -667,6 +675,7 @@ data class RoomState(
      *  (`TileTrack.trackId`). See ui/room/ShareMarks.kt. */
     val shareMarks: Map<String, List<LiveMark>> = emptyMap(),
     val chat: List<ChatMessage> = emptyList(),
+    val savedConversation: SavedConversation? = null,
     val composerDraft: dev.forgesworn.kithmoot.ui.room.ChatComposerDraft? = null,
     val composerDraftSaveFailed: Boolean = false,
     val chatAttachments: List<ChatAttachment> = emptyList(),
@@ -4224,6 +4233,7 @@ class RoomViewModel @JvmOverloads constructor(
                         try {
                             savedRoomSummaries().filter { it.account == account }.forEach { room ->
                                 savedRooms.get(room.id)?.let { saved ->
+                                    historyFor(saved).forget()
                                     dev.forgesworn.kithmoot.storage.PendingChatVault(getApplication(), saved.id,
                                         saved.participant, saved.devicePubkey).outbox.clear()
                                 }
@@ -4945,6 +4955,7 @@ class RoomViewModel @JvmOverloads constructor(
                 val partial = nodeStore.custody(it.participant, id)
                 if (partial != null && partial.wire["rootKey"] == null) { nodeStore.forgetRoom(id); nodeJoinIdentities.forgetRoom(id) }
             }
+            historyFor(it).forget()
             recordingApplication.forgetRecordingsForRoom(id)
             RoomSharingVault(getApplication(), it.id, it.participant, it.devicePubkey).forget()
             AssignmentVault(getApplication(),id,it.participant).reset()
@@ -5011,6 +5022,7 @@ class RoomViewModel @JvmOverloads constructor(
             linkConsents.reset()
             standaloneWokConsents.reset()
             readable.forEach { saved ->
+                historyFor(saved).forget()
                 recordingApplication.forgetRecordingsForRoom(saved.id)
                 RoomSharingVault(getApplication(), saved.id, saved.participant, saved.devicePubkey).forget()
                 dev.forgesworn.kithmoot.storage.StorageGrantVault(getApplication(), saved.id, saved.devicePubkey).forget()
@@ -5342,9 +5354,77 @@ class RoomViewModel @JvmOverloads constructor(
         _start.update { it.copy(error = "Allow Nearby devices to open this room over Bluetooth. Its connection choice has not changed.") }
     }
 
+    private data class Reader(val room: String, val epoch: Int, val archive: ConversationHistory)
+    @Volatile private var reader: Reader? = null
+
+    private fun historyFor(saved: SavedRoom) =
+        ConversationHistory.onDevice(getApplication(), saved.id, saved.participant, saved.devicePubkey)
+
+    fun markConversationRead(room: String, message: MessageRef) {
+        val current = reader?.takeIf { it.room == room } ?: return
+        if (_room.value.roomId != room && _start.value.offlineRoom?.room != room) return
+        viewModelScope.launch(Dispatchers.IO) { runCatching { current.archive.mark(current.epoch, message) } }
+    }
+
+    fun closeOfflineReader() {
+        stopOpening()
+        _start.update { it.copy(offlineRoom = null, error = null) }
+        reader = null
+    }
+
+    /** Read-only while the normal room opening negotiates live access. No transport or signing capability is installed. */
+    private suspend fun showSavedConversation(saved: SavedRoom) {
+        if (!saved.keepsConversation()) return
+        val now = epochSeconds()
+        val account = if (saved.viaAccount) accounts.load()?.pubkey ?: return else null
+        if (account != null && (account != saved.participant || _start.value.account?.pubkey != account)) return
+        val epoch = saved.authority?.let {
+            val state = roomEpochs.get(saved.id) ?: return
+            try {
+                if (state.authority != it || state.phase != EpochPhase.ACTIVE || saved.participant in state.removed ||
+                    state.currentEpoch < (saved.epochHint ?: 0)) return
+                state.currentEpoch
+            } finally { state.currentSecret.fill(0) }
+        } ?: 0
+        if (saved.nativeAuthority != null) {
+            NativeKeeperVault.forSavedRoom(getApplication(), saved).open().use { source ->
+                val retained = source.snapshot()
+                if (retained.phase != dev.forgesworn.kithmoot.epoch.KeeperPhase.ACTIVE || retained.epoch != epoch ||
+                    retained.pending.isNotEmpty() || retained.replacement != null) return
+            }
+        }
+        var expires = when {
+            saved.viaAccount -> saved.keptCredentialExpiry(now) ?: return
+            saved.secondary -> saved.offlineIdentity(now).credential.tagValue("expiration")?.toLongOrNull() ?: return
+            else -> Long.MAX_VALUE / 1000
+        }
+        saved.nodeRoom?.let { node ->
+            val held = nodeStore.custody(saved.participant, saved.id) ?: return
+            if (held.node.event.id != node.event.id || held.device != saved.devicePubkey || held.phase != "admitted" ||
+                held.pendingClose != null || held.pendingRekey != null || held.epochHint > epoch) return
+            val grant = held.grant ?: return
+            if (!NodeRooms.verifyGrant(grant, node, held.device, now)) return
+            val receiver = dev.forgesworn.kithmoot.protocol.GrantReceiver.restore(node.authority, node.room, held.device, held.receiver)
+            receiver.offer(grant)
+            val current = receiver.grantsFor(java.net.URI(node.origin).host, now).firstOrNull {
+                it.event.id == NostrEvent.fromJson(grant).id
+            } ?: return
+            expires = minOf(expires, current.expiration, node.endsAt ?: Long.MAX_VALUE)
+        }
+        val archive = historyFor(saved)
+        val history = archive.load(epoch)
+        if (history.messages.isEmpty()) return
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        reader = Reader(saved.id, epoch, archive)
+        _start.update { it.copy(offlineRoom = OfflineRoomView(saved.id, saved.chatLabel ?: saved.name,
+            saved.participant, account, epoch, expires, history)) }
+    }
+
     fun reopenRoom(id: String) = _start.value.savedRooms.firstOrNull { it.id == id }?.name.let { name ->
         enter(label = name?.takeIf { it.isNotBlank() } ?: "That room", opening = openingLine(name, "the room")) {
-            openSaved(savedRooms.get(id) ?: throw RoomRecoveryException("This room is no longer saved on this device."))
+            val saved = savedRooms.get(id) ?: throw RoomRecoveryException("This room is no longer saved on this device.")
+            runCatching { showSavedConversation(saved) }
+            openSaved(saved)
         }
     }
 
@@ -5553,7 +5633,7 @@ class RoomViewModel @JvmOverloads constructor(
     /** The body of [enter], with the gate already held. */
     private fun runEnter(opening: String, block: suspend () -> Unit) {
         lastRoomEntryDiagnostic = null
-        _start.update { it.copy(busy = true, error = null, opening = opening) }
+        _start.update { it.copy(busy = true, error = null, opening = opening, offlineRoom = null) }
         val networkToken = networkPolicy.token()
         entryJob = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             var opened = false
@@ -5566,6 +5646,8 @@ class RoomViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 lastRoomEntryDiagnostic = roomEntryFailureDiagnostic(e)
+                // A definitive local denial must close any read-only preview shown while opening.
+                if (e is RoomStorageException || e is RoomRecoveryException) _start.update { it.copy(offlineRoom = null) }
                 val oldJob = gate.withLock {
                     sessionScope?.coroutineContext?.get(Job).also { closeSession() }
                         .also { _room.value = RoomState(background = backgrounds.load()); _stage.value = Stage.START }
@@ -5601,6 +5683,7 @@ class RoomViewModel @JvmOverloads constructor(
                         _start.update { it.copy(busy = false, opening = null) }
                         if (opened && session != null) {
                             _stage.value = Stage.ROOM
+                            _start.update { it.copy(offlineRoom = null) }
                             // Opened behind other apps: the wait to park starts now.
                             if (!appVisible && parkJob?.isActive != true) armPark()
                         }
@@ -6990,12 +7073,18 @@ class RoomViewModel @JvmOverloads constructor(
                     if (_room.value.roomId == record.id) _room.update { it.copy(notice = "Your node is unavailable. Calls and room traffic are paused. Reopen to retry.") }
                 },
                 onRemoved = {
+                    _start.update { it.copy(offlineRoom = null) }
+                    historyFor(record).forget()
+                    _room.update { it.copy(savedConversation = null) }
                     if(node.existing?.destruct!=false)selfDestruct(record.id,force=true)
-                    else { leaveCall();nodeLiveRoom?.close();roomWork?.close();stopRoomBoard();_room.update { it.copy(roomUpdate="removed",notice="You were removed from this room. Your saved history remains on this device.") } }
+                    else { leaveCall();nodeLiveRoom?.close();roomWork?.close();stopRoomBoard();_room.update { it.copy(roomUpdate="removed",notice="You were removed from this room.") } }
                 },
                 onClosed = {
+                    _start.update { it.copy(offlineRoom = null) }
+                    historyFor(record).forget()
+                    _room.update { it.copy(savedConversation = null) }
                     if(node.existing?.destruct!=false)selfDestruct(record.id,force=true)
-                    else { leaveCall();nodeLiveRoom?.close();roomWork?.close();stopRoomBoard();_room.update { it.copy(roomUpdate="closed",notice="This room was closed. Your saved history remains on this device.") } }
+                    else { leaveCall();nodeLiveRoom?.close();roomWork?.close();stopRoomBoard();_room.update { it.copy(roomUpdate="closed",notice="This room was closed.") } }
                 }, now = ::epochSeconds, context = getApplication(),
                 blocked = dev.forgesworn.kithmoot.node.NodeKeeperBlocks.predicate(getApplication(), held.participant))
                 .also { nodeLiveRoom = it }
@@ -7184,6 +7273,9 @@ class RoomViewModel @JvmOverloads constructor(
                 ) } },
             )
         }
+        val archive = record.takeIf { it.keepsConversation() }?.let(::historyFor)
+        val toArchive = archive?.let { kotlinx.coroutines.channels.Channel<Pair<Int, ChatMessage>>(2000) }
+        val archiveOverflow = java.util.concurrent.atomic.AtomicBoolean(false)
         val chatJournal = if (!anonymousProfile) {
             dev.forgesworn.kithmoot.storage.PendingChatVault(getApplication(), record.id,
                 who.participant, who.devicePubkey).outbox
@@ -7276,6 +7368,9 @@ class RoomViewModel @JvmOverloads constructor(
                 record.authority?.let { authority -> for (rekey in rekeys) peekRekeyEpoch(rekey, record.id, authority)?.let { rekeyTimes[it] = rekey.createdAt } }
                 withContext(Dispatchers.IO) { roomEpochs.remember(record.id, secrets, rekeys, leftAt) }
             },
+            onHistoryMessage = { epoch, message ->
+                if (toArchive?.trySend(epoch to message)?.isFailure == true) archiveOverflow.set(true)
+            },
             onVerifiedOwnEvent = if (node == null && route.internet && !anonymousProfile && accountSession?.account?.pubkey == who.participant) {
                 // Queued, not launched per event: a room opens with its whole
                 // history at once, and one job per message held every IO
@@ -7337,7 +7432,7 @@ class RoomViewModel @JvmOverloads constructor(
         }
         closingChatComposer?.join()
         val composer = try {
-            chatJournal?.openDraft()?.let { draft ->
+            chatJournal?.takeIf { record.persistent && record.ends == null && !record.destruct }?.openDraft()?.let { draft ->
                 dev.forgesworn.kithmoot.ui.room.ChatComposerDraft(draft) { editor, failed ->
                     _room.update { if (it.composerDraft === editor) it.copy(composerDraftSaveFailed = failed) else it }
                 }
@@ -7349,11 +7444,16 @@ class RoomViewModel @JvmOverloads constructor(
             policy, projectContext, node, nodeRuntime, nativeEntry, quiet, cadenceAccess,
             standaloneConsent != null, epochAuthorityHost != null, announcedNode, nip77Ready,
             discardedOldQuiet, shared.refused.size, logoSeed?.record?.image,
-        ).copy(composerDraft = composer, composerDraftSaveFailed = chatJournal != null && composer == null)
+        ).copy(savedConversation = archive?.let { runCatching { it.load(openedEpoch.epoch) }.getOrNull() },
+            composerDraft = composer, composerDraftSaveFailed = chatJournal != null && record.persistent && record.ends == null && !record.destruct && composer == null)
         if (record.viaAccount) scope.launch {
             live.credentialExpiry.collect { expiresAt ->
                 _room.update { if (session === live) it.copy(roomAccessExpiresAt = expiresAt) else it }
             }
+        }
+        reader = archive?.let { Reader(record.id, openedEpoch.epoch, it) }
+        if (archive != null && toArchive != null) {
+            observeSavedConversation(record, live, scope, archive, toArchive, archiveOverflow)
         }
         observeRoomEpoch(live, scope)
         nodeRuntime?.inbox?.let { inbox -> scope.launch {
@@ -8425,6 +8525,38 @@ class RoomViewModel @JvmOverloads constructor(
 
     /** How many of this visit's epoch trouble lines have been dismissed. */
     private var epochTroubleDismissed = 0
+
+    private fun observeSavedConversation(record: SavedRoom, live: RoomSession, scope: CoroutineScope,
+        archive: ConversationHistory, arrivals: kotlinx.coroutines.channels.Channel<Pair<Int, ChatMessage>>,
+        overflow: java.util.concurrent.atomic.AtomicBoolean) {
+        fun current(epoch: Int) = session === live && (live.epochState.value as? dev.forgesworn.kithmoot.session.RoomEpochState.Active)?.epoch == epoch &&
+            (!record.viaAccount || _start.value.account?.pubkey == record.participant) && _room.value.roomUpdate !in setOf("removed", "closed")
+        fun save(epoch: Int, batch: List<ChatMessage>, checked: Long? = null) {
+            if (!current(epoch)) return
+            val state = runCatching { archive.merge(epoch, batch, epochSeconds(), checked) { current(epoch) } }.getOrNull()
+            _room.update { if (current(epoch)) it.copy(savedConversation = state) else it }
+        }
+        scope.launch(Dispatchers.IO) {
+            dev.forgesworn.kithmoot.relay.drainInBatches(arrivals) { batch ->
+                batch.groupBy { it.first }.forEach { (epoch, rows) -> save(epoch, rows.map { it.second }) }
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            combine(live.epochState, live.historyChecked) { state, checked -> state to checked }.collect { (state, checked) ->
+                val active = state as? dev.forgesworn.kithmoot.session.RoomEpochState.Active
+                if (active == null) {
+                    _room.update { if (session === live) it.copy(savedConversation = null) else it }
+                    if (state is dev.forgesworn.kithmoot.session.RoomEpochState.Removed || state is dev.forgesworn.kithmoot.session.RoomEpochState.Closed) {
+                        _start.update { it.copy(offlineRoom = null) }
+                        archive.forget()
+                    }
+                } else if (current(active.epoch)) {
+                    reader = Reader(record.id, active.epoch, archive)
+                    save(active.epoch, emptyList(), checked?.takeIf { it.first == active.epoch && !overflow.get() }?.second)
+                }
+            }
+        }
+    }
 
     private fun observeRoomEpoch(live: RoomSession, scope: CoroutineScope) {
         val closedRoom = savedRoom?.id
