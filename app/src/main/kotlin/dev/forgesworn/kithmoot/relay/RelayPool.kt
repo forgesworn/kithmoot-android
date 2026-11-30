@@ -123,6 +123,9 @@ interface RoomTransport {
      * subscribes with the full filters, which costs load and loses nothing.
      */
     fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long): Flow<NostrEvent> = subscribe(filters())
+    /** Only a carrier with loss-free replay evidence can confirm a history check. */
+    fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long, onComplete: () -> Unit): Flow<NostrEvent> =
+        subscribeCatchingUp(filters, skewSeconds)
 
     /**
      * The relay URLs this transport reads from and writes to, when it has
@@ -797,9 +800,12 @@ class RelayPool(
     override fun subscribeReplayed(filters: List<Filter>, onReplayComplete: () -> Unit): Flow<NostrEvent> =
         subscribe({ filters }, onReplayComplete = onReplayComplete)
 
-    override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long): Flow<NostrEvent> {
+    override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long): Flow<NostrEvent> =
+        subscribeCatchingUp(filters, skewSeconds) {}
+
+    override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long, onComplete: () -> Unit): Flow<NostrEvent> {
         require(skewSeconds >= 0)
-        return subscribeWithControl(filters, null, {}, {}, keeperRequests = false, catchUpSkewSeconds = skewSeconds)
+        return subscribeWithControl(filters, null, {}, onComplete, keeperRequests = false, catchUpSkewSeconds = skewSeconds)
     }
 
     /** Identical original authority requests may retry after an answer is lost.

@@ -1,3 +1,11 @@
+## 0.6.195 (218) — Saved conversations
+
+Persistent ordinary rooms keep up to 2,000 conversation records within 4 MiB in a device-encrypted, no-backup file scoped to the room, participant and device. This starts when this version receives verified messages. Edits and retractions apply in search and in the timeline. Forgetting the room removes its saved history. Quiet, anonymous, time-limited and self-destructing rooms do not keep this archive.
+
+An offline reader checks the saved identity, credential and local epoch before showing the last exchange. A node room also checks the retained device grant. Opening live still goes through the usual admission path. Search shows its local date range and can explicitly compare with a verified Bothy for the current epoch over its supported 30-day query window.
+
+Persistent room drafts keep text and the message being answered together under Android Keystore protection. Temporary room composers hold drafts in memory for the visit.
+
 ## 0.6.194 (217) — Faster saved-room startup
 
 The home screen reads the encrypted room list once when updating unread counts, even with many saved rooms.

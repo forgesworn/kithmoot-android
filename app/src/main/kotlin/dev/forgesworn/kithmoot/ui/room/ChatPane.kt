@@ -29,12 +29,14 @@ import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Schedule
 import dev.forgesworn.kithmoot.ui.DeliveryWords
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -189,16 +191,15 @@ fun ChatPane(
     targetRequest: Int = 0,
     onClearTarget: () -> Unit = {},
     composerDraft: ChatComposerDraft? = null,
+    history: dev.forgesworn.kithmoot.storage.SavedConversation? = null,
+    historyOnly: Boolean = false,
+    onPosition: (MessageRef) -> Unit = {},
+    bothy: dev.forgesworn.kithmoot.ui.Nip77ViewState? = null,
+    onCompareHistory: () -> Unit = {},
+    onFetchHistory: () -> Unit = {},
 ) {
     var expandedImage by remember { mutableStateOf<ExpandedAttachment?>(null) }
-    var visitDraft by rememberSaveable(stateSaver = boundedDraftSaver) { mutableStateOf(TextFieldValue("")) }
-    // An existing saved screen can still carry a draft from before the journal kept it.
-    LaunchedEffect(composerDraft) {
-        if (composerDraft != null && visitDraft.text.isNotEmpty()) {
-            if (composerDraft.value.text.isEmpty()) composerDraft.edit(visitDraft)
-            visitDraft = TextFieldValue("")
-        }
-    }
+    var visitDraft by remember(selfParticipant) { mutableStateOf(TextFieldValue("")) }
     fun currentDraft() = composerDraft?.value ?: visitDraft
     fun replaceDraft(next: TextFieldValue) {
         if (composerDraft == null) visitDraft = next else composerDraft.edit(next)
@@ -215,7 +216,7 @@ fun ChatPane(
     var deletePendingId by remember { mutableStateOf<String?>(null) }
     var removePendingId by remember { mutableStateOf<String?>(null) }
     var editPendingId by remember { mutableStateOf<String?>(null) }
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
     var emojiOpen by remember { mutableStateOf(false) }
     var artworkSearchOpen by remember { mutableStateOf(false) }
     var artworkStartTab by remember { mutableStateOf(ArtworkTab.EMOJI) }
@@ -229,7 +230,11 @@ fun ChatPane(
     // The own message whose two ticks were opened, by id.
     var deliveredTarget by remember { mutableStateOf<String?>(null) }
     // The message the next send answers, by its key in the conversation.
-    var replyKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var visitReply by remember(selfParticipant) { mutableStateOf<MessageRef?>(null) }
+    val replyKey = (composerDraft?.reply ?: visitReply)?.key
+    fun answer(target: MessageRef?) {
+        if (composerDraft != null) composerDraft.answer(target) else visitReply = target
+    }
     var replyFocusRequest by remember { mutableIntStateOf(0) }
     val inputFocus = rememberChatInputFocus(replyFocusRequest)
     // A followed quote: where to go, and the message marked for a moment once there.
@@ -249,11 +254,14 @@ fun ChatPane(
     // a retracted one shown as such, and every message in time order, a reply
     // among them with a quote of the message it answers. See Messages.kt and
     // docs/messages.md in the reference implementation.
-    val resolved = remember(messages) { resolveConversation(messages) }
+    val all = remember(history?.messages, messages) {
+        if (history == null) messages else (messages + history.messages).distinctBy(::refOf)
+    }
+    val resolved = remember(all) { resolveConversation(all) }
     val reactionIndex = remember(messages) { reactionUpdatesByTarget(messages) }
     // A reply's target that has gone (retracted, or another conversation) is let go.
     val replyTarget = replyKey?.let { resolved.byKey[it] }?.takeIf { !it.retracted }
-    LaunchedEffect(replyKey, replyTarget == null) { if (replyKey != null && replyTarget == null) replyKey = null }
+    LaunchedEffect(replyKey, resolved) { if (replyKey?.let { resolved.byKey[it]?.retracted } == true) answer(null) }
     val privateInvitations = remember(messages, selfParticipant) {
         messages.asReversed().filter { message ->
             val invite = message.invite
@@ -273,7 +281,15 @@ fun ChatPane(
         }
         return sentAs?.takeIf { it.isNotBlank() } ?: nameIn(quote.ref.participant) ?: NAMELESS
     }
-    val rows = remember(resolved) { resolved.byKey.values.sortedWith(compareBy(compareMessages) { it.original }) }
+    var allSaved by remember { mutableStateOf(false) }
+    val allRows = remember(resolved) { resolved.byKey.values.sortedWith(compareBy(compareMessages) { it.original }) }
+    val initialRead = remember { history?.read }
+    val rows = remember(allRows, allSaved, initialRead, targetMessage) {
+        if (history == null || allSaved || targetMessage != null) allRows else {
+            val marker = initialRead?.let { ref -> allRows.indexOfFirst { refOf(it.original) == ref } } ?: -1
+            allRows.drop(minOf(if (marker >= 0) marker else allRows.size, (allRows.size - 500).coerceAtLeast(0)))
+        }
+    }
     val conversation = remember(rows) { rows.map { it.shown } }
     // Who confirmed one of this person's messages, by the name the room shows them by.
     val deliveredNameOf: (String) -> String = remember(messages, profiles) {
@@ -292,7 +308,7 @@ fun ChatPane(
             when {
                 r.retracted -> query.isBlank()
                 query.isBlank() -> true
-                else -> listOf(message.body, message.name.orEmpty(), message.participant, profiles[message.participant]?.name.orEmpty())
+                else -> (listOf(message.body, message.name.orEmpty(), message.participant, profiles[message.participant]?.name.orEmpty()) + message.attachments.mapNotNull { it.name })
                     .any { it.contains(query.trim(), ignoreCase = true) }
             }
         }
@@ -375,7 +391,17 @@ fun ChatPane(
         }
         jumpTo = null
     }
+    var restored by remember { mutableStateOf(false) }
     LaunchedEffect(visible.size, shownPending.size, conversation.lastOrNull()?.id, query) {
+        if (!restored && visible.isNotEmpty() && query.isBlank() && targetMessage == null) {
+            restored = true
+            val index = initialRead?.let { ref -> visibleRefs.indexOf(ref) } ?: -1
+            if (index >= 0 && index < visible.lastIndex) {
+                following = false
+                listState.scrollToItem(index)
+                anchorEstablished = true
+            }
+        }
         val latest = conversation.lastOrNull()
         if (targetMessage == null && query.isBlank() && latest != null && visible.isNotEmpty()) {
             if (latest.id != lastMessageId && latest.participant == selfParticipant && lastMessageId != null) following = true
@@ -383,6 +409,18 @@ fun ChatPane(
             lastMessageId = latest.id
         } else if (targetMessage == null && query.isBlank() && shownPending.isNotEmpty() && following) listState.scrollToItem(lastIndex)
         if (targetMessage == null && query.isBlank() && (visible.isNotEmpty() || shownPending.isNotEmpty())) anchorEstablished = true
+    }
+    val markPosition by rememberUpdatedState(onPosition)
+    LaunchedEffect(listState, visibleRefs, searching, restored) {
+        if (history != null && !searching && restored) {
+            snapshotFlow {
+                val layout = listState.layoutInfo.visibleItemsInfo
+                val index = if (listState.canScrollForward) layout.firstOrNull()?.index else layout.lastOrNull()?.index
+                index?.let { visibleRefs.getOrNull(it.coerceAtMost(visibleRefs.lastIndex)) }
+            }.collectLatest { ref ->
+                if (ref != null) { kotlinx.coroutines.delay(200); markPosition(ref) }
+            }
+        }
     }
     LaunchedEffect(latestRequest) {
         if (latestRequest > 0 && query.isBlank()) {
@@ -397,13 +435,16 @@ fun ChatPane(
     fun send() {
         if (canSend && !sending && !mediaBusy && (draft.text.isNotBlank() || attachments.isNotEmpty() || artwork.isNotEmpty())) {
             val submitted = currentDraft().text
-            val clear = { if (currentDraft().text == submitted) replaceDraft(TextFieldValue("")) }
             val answering = replyTarget
             val answeringKey = replyKey
-            if (answering != null && onReply != null) onReply(submitted, answering.original) {
-                clear()
-                if (replyKey == answeringKey) replyKey = null
-            } else onSend(submitted, clear)
+            val clear = {
+                if (currentDraft().text == submitted && (composerDraft?.reply ?: visitReply)?.key == answeringKey) {
+                    replaceDraft(TextFieldValue(""))
+                    answer(null)
+                }
+            }
+            if (answering != null && onReply != null) onReply(submitted, answering.original, clear)
+            else if (replyKey == null) onSend(submitted, clear)
         }
     }
     // The one-time notice, for a picked image or a long paste waiting at Send; hidden while the choices are open over it.
@@ -418,6 +459,10 @@ fun ChatPane(
     val compactArtworkSearch = emojiOpen && artworkSearchOpen && maxHeight < 300.dp
     val trayHeight = if (compactArtworkSearch) maxHeight else (maxHeight * 0.48f).coerceIn(160.dp, 320.dp)
     Column(Modifier.fillMaxSize()) {
+        if (history != null && (historyOnly || relaysUp == 0)) Text(
+            "Saved on this device · " + (history.checkedAt?.let { "last confirmed sync " + messageTime(it) }
+                ?: history.updatedAt?.let { "updated " + messageTime(it) + " · full sync unconfirmed" } ?: "sync unconfirmed"),
+            Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
         if (targetMessage != null) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (targetLocated) "Message opened from workspace" else if (targetWaited)
                 "The message is not in the history loaded here." else "Loading the originating message…",
@@ -475,7 +520,19 @@ fun ChatPane(
                     if (query.isNotEmpty()) TextButton(onClick = { query = "" }) { Text("Clear") }
                     else IconButton(onClick = { localSearchOpen = false; onCloseSearch() }) { Icon(Icons.Filled.Close, "Close search") }
                 })
-            Text("Searches messages loaded on this device", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
+            val first = rows.firstOrNull()?.original?.sentAt
+            val last = rows.lastOrNull()?.original?.sentAt
+            Text(if (history == null) "Searches messages loaded on this device" else
+                "${if (allSaved || rows.size == allRows.size) "All saved history" else "Recent history"} on this device · ${rows.size} messages" +
+                    if (first != null && last != null) " · ${messageDate(first)} – ${messageDate(last)}" else "",
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
+            if (history != null && !allSaved && allRows.size > rows.size)
+                TextButton(onClick = { allSaved = true }) { Text("Search all saved messages") }
+            if (bothy?.available == true) {
+                Text(bothy.detail, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelSmall)
+                if (bothy.fetchAvailable) TextButton(onFetchHistory, enabled = !bothy.busy) { Text("Fetch compared messages from Bothy") }
+                else TextButton(onCompareHistory, enabled = !bothy.busy) { Text("Compare encrypted history with Bothy (30 days)") }
+            }
         }
         Box(Modifier.weight(1f)) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -485,6 +542,10 @@ fun ChatPane(
                 itemsIndexed(visible, key = { _, row -> refOf(row.original).key }) { index, r ->
                     if (index == 0) leadingNotes.forEach { NoteLine(it) }
                     val message = r.shown
+                    if (searching && query.isNotBlank()) TextButton(onClick = {
+                        following = false; allSaved = true; query = ""; localSearchOpen = false; onCloseSearch()
+                        jumpTo = refOf(r.original); jumpRequest++
+                    }) { Text("Show in conversation") }
                     val mine = message.participant == selfParticipant
                     // Only this device's own messages have one; another device's, or one from before ticks, has none.
                     val tick = if (mine) delivery.ticks[r.original.id] else null
@@ -561,7 +622,7 @@ fun ChatPane(
                                 if (addressed) Text("Mentioned you", style = MaterialTheme.typography.labelMedium, color = if (mine) tokens.onMine else MaterialTheme.colorScheme.primary)
                                 // A link takes its own tap; anywhere else the bubble's tap and hold still open reactions.
                                 val messageText = if (r.retracted) "Message retracted" else artworkMessageText(message.body, message.artwork)
-                                if (messageText.isNotEmpty()) PackMessageText(messageText, style = MaterialTheme.typography.bodyLarge,
+                                if (messageText.isNotEmpty()) PackMessageText(messageText, modifier = Modifier.onGloballyPositioned { dev.forgesworn.kithmoot.StartupTiming.readable() }, style = MaterialTheme.typography.bodyLarge,
                                     color = if (r.retracted) metaInk else bubbleInk, linkColor = if (mine) tokens.onMine else MaterialTheme.colorScheme.primary)
                                 if (!r.retracted) message.attachments.forEachIndexed { attachmentIndex, attachment ->
                                     val open = { expandedImage = ExpandedAttachment(refOf(r.original), attachmentIndex, attachment) }
@@ -642,6 +703,7 @@ fun ChatPane(
                 ) { Icon(Icons.Filled.KeyboardArrowDown, "Jump to the latest message") }
             }
         }
+        if (historyOnly) return@Column
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
         if (emojiOpen) ArtworkTray(
             onClose = { emojiOpen = false }, memberPackAvailable = memberPackAvailable, unlockMemberPacks = unlockMemberPacks,
@@ -734,11 +796,12 @@ fun ChatPane(
         }
         if (!compactArtworkSearch) {
             val canAddFile = canSend && !torOnly && internetAllowed
-            val canPost = canSend && (draft.text.isNotBlank() || attachments.isNotEmpty() || artwork.isNotEmpty()) && !sending && !mediaBusy
+            if (replyKey != null && replyTarget == null) ReplyingBar("Reply target unavailable", "Wait for history or cancel this reply.", onCancel = { answer(null) })
+            val canPost = canSend && (replyKey == null || replyTarget != null) && (draft.text.isNotBlank() || attachments.isNotEmpty() || artwork.isNotEmpty()) && !sending && !mediaBusy
             replyTarget?.let { target ->
                 val mineToo = target.original.participant.equals(selfParticipant, ignoreCase = true)
                 val who = if (mineToo) "yourself" else target.original.name?.takeIf { it.isNotBlank() } ?: nameIn(target.original.participant) ?: NAMELESS
-                ReplyingBar("Replying to $who", quoteSnippet(target.shown).ifEmpty { target.shown.body }, onCancel = { replyKey = null })
+                ReplyingBar("Replying to $who", quoteSnippet(target.shown).ifEmpty { target.shown.body }, onCancel = { answer(null) })
             }
             ChatComposerRow(draft, inputFocus.requester, canSend, sending, canAddFile, canPost,
                 onEdit = ::replaceDraft, onAddFile = { mediaOpen = !mediaOpen },
@@ -857,7 +920,7 @@ fun ChatPane(
             }
         }, dismissButton = { Row {
             if (onReply != null && canSend && targetKey != null && resolvedTarget?.retracted != true) TextButton(onClick = {
-                replyKey = targetKey; reactionTarget = null; replyFocusRequest++
+                answer(refOf(target)); reactionTarget = null; replyFocusRequest++
             }) { Text("Reply") }
             if (bodyText != null) TextButton(onClick = {
                 clipboard.setText(androidx.compose.ui.text.AnnotatedString(bodyText))

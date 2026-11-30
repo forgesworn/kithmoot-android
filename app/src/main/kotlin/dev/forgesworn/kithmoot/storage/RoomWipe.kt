@@ -18,6 +18,8 @@ class RoomWipeTarget(val roomId: String, val participant: String, val devicePubk
 enum class RoomWipeStep {
     /** Messages kept on this phone and not yet sent (`PendingChatVault`). */
     PENDING_OUTBOX,
+    /** Verified conversation rows and reading position kept on this device. */
+    CONVERSATION_HISTORY,
     /** Delivery state (`DeliveryVault`): the one tick, which messages this device confirmed, and who confirmed its own. */
     DELIVERY_TICKS,
     /** Scoped file-host deletion permissions; room identifiers are removed immediately. */
@@ -75,7 +77,7 @@ class RoomWipe(private val steps: Map<RoomWipeStep, suspend (RoomWipeTarget) -> 
         for (step in RoomWipeStep.entries.filter { it in only }) {
             // Keep the public alias reference until both independent native stores are gone.
             if (step == RoomWipeStep.SAVED_ROOM && left.any { it in setOf(RoomWipeStep.NATIVE_COURIER, RoomWipeStep.NATIVE_AUTHORITY,
-                    RoomWipeStep.NODE_CUSTODY, RoomWipeStep.NODE_JOIN_IDENTITIES) }) {
+                    RoomWipeStep.NODE_CUSTODY, RoomWipeStep.NODE_JOIN_IDENTITIES, RoomWipeStep.CONVERSATION_HISTORY) }) {
                 left += step; continue
             }
             try { steps.getValue(step)(target) }
