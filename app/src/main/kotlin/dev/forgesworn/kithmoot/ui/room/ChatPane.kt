@@ -120,6 +120,15 @@ data class ComposerDelivery(
     val onRetryNotKept: (String) -> Unit = {},
 )
 
+/** Text for the current visit survives switching panes and never enters saved instance state. */
+internal class ChatVisitState {
+    val draft = mutableStateOf(TextFieldValue(""))
+    val reply = mutableStateOf<MessageRef?>(null)
+    val query = mutableStateOf("")
+}
+
+internal val LocalChatVisit = androidx.compose.runtime.staticCompositionLocalOf<ChatVisitState?> { null }
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatPane(
@@ -199,7 +208,8 @@ fun ChatPane(
     onFetchHistory: () -> Unit = {},
 ) {
     var expandedImage by remember { mutableStateOf<ExpandedAttachment?>(null) }
-    var visitDraft by remember(selfParticipant) { mutableStateOf(TextFieldValue("")) }
+    val visit = LocalChatVisit.current ?: remember(selfParticipant) { ChatVisitState() }
+    var visitDraft by visit.draft
     fun currentDraft() = composerDraft?.value ?: visitDraft
     fun replaceDraft(next: TextFieldValue) {
         if (composerDraft == null) visitDraft = next else composerDraft.edit(next)
@@ -216,7 +226,7 @@ fun ChatPane(
     var deletePendingId by remember { mutableStateOf<String?>(null) }
     var removePendingId by remember { mutableStateOf<String?>(null) }
     var editPendingId by remember { mutableStateOf<String?>(null) }
-    var query by remember { mutableStateOf("") }
+    var query by visit.query
     var emojiOpen by remember { mutableStateOf(false) }
     var artworkSearchOpen by remember { mutableStateOf(false) }
     var artworkStartTab by remember { mutableStateOf(ArtworkTab.EMOJI) }
@@ -230,8 +240,9 @@ fun ChatPane(
     // The own message whose two ticks were opened, by id.
     var deliveredTarget by remember { mutableStateOf<String?>(null) }
     // The message the next send answers, by its key in the conversation.
-    var visitReply by remember(selfParticipant) { mutableStateOf<MessageRef?>(null) }
-    val replyKey = (composerDraft?.reply ?: visitReply)?.key
+    var visitReply by visit.reply
+    fun currentReply() = if (composerDraft != null) composerDraft.reply else visitReply
+    val replyKey = currentReply()?.key
     fun answer(target: MessageRef?) {
         if (composerDraft != null) composerDraft.answer(target) else visitReply = target
     }
@@ -438,7 +449,7 @@ fun ChatPane(
             val answering = replyTarget
             val answeringKey = replyKey
             val clear = {
-                if (currentDraft().text == submitted && (composerDraft?.reply ?: visitReply)?.key == answeringKey) {
+                if (currentDraft().text == submitted && currentReply()?.key == answeringKey) {
                     replaceDraft(TextFieldValue(""))
                     answer(null)
                 }
