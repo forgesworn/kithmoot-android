@@ -129,7 +129,7 @@ class BackgroundCallListenerService : Service() {
     private val rooms = java.util.concurrent.ConcurrentHashMap<String, RoomHandle>()
     private val coordinators = mutableMapOf<String, IncomingCallRingCoordinator>()
     private val flushing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    @Volatile private var network = true
+    private val network = BackgroundNetwork()
     @Volatile private var reconciled = false
     /** The notification last shown, so a start while running (the app coming to the front) keeps it. */
     @Volatile private var shown: Notification? = null
@@ -277,7 +277,7 @@ class BackgroundCallListenerService : Service() {
     private val reconcileMutex = kotlinx.coroutines.sync.Mutex()
 
     /** Returns false when the service should stop: nothing has work. */
-    private suspend fun reconcileNow(): Boolean = reconcileMutex.withLock {
+    private suspend fun reconcileNow(recoverNetwork: Boolean = false): Boolean = reconcileMutex.withLock {
         val application = application as KithMootApplication
         val ringSettings = CallRingSettings(this)
         val ringToggle = BackgroundRingSettings(this).enabled()
@@ -303,6 +303,7 @@ class BackgroundCallListenerService : Service() {
 
         val wantedIds = wanted.map { it.watch.stableRoomId }.toSet()
         rooms.keys.filterNot { it in wantedIds }.forEach { id -> closeAndJoin(rooms.remove(id)) }
+        val recoveringPools = if (recoverNetwork && network.online) mutableSetOf<RelayPool>() else null
         for (candidate in wanted) {
             val id = candidate.watch.stableRoomId
             val delivery = id in delivering
@@ -311,15 +312,18 @@ class BackgroundCallListenerService : Service() {
                 if (!dev.forgesworn.kithmoot.account.privatePairedRelayRoom(candidate.saved.relays) {
                     application.linkConsents.activeRoute(candidate.saved.participant, candidate.saved.id, it) != null
                 }) application.accountNetwork.token().generation else null).joinToString("|")
-            if (rooms[id]?.key != key || rooms[id]?.node?.failed == true) {
+            val previous = rooms[id]
+            if (previous == null || previous.key != key || previous.node?.failed == true) {
                 // Opened before the old one closes, so a shared pool this room
                 // was the last on is not stopped only to be started again.
-                val previous = rooms[id]
                 if (candidate.saved.nodeRoom != null) closeAndJoin(previous)
                 try { rooms[id] = open(candidate, key, bell = id in ringing, delivery = delivery) }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { rooms.remove(id) }
                 if (candidate.saved.nodeRoom == null) closeAndJoin(previous)
+            } else if (recoveringPools?.add(previous.pool) == true) {
+                // Rooms sharing an existing pool need only one replacement connection.
+                if (previous.node != null) previous.node.reconnect() else previous.pool.reconnect(networkChanged = true)
             }
         }
         reconciled = true
@@ -340,7 +344,7 @@ class BackgroundCallListenerService : Service() {
         invitationJob = scope.launch {
             fun current() = !invitationUiVisible && networkPolicy.current(token) && app.accounts.activePubkey.value == wanted &&
                 alerts.enabledSince(wanted) > 0 && NotificationManagerCompat.from(app).areNotificationsEnabled()
-            try { watchPrivateInvitations(app, signer, this, publicSockets, ::current) }
+            try { watchPrivateInvitations(app, signer, this, publicSockets, network, ::current) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { /* Retry on the next reconcile. */ }
         }
@@ -762,14 +766,26 @@ class BackgroundCallListenerService : Service() {
 
     private fun watchNetwork() {
         val manager = getSystemService(ConnectivityManager::class.java)
-        network = manager.getNetworkCapabilities(manager.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        manager.activeNetwork?.let { active ->
+            network.capabilities(active.networkHandle,
+                manager.getNetworkCapabilities(active)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
+        }
+        network.onRecovery(scope) {
+            try { reconcileNow(recoverNetwork = true) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* The regular listener loop retries rooms that could not open. */ }
+        }
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: android.net.Network, capabilities: NetworkCapabilities) {
-                this@BackgroundCallListenerService.network = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            override fun onCapabilitiesChanged(route: android.net.Network, capabilities: NetworkCapabilities) {
+                network.capabilities(route.networkHandle, capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
                 report()
             }
-            override fun onLost(network: android.net.Network) {
-                this@BackgroundCallListenerService.network = false
+            override fun onBlockedStatusChanged(route: android.net.Network, blocked: Boolean) {
+                network.blocked(route.networkHandle, blocked)
+                report()
+            }
+            override fun onLost(route: android.net.Network) {
+                network.lost(route.networkHandle)
                 report()
             }
         }
@@ -791,7 +807,7 @@ class BackgroundCallListenerService : Service() {
         // Summarise the rooms receiving messages; with none, the ringing ones.
         val summarised = delivering.ifEmpty { handles }
         val relaysUp = summarised.sumOf { it.pool.connected.value.size }
-        val state = deriveDeliveryState(summarised.map { RoomLink(it.pool.connected.value.size, it.needsSigner.get()) }, network, restricted())
+        val state = deriveDeliveryState(summarised.map { RoomLink(it.pool.connected.value.size, it.needsSigner.get()) }, network.online, restricted())
         val settings = BackgroundDeliverySettings(this)
         if (settings.state() != state || !settings.wasRunning()) {
             settings.report(state, running = true)

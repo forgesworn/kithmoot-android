@@ -1,3 +1,7 @@
+## 0.6.193 (216) — Recover room notifications on a locked phone
+
+Android reconnects room notifications when a locked phone switches networks, so messages can alert you while the screen stays off.
+
 ## 0.6.192 (215) — Give slower peers time to answer a node call
 
 When joining or reconnecting a call on a KithMoot node, Android gives the

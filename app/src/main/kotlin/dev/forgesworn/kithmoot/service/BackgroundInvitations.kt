@@ -30,16 +30,16 @@ internal fun backgroundInvitationAccount(app: KithMootApplication): String? {
 
 /** Receive into the same encrypted inbox the foreground app opens after a tap. */
 internal suspend fun watchPrivateInvitations(app: KithMootApplication, signer: ParticipantSigner, scope: CoroutineScope,
-    sockets: OkHttpRelaySockets, current: () -> Boolean) {
+    sockets: OkHttpRelaySockets, network: BackgroundNetwork, current: () -> Boolean) {
     val account = signer.pubkey
     val prefs = app.getSharedPreferences("kithmoot.display", Context.MODE_PRIVATE)
     fun pref(key: String) = prefs.getString(key, null)
     val (configured, defaults) = coldStartRelays(::pref)
     val reads = relayChoicesFor(configured, savedRelayChoices(::pref, account) ?: defaults).filter { it.read }.map { it.url }
     if (reads.isEmpty() || !current()) return
-    fun receive(urls: List<String>): RelayPool = RelayPool(urls, app.accountNetwork.ordinarySockets(sockets), scope,
-        writeRelays = emptySet()).also { it.start() }
-    val discover = receive(reads)
+    fun readPool(urls: List<String>): RelayPool = RelayPool(urls, app.accountNetwork.ordinarySockets(sockets), scope,
+        writeRelays = emptySet())
+    val discover = readPool(reads).also { it.start() }
     val own = try { latestDmRelayList(discover.queryAvailable(listOf(Filter(kinds = listOf(KIND_DM_RELAYS), authors = listOf(account), limit = 4)), 4_000), account) }
         finally { discover.stop() }
     if (!current()) return
@@ -47,7 +47,7 @@ internal suspend fun watchPrivateInvitations(app: KithMootApplication, signer: P
         parseDeviceBlocks(ContactAccountVault.peek(app, account, "blocks"), account).map { it.participant }.toSet() +
             readSavedSignetBlocks(ContactAccountVault.peek(app, account, "directory"), account)
     }.getOrNull() ?: return
-    val incoming = receive((reads + own).distinct().take(12))
+    val incoming = readPool((reads + own).distinct().take(12))
     val alerts = PrivateInvitationAlerts(app)
     val inbox = ContactInbox(signer, ContactAccountVault(app, account, "inbox"), scope,
         ContactsRelay(incoming, incoming::stop), { error("The background inbox only reads") }, current,
@@ -56,6 +56,13 @@ internal suspend fun watchPrivateInvitations(app: KithMootApplication, signer: P
                 alerts.post(account, invitation)
             }
         })
-    try { inbox.open(); if (inbox.state.value.ready) awaitCancellation() }
-    finally { withContext(NonCancellable) { inbox.close() } }
+    val recovery = network.onRecovery(scope) { if (current()) incoming.reconnect(networkChanged = true) }
+    try {
+        incoming.start()
+        inbox.open()
+        if (inbox.state.value.ready) awaitCancellation()
+    } finally {
+        recovery.cancel()
+        withContext(NonCancellable) { inbox.close() }
+    }
 }

@@ -1,3 +1,7 @@
+## 0.6.193 (29 November 2026)
+
+- Android reconnects room notifications when a locked phone switches networks, so messages can alert you while the screen stays off.
+
 ## 0.6.192 (29 November 2026)
 
 - Node calls give slower devices time to answer before Android replaces the connection. An unanswered offer still triggers a retry, and a dropped connection still starts recovery.
