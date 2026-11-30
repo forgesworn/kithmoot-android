@@ -2461,7 +2461,6 @@ class RoomSession(
      * since [ingestChat] refuses one it has seen.
      */
     private fun acceptedChat(event: NostrEvent, message: ChatMessage) {
-        (_epochState.value as? RoomEpochState.Active)?.let { onHistoryMessage(it.epoch, message) }
         retainOwnOuterEvent(event, message)
         try {
             if (message.participant.equals(identity.participant, ignoreCase = true)) {
@@ -2571,6 +2570,8 @@ class RoomSession(
                 chatSeen.remove(chatLog.removeAt(0).id)
             }
             _chat.value = chatLog.toList()
+            // Keep the same permitted projection the live reader received, including node media restrictions.
+            (_epochState.value as? RoomEpochState.Active)?.let { onHistoryMessage(it.epoch, message) }
             return true
         }
     }
