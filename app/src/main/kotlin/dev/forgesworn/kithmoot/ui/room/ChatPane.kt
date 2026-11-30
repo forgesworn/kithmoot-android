@@ -460,7 +460,7 @@ fun ChatPane(
     val trayHeight = if (compactArtworkSearch) maxHeight else (maxHeight * 0.48f).coerceIn(160.dp, 320.dp)
     Column(Modifier.fillMaxSize()) {
         if (history != null && (historyOnly || relaysUp == 0)) Text(
-            "Saved on this device · " + (history.checkedAt?.let { "last confirmed sync " + messageTime(it) }
+            "Saved on this device · " + (history.checkedAt?.let { "last relay sync check " + messageTime(it) }
                 ?: history.updatedAt?.let { "updated " + messageTime(it) + " · full sync unconfirmed" } ?: "sync unconfirmed"),
             Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
         if (targetMessage != null) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -504,7 +504,7 @@ fun ChatPane(
             Text("Chat", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             IconButton(onClick = { localSearchOpen = !localSearchOpen }) { Icon(Icons.Filled.Search, "Search messages") }
         }
-        if (!compactArtworkSearch && !LocalBoardChatShown.current) Row(Modifier.fillMaxWidth().clickable(onClick = { privacyOpen = true }).padding(horizontal = 16.dp, vertical = 6.dp),
+        if (!historyOnly && !compactArtworkSearch && !LocalBoardChatShown.current) Row(Modifier.fillMaxWidth().clickable(onClick = { privacyOpen = true }).padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.Lock, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.width(6.dp))
