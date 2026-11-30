@@ -106,8 +106,8 @@ class HybridRoomTransport(private val nearby: RoomTransport, private val interne
     override fun subscribeReplayed(filters: List<Filter>, onReplayComplete: () -> Unit): Flow<NostrEvent> =
         combined(filters) { internet.subscribeReplayed(filters, onReplayComplete) }
     // Only the relays narrow on reconnect; the nearby lane takes the full filters.
-    override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long): Flow<NostrEvent> =
-        combined(filters()) { internet.subscribeCatchingUp(filters, skewSeconds) }
+    override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long, onComplete: () -> Unit): Flow<NostrEvent> =
+        combined(filters()) { internet.subscribeCatchingUp(filters, skewSeconds, onComplete) }
 
     private fun combined(filters: List<Filter>, internetSource: () -> Flow<NostrEvent>): Flow<NostrEvent> = channelFlow {
         val seen = linkedMapOf<String, Seen>()

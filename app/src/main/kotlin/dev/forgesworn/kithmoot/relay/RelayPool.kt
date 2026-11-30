@@ -121,11 +121,10 @@ interface RoomTransport {
      * live. [skewSeconds] must exceed the longest any client holds a signed
      * event before its first publish. A transport that cannot do this
      * subscribes with the full filters, which costs load and loses nothing.
+     * Report [onComplete] only when the carrier confirms loss-free replay.
      */
-    fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long): Flow<NostrEvent> = subscribe(filters())
-    /** Only a carrier with loss-free replay evidence can confirm a history check. */
-    fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long, onComplete: () -> Unit): Flow<NostrEvent> =
-        subscribeCatchingUp(filters, skewSeconds)
+    fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long, onComplete: () -> Unit = {}): Flow<NostrEvent> =
+        subscribe(filters())
 
     /**
      * The relay URLs this transport reads from and writes to, when it has
@@ -799,9 +798,6 @@ class RelayPool(
 
     override fun subscribeReplayed(filters: List<Filter>, onReplayComplete: () -> Unit): Flow<NostrEvent> =
         subscribe({ filters }, onReplayComplete = onReplayComplete)
-
-    override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long): Flow<NostrEvent> =
-        subscribeCatchingUp(filters, skewSeconds) {}
 
     override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long, onComplete: () -> Unit): Flow<NostrEvent> {
         require(skewSeconds >= 0)

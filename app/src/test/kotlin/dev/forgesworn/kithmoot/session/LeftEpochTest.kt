@@ -90,7 +90,7 @@ class LeftEpochTest {
         val inner = relay.transport()
         val asked = mutableListOf<Pair<List<Filter>, Long>>()
         val transport = object : RoomTransport by inner {
-            override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long): kotlinx.coroutines.flow.Flow<NostrEvent> {
+            override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long, onComplete: () -> Unit): kotlinx.coroutines.flow.Flow<NostrEvent> {
                 asked += filters() to skewSeconds
                 return inner.subscribe(filters())
             }

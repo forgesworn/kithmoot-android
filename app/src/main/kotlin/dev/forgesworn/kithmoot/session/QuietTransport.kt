@@ -688,10 +688,10 @@ class QuietTransport(
     }
 
     // Plain kinds narrow at the relays; quiet kinds come from the broadcast, which narrows itself.
-    override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long): Flow<NostrEvent> {
+    override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long, onComplete: () -> Unit): Flow<NostrEvent> {
         val now = filters()
         return if (now.all { it.kinds != null && it.kinds.none { kind -> kind in quietKinds } })
-            trackPlainIngress(inner.subscribeCatchingUp(filters, skewSeconds))
+            trackPlainIngress(inner.subscribeCatchingUp(filters, skewSeconds, onComplete))
         else subscribe(now)
     }
 
