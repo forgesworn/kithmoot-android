@@ -1,3 +1,7 @@
+## 0.6.196 (1 December 2026)
+
+- Call pictures no longer shrink beside a black band for a moment whenever a stream changes resolution, including your own picture as the camera adapts to the connection.
+
 ## 0.6.195 (30 November 2026)
 
 - Read saved persistent room conversations offline, resume at the saved message and see when the room last confirmed a history check.
