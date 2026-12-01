@@ -1,3 +1,7 @@
+## 0.6.197 (1 December 2026)
+
+- On loudspeaker, other people's voices coming back through your microphone no longer show you as speaking: your tile's speaking outline stays off, and your microphone meter reads Quiet instead of drawing their sound.
+
 ## 0.6.196 (1 December 2026)
 
 - Call pictures no longer shrink beside a black band for a moment whenever a stream changes resolution, including your own picture as the camera adapts to the connection.
