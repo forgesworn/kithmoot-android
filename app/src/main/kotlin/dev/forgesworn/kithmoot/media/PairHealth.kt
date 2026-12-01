@@ -219,7 +219,7 @@ class PairHealth(
                 primedAt = now
                 counters.clear()
                 reported.clear()
-                if (step == LadderStep.RESTARTED || step == LadderStep.REBUILT) {
+                if (step != LadderStep.RESTING) {
                     step = LadderStep.HEALTHY
                     rungSince = null
                 }
@@ -258,12 +258,15 @@ class PairHealth(
      * @param live the roles the far end says are on. A slot nobody is sending
      *   on is not a slot that has failed.
      * @param progress every counter this sample read.
+     * @param openingNodeConnection the node would replace this generation
+     *   for an ICE restart, and its first connection has yet to come up.
      */
     fun sample(
         now: Long,
         slots: Map<String, String>,
         live: Set<String>,
         progress: List<RtpProgress>,
+        openingNodeConnection: Boolean = false,
     ): List<HealthAction> {
         val primed = primedAt ?: now.also { primedAt = it }
         for (entry in progress) {
@@ -298,7 +301,15 @@ class PairHealth(
         val transportDown = disconnectedSince?.let { now - it >= timing.restartAfterMs } == true
         val everythingDead = watched.isNotEmpty() && dead.size == watched.size
 
+        // An opening offer still has its reliable signalling retries. Empty
+        // RTP alone must not replace it at the first rung. Keep the normal
+        // rebuild deadline, and retain the transport failure path.
+        if (openingNodeConnection && everythingDead && !transportDown && step == LadderStep.HEALTHY) {
+            val since = rungSince ?: now.also { rungSince = it }
+            return if (now - since >= timing.rebuildAfterMs) listOf(rebuild(now)) else emptyList()
+        }
         if (transportDown || everythingDead) return climb(now)
+        if (step == LadderStep.HEALTHY) rungSince = null
 
         if (dead.isNotEmpty()) {
             // One dead slot on a transport that is plainly fine. Telling the far
@@ -310,7 +321,6 @@ class PairHealth(
             return listOf(HealthAction.ReportDead(fresh))
         }
 
-        if (step == LadderStep.HEALTHY) rungSince = null
         return backstop(now)
     }
 

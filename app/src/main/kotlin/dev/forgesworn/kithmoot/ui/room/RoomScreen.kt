@@ -535,6 +535,7 @@ private fun RoomScreenContent(
     var meetingOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
     if (meetingOpen && state.meetingModerator) MeetingSheet(state, { meetingOpen = false }, actions.onSetMeetingMode, actions.onSetSpeaker)
     val chatState = rememberSaveableStateHolder()
+    val chatVisit = remember(state.roomId, state.selfParticipant, state.selfDevice) { ChatVisitState() }
     // Every member can share the room's link; a two-person conversation's
     // went to the other person sealed, and an ended room's no longer works.
     val canInvite = state.canShareInvitation
@@ -1052,6 +1053,7 @@ private fun RoomScreenContent(
                             androidx.compose.runtime.CompositionLocalProvider(
                                 LocalEmptyRoomShown provides emptyRoom,
                                 LocalBoardChatShown provides showBoard,
+                                LocalChatVisit provides chatVisit,
                             ) {
                                 chatState.SaveableStateProvider("${state.selfParticipant}:${state.roomId}") { actions.chat() }
                             }

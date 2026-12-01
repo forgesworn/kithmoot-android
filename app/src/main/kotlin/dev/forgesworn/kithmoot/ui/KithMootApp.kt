@@ -1017,7 +1017,14 @@ fun KithMootApp(
                     )
             }
         }
-        if (lockedCallOnly && stage != Stage.ROOM) {
+        val offline = startState.offlineRoom?.takeIf { preview ->
+            stage == Stage.START && !lockedCallOnly && !inPictureInPicture &&
+                (preview.account == null || preview.account == startState.account?.pubkey) &&
+                startState.savedRooms.any { it.id == preview.room && !it.ended }
+        }
+        if (offline != null) {
+            SavedConversationScreen(offline, model, startState, Modifier.padding(padding))
+        } else if (lockedCallOnly && stage != Stage.ROOM) {
             // The room is still opening: never the rooms list over the lock screen.
             Column(Modifier.fillMaxSize().padding(padding).padding(24.dp),
                 verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center, horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
@@ -1358,6 +1365,10 @@ fun KithMootApp(
                             targetRequest = workspaceOrigin?.request ?: 0,
                             onClearTarget = model::clearWorkspaceOrigin,
                             composerDraft = roomState.composerDraft,
+                            history = roomState.savedConversation,
+                            onPosition = { model.markConversationRead(roomState.roomId, it) },
+                            bothy = roomState.nip77, onCompareHistory = model::compareRoomHistoryWithBothy,
+                            onFetchHistory = model::fetchComparedHistoryFromBothy,
                             messages = roomState.chat,
                             notes = roomState.roomNotes,
                             agentParticipants = roomState.agentParticipants,

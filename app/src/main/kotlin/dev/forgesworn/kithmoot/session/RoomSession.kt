@@ -335,6 +335,7 @@ class RoomSession(
      * verified outer events. It is deliberately not a relay operation.
      */
     private val onVerifiedOwnEvent: (NostrEvent) -> Unit = {},
+    private val onHistoryMessage: (Int, ChatMessage) -> Unit = { _, _ -> },
     /**
      * `false` never publishes a call bell (kind 1464) when this device is
      * the first onto a call or the last off it - a test-only escape hatch,
@@ -896,6 +897,8 @@ class RoomSession(
     private val _localRoles = MutableStateFlow(LocalRoles())
     val localRoles: StateFlow<LocalRoles> = _localRoles.asStateFlow()
 
+    private val _historyChecked = MutableStateFlow<Pair<Int, Long>?>(null)
+    val historyChecked = _historyChecked.asStateFlow()
     private val _chat = MutableStateFlow<List<ChatMessage>>(emptyList())
     val chat: StateFlow<List<ChatMessage>> = _chat.asStateFlow()
 
@@ -1078,7 +1081,10 @@ class RoomSession(
             // it, with the full window everywhere); a relay that reconnects is asked
             // only from the newest chat it delivered, less the catch-up skew.
             val epochs = chatEpochIds()
-            transport.subscribeCatchingUp({ listOf(chatFilter(epochs)) }, CHAT_CATCH_UP_SKEW_SECONDS).collect(::onChatEvent)
+            val checking = epochKeys().epoch
+            transport.subscribeCatchingUp({ listOf(chatFilter(epochs)) }, CHAT_CATCH_UP_SKEW_SECONDS) {
+                if (epochKeys().epoch == checking) _historyChecked.value = checking to now()
+            }.collect(::onChatEvent)
         }
         // Receipts get a subscription of their own, so a transport that refuses
         // their filter (the nearby mesh caps sizes and limits) can never take
@@ -1740,7 +1746,7 @@ class RoomSession(
         // while it waits, and nothing is signed or kept until it is good.
         ensureCredential()
         val prepared = prepareChatForSend(body, reaction, attachments, artwork, replyTo) ?: return false
-        return sendPreparedChatDurable(prepared, submittedDraft = submittedDraft, onRetained = onRetained)
+        return sendPreparedChatDurable(prepared, submittedDraft = submittedDraft, submittedReply = replyTo?.let(::refOf), onRetained = onRetained)
     }
 
     /** Signs but neither retains nor publishes. Recording Send first commits
@@ -1783,14 +1789,14 @@ class RoomSession(
      * checks the recording owner at the outbox storage boundary. Existing
      * authority, epoch and admission checks still control publication. */
     suspend fun sendPreparedChatDurable(prepared: PreparedRoomChat,
-        commitGuard: ((() -> Unit) -> Unit) = { it() }, submittedDraft: String? = null, onRetained: suspend () -> Unit = {}): Boolean {
+        commitGuard: ((() -> Unit) -> Unit) = { it() }, submittedDraft: String? = null, submittedReply: MessageRef? = null, onRetained: suspend () -> Unit = {}): Boolean {
         val outbox = checkNotNull(chatOutbox) { "This room has no durable message journal" }
         require(prepared.room == room.roomId && prepared.participant == identity.participant &&
             prepared.device == identity.devicePubkey) { "The prepared message belongs to another room or sending identity" }
         require(ownsChat(prepared.pending.event)) { "The prepared message was not written by this device" }
         check(trafficAllowed()) { "Room publication is blocked during a secure update" }
         check(now() < (ends ?: Long.MAX_VALUE)) { "This conference room has ended" }
-        outbox.retainPrepared(prepared.pending, submittedDraft, commitGuard)
+        outbox.retainPrepared(prepared.pending, submittedDraft, submittedReply, commitGuard)
         refreshPendingChats()
         onRetained()
         drainPendingChats(outbox)
@@ -2564,6 +2570,8 @@ class RoomSession(
                 chatSeen.remove(chatLog.removeAt(0).id)
             }
             _chat.value = chatLog.toList()
+            // Keep the same permitted projection the live reader received, including node media restrictions.
+            (_epochState.value as? RoomEpochState.Active)?.let { onHistoryMessage(it.epoch, message) }
             return true
         }
     }

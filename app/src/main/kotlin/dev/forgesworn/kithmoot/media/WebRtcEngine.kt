@@ -924,7 +924,7 @@ class WebRtcEngine(
         @Volatile private var closed = false
         private var connection: PeerConnection? = null
         @Volatile private var connected = false
-        private var everConnected = false
+        @Volatile private var everConnected = false
         private var recoveryRequested = false
         private val gathering = nodeRoute?.let { route -> NodeGatheringFallback(
             schedule = { millis, action ->
@@ -994,7 +994,9 @@ class WebRtcEngine(
             // precisely than waiting for `stable`, which the answerer's own
             // offer application never reaches until it has answered. See
             // refreshRemoteTracks.
-            override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
+            override fun onSignalingChange(state: PeerConnection.SignalingState?) {
+                if (state != null) traceNodeRepair("signalling", state.name)
+            }
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
                 if (state != null) updateConnectionState(state.name.lowercase())
             }
@@ -1011,6 +1013,7 @@ class WebRtcEngine(
                 if (closed || state == null) return
                 val name = state.name.lowercase()
                 connected = name == "connected"
+                traceNodeRepair("transport", state.name)
                 updateConnectionState(name)
                 engineScope.launch(MediaDispatcher) {
                     gathering?.connectionState(name == "connected")
@@ -1200,11 +1203,25 @@ class WebRtcEngine(
                 .map { it.role }
                 .toSet()
             val progress = runCatching { link.stats() }.getOrDefault(emptyList())
-            carry(health.sample(System.currentTimeMillis(), slots, live, progress))
+            val actions = health.sample(
+                System.currentTimeMillis(), slots, live, progress,
+                openingNodeConnection = nodeLease != null && !everConnected,
+            )
+            carry(actions)
+        }
+
+        // An operator may enable this tag on a disposable device to correlate a
+        // repair with the native offer and transport states of that same link.
+        // The local link number lasts only for this object in this process.
+        private fun traceNodeRepair(event: String, value: String) {
+            if (nodeLease != null && Log.isLoggable("KithMootRepair", Log.DEBUG)) {
+                Log.d("KithMootRepair", "link=${System.identityHashCode(this)} $event=$value")
+            }
         }
 
         /** Ask the node call for a fresh lease and a rebuild, and say why. */
         private fun askNodeRecovery(reason: String) {
+            traceNodeRepair("reason", reason)
             Log.i("KithMootMedia", "node recovery asked peer=${device.take(8)} reason=$reason")
             onNodeRecovery?.invoke(device)
         }

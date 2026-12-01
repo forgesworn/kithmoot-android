@@ -78,7 +78,7 @@ class PendingChatOutbox(
          */
         val outer: Boolean = false,
     )
-    private data class Journal(val items: List<Pending> = emptyList(), val draft: String = "")
+    private data class Journal(val items: List<Pending> = emptyList(), val draft: String = "", val reply: MessageRef? = null)
     private class RoomJournalLock {
         val gate = Mutex()
         var draftGeneration = 0L
@@ -88,17 +88,17 @@ class PendingChatOutbox(
     private val gate get() = binding.gate
 
     /** One editor owns the draft for this exact room and sending identity. */
-    inner class Draft internal constructor(val text: String, private val generation: Long) {
-        suspend fun save(text: String) = gate.withLock { withContext(io) {
+    inner class Draft internal constructor(val text: String, val reply: MessageRef?, private val generation: Long) {
+        suspend fun save(text: String, reply: MessageRef? = null) = gate.withLock { withContext(io) {
             check(generation == binding.draftGeneration) { "The chat draft is no longer open" }
             val bounded = text.takeIf { it.length <= MAX_DRAFT_CHARS }.orEmpty()
             val journal = read()
-            if (journal.draft != bounded) write(journal.copy(draft = bounded))
+            if (journal.draft != bounded || journal.reply != reply) write(journal.copy(draft = bounded, reply = reply))
         } }
     }
 
     suspend fun openDraft(): Draft = gate.withLock { withContext(io) {
-        Draft(read().draft, ++binding.draftGeneration)
+        read().let { Draft(it.draft, it.reply, ++binding.draftGeneration) }
     } }
 
     /** The oldest retained message, the next to go. */
@@ -120,7 +120,7 @@ class PendingChatOutbox(
      * UNKNOWN or MOVED. The caller's synchronous guard must hold its draft
      * owner across the storage commit, so Forget cannot precede a late write.
      * No network action occurs here. */
-    suspend fun retainPrepared(item: Pending, submittedDraft: String? = null,
+    suspend fun retainPrepared(item: Pending, submittedDraft: String? = null, submittedReply: MessageRef? = null,
         commitGuard: ((() -> Unit) -> Unit) = { it() }): Pending =
         gate.withLock { withContext(io) {
             require(item.state == PendingChatState.WAITING) { "A prepared message must start unsent" }
@@ -138,9 +138,11 @@ class PendingChatOutbox(
                 check(!committed) { "A message handoff may commit only once" }
                 // When Send owns this draft, its words leave the composer in
                 // the same write that puts the signed event in the outbox.
+                val sentDraft = submittedDraft != null && journal.draft == submittedDraft && journal.reply == submittedReply
                 if (existing == null) write(journal.copy(
                     items = items + item,
-                    draft = journal.draft.takeUnless { it == submittedDraft }.orEmpty(),
+                    draft = if (sentDraft) "" else journal.draft,
+                    reply = journal.reply.takeUnless { sentDraft },
                 ))
                 committed = true
             }
@@ -229,11 +231,12 @@ class PendingChatOutbox(
     }
 
     private fun write(journal: Journal) {
-        if (journal.items.isEmpty() && journal.draft.isEmpty()) { storage.reset(); return }
+        if (journal.items.isEmpty() && journal.draft.isEmpty() && journal.reply == null) { storage.reset(); return }
         val draft = journal.draft.takeIf { it.isNotEmpty() }?.let(::JsonPrimitive)
         val value = buildJsonObject {
             put("v", 2); put("room", roomId); put("participant", participant); put("device", device)
             if (draft != null) put("draft", draft)
+            journal.reply?.let { put("reply", it.toJson()) }
             put("items", buildJsonArray {
                 journal.items.forEach { item ->
                     add(buildJsonObject {
@@ -248,7 +251,7 @@ class PendingChatOutbox(
             val draftBytes = draft?.toString()?.encodeToByteArray()?.let { bytes ->
                 bytes.size.also { bytes.fill(0) } + ",\"draft\":".length
             } ?: 0
-            require(value.size - draftBytes <= MAX_OUTBOX_BYTES && value.size <= MAX_FILE_BYTES) { "Pending messages are too large" }
+            require(value.size - draftBytes - (journal.reply?.toJson()?.toString()?.encodeToByteArray()?.size ?: 0) <= MAX_OUTBOX_BYTES + 10 && value.size <= MAX_FILE_BYTES) { "Pending messages are too large" }
             storage.write(value)
         } finally { value.fill(0) }
     }
@@ -282,7 +285,7 @@ class PendingChatOutbox(
                 Pending(row.getValue("epoch").jsonPrimitive.content, event, state,
                     row["editable"]?.jsonPrimitive?.boolean ?: false, row["text"]?.jsonPrimitive?.content.orEmpty(), row["messageId"]?.jsonPrimitive?.content.orEmpty(), outer)
             }
-            return Journal(items, draft)
+            return Journal(items, draft, parseMessageRef(root["reply"]))
         } finally { bytes.fill(0) }
     }
 
@@ -295,6 +298,6 @@ class PendingChatOutbox(
         const val MAX_DRAFT_CHARS = 100_000
         private const val MAX_OUTBOX_BYTES = 2 * 1024 * 1024
         // Up to six JSON bytes per draft character, plus its field.
-        const val MAX_FILE_BYTES = MAX_OUTBOX_BYTES + 6 * MAX_DRAFT_CHARS + 16
+        const val MAX_FILE_BYTES = MAX_OUTBOX_BYTES + 6 * MAX_DRAFT_CHARS + 1024
     }
 }

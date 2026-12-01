@@ -100,6 +100,20 @@ class PreparedChatOutboxTest {
         assertEquals("The next draft", outbox(store).openDraft().text)
     }
 
+    @Test fun `sending matching words for an earlier reply preserves the new reply destination`() = runBlocking {
+        val store = Store()
+        val box = outbox(store)
+        val one = MessageRef("11".repeat(16), "ab".repeat(32))
+        val two = one.copy(messageId = "22".repeat(16))
+        box.openDraft().save("Agreed", two)
+        box.retainPrepared(prepared(), submittedDraft = "Agreed", submittedReply = one)
+        val restored = outbox(store).openDraft()
+        assertEquals("Agreed", restored.text)
+        assertEquals(two, restored.reply)
+        box.retainPrepared(prepared(2), submittedDraft = "Agreed", submittedReply = two)
+        assertNull(outbox(store).openDraft().reply)
+    }
+
     @Test fun `an unrelated Send preserves this draft and cleared journals reject stale editors`() = runBlocking {
         val store = Store()
         val outbox = outbox(store)

@@ -71,9 +71,12 @@ internal class NodeRoomTransport private constructor(
     override fun subscribeReplayed(filters: List<Filter>, onReplayComplete: () -> Unit): Flow<NostrEvent> {
         checkCurrent(); return pool.subscribeReplayed(filters) { if (!closed && current()) onReplayComplete() }.filter { !closed && current() }
     }
-    override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long): Flow<NostrEvent> {
-        checkCurrent(); return pool.subscribeCatchingUp(filters, skewSeconds).filter { !closed && current() }
+    override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long, onComplete: () -> Unit): Flow<NostrEvent> {
+        checkCurrent()
+        return pool.subscribeCatchingUp(filters, skewSeconds) { if (!closed && current()) onComplete() }
+            .filter { !closed && current() }
     }
+
     override suspend fun queryStored(filters: List<Filter>, timeoutMs: Long): List<NostrEvent> {
         checkCurrent(); val result = pool.queryStored(filters, timeoutMs); checkCurrent(); return result
     }

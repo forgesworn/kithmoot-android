@@ -1,3 +1,24 @@
+## 0.6.196 (1 December 2026)
+
+- Call pictures no longer shrink beside a black band for a moment whenever a stream changes resolution, including your own picture as the camera adapts to the connection.
+
+## 0.6.195 (30 November 2026)
+
+- Read saved persistent room conversations offline, resume at the saved message and see when the room last confirmed a history check.
+- Reply drafts keep their text and target across app restarts. Search saved messages and file names, open a result in context and optionally compare the current room with its connected Bothy.
+
+## 0.6.194 (30 November 2026)
+
+- The home screen reads the encrypted room list once when updating unread counts, even with many saved rooms.
+
+## 0.6.193 (29 November 2026)
+
+- Android reconnects room notifications when a locked phone switches networks, so messages can alert you while the screen stays off.
+
+## 0.6.192 (29 November 2026)
+
+- Node calls give slower devices time to answer before Android replaces the connection. An unanswered offer still triggers a retry, and a dropped connection still starts recovery.
+
 ## 0.6.155 (15 November 2026)
 
 - Calls show measured activity for your microphone and incoming audio, including camera-off calls, chat and the call dock.

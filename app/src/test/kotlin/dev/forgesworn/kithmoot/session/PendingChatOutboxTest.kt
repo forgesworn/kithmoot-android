@@ -24,6 +24,21 @@ class PendingChatOutboxTest {
         override fun reset() { bytes = null }
     }
 
+    @Test fun replyAndTextSurviveTogetherAndStayInsideTheirSendingIdentity() = runBlocking {
+        val disk = MemoryStore()
+        val target = MessageRef("original", "a".repeat(64))
+        fun outbox(room: String, account: String) = PendingChatOutbox(disk, room, account, "phone")
+        outbox("alpha", "one").openDraft().save("A reply", target)
+        val restored = outbox("alpha", "one").openDraft()
+        assertEquals(target, restored.reply)
+        assertEquals("A reply", restored.text)
+        assertFalse(runCatching { outbox("beta", "one").openDraft() }.isSuccess)
+        assertFalse(runCatching { outbox("alpha", "two").openDraft() }.isSuccess)
+        outbox("alpha", "one").clear()
+        assertFalse(runCatching { restored.save("late", target) }.isSuccess)
+        assertNull(outbox("alpha", "one").openDraft().reply)
+    }
+
     @Test fun exactEventSurvivesReopenAndOnlyMatchingConfirmationClearsIt() = runBlocking {
         val store = MemoryStore()
         val event = Events.sign(ByteArray(32) { 1 }, KIND_CHAT, 1_000,

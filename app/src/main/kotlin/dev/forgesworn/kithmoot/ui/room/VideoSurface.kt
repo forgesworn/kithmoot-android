@@ -87,7 +87,14 @@ private fun rememberRenderer(eglBase: EglBase, mirror: Boolean, fill: Boolean, o
             // them says it sits on top.
             if (overlay) setZOrderMediaOverlay(true)
             runCatching { init(eglBase.eglBaseContext, null) }
-            setEnableHardwareScaler(true)
+            // The surface stays at the view's size. With the hardware scaler
+            // on, every change in the incoming frame size (a sender stepping
+            // its resolution with bandwidth, or this phone's own camera, whose
+            // preview carries the adapted frames) reallocates the surface, and
+            // for a few frames the picture is drawn shrunk with a black band
+            // beside it: the call "flash" seen on 1 December 2026. The
+            // renderer still crops each frame to the view in GL.
+            setEnableHardwareScaler(false)
         }
     }
     androidx.compose.runtime.SideEffect {

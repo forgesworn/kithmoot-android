@@ -55,7 +55,7 @@ class RoomWorkspaceUiTest {
                             onSearch = { searchOpen = !searchOpen },
                             // Joining is not media for this test's count: the controls are.
                             onJoinCall = { state = state.copy(onCall = true, mediaRunning = true) },
-                            chat = { ChatPane(messages, state.selfParticipant, { body, retained -> sent = body; retained() }, Modifier.fillMaxSize(), showTitle = false, lane = dev.forgesworn.kithmoot.protocol.Lane.PUBLIC, searchOpen = searchOpen, onCloseSearch = { searchOpen = false }) },
+                            chat = { ChatPane(messages, state.selfParticipant, { body, retained -> sent = body; retained() }, Modifier.fillMaxSize(), onReply = { _, _, retained -> retained() }, showTitle = false, lane = dev.forgesworn.kithmoot.protocol.Lane.PUBLIC, searchOpen = searchOpen, onCloseSearch = { searchOpen = false }) },
                         )
                     }
                 }
@@ -105,6 +105,22 @@ class RoomWorkspaceUiTest {
             val file = File(instrumentation.targetContext.getExternalFilesDir("ui-proof"), "room-workspace.png")
             file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
             image.recycle()
+
+            ui.onNodeWithText("Sounds good 👍").performTouchInput { longClick() }
+            ui.onNodeWithText("Reply").performClick()
+            ui.onNodeWithText("Say something").performTextInput("Only for this visit")
+            Espresso.closeSoftKeyboard()
+            ui.onNodeWithText("Return").performClick()
+            ui.onNodeWithText("Chat").performClick()
+            ui.onNodeWithContentDescription("Stop replying").assertIsDisplayed()
+            ui.onNodeWithText("Only for this visit").assertIsDisplayed()
+
+            ui.runOnIdle { state = state.copy(roomId = "05".repeat(32)) }
+            ui.onNodeWithText("Only for this visit").assertDoesNotExist()
+            ui.onNodeWithContentDescription("Stop replying").assertDoesNotExist()
+            ui.onNodeWithText("Say something").performTextInput("Only for this identity")
+            ui.runOnIdle { state = state.copy(selfParticipant = "06".repeat(32)) }
+            ui.onNodeWithText("Only for this identity").assertDoesNotExist()
         }
     }
 }

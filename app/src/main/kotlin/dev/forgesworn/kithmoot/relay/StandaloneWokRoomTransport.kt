@@ -54,10 +54,10 @@ class StandaloneWokRoomTransport(
         return inner.subscribeReplayed(filters.map(::scoped), onReplayComplete)
     }
 
-    override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long): Flow<NostrEvent> {
+    override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long, onComplete: () -> Unit): Flow<NostrEvent> {
         val requested = filters()
         if (!complete(requested)) return emptyFlow()
-        return inner.subscribeCatchingUp({ requested.map(::scoped) }, skewSeconds)
+        return inner.subscribeCatchingUp({ requested.map(::scoped) }, skewSeconds, onComplete)
     }
 
     override fun receivedEventConfirmsPublication(eventId: String): Boolean = inner.receivedEventConfirmsPublication(eventId)
