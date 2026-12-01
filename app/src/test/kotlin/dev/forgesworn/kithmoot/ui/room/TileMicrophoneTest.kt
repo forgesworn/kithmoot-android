@@ -35,6 +35,16 @@ class TileMicrophoneTest {
         assertEquals("Silenced for you", read(other.copy(callVolume = 0f)).status)
         assertNull(read(other, levels.copy(microphones = mapOf("laptop" to AudioReading(0.0)))).status)
     }
+    @Test fun `while others are audible and you are not speaking your microphone reads quiet`() {
+        val echoing = levels.copy(microphoneHearsOthers = true)
+        // What this phone's microphone hears then is them, back from the loudspeaker.
+        assertEquals(AudioReading(0.0), read(own, echoing).reading)
+        assertNull(read(own, echoing).status)
+        assertEquals(remote, read(other, echoing).reading, "other people's microphones are theirs to show")
+        assertEquals("Muted", read(own, echoing, muted = true).status)
+        assertNull(read(own, CallAudioActivity(null, microphoneHearsOthers = true, roomId = "room")).reading.level,
+            "no samples yet still reads as waiting")
+    }
     @Test fun `room switch and missing samples clear the trace`() {
         assertNull(read(own, levels.copy(roomId = "previous-room")).reading.level)
         assertNull(read(other, levels.copy(roomId = "previous-room")).reading.level)

@@ -487,14 +487,19 @@ class WebRtcEngine(
             val now = android.os.SystemClock.elapsedRealtime()
             val sampling = synchronized(lock) { if (callActive) links.values() else emptyList() }
             var processed: Double? = null
+            // The loudest sound playing here, after each person's volume and
+            // with shared screens' sound: what the loudspeaker sends back into
+            // the microphone.
+            var farEnd = 0.0
             for (link in sampling) {
                 val reading = withTimeoutOrNull(SPEAKING_SAMPLE_MS) { link.speechLevel() } ?: continue
                 reading.local?.let { processed = maxOf(processed ?: 0.0, it) }
+                reading.playing?.let { farEnd = maxOf(farEnd, it) }
                 val level = reading.remote ?: continue
                 val gain = runCatching { speakingGain(link.device) }.getOrDefault(1.0)
                 remote.update(link.device, if (gain > 0.01) level / gain else 0.0, now)
             }
-            processed?.let { selfSpeech.updateProcessed(it, now) }
+            processed?.let { selfSpeech.updateProcessed(it, now, farEnd) }
             remote.retain(sampling.map { it.device }.toSet())
             _speakingDevices.value = remote.active()
         }
@@ -522,10 +527,12 @@ class WebRtcEngine(
                 select(reading)?.let { device to it }
             }.groupBy({ it.first }, { it.second }).mapValues { it.value.maxBy { reading -> reading.level ?: 0.0 } }
             val incoming = loudest { it.incoming }
+            val speaking = if (mic == null) { selfSpeech.reset(); false } else selfSpeech.update(mic, android.os.SystemClock.elapsedRealtime())
             _audioActivity.value = if (callActive) DeviceAudioActivity(mic, incoming.mapValues { it.value.level },
                 android.os.SystemClock.elapsedRealtime(), microphone.waveform.takeIf { micLive } ?: emptyList(),
-                incoming.mapValues { it.value.waveform }, loudest { it.microphone }) else DeviceAudioActivity()
-            _selfSpeaking.value = if (mic == null) { selfSpeech.reset(); false } else selfSpeech.update(mic, android.os.SystemClock.elapsedRealtime())
+                incoming.mapValues { it.value.waveform }, loudest { it.microphone },
+                microphoneHearsOthers = mic != null && !speaking && selfSpeech.othersAudible) else DeviceAudioActivity()
+            _selfSpeaking.value = speaking
         }
     }
 
@@ -1254,14 +1261,18 @@ class WebRtcEngine(
          * peak-based scale, and this device's own microphone as the send
          * side measures it; null when there is no connection. A screen
          * share's own sound is left out of the first: a video playing on
-         * somebody's laptop is not them speaking.
+         * somebody's laptop is not them speaking. It is in the third, which is
+         * everything this device plays: what its loudspeaker can echo.
          */
         suspend fun speechLevel(): SpeechReading? = suspendCancellableCoroutine { continuation ->
             val started = synchronized(statsLock) {
                 val pc = connection
                 !closed && pc != null && runCatching {
                     pc.getStats { report ->
-                        val reading = runCatching { SpeechReading(speechLevelFrom(report), localLevelFrom(report)) }.getOrNull()
+                        val reading = runCatching {
+                            val (speech, playing) = incomingLevelsFrom(report)
+                            SpeechReading(speech, localLevelFrom(report), playing)
+                        }.getOrNull()
                         if (continuation.isActive) continuation.resume(reading)
                     }
                 }.isSuccess
@@ -1283,14 +1294,20 @@ class WebRtcEngine(
             if (!started && continuation.isActive) continuation.resume(null)
         }
 
-        private fun speechLevelFrom(report: org.webrtc.RTCStatsReport): Double? {
-            if (closed) return null
+        /**
+         * This device's loudest speech, and the loudest of everything it plays
+         * here, screen-share sound included: the loudspeaker echoes both.
+         * Each entry is read once, because a read moves its energy baseline.
+         */
+        private fun incomingLevelsFrom(report: org.webrtc.RTCStatsReport): Pair<Double?, Double?> {
+            if (closed) return null to null
             val remote = _remoteTracks.value.filter { it.device == device }
             val adverts = session.participants.value.asSequence()
                 .flatMap { it.tracks.asSequence() }
                 .filter { it.device == device }
                 .associate { it.trackId to it.role }
             var loudest: Double? = null
+            var playing: Double? = null
             for (stats in report.statsMap.values) {
                 if (stats.type != "inbound-rtp") continue
                 val members = stats.members
@@ -1300,11 +1317,12 @@ class WebRtcEngine(
                 val advertised = bound?.trackId ?: members["trackIdentifier"] as? String
                 val role = bound?.role ?: advertised?.let { adverts[it] }
                     ?: advertised?.takeIf { it.startsWith("${Roles.SCREEN_AUDIO}-") }?.let { Roles.SCREEN_AUDIO }
-                if (role == Roles.SCREEN_AUDIO) continue
                 val level = audioLevelOf(stats) ?: continue
+                playing = maxOf(playing ?: 0.0, level)
+                if (role == Roles.SCREEN_AUDIO) continue
                 loudest = maxOf(loudest ?: 0.0, level)
             }
-            return loudest
+            return loudest to playing
         }
 
         /**
@@ -1500,7 +1518,7 @@ internal const val HEALTH_SAMPLE_MS: Long = 2_000
 internal const val SPEAKING_SAMPLE_MS: Long = 200
 
 /** What one statistics read says about speech: other devices' sound, and our own microphone after echo cancellation. */
-internal data class SpeechReading(val remote: Double?, val local: Double?)
+internal data class SpeechReading(val remote: Double?, val local: Double?, val playing: Double? = null)
 
 /** Dispatcher the engine's own work runs on. WebRTC callbacks arrive on their own threads. */
 internal val MediaDispatcher = Dispatchers.Default

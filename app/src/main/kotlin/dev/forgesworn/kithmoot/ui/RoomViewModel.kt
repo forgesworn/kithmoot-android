@@ -8309,6 +8309,7 @@ class RoomViewModel @JvmOverloads constructor(
                             people.any { it.micDevice == device && !it.micMuted && !meetingGated(meeting.meeting, it.participant) }
                         },
                         roomId = live.room.roomId,
+                        microphoneHearsOthers = levels.microphoneHearsOthers && !held,
                     )
                 }.collect { if (session === live) _audioActivity.value = it }
             }

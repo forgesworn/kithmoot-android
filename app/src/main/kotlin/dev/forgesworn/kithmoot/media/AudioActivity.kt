@@ -7,10 +7,14 @@ import java.util.IdentityHashMap
 /** Live levels and bounded peak snapshots, replaced each poll; never saved or sent. */
 data class CallAudioActivity(val microphone: Double? = null, val microphoneWaveform: List<Float> = emptyList(),
     /** Microphone-only readings, keyed by the device holding that person's mic. */
-    val microphones: Map<String, AudioReading> = emptyMap(), val roomId: String? = null)
+    val microphones: Map<String, AudioReading> = emptyMap(), val roomId: String? = null,
+    /** Somebody else's sound is playing and this device is not speaking: its microphone is hearing them. */
+    val microphoneHearsOthers: Boolean = false)
 data class DeviceAudioActivity(val microphone: Double? = null, val incoming: Map<String, Double?> = emptyMap(), val sample: Long = 0,
     val microphoneWaveform: List<Float> = emptyList(), val incomingWaveforms: Map<String, List<Float>> = emptyMap(),
-    val microphones: Map<String, AudioReading> = emptyMap())
+    val microphones: Map<String, AudioReading> = emptyMap(),
+    /** Somebody else's sound is playing and this device is not speaking: its microphone is hearing them. */
+    val microphoneHearsOthers: Boolean = false)
 data class AudioReading(val level: Double?, val waveform: List<Float> = emptyList())
 
 internal data class PeerAudioActivity(val incoming: AudioReading?, val microphone: AudioReading?)

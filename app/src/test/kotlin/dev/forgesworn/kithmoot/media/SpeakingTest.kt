@@ -191,4 +191,108 @@ class SpeakingTest {
         self.reset()
         assertFalse(self.update(rawQuiet, 200))
     }
+
+    // Measured on a Pixel 10 Pro XL on loudspeaker, 1 December 2026: once the
+    // canceller had settled, a far-end tone near full scale still left echo
+    // reaching 0.17 on the stats scale - above STATS.on, so the processed
+    // reading alone would light the cue.
+    private val farEndLoud = 0.9
+    private val echoResidue = 0.17
+
+    @Test
+    fun `echo the settled canceller leaves under loud far-end sound is not speaking`() {
+        val self = SelfSpeaking()
+        val settled = self.playFarEnd(0, CANCELLER_SETTLE_MS + 200)
+        for (t in settled..settled + 2_000L step 50) {
+            if (t % 200 == 0L) self.updateProcessed(echoResidue, t, farEnd = farEndLoud)
+            assertFalse(self.update(rawSpeech, t), "echo residue lit the cue at $t")
+        }
+    }
+
+    @Test
+    fun `speech with nobody else making sound is speaking`() {
+        val self = SelfSpeaking()
+        self.updateProcessed(processedSpeech, 0, farEnd = 0.0)
+        assertTrue(self.update(rawSpeech, 0))
+    }
+
+    /** Polls every 200 ms with the far end playing, as the engine does; returns the time after the last. */
+    private fun SelfSpeaking.playFarEnd(from: Long, untilMs: Long, farEnd: Double = 0.75, local: Double = 0.02): Long {
+        var t = from
+        while (t < untilMs) {
+            updateProcessed(local, t, farEnd = farEnd)
+            assertFalse(update(rawSpeech, t), "echo lit the cue at $t")
+            t += 200
+        }
+        return t
+    }
+
+    @Test
+    fun `echo while the canceller is still learning the room is not speaking`() {
+        // Logged on the same Pixel just after it joined a call that was already
+        // making sound: for the first 8 s the canceller let echo through at up
+        // to 0.61 of the far end, four polls in a row at one point. None of
+        // this came back once it had settled.
+        val bursts = mapOf(1_800L to (0.629 to 0.237), 2_200L to (0.940 to 0.362), 2_400L to (0.447 to 0.214),
+            2_600L to (0.760 to 0.270), 2_800L to (0.448 to 0.192), 4_800L to (0.431 to 0.259),
+            6_600L to (0.636 to 0.388), 7_600L to (0.696 to 0.304))
+        val self = SelfSpeaking()
+        for (t in 0L..9_000L step 200) {
+            val (farEnd, local) = bursts[t] ?: (0.75 to 0.02)
+            self.updateProcessed(local, t, farEnd = farEnd)
+            assertFalse(self.update(rawSpeech, t), "echo lit the cue at $t")
+        }
+    }
+
+    @Test
+    fun `once the canceller has settled a voice over the far end lights at once`() {
+        val self = SelfSpeaking()
+        val t = self.playFarEnd(0, CANCELLER_SETTLE_MS + 200)
+        self.updateProcessed(0.5, t, farEnd = 0.8)
+        assertTrue(self.update(rawSpeech, t), "a voice well above the far end's echo must light")
+    }
+
+    @Test
+    fun `the canceller learns only while the far end plays`() {
+        val self = SelfSpeaking()
+        var t = 0L
+        while (t < 30_000) { self.updateProcessed(0.01, t, farEnd = 0.0); self.update(rawQuiet, t); t += 200 }
+        t = self.playFarEnd(t, t + 1_000)
+        self.updateProcessed(0.4, t, farEnd = 0.7)
+        assertFalse(self.update(rawSpeech, t), "a quiet start does not settle the canceller")
+    }
+
+    @Test
+    fun `muting does not restart the learning but a new call does`() {
+        val self = SelfSpeaking()
+        var t = self.playFarEnd(0, CANCELLER_SETTLE_MS + 200)
+        self.reset()
+        self.updateProcessed(0.5, t, farEnd = 0.8)
+        assertTrue(self.update(rawSpeech, t), "unmuting keeps what the canceller learnt")
+        // The send statistics stop between calls; the next call starts afresh.
+        t += 60_000
+        self.reset()
+        self.updateProcessed(0.5, t, farEnd = 0.8)
+        assertFalse(self.update(rawSpeech, t), "a new call's canceller has not learnt the room yet")
+    }
+
+    @Test
+    fun `others are audible only while the last read had their sound playing`() {
+        val self = SelfSpeaking(staleMs = 1_000)
+        assertFalse(self.othersAudible)
+        self.updateProcessed(0.02, 0, farEnd = 0.75)
+        assertTrue(self.othersAudible)
+        self.updateProcessed(0.02, 200, farEnd = 0.01)
+        assertFalse(self.othersAudible, "far-end sound under STATS.on is not loud enough to echo")
+        self.updateProcessed(0.02, 400, farEnd = 0.75)
+        self.update(rawQuiet, 1_401)
+        assertFalse(self.othersAudible, "a stale read says nothing about what is playing")
+    }
+
+    @Test
+    fun `faint far-end sound does not gate a quiet talker`() {
+        val self = SelfSpeaking()
+        self.updateProcessed(0.06, 0, farEnd = 0.03)
+        assertTrue(self.update(rawSpeech, 0), "far-end sound under STATS.on is not loud enough to echo")
+    }
 }
