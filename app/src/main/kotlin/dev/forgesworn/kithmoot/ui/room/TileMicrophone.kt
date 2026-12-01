@@ -23,7 +23,10 @@ internal fun tileMicrophoneReading(tile: ParticipantTile, levels: CallAudioActiv
     }
     if (status != null) return TileMicrophoneReading(status = status)
     if (levels.roomId != null && levels.roomId != roomId) return TileMicrophoneReading()
-    val reading = if (local) AudioReading(levels.microphone, levels.microphoneWaveform)
+    // While somebody else's sound plays and you are not speaking, what this
+    // phone's microphone hears is them, back from the loudspeaker: show quiet.
+    val reading = if (local && levels.microphoneHearsOthers) AudioReading(levels.microphone?.let { 0.0 })
+        else if (local) AudioReading(levels.microphone, levels.microphoneWaveform)
         else levels.microphones[tile.micDevice] ?: AudioReading(null)
     return TileMicrophoneReading(reading)
 }

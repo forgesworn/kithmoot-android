@@ -116,6 +116,106 @@ class SpeakingSet(private val thresholds: SpeakingThresholds) {
 }
 
 /**
+ * Whether this device's own microphone has somebody speaking into it.
+ *
+ * The raw microphone buffer is taken before the echo canceller, so on a
+ * loudspeaker it also carries the far end's voice coming back round. The send
+ * statistics' level is measured after the canceller, so it has the echo taken
+ * out, but it is only there once a connection has a send stream and it arrives
+ * on the statistics poll rather than every record buffer. The cue therefore
+ * needs both to agree whenever a processed reading exists, and falls back to
+ * the raw microphone alone when there is none. A processed reading that stops
+ * arriving is dropped after [staleMs] rather than held, so a connection that
+ * has gone away cannot pin the cue off.
+ *
+ * The canceller is not perfect. On a loudspeaker it lets a little of the far
+ * end back through, and that residue can clear [SpeakingLevels.STATS] on its
+ * own. So while somebody else's sound is playing loudly enough to echo, the
+ * processed level only counts once it reaches [FAR_END_ECHO_SHARE] of it: an
+ * echo is always much quieter than the sound it came from, and a person
+ * talking into the phone is not. A canceller that has only just started has
+ * not yet learnt the room and lets far more through, so until the far end has
+ * played for [CANCELLER_SETTLE_MS] nothing heard over it counts.
+ */
+class SelfSpeaking(private val staleMs: Long = 2_000) {
+    private val raw = SpeakingDetector(SpeakingLevels.RMS)
+    private val processed = SpeakingDetector(SpeakingLevels.STATS)
+    private var processedAt: Long? = null
+
+    /**
+     * The last statistics read and how long the far end has played since the
+     * send statistics began. Kept across [reset], because muting does not
+     * restart the canceller; a gap longer than [staleMs] means a new call.
+     */
+    private var lastReadAt: Long? = null
+    private var farEndHeardMs = 0L
+
+    /** Whether somebody else's sound was playing here loudly enough to echo, as of the last read. */
+    @get:Synchronized
+    var othersAudible: Boolean = false
+        private set
+
+    /**
+     * A level from the send statistics, which is after echo cancellation, and
+     * the loudest sound playing here from the same read.
+     */
+    @Synchronized
+    fun updateProcessed(level: Double, now: Long, farEnd: Double = 0.0) {
+        val audible = farEnd >= SpeakingLevels.STATS.on
+        val last = lastReadAt
+        if (last == null || now - last > staleMs) farEndHeardMs = 0
+        else if (audible) farEndHeardMs += now - last
+        lastReadAt = now
+        val echoing = audible && (farEndHeardMs < CANCELLER_SETTLE_MS || level < farEnd * FAR_END_ECHO_SHARE)
+        processed.update(if (echoing) 0.0 else level, now)
+        processedAt = now
+        othersAudible = audible
+    }
+
+    /** A level from the raw microphone; returns whether this device is speaking. */
+    @Synchronized
+    fun update(level: Double, now: Long): Boolean {
+        val heard = raw.update(level, now)
+        val at = processedAt
+        if (at != null && now - at > staleMs) {
+            processed.reset()
+            processedAt = null
+            othersAudible = false
+        }
+        return heard && (processedAt == null || processed.speaking)
+    }
+
+    /** Forgets the levels, for a microphone that has been muted or a call that has ended. */
+    @Synchronized
+    fun reset() {
+        raw.reset()
+        processed.reset()
+        processedAt = null
+        othersAudible = false
+    }
+}
+
+/**
+ * How loud, as a share of the sound playing here, this device's own processed
+ * level has to be before it counts as speech while that sound plays. Measured
+ * on a Pixel 10 Pro XL on loudspeaker on 1 December 2026, two runs of web
+ * guests playing a tone: once the canceller had settled, the echo it let
+ * through reached at most 0.24 of what was playing, over 615 reads. That is
+ * not much headroom for a louder phone. Not yet measured: a real voice talking
+ * over the far end, which this asks to be louder than a third of it.
+ */
+const val FAR_END_ECHO_SHARE = 0.35
+
+/**
+ * How long the far end has to have played before the canceller is trusted.
+ * On the same Pixel, joining a call already making sound, echo came through at
+ * up to 0.61 of the far end in the first 8 s of one run; in a second run, two
+ * joins reached 0.33 at most. Counting only time with the far end playing
+ * assumes the canceller learns the room from it.
+ */
+const val CANCELLER_SETTLE_MS = 10_000L
+
+/**
  * The receive-side level over one polling interval, from two consecutive
  * readings of `totalAudioEnergy` and `totalSamplesDuration`. Null when no
  * audio arrived in between, or the counters went backwards because the
