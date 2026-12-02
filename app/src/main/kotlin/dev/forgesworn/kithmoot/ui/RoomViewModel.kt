@@ -552,7 +552,7 @@ internal const val SEND_DELIVERY_RECEIPTS = "sendDeliveryReceipts"
  * `RELAY_ONLY_NO_RELAY`, naming Android's own setting and where it is. Not its "ask the room owner for a
  * relay-enabled link": Android cannot read a room's own call servers from its link yet.
  */
-internal const val HIDE_IP_NO_RELAY = "This room has no usable TURN relay. Turn off “Hide my IP address on calls” in Settings › Privacy to join the call."
+internal const val HIDE_IP_NO_RELAY = "This room has no usable TURN relay. Set up a relay in Settings › Calls › Relay server, or ask the room owner to check theirs. You can keep “Hide my IP address on calls” on."
 
 internal fun privateChatProfileScope(state: StartState): Pair<String?, List<String>> {
     val offline = state.savedRooms.filter { !it.route.internet }.map { it.id }.toSet()
