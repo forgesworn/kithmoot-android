@@ -52,7 +52,7 @@ internal fun AudioActivityPanel(activity: StateFlow<CallAudioActivity>?, call: R
     val collisions = sameNamed(callers, profiles)
     val gap = 6.dp
     val inset = 12.dp
-    val minWidth = 144.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val minWidth = 108.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val width = ((maxWidth - inset * 2 - gap * (callers.size - 1)) / callers.size).coerceAtLeast(minWidth)
         LazyRow(
@@ -65,7 +65,7 @@ internal fun AudioActivityPanel(activity: StateFlow<CallAudioActivity>?, call: R
                     ?.let { keyedName(it, tile.participant, collisions) } ?: NAMELESS
                 val signal = tileMicrophoneReading(tile, levels, call.roomId, call.selfDevice, call.micOn, call.micMuted)
                 AudioSignal(label, signal.reading.level, signal.status, Modifier.width(width),
-                    waveform = signal.reading.waveform)
+                    waveform = signal.reading.waveform, describeLocalMic = tile.isSelf && (tile.micDevice == null || tile.micDevice == call.selfDevice))
             }
         }
     }
@@ -74,7 +74,7 @@ internal fun AudioActivityPanel(activity: StateFlow<CallAudioActivity>?, call: R
 @Composable
 internal fun AudioSignal(label: String, level: Double?, status: String?, modifier: Modifier = Modifier,
     reducedMotion: Boolean = !ValueAnimator.areAnimatorsEnabled(), waveform: List<Float> = emptyList(),
-    showLabel: Boolean = true, textColor: Color = Color.Unspecified) {
+    showLabel: Boolean = true, textColor: Color = Color.Unspecified, describeLocalMic: Boolean = false) {
     val value = level?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
     val state = status ?: when { value == null -> "Waiting"; value >= 0.005 -> "Speaking"; else -> "Quiet" }
     val speaking = state == "Speaking"
@@ -85,7 +85,7 @@ internal fun AudioSignal(label: String, level: Double?, status: String?, modifie
         .border(1.dp, if (speaking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, shape)
         .padding(horizontal = 6.dp, vertical = 4.dp) else Modifier
     Column(modifier.then(frame).semantics(mergeDescendants = true) {
-        contentDescription = label
+        contentDescription = if (describeLocalMic) "Microphone on this device" else label
         stateDescription = state
     }.testTag("audio-$label")) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -305,7 +305,7 @@ class ShellCaptureTest {
                 ui.onNodeWithText("Hide your face").assertExists()
                 shoot("call-effects", theme)
                 androidx.test.espresso.Espresso.pressBack()
-                ui.onNodeWithText("Unmute").performClick()
+                ui.onNodeWithText("Turn mic on").performClick()
                 ui.onNodeWithText("Let agents hear me").assertExists()
                 shoot("call-agents-ask", theme)
                 show { Phone(Destination.CHATS) { Box(Modifier.fillMaxSize()) {

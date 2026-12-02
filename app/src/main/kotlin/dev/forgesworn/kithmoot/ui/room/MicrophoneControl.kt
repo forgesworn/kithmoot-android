@@ -29,3 +29,17 @@ fun microphoneAction(micOn: Boolean, micMuted: Boolean): MicrophoneAction = when
     !micMuted -> MicrophoneAction.Mute
     else -> MicrophoneAction.Unmute
 }
+
+internal val MicrophoneAction.label: String
+    get() = when (this) {
+        MicrophoneAction.Start -> "Turn mic on"
+        MicrophoneAction.Mute -> "Mute"
+        MicrophoneAction.Unmute -> "Unmute"
+    }
+
+internal val MicrophoneAction.status: String
+    get() = when (this) {
+        MicrophoneAction.Start -> "Off"
+        MicrophoneAction.Mute -> "On"
+        MicrophoneAction.Unmute -> "Muted"
+    }

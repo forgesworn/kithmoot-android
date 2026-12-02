@@ -51,12 +51,13 @@ const val SPEAKER_LAYOUT_FROM: Int = 4
  * the same person's other device is staged like anyone else's. Other people's
  * shares come first.
  */
-fun stageableShare(tiles: List<ParticipantTile>, selfDevice: String): CallItem? =
-    tiles.sortedBy { it.isSelf }.firstNotNullOfOrNull { tile ->
-        tile.videos
-            .firstOrNull { it.role == Roles.SCREEN && !(tile.isSelf && it.device == selfDevice) }
-            ?.let { CallItem(tile.participant, it) }
+fun stageableShare(tiles: List<ParticipantTile>, selfDevice: String, preferredDevice: String? = null): CallItem? {
+    val shares = tiles.sortedBy { it.isSelf }.flatMap { tile ->
+        tile.videos.filter { it.role == Roles.SCREEN && !(tile.isSelf && it.device == selfDevice) }
+            .map { CallItem(tile.participant, it) }
     }
+    return shares.firstOrNull { it.screen?.device == preferredDevice } ?: shares.firstOrNull()
+}
 
 /**
  * Arranges the call.
@@ -76,13 +77,14 @@ fun arrangeCall(
     swapped: Boolean = false,
     hideSelf: Boolean = false,
     selfDevice: String = "",
+    preferredShareDevice: String? = null,
 ): CallArrangement {
     val self = tiles.firstOrNull { it.isSelf }
     val others = tiles.filter { !it.isSelf }
     val selfItem = self?.let { CallItem(it.participant) }
     val floatingSelf = selfItem.takeIf { !hideSelf }
 
-    val share = stageableShare(tiles, selfDevice)
+    val share = stageableShare(tiles, selfDevice, preferredShareDevice)
     if (share != null) {
         val people = others.map { CallItem(it.participant) } + listOfNotNull(floatingSelf)
         return CallArrangement(CallLayoutMode.SHARE, stage = share, strip = people)

@@ -201,24 +201,21 @@ internal fun CallControlsBar(
 ) {
     val density = LocalDensity.current
     val minimumWidth = (48 * density.fontScale).dp.coerceAtLeast(56.dp)
+    val mic = microphoneAction(state.micOn, state.micMuted)
     val controls: @Composable (Modifier) -> Unit = { itemModifier ->
         CallControlButton(
             // Live-and-muted keeps the icon crossed out, same as off, but
             // is coloured as a warning: the mic is running, just silenced.
             icon = if (state.micOn && !state.micMuted) Icons.Filled.Mic else Icons.Filled.MicOff,
-            label = if (state.micOn && !state.micMuted) "Mute" else "Unmute",
+            label = mic.label,
+            actionLabel = mic.label,
             tone = when {
                 state.micOn && state.micMuted -> ControlTone.WARNING
                 state.micOn -> ControlTone.ACTIVE
                 else -> ControlTone.PLAIN
             },
             description = "Microphone",
-            status = when {
-                !state.micOn && !state.meetingSpeaker -> "Locked: meeting mode"
-                !state.micOn -> "Off"
-                state.micMuted -> "Muted"
-                else -> "On"
-            },
+            status = if (!state.micOn && !state.meetingSpeaker) "Locked: meeting mode" else mic.status,
             onClick = onToggleMic,
             modifier = itemModifier,
             compact = vertical,
@@ -226,6 +223,7 @@ internal fun CallControlsBar(
         CallControlButton(
             icon = if (state.cameraOn) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
             label = "Camera",
+            actionLabel = if (state.cameraOn) "Turn camera off" else "Turn camera on",
             tone = if (state.cameraOn) ControlTone.ACTIVE else ControlTone.PLAIN,
             description = "Camera",
             status = when {
@@ -299,6 +297,7 @@ private fun CallControlButton(
     description: String? = null,
     /** On, Off, Muted: said after the name, for a control that is a toggle. */
     status: String? = null,
+    actionLabel: String? = null,
     badge: Int? = null,
     enabled: Boolean = true,
     compact: Boolean = false,
@@ -313,7 +312,7 @@ private fun CallControlButton(
     Column(
         modifier
             .heightIn(min = if (compact) 52.dp else 72.dp)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = actionLabel, onClick = onClick)
             .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier)
             .then(if (status != null) Modifier.semantics { stateDescription = status } else Modifier)
             .padding(vertical = 2.dp),
@@ -336,7 +335,7 @@ private fun CallControlButton(
             label,
             style = MaterialTheme.typography.labelSmall,
             textAlign = TextAlign.Center,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }

@@ -1,3 +1,8 @@
+## 0.6.198 (2 December 2026)
+
+- Voice and video calls make it easier to see who is speaking, whether your microphone or camera is on, and when a screen is being shared.
+- Call controls remain reachable alongside chat and in compact and landscape layouts. TalkBack can move through the controls and activate them.
+
 ## 0.6.197 (1 December 2026)
 
 - On loudspeaker, other people's voices coming back through your microphone no longer show you as speaking: your tile's speaking outline stays off, and your microphone meter reads Quiet instead of drawing their sound.

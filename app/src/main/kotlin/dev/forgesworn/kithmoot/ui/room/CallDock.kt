@@ -27,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -43,12 +44,12 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
     onStopRecording: () -> Unit = {}, onToggleRecordingPause: () -> Unit = {},
     videos: Map<String, org.webrtc.VideoTrack> = emptyMap(), eglBase: org.webrtc.EglBase? = null,
     onSetVolume: (String, Float) -> Unit = { _, _ -> },
-    audioActivity: kotlinx.coroutines.flow.StateFlow<dev.forgesworn.kithmoot.media.CallAudioActivity>? = null) {
+    audioActivity: kotlinx.coroutines.flow.StateFlow<dev.forgesworn.kithmoot.media.CallAudioActivity>? = null,
+    onStopSharing: (() -> Unit)? = null,
+) {
     var galleryVisible by androidx.compose.runtime.saveable.rememberSaveable(call.roomId) { mutableStateOf(true) }
     val chrome = remember(call.roomId) { CallChrome() }
-    // Mute keeps the microphone running and says so separately; either way
-    // nobody hears this device.
-    val heard = call.micOn && !call.micMuted
+    val mic = microphoneAction(call.micOn, call.micMuted)
     val regular = !call.anonymous && !call.quiet && !call.privateConversation && !call.conferenceEnded
     val room = roomTitle(call)
     // "On a call in Release workshop · 12:03", the web dock's words; the time
@@ -70,6 +71,7 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
                 }
             }
             RecordingBanner(call.recording, description = recordingCaptureDescription(call))
+            CallSharingStatus(call, onStopSharing)
             if (call.onCall && !galleryVisible) AudioActivityPanel(audioActivity, call)
             if (call.onCall && galleryVisible) CallView(
                 state = call, videos = videos, eglBase = eglBase, chrome = chrome,
@@ -78,6 +80,7 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
                 alone = {}, modifier = Modifier.fillMaxWidth().height(180.dp)
                     .semantics { contentDescription = "Call gallery" },
                 audioActivity = audioActivity,
+                voiceRoster = false,
             )
             FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (call.onCall) TextButton(onClick = { galleryVisible = !galleryVisible }) {
@@ -87,17 +90,42 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
                     onClick = onToggleMic,
                     modifier = Modifier.heightIn(min = 48.dp).semantics {
                         contentDescription = "Microphone"
-                        stateDescription = if (heard) "On" else "Off"
+                        stateDescription = mic.status
+                        onClick(label = mic.label, action = null)
                     },
-                ) { Text(if (heard) "Mute" else "Unmute") }
+                ) { Text(mic.label) }
                 Button(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) { Text("Return") }
-                // Camera, sharing and recording are the call's own: the dock
-                // carries the recording notice above, and Return reaches the rest.
                 if (call.onCall) OutlinedButton(
                     onClick = onLeave,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Leave call" },
                 ) { Text("Leave") }
+            }
+        }
+    }
+}
+
+/** Visible during a share, including when the call bar hides or chat is open. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun CallSharingStatus(call: RoomState, onStop: (() -> Unit)?, modifier: Modifier = Modifier, includeRemote: Boolean = true) {
+    if (!call.onCall) return
+    val share = if (includeRemote && !call.screenOn) stageableShare(call.tiles, call.selfDevice) else null
+    val sharer = share?.let { item -> call.tiles.firstOrNull { it.participant == item.participant } }
+    val text = when {
+        call.screenOn -> "You’re sharing your screen"
+        sharer?.isSelf == true -> "You’re sharing from another device"
+        sharer != null -> "${ownName(sharer, if (call.profilesEnabled) call.profiles else emptyMap(), sharer.participant) ?: NAMELESS} is sharing their screen"
+        else -> return
+    }
+    Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface) {
+        FlowRow(Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(text, Modifier.align(Alignment.CenterVertically).padding(vertical = 6.dp),
+                style = MaterialTheme.typography.bodyMedium)
+            if (call.screenOn && onStop != null) TextButton(onClick = onStop, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Stop sharing")
             }
         }
     }
