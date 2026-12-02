@@ -72,6 +72,36 @@ class RoomBookmarksTest {
         returning.close()
     }
 
+    @Test fun emptySignedRecordsDoNotPreventRestoringAnEncryptedRoom() = runTest {
+        val net = Network()
+        val first = log(Store(), net)
+        first.open()
+        first.save(room)
+        runCurrent()
+        first.close()
+        val valid = net.history.single()
+        val app = "kithmoot.rooms.v1"
+        repeat(3) { index ->
+            val tags = listOf(listOf("d", "$app.00000000-0000-4000-8000-00000000000$index"), listOf("l", app))
+            net.history.add(index, signer.sign(RoomBookmarks.KIND, now / 1000, tags, ""))
+        }
+        val decryptions = mutableListOf<String>()
+        val externalSigner = object : ParticipantSigner by signer {
+            override suspend fun nip44Decrypt(peer: String, ciphertext: String): String {
+                decryptions.add(ciphertext)
+                if (ciphertext.isEmpty()) throw SignerException("Synthetic decryption error")
+                return signer.nip44Decrypt(peer, ciphertext)
+            }
+        }
+        val returning = log(Store(), net, externalSigner)
+        returning.open()
+        assertEquals(listOf(room), returning.state.value.rooms)
+        assertEquals(listOf(valid.content), decryptions)
+        assertNull(returning.state.value.failure)
+        assertTrue(returning.state.value.ready)
+        returning.close()
+    }
+
     @Test fun personalLabelsSyncOnlyToMyAccountAndResetOnOtherDevices() = runTest {
         val net = Network(); val first = log(Store(), net); first.open()
         first.save(room.copy(chatLabel = "Taylor from work")); runCurrent()
