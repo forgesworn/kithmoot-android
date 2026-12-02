@@ -120,6 +120,7 @@ import dev.forgesworn.kithmoot.account.AccountRoom
 import dev.forgesworn.kithmoot.account.AccountRoomOwner
 import dev.forgesworn.kithmoot.account.RoomBookmarks
 import dev.forgesworn.kithmoot.account.RoomBookmarkSnapshot
+import dev.forgesworn.kithmoot.account.RoomBookmarkFailure
 import dev.forgesworn.kithmoot.account.learnBookmarkLifetime
 import dev.forgesworn.kithmoot.account.SyncedGroup
 import dev.forgesworn.kithmoot.account.syncedGroup
@@ -509,6 +510,7 @@ data class StartState(
     val rendezvous: RendezvousView? = null,
     /** A release build retained this debug-preview identity and needs the same account from an external signer. */
     val retainedAccount: AccountView? = null,
+    val savedSignerUnavailable: Boolean = false,
     /** A sign-in is under way: the signer app is up, the bunker is being reached, or Signet has the browser. */
     val signingIn: Boolean = false,
     val signInError: String? = null,
@@ -1228,6 +1230,7 @@ class RoomViewModel @JvmOverloads constructor(
 
     internal suspend fun checkDiagnostics(symptom: DiagnosticSymptom, target: DiagnosticTarget,
         confirmedCall: CallSummary?): List<DiagnosticFinding> {
+        if (symptom == DiagnosticSymptom.ROOMS) return listOf(checkRoomList())
         val state = _room.value
         val live = session
         val sameRoom = live != null && target.room != null && state.roomId == target.room
@@ -1249,7 +1252,7 @@ class RoomViewModel @JvmOverloads constructor(
             if (failed != null) return listOf(failed.copy(action = failed.action.takeUnless {
                 it == DiagnosticAction.RETRY_ROOM && target.entry?.retry == null && node == null }))
             if (target.entry == null && node == null && target.room == null) {
-                if (start.value.retainedAccount != null && start.value.account == null) return listOf(signerDiagnostic)
+                if ((start.value.retainedAccount != null || start.value.savedSignerUnavailable) && start.value.account == null) return listOf(signerDiagnostic)
                 return listOf(DiagnosticFinding(DiagnosticStage.INVITATION, DiagnosticOutcome.PROBLEM, DiagnosticCode.INVITATION_MISSING,
                     "No room invitation is open.", "Open the full invitation the room owner sent you."))
             }
@@ -1328,6 +1331,72 @@ class RoomViewModel @JvmOverloads constructor(
                 "Two-way audio and video need another person.", "Join the same call and check audio and video in both directions.")
         }
         return listOf(routeResult, relay, media)
+    }
+
+    private fun checkRoomList(): DiagnosticFinding {
+        val state = start.value
+        val account = state.account
+        val sync = roomBookmarks?.takeIf { it.identity == account?.pubkey }?.state?.value ?: state.roomBookmarks
+        val stage = DiagnosticStage.ROOM_LIST
+        val problem = DiagnosticOutcome.PROBLEM
+        val unknown = DiagnosticOutcome.UNKNOWN
+        val retry = DiagnosticAction.RETRY_ROOM_LIST
+        return when {
+            state.storageError -> DiagnosticFinding(stage, problem, DiagnosticCode.ROOM_STORAGE_UNAVAILABLE,
+                "KithMoot could not open the rooms saved on this phone.", "Retry opening your saved rooms. Your data is kept.", DiagnosticAction.RETRY_LOCAL_ROOMS)
+            state.savedSignerUnavailable && account == null -> signerDiagnostic.copy(action = DiagnosticAction.RETRY_SAVED_ACCOUNT)
+            state.retainedAccount != null && account == null -> signerDiagnostic
+            state.loadingRooms -> DiagnosticFinding(stage, unknown, DiagnosticCode.ROOM_LIST_LOADING,
+                "KithMoot is still opening the rooms saved on this phone.", "Give it a moment, then check again.")
+            account == null && restoring?.isActive == true -> DiagnosticFinding(DiagnosticStage.ACCOUNT, unknown,
+                DiagnosticCode.ROOM_LIST_LOADING, "KithMoot is still opening your saved account.", "Give your signer a moment, then check again.")
+            sync.failure == RoomBookmarkFailure.CACHE -> DiagnosticFinding(stage, problem, DiagnosticCode.ROOM_BOOKMARK_CACHE_UNAVAILABLE,
+                "KithMoot could not open the account’s saved room bookmarks.", "Retry room sync. Your saved data is kept.", retry)
+            sync.failure == RoomBookmarkFailure.DECRYPTION -> DiagnosticFinding(stage, problem, DiagnosticCode.ROOM_BOOKMARK_DECRYPT_FAILED,
+                "Your signer could not decrypt a room bookmark.", "Allow KithMoot to decrypt private data (NIP-44) in your signer, then retry room sync.", retry)
+            sync.rooms.isNotEmpty() || state.savedRooms.any { it.account == account?.pubkey || account == null } ->
+                DiagnosticFinding(stage, DiagnosticOutcome.PASS, DiagnosticCode.ROOM_LIST_LOADED, "Your room list has loaded.",
+                    "Return to Chats. If a room is still missing, check that you’re using the same account as on the device where it appears.")
+            account == null -> DiagnosticFinding(DiagnosticStage.ACCOUNT, problem, DiagnosticCode.ROOM_LIST_SIGN_IN_REQUIRED,
+                "There are no rooms saved on this phone and no account is connected.",
+                "Connect the same account you used to join the rooms. Rooms joined without an account stay on the device where you joined.", DiagnosticAction.RECONNECT)
+            !networkPolicy.allowsNostr -> DiagnosticFinding(stage, problem, DiagnosticCode.ROOM_BOOKMARK_SYNC_PAUSED,
+                "Account room sync is paused in Private invitations mode.",
+                "Look on a device where you already joined, or review Account network to fetch encrypted bookmarks.", DiagnosticAction.ACCOUNT_NETWORK)
+            accountSigner?.canEncrypt != true -> DiagnosticFinding(DiagnosticStage.ACCOUNT, problem, DiagnosticCode.ROOM_BOOKMARK_ENCRYPTION_UNAVAILABLE,
+                "This signer cannot read encrypted room bookmarks.", "Connect a signer for the same account that supports NIP-44 encryption.")
+            sync.syncing -> DiagnosticFinding(stage, unknown, DiagnosticCode.ROOM_BOOKMARK_SYNC_IN_PROGRESS,
+                "KithMoot is still looking for your room bookmarks.", "Approve any request in your signer, then check again.")
+            sync.failure == RoomBookmarkFailure.LOOKUP || sync.error != null -> DiagnosticFinding(stage, unknown, DiagnosticCode.ROOM_BOOKMARK_LOOKUP_FAILED,
+                "KithMoot couldn’t finish looking for your room bookmarks.", "Check your connection and retry room sync.", retry)
+            else -> DiagnosticFinding(stage, unknown, DiagnosticCode.ROOM_BOOKMARKS_NOT_FOUND,
+                "KithMoot couldn’t verify any rooms on the configured relays.",
+                "Retry room sync. If a room appears on another device, check that both devices use the same account and a common relay.", retry)
+        }
+    }
+
+    internal suspend fun recoverRoomList(action: DiagnosticAction) {
+        when (action) {
+            DiagnosticAction.RETRY_SAVED_ACCOUNT -> {
+                if (accountSession != null) return
+                if (restoring?.isActive != true) restoreAccount()
+                awaitAccountRestored()
+                start.first { it.account == null || !it.roomBookmarks.syncing }
+            }
+            DiagnosticAction.RETRY_LOCAL_ROOMS -> {
+                refreshSavedRooms()
+                start.first { !it.loadingRooms }
+            }
+            DiagnosticAction.RETRY_ROOM_LIST -> {
+                val bookmarks = roomBookmarks
+                if (bookmarks != null && start.value.roomBookmarks.failure != RoomBookmarkFailure.CACHE) {
+                    viewModelScope.async(Dispatchers.IO) { bookmarks.refresh() }.await()
+                } else {
+                    restartRoomBookmarks()?.state?.first { it.ready || it.error != null }
+                }
+            }
+            else -> Unit
+        }
     }
 
     internal fun nativeHostState() = nativeKeeperController?.state?.value
@@ -3047,7 +3116,7 @@ class RoomViewModel @JvmOverloads constructor(
                         retainedLegacyAccount = saved
                         _start.update { it.copy(retainedAccount = accountView(saved), signInError = null) }
                     } else {
-                        _start.update { it.copy(signInError = e.message ?: "The saved account could not be opened.") }
+                        _start.update { it.copy(savedSignerUnavailable = true, signInError = e.message ?: "The saved account could not be opened.") }
                     }
                 }
             }
@@ -3120,7 +3189,7 @@ class RoomViewModel @JvmOverloads constructor(
         _start.update {
             it.copy(
                 account = accountView(account), personas = savedPersonas, rendezvous = rendezvousState,
-                retainedAccount = null, signingIn = guestPreview != null, signInError = null,
+                retainedAccount = null, savedSignerUnavailable = false, signingIn = guestPreview != null, signInError = null,
                 relayChoices = accountRelays.orEmpty(), relays = selectedRelays ?: defaultRelays,
                 profileMetadata = null, profileBaseId = null, profileBaseAt = 0, profileMessage = null, profileBusy = false,
                 dmRelays = null, follows = null, followsLoading = false, followsError = null, followProfiles = emptyMap(),
@@ -3786,17 +3855,23 @@ class RoomViewModel @JvmOverloads constructor(
 
     fun refreshRoomBookmarks() {
         if (!nostrActionAllowed()) return
-        val networkToken = networkPolicy.token()
         AccountWriteHold.process.personActed()
-        viewModelScope.launch(Dispatchers.IO) { accountGate.withLock {
-            if (!networkPolicy.current(networkToken)) return@withLock
-            val account = accountSession ?: return@withLock
-            stopRoomBookmarks(); startRoomBookmarks(account)
-            val bookmarks = roomBookmarks ?: return@withLock
+        viewModelScope.launch(Dispatchers.IO) {
+            val bookmarks = restartRoomBookmarks() ?: return@launch
             roomBookmarkScope?.launch {
                 bookmarks.state.first { it.ready || it.error != null }
                 if (bookmarks.state.value.ready) bookmarks.retry()
             }
+        }
+    }
+
+    private suspend fun restartRoomBookmarks(): RoomBookmarks? {
+        val networkToken = networkPolicy.token()
+        return withContext(Dispatchers.IO) { accountGate.withLock {
+            if (!networkPolicy.allowsNostr || !networkPolicy.current(networkToken)) return@withLock null
+            val account = accountSession ?: return@withLock null
+            stopRoomBookmarks(); startRoomBookmarks(account)
+            roomBookmarks
         } }
     }
 
@@ -4422,7 +4497,7 @@ class RoomViewModel @JvmOverloads constructor(
                     retainedLegacyAccount = null
                     signedOut = true
                 }
-                if (signedOut) _start.update { it.copy(account = null, rendezvous = null, retainedAccount = null,
+                if (signedOut) _start.update { it.copy(account = null, rendezvous = null, retainedAccount = null, savedSignerUnavailable = false,
                     signInError = null, signingIn = false, projects = ProjectAccountSnapshot(), projectError = null,
                     personas = runCatching { accounts.list().map(::accountView) }.getOrDefault(emptyList())) }
             } catch (cancelled: CancellationException) {

@@ -1,3 +1,7 @@
+## 0.6.200 (2 December 2026)
+
+Use **Run diagnostics** in Chats when the room list is empty. Check whether KithMoot could open the rooms on this phone, reconnect the saved account or decrypt its room bookmarks. Retry the failed step from the result.
+
 ## 0.6.199 (2 December 2026)
 
 - Open **Run diagnostics** in **Settings → About and help** or from a room, message or call error.

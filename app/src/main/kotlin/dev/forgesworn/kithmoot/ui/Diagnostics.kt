@@ -8,6 +8,7 @@ import dev.forgesworn.kithmoot.session.PendingChatState
 import dev.forgesworn.kithmoot.session.TickState
 
 internal enum class DiagnosticSymptom(val words: String) {
+    ROOMS("I can’t see my rooms"),
     ROOM("I can’t open a room"),
     MESSAGES("Messages aren’t getting through"),
     DEVICES("My mic, camera or sound isn’t working"),
@@ -15,7 +16,7 @@ internal enum class DiagnosticSymptom(val words: String) {
 }
 
 internal enum class DiagnosticStage(val words: String) {
-    ACCOUNT("Account connection"), INVITATION("Invitation"), ACCESS("Device access"), NODE("Room node"),
+    ACCOUNT("Account connection"), ROOM_LIST("Room list"), INVITATION("Invitation"), ACCESS("Device access"), NODE("Room node"),
     ROOM("Room access"), ROUTE("Message route"), ACCEPTANCE("Relay acceptance"), RECEIPT("Receipt on another device"),
     MICROPHONE("Microphone"), CAMERA("Camera"), SOUND("Sound"), SIGNALLING("Call signalling"), TURN("Call relay"), MEDIA("Call media"),
 }
@@ -25,13 +26,17 @@ internal enum class DiagnosticOutcome(val words: String) {
 }
 
 internal enum class DiagnosticAction(val words: String) {
-    RECONNECT("Reconnect account"), RETRY_ROOM("Retry room access"), PERMISSIONS("Open app settings"),
+    RECONNECT("Reconnect account"), RETRY_SAVED_ACCOUNT("Reconnect account"), RETRY_ROOM("Retry room access"),
+    RETRY_ROOM_LIST("Retry room sync"), RETRY_LOCAL_ROOMS("Retry saved rooms"), ACCOUNT_NETWORK("Open Account network"), PERMISSIONS("Open app settings"),
     SOUND_SETTINGS("Open sound settings"), RELAY_SETTINGS("Open relay server settings"),
     CONFIRM_CALL("We could hear and see each other"),
 }
 
 internal enum class DiagnosticCode {
     CHECK_UNAVAILABLE, ROOM_REQUIRED, ROOM_OPEN, ROOM_OPEN_FAILED, ROOM_CHANGED, SIGNER_UNAVAILABLE,
+    ROOM_LIST_LOADED, ROOM_LIST_SIGN_IN_REQUIRED, ROOM_LIST_LOADING, ROOM_STORAGE_UNAVAILABLE,
+    ROOM_BOOKMARK_CACHE_UNAVAILABLE, ROOM_BOOKMARK_SYNC_PAUSED, ROOM_BOOKMARK_ENCRYPTION_UNAVAILABLE,
+    ROOM_BOOKMARK_SYNC_IN_PROGRESS, ROOM_BOOKMARK_DECRYPT_FAILED, ROOM_BOOKMARK_LOOKUP_FAILED, ROOM_BOOKMARKS_NOT_FOUND,
     INVITATION_MISSING, INVITATION_INCOMPLETE, INVITATION_EXPIRED, DEVICE_CLOCK_BEHIND, INVITATION_NOT_FOUND,
     DEVICE_ACCESS_PENDING, DEVICE_ACCESS_DECLINED, DEVICE_ACCESS_EXPIRED, ROOM_NODE_UNREACHABLE,
     ROUTE_READY, ROUTE_OFFLINE, RELAY_ACCEPTED, RELAY_REFUSED, RELAY_NOT_KEPT,

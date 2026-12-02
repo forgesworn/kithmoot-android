@@ -105,6 +105,37 @@ class AccountExperienceUiTest {
         assertNotNull(app.savedRooms.get(saved.id))
     }
 
+    @Test fun retriesAnEmptyRoomListFromChats() {
+        assertTrue(model.start.value.savedRooms.isEmpty())
+        assertTrue(model.start.value.roomBookmarks.rooms.isEmpty())
+        ui.click("Run diagnostics")
+        ui.await("room list check reports missing bookmarks") { ui.hasText("Check 1 of 1 · Couldn’t verify") }
+        ui.click("Show details")
+        ui.await("room-list error code") { ui.hasText("ROOM_BOOKMARKS_NOT_FOUND") }
+
+        val openedAt = System.currentTimeMillis() / 1000
+        val roomId = "a".repeat(64)
+        val name = "Recovered private room"
+        val link = encodeInvitationUrl("https://kithmoot.example/j/",
+            RoomInvitation(ByteArray(32) { 2 }, actor.pubkey, true), listOf(relay.url))
+        val record = buildJsonObject {
+            put("roomId", roomId)
+            put("at", openedAt * 1000)
+            put("room", buildJsonObject {
+                put("roomId", roomId); put("openedAt", openedAt); put("name", name); put("link", link)
+            })
+        }
+        // Seed history only. The open subscription receives nothing until the retry reads it.
+        relay.events.add(runBlocking {
+            actor.sign(30078, openedAt, listOf(listOf("d", "kithmoot.rooms.v1." + java.util.UUID.randomUUID()),
+                listOf("l", "kithmoot.rooms.v1")), actor.nip44Encrypt(actor.pubkey, record.toString()))
+        })
+        ui.click("Retry room sync")
+        ui.await("room-list retry confirmed") { ui.hasText("Your room list has loaded.") }
+        ui.click("Close")
+        ui.await("restored room shown in Chats") { ui.hasText(name) }
+    }
+
     @Test fun switchesFromAnOpenChatAndKeepsTheDraftWithItsPersona() {
         val otherKey = ByteArray(32) { 42 }
         val other = LocalSigner(otherKey)
