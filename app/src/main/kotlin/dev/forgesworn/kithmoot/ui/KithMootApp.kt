@@ -1143,7 +1143,7 @@ fun KithMootApp(
                         onRunDiagnostics = { model.launchDiagnostics(target = model.diagnosticTarget().let {
                             if (it.room == null && startState.error != null) model.diagnosticTarget(entry = true) else it
                         }) },
-                        onReturnToDiagnostics = diagnosticJourney?.takeIf { it.suspended && !signInSheetOpen }?.let { journey ->
+                        onReturnToDiagnostics = diagnosticJourney?.takeIf { it.suspended && !signInSheetOpen && !startState.busy }?.let { journey ->
                             {
                                 homePage = HomePage.ROOMS
                                 journey.target.room?.takeIf { it != actualRoomState.roomId }?.let(model::reopenRoom)

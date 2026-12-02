@@ -73,7 +73,8 @@ internal fun DiagnosticsDialog(
     var copied by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val symptom = journey.symptom
-    LaunchedEffect(journey, symptom, journey.check, opening) {
+    val preparingCall = symptom == DiagnosticSymptom.CALL && room.roomId == journey.target.room && room.mediaStarting
+    LaunchedEffect(journey, symptom, journey.check, opening, preparingCall) {
         if (symptom == null) return@LaunchedEffect
         if (symptom == DiagnosticSymptom.DEVICES) {
             if (journey.findings.isEmpty()) journey.findings = deviceStages.map(::readyDevice)
@@ -81,6 +82,7 @@ internal fun DiagnosticsDialog(
             return@LaunchedEffect
         }
         checking = true
+        if (opening || preparingCall) return@LaunchedEffect
         try {
             val previous = journey.step
             val findings = model.checkDiagnostics(symptom, journey.target, journey.confirmedCall)

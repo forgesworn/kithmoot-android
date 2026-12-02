@@ -907,6 +907,7 @@ data class RoomState(
 
     /** Set when the media stack could not be brought up. The room still works without it. */
     val mediaFault: String? = null,
+    val callRelayConfigUnreadable: Boolean = false,
     val notice: String? = null,
     /** The contact book, as the cards sheet shows it. See storage/ContactBook.kt. */
     val contacts: List<ContactRow> = emptyList(),
@@ -1276,8 +1277,12 @@ class RoomViewModel @JvmOverloads constructor(
         if (!state.route.internet) return listOf(DiagnosticFinding(DiagnosticStage.TURN, DiagnosticOutcome.PROBLEM,
             DiagnosticCode.CALL_NO_ROUTE, "This room is using a nearby-only route.", "Use an internet room for calls."))
         val servers = engine?.diagnosticIceServers().orEmpty()
-        val relay = if (dev.forgesworn.kithmoot.media.CallIceServers.hasRelay(servers)) {
-            val allocated = try { dev.forgesworn.kithmoot.media.PublicRelayCheck.run(getApplication(), servers) }
+        val relay = if (state.callRelayConfigUnreadable) {
+            DiagnosticFinding(DiagnosticStage.TURN, DiagnosticOutcome.PROBLEM, DiagnosticCode.CALL_RELAY_CONFIG_UNREADABLE,
+                "KithMoot couldn’t read the relay settings saved on this phone.",
+                "Save the relay address and login again, or remove the saved relay if you no longer use it.", DiagnosticAction.RELAY_SETTINGS)
+        } else if (dev.forgesworn.kithmoot.media.CallIceServers.hasRelay(servers)) {
+            val allocated = try { dev.forgesworn.kithmoot.media.PublicRelayCheck.diagnose(getApplication(), servers) }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { null }
             when (allocated) {
@@ -8305,7 +8310,7 @@ class RoomViewModel @JvmOverloads constructor(
         if (session !== live || savedRoom?.route?.nearby == true) return
         mediaRestart = live to { startMedia(live, scope, who) }
         if (engine != null || mediaBuild.inFlight) return
-        _room.update { it.copy(mediaStarting = true) }
+        _room.update { it.copy(mediaStarting = true, callRelayConfigUnreadable = false) }
         opening = scope.launch {
             val begun = android.os.SystemClock.elapsedRealtime()
             Log.i(JOIN_LOG, "media build begins")
@@ -8340,7 +8345,8 @@ class RoomViewModel @JvmOverloads constructor(
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) {
                         _room.update { it.copy(mediaStarting = false, callJoinPending = false, callJoinMicPending = false,
-                            mediaFault = "The saved call relay is unavailable. Save it again or remove it in Settings › Calls › Relay server, then reopen the room.") }
+                            mediaFault = "The saved call relay is unavailable. Save it again or remove it in Settings › Calls › Relay server, then reopen the room.",
+                            callRelayConfigUnreadable = true) }
                         return@make null
                     }
                     // Never fall back to the default STUN server when the person's own can't be read.

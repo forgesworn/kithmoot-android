@@ -1014,6 +1014,11 @@ private fun RoomScreenContent(
                 chatState.SaveableStateProvider("work:${state.selfParticipant}:${state.roomId}") { actions.work() }
             }
         } else if (!state.route.internet || state.anonymous || state.chatOnly || !showCall) {
+            if (callOpen && callable) state.mediaFault?.let { fault ->
+                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    FaultPanel(fault, actions.onCallDiagnostics)
+                }
+            }
             if (state.privateConversationBusy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
             val context = androidx.compose.ui.platform.LocalContext.current
             val minimumChatHeight = (132.dp * LocalDensity.current.fontScale).coerceAtLeast(180.dp)
@@ -1282,7 +1287,7 @@ private fun relayLine(state: RoomState): String = when {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CallStatusNotices(state: RoomState, onListenHere: () -> Unit, onDiagnostics: (() -> Unit)?) {
-    state.mediaFault?.let { FaultPanel(it) }
+    state.mediaFault?.let { FaultPanel(it, onDiagnostics) }
     if (state.mediaRunning && !state.listeningHere) Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1300,7 +1305,7 @@ private fun CallStatusNotices(state: RoomState, onListenHere: () -> Unit, onDiag
                 style = MaterialTheme.typography.bodySmall)
         }
     }
-    if (state.mediaFault != null || state.mediaStuck.isNotEmpty()) onDiagnostics?.let { run ->
+    if (state.mediaFault == null && state.mediaStuck.isNotEmpty()) onDiagnostics?.let { run ->
         TextButton(run) { Text("Run diagnostics") }
     }
     if (state.onCall && state.agentsMayHear && state.agentCount > 0) AgentsHearChip()
@@ -1358,7 +1363,7 @@ private fun AloneLine(state: RoomState, canShare: () -> Boolean) {
 }
 
 @Composable
-private fun FaultPanel(message: String) {
+private fun FaultPanel(message: String, onDiagnostics: (() -> Unit)?) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1377,6 +1382,7 @@ private fun FaultPanel(message: String) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onErrorContainer,
         )
+        onDiagnostics?.let { TextButton(it) { Text("Run diagnostics") } }
     }
 }
 
