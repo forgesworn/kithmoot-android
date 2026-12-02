@@ -285,7 +285,7 @@ fun KithMootApp(
     var settingsFrom by rememberSaveable { mutableStateOf(HomePage.ROOMS) }
     fun settingsReturnPage() = if (settingsFrom == HomePage.PEOPLE && startState.account == null) HomePage.ROOMS else settingsFrom
     fun openAppSettings() {
-        if (homePage == HomePage.SETTINGS) return
+        if (stage == Stage.START && homePage == HomePage.SETTINGS) return
         settingsFrom = homePage.takeIf { stage == Stage.START && it.destination() != null } ?: HomePage.ROOMS
         if (stage == Stage.ROOM) roomBack()
         homePage = HomePage.SETTINGS
