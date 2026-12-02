@@ -45,14 +45,15 @@ internal object PublicRelayCheck {
         val configuration = PeerConnection.RTCConfiguration(turn).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             iceTransportsType = PeerConnection.IceTransportsType.RELAY
+            // Android can report an empty gather before its network callback
+            // arrives. Keep gathering on the current network until the probe ends.
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         }
         val observer = object : PeerConnection.Observer {
             override fun onIceCandidate(candidate: IceCandidate?) {
                 if (candidate != null && isRelayCandidate(candidate.sdp)) found.complete(true)
             }
-            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
-                if (state == PeerConnection.IceGatheringState.COMPLETE) found.complete(false)
-            }
+            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) = Unit
             override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) = Unit
             override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
