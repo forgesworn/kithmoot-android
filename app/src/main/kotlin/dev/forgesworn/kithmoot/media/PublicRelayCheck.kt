@@ -29,12 +29,17 @@ internal object PublicRelayCheck {
     internal fun isRelayCandidate(candidate: String): Boolean =
         candidate.split(' ').let { parts -> parts.indexOf("typ").let { at -> at >= 0 && parts.getOrNull(at + 1) == "relay" } }
 
-    suspend fun run(context: Context, relay: PinnedPublicRelay): Boolean = withContext(Dispatchers.Default) {
+    suspend fun run(context: Context, relay: PinnedPublicRelay): Boolean =
+        run(context, CallIceServers.resolveDiscovered(relay, null, relayOnly = true))
+
+    suspend fun run(context: Context, servers: List<PeerConnection.IceServer>): Boolean = withContext(Dispatchers.Default) {
+        val turn = servers.filter { server -> server.urls.any { it.startsWith("turn:", true) || it.startsWith("turns:", true) } }
+        if (turn.isEmpty()) return@withContext false
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context.applicationContext).createInitializationOptions())
         val audio = JavaAudioDeviceModule.builder(context.applicationContext).createAudioDeviceModule()
         val factory = PeerConnectionFactory.builder().setAudioDeviceModule(audio).createPeerConnectionFactory()
         val found = CompletableDeferred<Boolean>()
-        val configuration = PeerConnection.RTCConfiguration(CallIceServers.resolveDiscovered(relay, null, relayOnly = true)).apply {
+        val configuration = PeerConnection.RTCConfiguration(turn).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             iceTransportsType = PeerConnection.IceTransportsType.RELAY
         }

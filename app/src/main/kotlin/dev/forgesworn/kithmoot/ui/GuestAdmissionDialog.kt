@@ -44,6 +44,7 @@ internal fun GuestAdmissionDialog(
     personas: List<AccountView> = emptyList(),
     onPersona: (String) -> Unit = {},
     switchingPersona: Boolean = false,
+    onDiagnostics: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -247,7 +248,11 @@ internal fun GuestAdmissionDialog(
                         Button(onClick = { request() }, enabled = canRequest, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(InvitationWords.REQUEST) }
                         TextButton(onClick = { stopChecks(); onClose() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(InvitationWords.CLOSE_INVITATION) }
                     }
-                } else if (terminal) {
+                }
+                if (!reviewing) onDiagnostics?.let { run ->
+                    TextButton({ stopChecks(); run() }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Run diagnostics") }
+                }
+                if (terminal) {
                     if (view.phase !in setOf(GuestAdmissionPhase.REVOKED, GuestAdmissionPhase.ROOM_ENDED)) Button(onClick = onRetry, enabled = !openingBusy,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Review and retry") }
                     OutlinedButton(onClick = { stopChecks(); onClose() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Back to rooms") }

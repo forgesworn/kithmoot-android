@@ -25,7 +25,10 @@ internal interface GuestDevicePreview {
     fun close()
 }
 
-internal class GuestDeviceChecks(private val context: Context) : GuestDevicePreview {
+internal class GuestDeviceChecks(
+    private val context: Context,
+    private val selectCamera: () -> CameraSelector = { CameraSelector.DEFAULT_FRONT_CAMERA },
+) : GuestDevicePreview {
     private val lock = Any()
     private val cameraGeneration = AtomicLong()
     private val microphoneGeneration = AtomicLong()
@@ -49,7 +52,7 @@ internal class GuestDeviceChecks(private val context: Context) : GuestDevicePrev
                 val provider = future.get()
                 val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
                 binding = provider to preview
-                provider.bindToLifecycle(owner, CameraSelector.DEFAULT_FRONT_CAMERA, preview)
+                provider.bindToLifecycle(owner, selectCamera(), preview)
                 if (closed || cameraGeneration.get() != generation) {
                     provider.unbind(preview)
                 } else {

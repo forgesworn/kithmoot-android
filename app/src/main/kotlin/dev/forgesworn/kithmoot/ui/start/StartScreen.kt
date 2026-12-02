@@ -95,6 +95,7 @@ fun StartScreen(
     /** The docked call's room: forgetting it from under the call would strand it. */
     callRoomId: String? = null,
     onStopOpening: () -> Unit = {},
+    onRoomDiagnostics: (() -> Unit)? = null,
     onOpenProjects: () -> Unit = {},
     onAddRoomToProject: (String) -> Unit = {},
     onShareInvite: (String) -> Unit = {},
@@ -241,7 +242,7 @@ fun StartScreen(
                 onRoomNameChanged = onRoomNameChanged, onAnonymousModeChanged = onAnonymousModeChanged, onStartRoom = onStartRoom, onStartNearby = onStartNearby,
                 onConferenceLengthChanged = onConferenceLengthChanged, onRoomDestructChanged = onRoomDestructChanged, onRoomDurationChanged = onRoomDurationChanged,
                 onJoinUrlChanged = onJoinUrlChanged, onJoin = onJoin, onJoinNearby = onJoinNearby, onSignIn = onSignIn, onOpenProjects = onOpenProjects, onAddOfferedCard = onAddOfferedCard,
-                onDismissCardOffer = onDismissCardOffer, onStopOpening = onStopOpening, vmlsRooms = vmlsRooms,
+                onDismissCardOffer = onDismissCardOffer, onStopOpening = onStopOpening, onRoomDiagnostics = onRoomDiagnostics, vmlsRooms = vmlsRooms,
             )
 
             else -> ReturningContent(
@@ -260,7 +261,7 @@ fun StartScreen(
                 onRoomNameChanged = onRoomNameChanged, onAnonymousModeChanged = onAnonymousModeChanged, onStartRoom = onStartRoom, onStartNearby = onStartNearby,
                 onConferenceLengthChanged = onConferenceLengthChanged, onRoomDestructChanged = onRoomDestructChanged, onRoomDurationChanged = onRoomDurationChanged,
                 onJoinUrlChanged = onJoinUrlChanged, onJoin = onJoin, onJoinNearby = onJoinNearby, onSignIn = onSignIn, onOpenProjects = onOpenProjects,
-                onAddOfferedCard = onAddOfferedCard, onDismissCardOffer = onDismissCardOffer, onStopOpening = onStopOpening,
+                onAddOfferedCard = onAddOfferedCard, onDismissCardOffer = onDismissCardOffer, onStopOpening = onStopOpening, onRoomDiagnostics = onRoomDiagnostics,
                 vmlsRooms = vmlsRooms, onDismissTombstone = onDismissTombstone,
                 selectedRoomId = selectedRoomId,
                 onMessageContact = onMessageContact, onAcceptInvitation = onAcceptInvitation, onDeclineInvitation = onDeclineInvitation, onDeclineAndBlockInvitation = onDeclineAndBlockInvitation,
@@ -407,7 +408,7 @@ private fun StorageErrorContent(state: StartState, onRetryStorage: () -> Unit, o
 /** The preamble every state shares: busy and opening progress, errors and
  *  the contact-card offer, above whichever body follows. */
 @Composable
-private fun ColumnScope.Preamble(state: StartState, onAddOfferedCard: () -> Unit, onDismissCardOffer: () -> Unit, onStopOpening: () -> Unit) {
+private fun ColumnScope.Preamble(state: StartState, onAddOfferedCard: () -> Unit, onDismissCardOffer: () -> Unit, onStopOpening: () -> Unit, onRoomDiagnostics: (() -> Unit)?) {
     if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth().semantics { contentDescription = state.opening ?: "Opening room" })
     // Named, so a slow relay reads as a room on its way rather than a tap that did nothing.
     if (state.busy) state.opening?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -415,6 +416,9 @@ private fun ColumnScope.Preamble(state: StartState, onAddOfferedCard: () -> Unit
     // A room that will not open must never be a reason to quit the app.
     if (state.canStopOpening) OutlinedButton(onStopOpening, Modifier.heightIn(min = 48.dp)) { Text("Stop and go back to your rooms") }
     state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+    if (state.error != null || state.canStopOpening) onRoomDiagnostics?.let { run ->
+        TextButton(run) { Text("Run diagnostics") }
+    }
     state.notice?.let { Text(it, color = MaterialTheme.colorScheme.primary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
     val offer = state.cardOffer
     if (offer != null) {
@@ -444,7 +448,7 @@ private fun BoxWithConstraintsScope.ColdContent(
     onRoomDestructChanged: (Boolean) -> Unit = {},
     onRoomDurationChanged: (Int) -> Unit = {},
     onJoinUrlChanged: (String) -> Unit, onJoin: () -> Unit, onJoinNearby: ((String, RoomRoute) -> Unit)?, onSignIn: () -> Unit, onOpenProjects: () -> Unit,
-    onAddOfferedCard: () -> Unit, onDismissCardOffer: () -> Unit, onStopOpening: () -> Unit,
+    onAddOfferedCard: () -> Unit, onDismissCardOffer: () -> Unit, onStopOpening: () -> Unit, onRoomDiagnostics: (() -> Unit)?,
     vmlsRooms: (@Composable () -> Unit)?,
 ) {
     val twoColumn = layout == HomeLayout.SHORT || layout == HomeLayout.EXPANDED
@@ -469,7 +473,7 @@ private fun BoxWithConstraintsScope.ColdContent(
         Row(Modifier.fillMaxSize().widthIn(max = 960.dp).align(Alignment.TopCenter).padding(24.dp),
             horizontalArrangement = Arrangement.spacedBy(32.dp)) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Preamble(state, onAddOfferedCard, onDismissCardOffer, onStopOpening)
+                Preamble(state, onAddOfferedCard, onDismissCardOffer, onStopOpening, onRoomDiagnostics)
                 Intro()
                 vmlsRooms?.invoke()
             }
@@ -489,7 +493,7 @@ private fun BoxWithConstraintsScope.ColdContent(
                 .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            Preamble(state, onAddOfferedCard, onDismissCardOffer, onStopOpening)
+            Preamble(state, onAddOfferedCard, onDismissCardOffer, onStopOpening, onRoomDiagnostics)
             Intro()
             vmlsRooms?.invoke()
             NewRoomForm(state.roomName, onRoomNameChanged, state.anonymousMode, onAnonymousModeChanged,
@@ -517,7 +521,7 @@ private fun BoxWithConstraintsScope.ReturningContent(
     onRoomDestructChanged: (Boolean) -> Unit = {},
     onRoomDurationChanged: (Int) -> Unit = {},
     onJoinUrlChanged: (String) -> Unit, onJoin: () -> Unit, onJoinNearby: ((String, RoomRoute) -> Unit)?, onSignIn: () -> Unit, onOpenProjects: () -> Unit,
-    onAddOfferedCard: () -> Unit, onDismissCardOffer: () -> Unit, onStopOpening: () -> Unit, onRetrySync: () -> Unit,
+    onAddOfferedCard: () -> Unit, onDismissCardOffer: () -> Unit, onStopOpening: () -> Unit, onRoomDiagnostics: (() -> Unit)?, onRetrySync: () -> Unit,
     vmlsRooms: (@Composable () -> Unit)?,
     onDismissTombstone: (String) -> Unit = {},
     selectedRoomId: String? = null,
@@ -568,7 +572,7 @@ private fun BoxWithConstraintsScope.ReturningContent(
                 state = listState, contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 96.dp)) {
                 item(key = "preamble") {
                     Column(Modifier.padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Preamble(state, onAddOfferedCard, onDismissCardOffer, onStopOpening)
+                        Preamble(state, onAddOfferedCard, onDismissCardOffer, onStopOpening, onRoomDiagnostics)
                         vmlsRooms?.invoke()
                         if (query.isNotBlank()) {
                             val label = if (filtered.isEmpty()) "No chats match “${query.trim()}”."

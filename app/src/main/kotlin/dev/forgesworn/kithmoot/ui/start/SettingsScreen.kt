@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Code
@@ -163,6 +164,8 @@ fun SettingsScreen(
     callRelay: dev.forgesworn.kithmoot.ui.settings.CallRelayPanel? = null,
     nodeSummary: String? = null,
     nodePage: (@Composable () -> Unit)? = null,
+    onRunDiagnostics: () -> Unit = {},
+    onReturnToDiagnostics: (() -> Unit)? = null,
 ) {
     val config = LocalConfiguration.current
     val expanded = config.screenWidthDp >= EXPANDED_WIDTH_DP && config.screenHeightDp >= EXPANDED_HEIGHT_DP
@@ -219,6 +222,7 @@ fun SettingsScreen(
         )
     }
     val actions: @Composable RowScope.(SettingsPage) -> Unit = { target ->
+        onReturnToDiagnostics?.let { returnToCheck -> TextButton(returnToCheck) { Text("Return to diagnostics") } }
         if (target == SettingsPage.RELAYS) TextButton({ editor.save(accountSettings) }, enabled = !state.busy && !state.profileBusy && editor.dirty) { Text("Save") }
     }
     val body: @Composable (SettingsPage) -> Unit = { target ->
@@ -254,6 +258,10 @@ fun SettingsScreen(
             SettingsPage.DM_RELAYS -> DmRelaysPage(state, accountSettings)
             SettingsPage.CALL_RELAY -> callRelay?.let { dev.forgesworn.kithmoot.ui.settings.CallRelayPage(it, state.account?.pubkey, state.hideIpOnCalls) }
             SettingsPage.UPDATES -> updates?.let { UpdateSettings(it) }
+            SettingsPage.ABOUT -> SettingsSection(null) {
+                SettingsNavRow("Run diagnostics", "Check rooms, messages, microphones, cameras and calls",
+                    icon = Icons.Outlined.HelpOutline, onClick = onRunDiagnostics)
+            }
             SettingsPage.DEVELOPER -> DeveloperPage(onRestoreWitness, onVmlsBoxes, callRelay)
         }
     }
@@ -302,6 +310,7 @@ internal fun settingsTitle(page: SettingsPage): String = when (page) {
     SettingsPage.DM_RELAYS -> "Nostr inbox relays"
     SettingsPage.CALL_RELAY -> dev.forgesworn.kithmoot.ui.settings.CallRelayWords.TITLE
     SettingsPage.UPDATES -> "Updates"
+    SettingsPage.ABOUT -> "About and help"
     SettingsPage.DEVELOPER -> dev.forgesworn.kithmoot.ui.settings.bothySettingsTitle
 }
 
@@ -365,6 +374,8 @@ private fun SettingsRoot(
             SettingsNavRow("Updates", updatesSummary(it.versionName, updateState, it.installedFrom), icon = Icons.Outlined.SystemUpdate,
                 selected = selected == SettingsPage.UPDATES) { onOpen(SettingsPage.UPDATES) }
         }
+        SettingsNavRow("About and help", "Run diagnostics", icon = Icons.Outlined.HelpOutline,
+            selected = selected == SettingsPage.ABOUT) { onOpen(SettingsPage.ABOUT) }
         if (developer) SettingsNavRow(dev.forgesworn.kithmoot.ui.settings.bothySettingsTitle, "MLS rooms and the restore witness", icon = Icons.Outlined.Code,
             selected = selected == SettingsPage.DEVELOPER) { onOpen(SettingsPage.DEVELOPER) }
     }

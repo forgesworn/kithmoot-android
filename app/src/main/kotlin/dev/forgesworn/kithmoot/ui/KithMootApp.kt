@@ -160,6 +160,7 @@ fun KithMootApp(
         dev.forgesworn.kithmoot.ui.room.RoomNotifyActions(model::roomNotifyMode, model::setRoomNotifyMode, model::muteRoom, model::unmuteRoom)
     }
     val guestAdmission by model.guestAdmission.collectAsState()
+    val diagnosticJourney by model.diagnosticJourney.collectAsState()
     val actualRoomState by model.room.collectAsState()
     val recordingModel = accountModel
     val recordingExport by recordingModel.recordingExport.collectAsState()
@@ -326,11 +327,12 @@ fun KithMootApp(
         onDispose { lifecycle.removeObserver(observer); model.notificationForeground(false); model.setCallRingForeground(false) }
     }
     val context = LocalContext.current
-    if (stage == Stage.START) guestAdmission?.let { guest ->
+    if (stage == Stage.START && diagnosticJourney == null) guestAdmission?.let { guest ->
         GuestAdmissionDialog(guest, startState.busy, devicesAvailable = callRoomId == null,
             onName = model::onGuestAdmissionNameChanged, onRequest = model::requestGuestAdmission,
             onCancel = model::cancelGuestAdmission, onClose = model::closeGuestAdmission,
             onRetry = model::retryGuestAdmission,
+            onDiagnostics = { model.launchDiagnostics(DiagnosticSymptom.ROOM) },
             personas = startState.personas.takeUnless { startState.anonymousMode }.orEmpty(),
             onPersona = model::switchInvitationPersona, switchingPersona = startState.signingIn,
             projectBrand = if (startState.anonymousMode || startState.account?.pubkey != workspaceAccountState.account?.pubkey) null
@@ -338,6 +340,24 @@ fun KithMootApp(
                     guest.projectInvitation?.project)?.takeIf { brand -> guest.projectInvitation?.let {
                         it.account == workspaceAccountState.account?.pubkey && it.project == brand.reference && it.room == brand.room
                     } != false })
+    }
+    diagnosticJourney?.takeIf { !it.suspended && !inPictureInPicture && !lockedCallOnly && !callAnswering }?.let { journey ->
+        DiagnosticsDialog(journey, model, actualRoomState, startState.busy && startState.opening != null,
+            onDismiss = model::closeDiagnostics, onAction = { action ->
+                when (action) {
+                    DiagnosticAction.RECONNECT -> {
+                        journey.suspended = true
+                        if (stage == Stage.ROOM) roomBack()
+                        signInSheetOpen = true
+                    }
+                    DiagnosticAction.RELAY_SETTINGS -> {
+                        journey.suspended = true
+                        openAppSettings()
+                        settingsPage = dev.forgesworn.kithmoot.ui.settings.SettingsPage.RELAY_SERVER
+                    }
+                    else -> Unit
+                }
+            })
     }
     var nearbyInviteRequest by remember { mutableStateOf<Triple<String, String, dev.forgesworn.kithmoot.relay.RoomRoute>?>(null) }
     var nearbyCreateRequest by remember { mutableStateOf<dev.forgesworn.kithmoot.relay.RoomRoute?>(null) }
@@ -954,6 +974,7 @@ fun KithMootApp(
                         onRoomDestructChanged = model::onRoomDestructChanged,
                         onRoomDurationChanged = model::onRoomDurationChanged,
                         onJoin = { leaveForList(); model.joinFromUrl(startState.joinUrl) },
+                        onRoomDiagnostics = { model.launchDiagnostics(DiagnosticSymptom.ROOM) },
                         onJoinNearby = { code, route ->
                             val request = Triple(startState.joinUrl, code, route)
                             if (nearbyPermissions.any { androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED }) {
@@ -1119,6 +1140,17 @@ fun KithMootApp(
                         callRelay = remember(model) { model.callRelayPanel() },
                         notificationSettings = { dev.forgesworn.kithmoot.notifications.NotificationSettings(model.notifications, null, showHeading = false,
                             prompt = promptFor(null), savedRoomCount = startState.savedRooms.size, invitationAccount = startState.invitationAlertAccount()) },
+                        onRunDiagnostics = { model.launchDiagnostics(target = model.diagnosticTarget().let {
+                            if (it.room == null && startState.error != null) model.diagnosticTarget(entry = true) else it
+                        }) },
+                        onReturnToDiagnostics = diagnosticJourney?.takeIf { it.suspended && !signInSheetOpen }?.let { journey ->
+                            {
+                                homePage = HomePage.ROOMS
+                                journey.target.room?.takeIf { it != actualRoomState.roomId }?.let(model::reopenRoom)
+                                journey.suspended = false
+                                journey.check++
+                            }
+                        },
                         page = settingsPage,
                         onPageChange = { settingsPage = it },
                         onBack = { homePage = settingsReturnPage() },
@@ -1187,7 +1219,14 @@ fun KithMootApp(
                         if (bar) dev.forgesworn.kithmoot.ui.start.ShellNavigationBar(shellDestinations, listDestination, ::selectDestination, shellBadges)
                     }
                 }
-                if (signInSheetOpen) SignInSheet(startState, homeAccountActions, onDismiss = { signInSheetOpen = false })
+                if (signInSheetOpen) SignInSheet(startState, homeAccountActions, onDismiss = {
+                    signInSheetOpen = false
+                    diagnosticJourney?.let { journey ->
+                        if (journey.suspended && startState.account != null) model.retryDiagnosticRoom(journey.target)
+                        journey.suspended = false
+                        journey.check++
+                    }
+                })
             }
 
             Stage.ROOM -> Row(Modifier.fillMaxSize().padding(padding)) {
@@ -1202,6 +1241,7 @@ fun KithMootApp(
                 Box(Modifier.weight(1f).fillMaxHeight().then(if (roomRail) Modifier.consumeWindowInsets(RAIL_SIDE) else Modifier)) {
             roomUiState.SaveableStateProvider("${roomState.selfParticipant}:${roomState.roomId}") {
                 RoomScreen(
+                    onCallDiagnostics = { model.launchDiagnostics(DiagnosticSymptom.CALL) },
                     onAnswerNodeAdmission = model::answerNodeAdmission,
                     onRemoveNodeMember = model::removeNodeMember,
                     onCloseNodeRoom = model::closeNodeRoom,
@@ -1445,6 +1485,7 @@ fun KithMootApp(
                                 soleOtherPerson = roomState.soleOtherPerson,
                                 onRetryNotKept = model::retryNotKept,
                             ),
+                            onMessageDiagnostics = { id -> model.launchDiagnostics(DiagnosticSymptom.MESSAGES, message = id) },
                             sendError = roomState.chatSendError ?: "This draft could not be saved on this device."
                                 .takeIf { roomState.composerDraftSaveFailed },
                             modifier = Modifier.fillMaxSize(),

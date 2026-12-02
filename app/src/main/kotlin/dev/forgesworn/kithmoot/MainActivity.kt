@@ -240,7 +240,8 @@ class MainActivity : ComponentActivity() {
                 // A link opened beside a docked call belongs to the displayed chat instance.
                 val nodeJoinModel = if (visiting) visitor else model
                 val nodeJoin by nodeJoinModel.nodeJoin.collectAsState()
-                nodeJoin?.let { offer ->
+                val diagnostics by nodeJoinModel.diagnosticJourney.collectAsState()
+                nodeJoin?.takeIf { diagnostics == null }?.let { offer ->
                     NodeJoinDialog(
                         waiting = offer.waitingUntil != null,
                         busy = offer.busy,
@@ -248,6 +249,7 @@ class MainActivity : ComponentActivity() {
                         message = offer.message,
                         onAsk = nodeJoinModel::askToJoinNode,
                         onCancel = nodeJoinModel::stopNodeJoin,
+                        onDiagnostics = { nodeJoinModel.launchDiagnostics(dev.forgesworn.kithmoot.ui.DiagnosticSymptom.ROOM) },
                     )
                 }
                 // With the call gone and the visited room closed, there is only
