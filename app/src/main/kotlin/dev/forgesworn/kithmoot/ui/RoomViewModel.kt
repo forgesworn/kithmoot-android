@@ -333,6 +333,7 @@ import dev.forgesworn.kithmoot.ui.room.joinDecision
 import dev.forgesworn.kithmoot.ui.room.callToDeclare
 import dev.forgesworn.kithmoot.epoch.pastEpochsFor
 import dev.forgesworn.kithmoot.ui.room.mediaMissingNote
+import dev.forgesworn.kithmoot.ui.room.relayMissingNote
 import dev.forgesworn.kithmoot.ui.room.LiveMark
 import dev.forgesworn.kithmoot.ui.room.MarkAuthor
 import dev.forgesworn.kithmoot.ui.room.ShareMarks
@@ -1308,6 +1309,10 @@ class RoomViewModel @JvmOverloads constructor(
                 if (live.nodeRoom != null) "Ask the room owner to check their node’s call relay, then reopen the room."
                 else "Check the call relay setup, then reopen the room. Your privacy settings can stay on.",
                 DiagnosticAction.RELAY_SETTINGS.takeIf { live.nodeRoom == null })
+        } else if (live.nodeRoom == null && relayMissingNote(state.onCall, state.callHasRelay, state.mediaConnections, state.mediaStuck) != null) {
+            DiagnosticFinding(DiagnosticStage.TURN, DiagnosticOutcome.PROBLEM, DiagnosticCode.CALL_RELAY_NOT_CONFIGURED,
+                "The direct connection is having trouble and no call relay is set up for this room.",
+                "Set up a call relay, then reopen the room and try the call again.", DiagnosticAction.RELAY_SETTINGS)
         } else {
             DiagnosticFinding(DiagnosticStage.TURN, DiagnosticOutcome.UNKNOWN, DiagnosticCode.CALL_RELAY_UNVERIFIED,
                 "There is no call relay login available to test.", "Join the call with another person to check the media connection.")

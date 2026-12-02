@@ -85,11 +85,10 @@ const val STUCK_LINK_AFTER_MS = 20_000L
  * else will get the call through.
  */
 fun relayMissingNote(onCall: Boolean, hasRelay: Boolean, connections: Map<String, String>, stuck: Set<String> = emptySet()): String? =
-    RELAY_MISSING_NOTICE.takeIf {
-        onCall && !hasRelay && (
-            connections.values.any { it == "failed" || it == "disconnected" } ||
-                stuck.any { connections[it] in WAITING_LINK })
-    }
+    RELAY_MISSING_NOTICE.takeIf { onCall && !hasRelay && callConnectionNeedsHelp(connections, stuck) }
+
+internal fun callConnectionNeedsHelp(connections: Map<String, String>, stuck: Set<String>): Boolean =
+    connections.values.any { it == "failed" || it == "disconnected" } || stuck.any { connections[it] in WAITING_LINK }
 
 /**
  * The links that have been trying for [afterMs] without getting anywhere.

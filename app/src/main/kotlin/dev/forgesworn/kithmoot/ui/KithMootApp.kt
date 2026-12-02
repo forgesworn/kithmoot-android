@@ -284,11 +284,17 @@ fun KithMootApp(
     var projectRoomToAdd by rememberSaveable { mutableStateOf<String?>(null) }
     var settingsFrom by rememberSaveable { mutableStateOf(HomePage.ROOMS) }
     fun settingsReturnPage() = if (settingsFrom == HomePage.PEOPLE && startState.account == null) HomePage.ROOMS else settingsFrom
-    fun openAppSettings() {
-        if (stage == Stage.START && homePage == HomePage.SETTINGS) return
+    fun openAppSettings(leaveRoom: Boolean = false): Boolean {
+        if (stage == Stage.START && homePage == HomePage.SETTINGS) return true
         settingsFrom = homePage.takeIf { stage == Stage.START && it.destination() != null } ?: HomePage.ROOMS
-        if (stage == Stage.ROOM) roomBack()
+        if (stage == Stage.ROOM) {
+            if (leaveRoom) {
+                model.leave()
+                if (model.stage.value == Stage.ROOM) return false
+            } else roomBack()
+        }
         homePage = HomePage.SETTINGS
+        return true
     }
     // Restore witness opens from Settings or from its banner; back returns there.
     var witnessFrom by rememberSaveable { mutableStateOf(HomePage.SETTINGS) }
@@ -351,9 +357,12 @@ fun KithMootApp(
                         signInSheetOpen = true
                     }
                     DiagnosticAction.RELAY_SETTINGS -> {
-                        journey.suspended = true
-                        openAppSettings()
-                        settingsPage = dev.forgesworn.kithmoot.ui.settings.SettingsPage.RELAY_SERVER
+                        // The call reads its relay when opening a room. Leave through the model
+                        // so the return action can reopen it with the saved relay and recheck.
+                        if (openAppSettings(leaveRoom = true)) {
+                            journey.suspended = true
+                            settingsPage = dev.forgesworn.kithmoot.ui.settings.SettingsPage.RELAY_SERVER
+                        }
                     }
                     DiagnosticAction.ACCOUNT_NETWORK -> {
                         journey.suspended = true
@@ -930,7 +939,7 @@ fun KithMootApp(
                 account = workspaceAccountState.account ?: startState.account,
                 showPicture = workspaceAccountState.publicProfiles && !(stage == Stage.ROOM && roomState.anonymous),
                 busy = startState.busy || startState.profileBusy || startState.roomSyncBusy || startState.projectsBusy,
-                onSettings = ::openAppSettings,
+                onSettings = { openAppSettings() },
                 onSignIn = { if (stage == Stage.ROOM) roomBack(); signInSheetOpen = true },
                 onSignOut = model::signOutFromAccountMenu,
                 inRoom = stage == Stage.ROOM,
@@ -942,7 +951,7 @@ fun KithMootApp(
             dev.forgesworn.kithmoot.ui.start.ShellNavigationRail(
                 destinations = shellDestinations, current = current, onSelect = ::selectDestination,
                 settingsSelected = stage == Stage.START && homePage == HomePage.SETTINGS,
-                onSettings = ::openAppSettings,
+                onSettings = { openAppSettings() },
                 badges = shellBadges, account = accountButton,
             )
         }
@@ -1100,7 +1109,7 @@ fun KithMootApp(
                         ),
                         insets = if (topCleared) WindowInsets(0, 0, 0, 0) else TopAppBarDefaults.windowInsets,
                         accountButton = if (wide && shellChrome) null else accountButton,
-                        onOpenSettings = ::openAppSettings,
+                        onOpenSettings = { openAppSettings() },
                         listWidth = if (shellLayout == dev.forgesworn.kithmoot.ui.start.HomeLayout.EXPANDED) LIST_PANE_WIDTH else null,
                         onThreadShown = { peopleThreadShown = it },
                     )

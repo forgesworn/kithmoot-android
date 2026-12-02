@@ -1286,7 +1286,7 @@ private fun relayLine(state: RoomState): String = when {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CallStatusNotices(state: RoomState, onListenHere: () -> Unit, onDiagnostics: (() -> Unit)?) {
+internal fun CallStatusNotices(state: RoomState, onListenHere: () -> Unit, onDiagnostics: (() -> Unit)?) {
     state.mediaFault?.let { FaultPanel(it, onDiagnostics) }
     if (state.mediaRunning && !state.listeningHere) Surface(
         shape = RoundedCornerShape(14.dp),
@@ -1305,7 +1305,7 @@ private fun CallStatusNotices(state: RoomState, onListenHere: () -> Unit, onDiag
                 style = MaterialTheme.typography.bodySmall)
         }
     }
-    if (state.mediaFault == null && state.mediaStuck.isNotEmpty()) onDiagnostics?.let { run ->
+    if (state.mediaFault == null && state.onCall && callConnectionNeedsHelp(state.mediaConnections, state.mediaStuck)) onDiagnostics?.let { run ->
         TextButton(run) { Text("Run diagnostics") }
     }
     if (state.onCall && state.agentsMayHear && state.agentCount > 0) AgentsHearChip()
