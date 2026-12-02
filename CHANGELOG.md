@@ -1,3 +1,9 @@
+## 0.6.199 (2 December 2026)
+
+- Open **Run diagnostics** in **Settings → About and help** or from a room, message or call error.
+- Check which step needs attention, follow the suggested fix and check again. Test your microphone, camera and sound on this device.
+- If you still need help, preview and copy a support summary with the app version and the check that failed.
+
 ## 0.6.198 (2 December 2026)
 
 - Voice and video calls make it easier to see who is speaking, whether your microphone or camera is on, and when a screen is being shared.
