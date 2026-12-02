@@ -49,6 +49,22 @@ internal class DiagnosticJourney(val target: DiagnosticTarget, val firstSymptom:
     var check by mutableIntStateOf(0)
     var suspended by mutableStateOf(false)
     var confirmedCall by mutableStateOf<CallSummary?>(null)
+    var testedSoundOutput: DiagnosticSoundOutput? = null
+
+    fun resetSoundCheck() {
+        testedSoundOutput = null
+        findings = findings.map { if (it.stage == DiagnosticStage.SOUND) readyDevice(it.stage) else it }
+    }
+
+    fun soundOutputChanged(output: DiagnosticSoundOutput) {
+        if (testedSoundOutput != null && testedSoundOutput != output) resetSoundCheck()
+    }
+}
+
+internal enum class DiagnosticSoundOutput {
+    MEDIA, CALL_SPEAKER, CALL_OTHER;
+
+    val inCall: Boolean get() = this != MEDIA
 }
 
 private val deviceStages = listOf(DiagnosticStage.MICROPHONE, DiagnosticStage.CAMERA, DiagnosticStage.SOUND)
@@ -76,6 +92,12 @@ internal fun DiagnosticsDialog(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val symptom = journey.symptom
+    val soundOutput = when {
+        !room.onCall -> DiagnosticSoundOutput.MEDIA
+        room.loudspeakerOn -> DiagnosticSoundOutput.CALL_SPEAKER
+        else -> DiagnosticSoundOutput.CALL_OTHER
+    }
+    LaunchedEffect(journey, soundOutput) { journey.soundOutputChanged(soundOutput) }
     val preparingCall = symptom == DiagnosticSymptom.CALL && room.roomId == journey.target.room && room.mediaStarting
     LaunchedEffect(journey, symptom, journey.check, opening, preparingCall) {
         if (symptom == null) return@LaunchedEffect
@@ -143,7 +165,9 @@ internal fun DiagnosticsDialog(
                             Text(result.happened)
                             result.next?.let { Text(it) }
                             if (symptom == DiagnosticSymptom.DEVICES) {
-                                key(result.stage) { DiagnosticDevice(journey, result, model, room) }
+                                key(result.stage, soundOutput.takeIf { result.stage == DiagnosticStage.SOUND }) {
+                                    DiagnosticDevice(journey, result, model, room, soundOutput)
+                                }
                             } else {
                                 result.action?.let { action ->
                                     Button(enabled = !checking, onClick = {
@@ -204,7 +228,10 @@ internal fun DiagnosticsDialog(
 }
 
 @Composable
-private fun DiagnosticDevice(journey: DiagnosticJourney, result: DiagnosticFinding, model: RoomViewModel, room: RoomState) {
+private fun DiagnosticDevice(
+    journey: DiagnosticJourney, result: DiagnosticFinding, model: RoomViewModel, room: RoomState,
+    soundOutput: DiagnosticSoundOutput,
+) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -278,7 +305,8 @@ private fun DiagnosticDevice(journey: DiagnosticJourney, result: DiagnosticFindi
     }
     LaunchedEffect(tonePlaying) {
         if (!tonePlaying) return@LaunchedEffect
-        val tone = runCatching { ToneGenerator(if (room.onCall) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC, 55) }.getOrNull()
+        journey.testedSoundOutput = soundOutput
+        val tone = runCatching { ToneGenerator(if (soundOutput.inCall) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC, 55) }.getOrNull()
         try {
             if (tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 650) == true) {
                 canConfirm = true
@@ -299,8 +327,18 @@ private fun DiagnosticDevice(journey: DiagnosticJourney, result: DiagnosticFindi
             journey.updateDevice(readyDevice(stage))
         }) { Text("Switch camera") }
     }
-    if (stage == DiagnosticStage.SOUND && room.onCall) TextButton(onClick = { model.setLoudspeakerOn(!room.loudspeakerOn) }) {
-        Text(if (room.loudspeakerOn) "Use earpiece" else "Use loudspeaker")
+    if (stage == DiagnosticStage.SOUND) {
+        if (soundOutput.inCall) {
+            TextButton(onClick = {
+                tonePlaying = false
+                canConfirm = false
+                journey.resetSoundCheck()
+                model.setLoudspeakerOn(!room.loudspeakerOn)
+            }) { Text(if (room.loudspeakerOn) "Use headset or earpiece" else "Use loudspeaker") }
+        } else {
+            Text("This checks Android’s media output. Join the call to check its audio output.",
+                style = MaterialTheme.typography.bodySmall)
+        }
     }
     if (camera && active) Box(Modifier.fillMaxWidth().height(150.dp).clipToBounds()) {
         AndroidView(
@@ -330,7 +368,11 @@ private fun DiagnosticDevice(journey: DiagnosticJourney, result: DiagnosticFindi
             active = false
             canConfirm = false
             update(DiagnosticOutcome.PASS, if (camera) DiagnosticCode.CAMERA_CONFIRMED else DiagnosticCode.SOUND_HEARD,
-                if (camera) "You confirmed that the selected camera shows a picture." else "You heard the test sound on this device.")
+                when {
+                    camera -> "You confirmed that the selected camera shows a picture."
+                    soundOutput.inCall -> "You heard the test sound on the call output."
+                    else -> "You heard the test sound on Android’s media output."
+                })
         }) { Text(if (camera) "I can see the preview" else "I heard it") }
         TextButton(onClick = {
             devices.stop()
