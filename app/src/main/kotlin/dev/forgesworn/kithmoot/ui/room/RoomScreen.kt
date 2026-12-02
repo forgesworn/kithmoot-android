@@ -872,9 +872,11 @@ private fun RoomScreenContent(
             when {
                 state.onCall || state.callChanging -> {
                     val now = rememberNow()
+                    val room = roomTitle(state)
+                    val elapsed = state.currentCall?.let { " · ${callElapsed(it.since, now)}" }.orEmpty()
                     OnCallBar(
-                        text = if (state.callChanging) "Leaving call…" else state.currentCall?.let { "On the call · ${callElapsed(it.since, now)}" } ?: "On the call",
-                        micOn = state.micOn,
+                        text = if (state.callChanging) "Leaving call…" else "On a call in $room$elapsed",
+                        mic = microphoneAction(state.micOn, state.micMuted),
                         leaving = state.callChanging,
                         onMic = toggleMic,
                         onReturn = { callOpen = true; workOpen = false },
@@ -955,6 +957,12 @@ private fun RoomScreenContent(
         }
         // The final minute of a room that self-destructs, across the chat or the call.
         if (state.destruct && !state.conferenceEnded && state.movedOn == null) state.endsAt?.let { FinalMinuteBanner(it) }
+        if (!actions.inPictureInPicture) {
+            val shareInsets = if (showCall && !chromeVisible && !landscapeCall)
+                Modifier.windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout)) else Modifier
+            CallSharingStatus(state, actions.onToggleScreenShare.takeUnless { actions.lockedCallOnly },
+                shareInsets, includeRemote = !showCall)
+        }
         // Outside the controls that hide on a call: a recording, and why a
         // microphone is locked, are said for as long as they are true.
         if (state.recording != dev.forgesworn.kithmoot.protocol.RecordingView.Off || state.recordingStopPending || state.meetingOn ||

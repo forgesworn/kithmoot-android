@@ -42,6 +42,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -104,6 +106,7 @@ internal fun CallView(
     alone: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     audioActivity: kotlinx.coroutines.flow.StateFlow<dev.forgesworn.kithmoot.media.CallAudioActivity>? = null,
+    voiceRoster: Boolean = true,
     notices: @Composable () -> Unit = {},
 ) {
     val context = CallTileContext(
@@ -123,9 +126,18 @@ internal fun CallView(
     val speaker = rememberActiveSpeaker(state.speaking, present)
     // A strip tile tapped in a large call stays on the stage until tapped
     // again or they leave, whoever is talking.
-    var pinned by remember { mutableStateOf<String?>(null) }
+    var pinned by rememberSaveable(state.roomId, state.onCall) { mutableStateOf<String?>(null) }
+    var shareDevice by rememberSaveable(state.roomId, state.onCall) { mutableStateOf<String?>(null) }
     val pin = pinned?.takeIf { it in present }
-    val arrangement = arrangeCall(state.tiles, pin ?: speaker, preferGrid, swapped, hideSelf, state.selfDevice)
+    val callerIds = state.currentCall?.participants?.toSet()
+    val callers = state.tiles.filter { it.isSelf || (callerIds?.contains(it.participant) ?: true) }
+    val voiceOnly = voiceRoster && state.onCall && callers.size >= 2 &&
+        !state.cameraOn && !state.screenOn && state.tiles.none { it.hasVideo }
+    val arrangement = if (voiceOnly) CallArrangement(
+        CallLayoutMode.GRID,
+        grid = callers.filter { !hideSelf || !it.isSelf }.map { CallItem(it.participant) },
+    ) else arrangeCall(state.tiles, pin ?: speaker, preferGrid, swapped, hideSelf, state.selfDevice, shareDevice)
+    SideEffect { shareDevice = arrangement.stage?.screen?.device }
     val byId = state.tiles.associateBy { it.participant }
     // With the bars showing, the header and the controls already keep the
     // call clear of the system bars; with them gone, the call runs under the

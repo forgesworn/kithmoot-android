@@ -82,7 +82,7 @@ class CallScreenUiTest {
         ui.onNodeWithText("Rowan").assertIsDisplayed()
         ui.onNodeWithText("Alex (you)").assertIsDisplayed()
         // The bar's words are what pressing does; the microphone keeps its name for TalkBack.
-        for (label in listOf("Unmute", "Camera", "Chat", "More", "Leave")) ui.onNodeWithText(label).assertIsDisplayed()
+        for (label in listOf("Turn mic on", "Camera", "Chat", "More", "Leave")) ui.onNodeWithText(label).assertIsDisplayed()
         ui.onNodeWithContentDescription("Microphone").assertIsDisplayed()
         ui.onAllNodesWithContentDescription("Leave call").assertCountEquals(1)
         // Everything else waits in More, and Flip camera with the effects.

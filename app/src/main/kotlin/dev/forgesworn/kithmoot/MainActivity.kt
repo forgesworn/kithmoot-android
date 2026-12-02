@@ -413,7 +413,8 @@ class MainActivity : ComponentActivity() {
                                 dev.forgesworn.kithmoot.ui.room.currentRoomProjectBrand(callRoom, callAccount)),
                                 onToggleMic = model::toggleMicrophone, onBack = backToCall, onLeave = model::leave,
                                 onStopRecording = model::stopNativeRecording, onToggleRecordingPause = model::toggleNativeRecordingPause,
-                                videos = callVideos, eglBase = model.eglBase, onSetVolume = model::setCallVolume, audioActivity = model.audioActivity)
+                                videos = callVideos, eglBase = model.eglBase, onSetVolume = model::setCallVolume,
+                                audioActivity = model.audioActivity, onStopSharing = model::stopScreenShare)
                         }) else null,
                         callRoomId = callRoom.roomId.takeIf { callStage == Stage.ROOM },
                         onBackToCall = backToCall,

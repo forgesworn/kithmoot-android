@@ -68,7 +68,7 @@ class ContextualProjectLogoUiTest {
         }
         compose.onNodeWithText("Project 1").assertIsDisplayed()
         compose.onNodeWithText("Reading another room in Project 2").assertIsDisplayed()
-        compose.onNodeWithText("Unmute").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Turn mic on").assertIsDisplayed().performClick()
         compose.onNodeWithText("Return").assertIsDisplayed().performClick()
         compose.onNodeWithText("Leave").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(1, returned); assertEquals(1, left); assertEquals(1, toggled) }
