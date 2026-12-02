@@ -186,6 +186,7 @@ fun ChatPane(
     waitingForSigner: Boolean = false,
     delivery: ComposerDelivery = ComposerDelivery(),
     sendError: String? = null,
+    onMessageDiagnostics: ((String?) -> Unit)? = null,
     showTitle: Boolean = true,
     searchOpen: Boolean = false,
     onCloseSearch: () -> Unit = {},
@@ -700,6 +701,9 @@ fun ChatPane(
                         heldForMove = delivery.heldForMove,
                         onEdit = { if (draft.text.isBlank()) delivery.onEdit(kept.id) { replaceDraft(TextFieldValue(it, TextRange(it.length))) } else editPendingId = kept.id },
                         onDelete = { deletePendingId = kept.id }, onRemove = { removePendingId = kept.id })
+                    if (kept.state in setOf(PendingChatState.REFUSED, PendingChatState.UNKNOWN)) onMessageDiagnostics?.let { run ->
+                        TextButton({ run(kept.messageId) }, Modifier.padding(horizontal = 12.dp)) { Text("Run diagnostics") }
+                    }
                 }
             }
             // Drawn after the list, so it sits above it. Under the empty list
@@ -756,7 +760,10 @@ fun ChatPane(
                             Text("Allow this encrypted recording to be uploaded to ${it.origin}", Modifier.weight(1f))
                         }
                     }
-                    sendError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    sendError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error)
+                        onMessageDiagnostics?.let { run -> TextButton({ run(null) }) { Text("Run diagnostics") } }
+                    }
                 } },
                 confirmButton = {
                     if (choice == null) TextButton(enabled = !mediaBusy && storage.isNotBlank(),
@@ -832,7 +839,10 @@ fun ChatPane(
         else if (sending && slowSend) Text("Sending… no need to press Send again.",
             Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall)
         longChatPasteNote(draft.text)?.let { Text(it, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall) }
-        sendError?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        sendError?.let {
+            Text(it, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            onMessageDiagnostics?.let { run -> TextButton({ run(null) }, Modifier.padding(horizontal = 12.dp)) { Text("Run diagnostics") } }
+        }
     }
     }
     deletePendingId?.let { id ->

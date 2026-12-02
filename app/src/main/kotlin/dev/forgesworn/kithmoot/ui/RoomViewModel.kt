@@ -907,6 +907,7 @@ data class RoomState(
 
     /** Set when the media stack could not be brought up. The room still works without it. */
     val mediaFault: String? = null,
+    val callRelayConfigUnreadable: Boolean = false,
     val notice: String? = null,
     /** The contact book, as the cards sheet shows it. See storage/ContactBook.kt. */
     val contacts: List<ContactRow> = emptyList(),
@@ -1169,6 +1170,166 @@ class RoomViewModel @JvmOverloads constructor(
     private fun listShown(stage: Stage, besideRoom: Boolean): Boolean = stage == Stage.START || besideRoom && !anonymousRoom
     @Volatile internal var lastRoomEntryDiagnostic: String? = null
         private set
+    @Volatile private var diagnosticEntry: DiagnosticEntry? = null
+    private val _diagnosticJourney = MutableStateFlow<DiagnosticJourney?>(null)
+    internal val diagnosticJourney = _diagnosticJourney.asStateFlow()
+
+    internal fun launchDiagnostics(symptom: DiagnosticSymptom? = null, message: String? = null,
+        target: DiagnosticTarget = diagnosticTarget(symptom == DiagnosticSymptom.ROOM, message,
+            draftFailed = symptom == DiagnosticSymptom.MESSAGES && message == null)) {
+        _diagnosticJourney.value = DiagnosticJourney(target, symptom)
+    }
+
+    internal fun closeDiagnostics() { _diagnosticJourney.value = null }
+
+    private var diagnosticCameraFront = true
+    private var diagnosticRetryFrom: DiagnosticEntry? = null
+
+    internal fun diagnosticTarget(entry: Boolean = false, message: String? = null, draftFailed: Boolean = false): DiagnosticTarget {
+        val live = _room.value
+        if (entry) {
+            val guest = guestAdmission.value
+            val node = nodeJoin.value
+            val attempt = diagnosticEntry
+            val target = attempt ?: node?.let {
+                DiagnosticEntry("Room invitation", it.node.room, ::askToJoinNode)
+            }
+            return DiagnosticTarget(node?.node?.room ?: target?.room, guest?.roomName?.takeIf { it.isNotBlank() }
+                ?: target?.label, entry = target)
+        }
+        val id = message ?: if (draftFailed) null else live.pendingChats.lastOrNull()?.messageId
+            ?: live.chat.lastOrNull { it.participant == live.selfParticipant }?.id
+        return DiagnosticTarget(live.roomId.takeIf { it.isNotEmpty() }, live.name.takeIf { it.isNotEmpty() }, id,
+            draftFailed = draftFailed)
+    }
+
+    internal fun diagnosticUsesFrontCamera(): Boolean = engine?.localMedia?.usesFrontCamera() ?: diagnosticCameraFront
+
+    internal fun switchDiagnosticCamera() {
+        diagnosticCameraFront = !diagnosticUsesFrontCamera()
+        engine?.localMedia?.switchCamera()
+    }
+
+    internal fun retryDiagnosticRoom(target: DiagnosticTarget) {
+        val node = nodeJoin.value
+        val attempt = target.entry?.latest()
+        if (start.value.busy) return
+        diagnosticRetryFrom = attempt
+        try {
+            when {
+                node != null && node.node.room == target.room && !node.busy -> askToJoinNode()
+                attempt != null && diagnosticEntry === attempt -> attempt.retry?.invoke()
+            }
+        } finally { diagnosticRetryFrom = null }
+    }
+
+    internal fun diagnosticCallUsesCustomRelay(): Boolean = room.value.roomId.isNotEmpty() &&
+        session?.nodeRoom == null && iceSelector?.source == dev.forgesworn.kithmoot.media.CallRelaySource.HAND_ENTERED
+
+    internal suspend fun checkDiagnostics(symptom: DiagnosticSymptom, target: DiagnosticTarget,
+        confirmedCall: CallSummary?): List<DiagnosticFinding> {
+        val state = _room.value
+        val live = session
+        val sameRoom = live != null && target.room != null && state.roomId == target.room
+        if (symptom == DiagnosticSymptom.ROOM) {
+            val attempt = target.entry?.latest()
+            if (sameRoom || attempt != null && diagnosticEntry === attempt && attempt.opened && live != null) return listOf(DiagnosticFinding(DiagnosticStage.ROOM,
+                DiagnosticOutcome.PASS, DiagnosticCode.ROOM_OPEN, "This device opened the room."))
+            val node = nodeJoin.value?.takeIf { it.node.room == target.room }
+            val guest = guestAdmission.value?.takeIf { attempt === diagnosticEntry && attempt != null }
+            if (node?.waitingUntil != null || guest?.phase in setOf(GuestAdmissionPhase.WAITING, GuestAdmissionPhase.RECONNECTING))
+                return listOf(waitingDiagnostic)
+            if (guest?.phase in setOf(GuestAdmissionPhase.EXPIRED, GuestAdmissionPhase.ROOM_ENDED))
+                return listOf(DiagnosticFinding(DiagnosticStage.INVITATION, DiagnosticOutcome.PROBLEM, DiagnosticCode.INVITATION_EXPIRED,
+                    "This invitation can no longer open the room.", "Ask the room owner for a current invitation."))
+            if (guest?.phase in setOf(GuestAdmissionPhase.DECLINED, GuestAdmissionPhase.REVOKED))
+                return listOf(DiagnosticFinding(DiagnosticStage.ACCESS, DiagnosticOutcome.PROBLEM, DiagnosticCode.DEVICE_ACCESS_DECLINED,
+                    "This request is no longer approved.", "Ask the room owner whether this device can join and for a new invitation."))
+            val failed = diagnosticEntry?.takeIf { it === attempt || it.room != null && it.room == target.room }?.failure
+            if (failed != null) return listOf(failed.copy(action = failed.action.takeUnless {
+                it == DiagnosticAction.RETRY_ROOM && target.entry?.retry == null && node == null }))
+            if (target.entry == null && node == null && target.room == null) {
+                if (start.value.retainedAccount != null && start.value.account == null) return listOf(signerDiagnostic)
+                return listOf(DiagnosticFinding(DiagnosticStage.INVITATION, DiagnosticOutcome.PROBLEM, DiagnosticCode.INVITATION_MISSING,
+                    "No room invitation is open.", "Open the full invitation the room owner sent you."))
+            }
+            return listOf(DiagnosticFinding(DiagnosticStage.ROOM, DiagnosticOutcome.UNKNOWN, DiagnosticCode.ROOM_OPEN_FAILED,
+                "The room has not opened on this device.", "Retry access to the same room when you are ready.",
+                DiagnosticAction.RETRY_ROOM.takeIf { node != null && !node.busy || target.entry?.retry != null && !start.value.busy }))
+        }
+
+        val calling = symptom == DiagnosticSymptom.CALL
+        val routeStage = if (calling) DiagnosticStage.SIGNALLING else DiagnosticStage.ROUTE
+        if (!sameRoom) return listOf(DiagnosticFinding(routeStage, DiagnosticOutcome.UNKNOWN,
+            DiagnosticCode.ROOM_REQUIRED, "Open the affected room to check the route it uses."))
+        val route = when {
+            live.nodeRoom != null -> "the room node’s relay"
+            state.route.nearby && !state.route.internet -> "the room’s nearby route"
+            state.route.nearby -> "the room’s nearby or internet route"
+            else -> "the room’s message route"
+        }
+        val routeResult = if (live.relaysReachable()) DiagnosticFinding(routeStage, DiagnosticOutcome.PASS,
+            DiagnosticCode.ROUTE_READY, "This device is connected to $route.")
+        else DiagnosticFinding(routeStage, DiagnosticOutcome.PROBLEM, DiagnosticCode.ROUTE_OFFLINE,
+            "This device has no active connection to $route.", "Check your network and give the room a moment to reconnect.")
+        if (!calling) return listOf(routeResult) + messageDiagnostics(state, target)
+
+        if (!state.route.internet) return listOf(DiagnosticFinding(DiagnosticStage.TURN, DiagnosticOutcome.PROBLEM,
+            DiagnosticCode.CALL_NO_ROUTE, "This room is using a nearby-only route.", "Use an internet room for calls."))
+        val servers = engine?.diagnosticIceServers().orEmpty()
+        val relay = if (state.callRelayConfigUnreadable) {
+            DiagnosticFinding(DiagnosticStage.TURN, DiagnosticOutcome.PROBLEM, DiagnosticCode.CALL_RELAY_CONFIG_UNREADABLE,
+                "KithMoot couldn’t read the relay settings saved on this phone.",
+                "Save the relay address and login again, or remove the saved relay if you no longer use it.", DiagnosticAction.RELAY_SETTINGS)
+        } else if (dev.forgesworn.kithmoot.media.CallIceServers.hasRelay(servers)) {
+            val allocated = try { dev.forgesworn.kithmoot.media.PublicRelayCheck.diagnose(getApplication(), servers) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            when (allocated) {
+                true -> DiagnosticFinding(DiagnosticStage.TURN, DiagnosticOutcome.PASS, DiagnosticCode.CALL_RELAY_ALLOCATION_CONFIRMED,
+                    "The configured call relay allocated a connection on this network.")
+                false -> DiagnosticFinding(DiagnosticStage.TURN, DiagnosticOutcome.PROBLEM, DiagnosticCode.CALL_RELAY_NO_ALLOCATION,
+                    "This phone couldn’t get a connection from the configured call relay.",
+                    if (diagnosticCallUsesCustomRelay()) "Check the saved relay address and login, then reopen the room."
+                    else "Ask the room owner to check the call relay’s address, login and reachability.",
+                    DiagnosticAction.RELAY_SETTINGS.takeIf { diagnosticCallUsesCustomRelay() })
+                null -> DiagnosticFinding(DiagnosticStage.TURN, DiagnosticOutcome.UNKNOWN, DiagnosticCode.CALL_RELAY_UNVERIFIED,
+                    "The check couldn’t finish testing the relay.", "Check again on this network.")
+            }
+        } else if (state.callRelayPending || state.mediaStarting) {
+            DiagnosticFinding(DiagnosticStage.TURN, DiagnosticOutcome.UNKNOWN, DiagnosticCode.CALL_RELAY_UNVERIFIED,
+                "The room is still preparing its call route. Check again in a moment.")
+        } else if (relayMissingFor === live || live.nodeRoom != null && engine == null) {
+            DiagnosticFinding(DiagnosticStage.TURN, DiagnosticOutcome.PROBLEM, DiagnosticCode.CALL_RELAY_REQUIRED,
+                "This room needs a call relay, and its relay login is unavailable.",
+                if (live.nodeRoom != null) "Ask the room owner to check their node’s call relay, then reopen the room."
+                else "Check the call relay setup, then reopen the room. Your privacy settings can stay on.",
+                DiagnosticAction.RELAY_SETTINGS.takeIf { live.nodeRoom == null })
+        } else {
+            DiagnosticFinding(DiagnosticStage.TURN, DiagnosticOutcome.UNKNOWN, DiagnosticCode.CALL_RELAY_UNVERIFIED,
+                "There is no call relay login available to test.", "Join the call with another person to check the media connection.")
+        }
+        if (session !== live) return listOf(DiagnosticFinding(DiagnosticStage.ROOM, DiagnosticOutcome.UNKNOWN,
+            DiagnosticCode.ROOM_CHANGED, "The room changed during the check.", "Run diagnostics from the affected room."))
+        val current = _room.value
+        val call = current.currentCall
+        val connected = current.mediaConnections.values.any { it.equals("connected", ignoreCase = true) }
+        val others = call?.participants?.any { it != current.selfParticipant } == true
+        val media = when {
+            connected && others && confirmedCall != null && call?.since == confirmedCall.since && call.starter == confirmedCall.starter ->
+                DiagnosticFinding(DiagnosticStage.MEDIA, DiagnosticOutcome.PASS, DiagnosticCode.CALL_MEDIA_CONFIRMED,
+                    "You confirmed two-way audio and video.")
+            connected && others -> DiagnosticFinding(DiagnosticStage.MEDIA, DiagnosticOutcome.UNKNOWN, DiagnosticCode.CALL_MEDIA_UNCONFIRMED,
+                "A call connection is open.", "Check that both of you can hear and see each other.", DiagnosticAction.CONFIRM_CALL)
+            others -> DiagnosticFinding(DiagnosticStage.MEDIA, DiagnosticOutcome.UNKNOWN, DiagnosticCode.CALL_MEDIA_UNCONFIRMED,
+                "Another person is in the call, but a media connection hasn’t been confirmed.",
+                "Join the same call and check audio and video in both directions.")
+            else -> DiagnosticFinding(DiagnosticStage.MEDIA, DiagnosticOutcome.UNKNOWN, DiagnosticCode.CALL_NEEDS_ANOTHER_PERSON,
+                "Two-way audio and video need another person.", "Join the same call and check audio and video in both directions.")
+        }
+        return listOf(routeResult, relay, media)
+    }
+
     internal fun nativeHostState() = nativeKeeperController?.state?.value
     internal fun nativeHostFailureDiagnostic() = nativeKeeperController?.let {
         "keeper=${it.failureDiagnostic} receiver=${it.receiverFailureDiagnostic()}"
@@ -1692,11 +1853,12 @@ class RoomViewModel @JvmOverloads constructor(
             allowed = { accountSigner === actor && networkPolicy.current(networkToken) &&
                 (offer?.contactAccount == null || offer.contactAccount == actor?.pubkey &&
                     offer.contactPeer?.let { peer -> signetContacts?.let { !blockedFor(it, peer) } } == true) },
-            enter = { request -> enter(opening = "Asking to join…", nodeAdmission = true) {
+            enter = { request -> enter(opening = "Asking to join…", nodeAdmission = true,
+                diagnostic = DiagnosticEntry("Room invitation", offer?.node?.room, ::askToJoinNode)) {
                 try { request() }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) { throw RoomRecoveryException(dev.forgesworn.kithmoot.node.nodeAskStoppedHere(error)
-                    ?: "The node room could not be opened. Your saved admission can be retried.") }
+                    ?: "The node room could not be opened. Your saved admission can be retried.").also { it.initCause(error) } }
             } },
             guard = { networkPolicy.guardJob(networkToken, it) },
             ask = ask@{ offer, current, waiting ->
@@ -5420,8 +5582,9 @@ class RoomViewModel @JvmOverloads constructor(
             saved.participant, account, epoch, expires, history)) }
     }
 
-    fun reopenRoom(id: String) = _start.value.savedRooms.firstOrNull { it.id == id }?.name.let { name ->
-        enter(label = name?.takeIf { it.isNotBlank() } ?: "That room", opening = openingLine(name, "the room")) {
+    fun reopenRoom(id: String): Unit = _start.value.savedRooms.firstOrNull { it.id == id }?.name.let { name ->
+        enter(label = name?.takeIf { it.isNotBlank() } ?: "That room", opening = openingLine(name, "the room"),
+            diagnostic = DiagnosticEntry(name ?: "Saved room", id) { reopenRoom(id) }) {
             val saved = savedRooms.get(id) ?: throw RoomRecoveryException("This room is no longer saved on this device.")
             runCatching { showSavedConversation(saved) }
             openSaved(saved)
@@ -5516,11 +5679,12 @@ class RoomViewModel @JvmOverloads constructor(
     }
 
     /** A room tap that is waiting for the last room to finish closing. */
-    private class QueuedEnter(val label: String, val opening: String, val block: suspend () -> Unit)
+    private class QueuedEnter(val label: String, val opening: String, val block: suspend () -> Unit, val diagnostic: DiagnosticEntry)
 
     /** Storage and network failures stay on the entry screen; parallel taps cannot open two sessions. */
     private fun enter(label: String = "That room", opening: String = "Opening the room…", guest: GuestAdmissionAttempt? = null,
-        nodeAdmission: Boolean = false, block: suspend () -> Unit) {
+        nodeAdmission: Boolean = false, diagnostic: DiagnosticEntry = DiagnosticEntry(label), block: suspend () -> Unit) {
+        diagnosticRetryFrom?.next = diagnostic
         // Another room tap or incoming link retires a delayed node admission.
         if (!nodeAdmission) cancelNodeJoin()
         val token = networkPolicy.token()
@@ -5541,7 +5705,7 @@ class RoomViewModel @JvmOverloads constructor(
         }
         armStopOpening()
         if (entering.tryAcquire()) {
-            runEnter(opening, currentBlock)
+            runEnter(opening, currentBlock, diagnostic)
             return
         }
         // The gate is held, and on this screen that is almost always the last
@@ -5552,7 +5716,7 @@ class RoomViewModel @JvmOverloads constructor(
         // The LATEST tap wins. Somebody who taps a room, thinks better of it
         // and taps another is asking for the second one, and opening the first
         // would be worse than the silence this replaced.
-        val startsTheWait = queuedEnter.offer(QueuedEnter(label, opening, currentBlock))
+        val startsTheWait = queuedEnter.offer(QueuedEnter(label, opening, currentBlock, diagnostic))
         _start.update { it.copy(busy = true, error = null, notice = waitingNotice(label)) }
         if (!startsTheWait) {
             Log.i(JOIN_LOG, "enter queued replaced an earlier waiting tap")
@@ -5582,7 +5746,7 @@ class RoomViewModel @JvmOverloads constructor(
                 }
                 _start.update { it.copy(notice = null) }
                 taken = false
-                runEnter(latest.opening, latest.block)
+                runEnter(latest.opening, latest.block, latest.diagnostic)
             } catch (cancelled: CancellationException) {
                 if (taken) entering.release()
                 throw cancelled
@@ -5631,7 +5795,8 @@ class RoomViewModel @JvmOverloads constructor(
     private fun waitingNotice(label: String): String = "$FINISHING_LAST_ROOM $label will open next."
 
     /** The body of [enter], with the gate already held. */
-    private fun runEnter(opening: String, block: suspend () -> Unit) {
+    private fun runEnter(opening: String, block: suspend () -> Unit, attempt: DiagnosticEntry) {
+        diagnosticEntry = attempt
         lastRoomEntryDiagnostic = null
         _start.update { it.copy(busy = true, error = null, opening = opening, offlineRoom = null) }
         val networkToken = networkPolicy.token()
@@ -5642,10 +5807,12 @@ class RoomViewModel @JvmOverloads constructor(
                 if (!_start.value.storageError) {
                     block()
                     opened = session != null
+                    attempt.opened = opened
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 lastRoomEntryDiagnostic = roomEntryFailureDiagnostic(e)
+                attempt.failure = entryDiagnostic(e)
                 // A definitive local denial must close any read-only preview shown while opening.
                 if (e is RoomStorageException || e is RoomRecoveryException) _start.update { it.copy(offlineRoom = null) }
                 val oldJob = gate.withLock {
@@ -6075,6 +6242,7 @@ class RoomViewModel @JvmOverloads constructor(
         val url = raw.trim()
         if (url.isNotEmpty()) cancelNodeJoin()
         val linkNow = epochSeconds()
+        diagnosticEntry = null
         dev.forgesworn.kithmoot.protocol.NodeRooms.parseLink(url, linkNow)?.let { node ->
             _start.update { it.copy(joinUrl = "") }
             // A short link is kept in its long form, which every release reads;
@@ -6084,9 +6252,19 @@ class RoomViewModel @JvmOverloads constructor(
             offerNodeRoom(dev.forgesworn.kithmoot.node.NodeJoinView(node, kept))
             return
         }
-        nodeRoomLinkWords(dev.forgesworn.kithmoot.protocol.NodeRooms.inspectLink(url, linkNow)) {
+        val inspected = dev.forgesworn.kithmoot.protocol.NodeRooms.inspectLink(url, linkNow)
+        nodeRoomLinkWords(inspected) {
             java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(it * 1000))
         }?.let { words ->
+            diagnosticEntry = DiagnosticEntry("Room invitation", retry = { joinFromUrl(url) }).apply {
+                failure = if (inspected is dev.forgesworn.kithmoot.protocol.NodeRoomLinkState.Early)
+                    DiagnosticFinding(DiagnosticStage.INVITATION, DiagnosticOutcome.PROBLEM, DiagnosticCode.DEVICE_CLOCK_BEHIND,
+                        "This phone’s clock is earlier than the invitation.", "Set date and time to update automatically, then retry.",
+                        DiagnosticAction.RETRY_ROOM)
+                else DiagnosticFinding(DiagnosticStage.INVITATION, DiagnosticOutcome.PROBLEM, DiagnosticCode.INVITATION_EXPIRED,
+                    "The room in this invitation has ended.", "Ask the room owner for an invitation to the current room.")
+            }
+            diagnosticRetryFrom?.next = diagnosticEntry
             // In a room, the room's own snackbar is where this is seen.
             if (_stage.value != Stage.START) { _start.update { it.copy(joinUrl = "") }; note(words) }
             else _start.update { it.copy(joinUrl = "", error = words, notice = null) }
@@ -6105,6 +6283,10 @@ class RoomViewModel @JvmOverloads constructor(
             return
         }
         if (url.isEmpty()) {
+            diagnosticEntry = DiagnosticEntry("Room invitation").apply {
+                failure = DiagnosticFinding(DiagnosticStage.INVITATION, DiagnosticOutcome.PROBLEM, DiagnosticCode.INVITATION_MISSING,
+                    "There is no invite link in the field.", "Paste the full invitation the room owner sent you.")
+            }
             _start.value = _start.value.copy(error = "Paste a join link first.")
             return
         }
@@ -6139,7 +6321,10 @@ class RoomViewModel @JvmOverloads constructor(
         guestAdmissionGate.clear()
         projectPreviewAccount = null
         val roomName = payload?.name?.take(120)?.takeIf { it.isNotBlank() }
-        enter(label = "The invitation", opening = InvitationWords.opening(roomName)) { join(url) }
+        enter(label = "The invitation", opening = InvitationWords.opening(roomName),
+            diagnostic = DiagnosticEntry(roomName ?: "Room invitation", retry = { joinFromUrl(url) })) {
+            join(url)
+        }
     }
 
     fun onGuestAdmissionNameChanged(name: String) { guestAdmissionGate.editName(name) }
@@ -6147,7 +6332,9 @@ class RoomViewModel @JvmOverloads constructor(
     fun requestGuestAdmission() {
         if (_stage.value != Stage.START || _start.value.signingIn) return
         val attempt = guestAdmissionGate.request() ?: return
-        enter(label = "The invitation", opening = if (attempt.opensDirectly) "Opening your room…" else "Sending your request…", guest = attempt) {
+        enter(label = "The invitation", opening = if (attempt.opensDirectly) "Opening your room…" else "Sending your request…", guest = attempt,
+            diagnostic = DiagnosticEntry(guestAdmission.value?.roomName?.takeIf { it.isNotBlank() } ?: "Room invitation",
+                retry = { retryGuestAdmission(); requestGuestAdmission() })) {
             try {
                 ensureGuestAdmissionCurrent(attempt)
                 join(attempt.url, attempt)
@@ -6310,9 +6497,11 @@ class RoomViewModel @JvmOverloads constructor(
         val invitation = try {
             decodeInvitationUrl(url)
         } catch (e: JoinUrlException) {
+            diagnosticEntry?.failure = incompleteDiagnosticInvitation
             _start.value = _start.value.copy(busy = false, error = e.message ?: "That is not a join link.")
             return
         } catch (_: Exception) {
+            diagnosticEntry?.failure = incompleteDiagnosticInvitation
             _start.value = _start.value.copy(busy = false, error = "That is not a join link.")
             return
         }
@@ -6339,9 +6528,11 @@ class RoomViewModel @JvmOverloads constructor(
         val payload = try {
             decodeJoinUrl(url)
         } catch (e: JoinUrlException) {
+            diagnosticEntry?.failure = incompleteDiagnosticInvitation
             _start.value = _start.value.copy(busy = false, error = e.message ?: "That is not a join link.")
             return
         } catch (_: Exception) {
+            diagnosticEntry?.failure = incompleteDiagnosticInvitation
             _start.value = _start.value.copy(busy = false, error = "That is not a join link.")
             return
         }
@@ -8119,7 +8310,7 @@ class RoomViewModel @JvmOverloads constructor(
         if (session !== live || savedRoom?.route?.nearby == true) return
         mediaRestart = live to { startMedia(live, scope, who) }
         if (engine != null || mediaBuild.inFlight) return
-        _room.update { it.copy(mediaStarting = true) }
+        _room.update { it.copy(mediaStarting = true, callRelayConfigUnreadable = false) }
         opening = scope.launch {
             val begun = android.os.SystemClock.elapsedRealtime()
             Log.i(JOIN_LOG, "media build begins")
@@ -8154,7 +8345,8 @@ class RoomViewModel @JvmOverloads constructor(
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) {
                         _room.update { it.copy(mediaStarting = false, callJoinPending = false, callJoinMicPending = false,
-                            mediaFault = "The saved call relay is unavailable. Save it again or remove it in Settings › Calls › Relay server, then reopen the room.") }
+                            mediaFault = "The saved call relay is unavailable. Save it again or remove it in Settings › Calls › Relay server, then reopen the room.",
+                            callRelayConfigUnreadable = true) }
                         return@make null
                     }
                     // Never fall back to the default STUN server when the person's own can't be read.
@@ -8227,6 +8419,7 @@ class RoomViewModel @JvmOverloads constructor(
                         Log.i(JOIN_LOG, "media built in ${android.os.SystemClock.elapsedRealtime() - begun}ms")
                         engine = media
                         iceSelector?.attach { servers -> media.updateIceServers(servers) }
+                        if (media.localMedia.usesFrontCamera() != diagnosticCameraFront) media.localMedia.switchCamera()
                         media.localMedia.onScreenShareStopped = { stopScreenShare() }
                         media.localMedia.onCameraLost = { if (appVisible) cameraLost(media.localMedia) }
                         media.localMedia.onBackgroundTrouble = { message -> showNotice(message) }
@@ -10262,6 +10455,7 @@ class RoomViewModel @JvmOverloads constructor(
     }
 
     fun switchCamera() {
+        diagnosticCameraFront = !diagnosticUsesFrontCamera()
         engine?.localMedia?.switchCamera()
     }
 

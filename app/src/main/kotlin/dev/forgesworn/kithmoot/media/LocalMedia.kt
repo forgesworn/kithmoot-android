@@ -95,6 +95,7 @@ class LocalMedia(
     private var cameraTrack: VideoTrack? = null
     private var cameraHelper: SurfaceTextureHelper? = null
     private var frontFacing = true
+    internal fun usesFrontCamera(): Boolean = frontFacing
 
     /**
      * What is drawn behind the person, when anything is.

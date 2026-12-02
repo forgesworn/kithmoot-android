@@ -11,7 +11,7 @@ package dev.forgesworn.kithmoot.ui.settings
  */
 enum class SettingsPage {
     ROOT, ACCOUNT, PROFILE, NOTIFICATIONS, DISPLAY, PRIVACY, FILES, CALLS, CONNECTIONS, RELAYS, DM_RELAYS, CALL_RELAY, NODE, SPRY, RELAY_SERVER, PUBLIC_RELAYS,
-    CALL_ADVANCED, UPDATES, DEVELOPER;
+    CALL_ADVANCED, UPDATES, DEVELOPER, ABOUT;
 
     /** The page back goes to; null for the root, whose back leaves Settings. */
     val parent: SettingsPage?

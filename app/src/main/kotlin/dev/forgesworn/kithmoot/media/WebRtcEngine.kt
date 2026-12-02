@@ -141,6 +141,10 @@ class WebRtcEngine(
     /** The ICE servers a new link is built with: replaced by [updateIceServers]. */
     @Volatile private var iceServers: List<PeerConnection.IceServer> = iceServers
 
+    internal fun diagnosticIceServers(): List<PeerConnection.IceServer> =
+        if (nodeLease == null) iceServers else if (nodeLease.permitted()) nodeLease.servers() else emptyList()
+
+
     /**
      * New ICE servers (a renewed TURN credential, or a relay added or removed)
      * for every link: new links are built with them, and each link already

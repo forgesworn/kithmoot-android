@@ -43,7 +43,7 @@ internal fun NodeAdmissionPanel(
 }
 
 @Composable
-internal fun NodeJoinDialog(waiting: Boolean, busy: Boolean, host: String, message: String?, onAsk: () -> Unit, onCancel: () -> Unit) {
+internal fun NodeJoinDialog(waiting: Boolean, busy: Boolean, host: String, message: String?, onAsk: () -> Unit, onCancel: () -> Unit, onDiagnostics: () -> Unit = {}) {
     AlertDialog(
         onDismissRequest = onCancel,
         title = {
@@ -69,6 +69,7 @@ internal fun NodeJoinDialog(waiting: Boolean, busy: Boolean, host: String, messa
                     }
                 }
                 message?.let { Text(it) }
+                if (waiting || message != null) TextButton(onDiagnostics) { Text("Run diagnostics") }
             }
         },
         confirmButton = { if (!busy && !waiting) TextButton(onClick = onAsk) { Text("Ask to join") } },

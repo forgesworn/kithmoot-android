@@ -219,6 +219,7 @@ fun RoomScreen(
     onMirrorSelf: (Boolean) -> Unit = {},
     onLoudspeaker: (Boolean) -> Unit = {},
     onListenHere: () -> Unit = {},
+    onCallDiagnostics: (() -> Unit)? = null,
     onLeaveCall: () -> Unit = {},
     onJoinCall: () -> Unit = {},
     /** The activity is in system picture-in-picture: only the call's picture. */
@@ -325,6 +326,7 @@ fun RoomScreen(
         onMirrorSelf = onMirrorSelf,
         onLoudspeaker = onLoudspeaker,
         onListenHere = onListenHere,
+        onCallDiagnostics = onCallDiagnostics,
         onLeaveCall = onLeaveCall,
         onJoinCall = onJoinCall,
         inPictureInPicture = inPictureInPicture,
@@ -409,6 +411,7 @@ private class RoomScreenActions(
     val onMirrorSelf: (Boolean) -> Unit,
     val onLoudspeaker: (Boolean) -> Unit,
     val onListenHere: () -> Unit,
+    val onCallDiagnostics: (() -> Unit)?,
     val onLeaveCall: () -> Unit,
     val onJoinCall: () -> Unit,
     val inPictureInPicture: Boolean,
@@ -1011,6 +1014,11 @@ private fun RoomScreenContent(
                 chatState.SaveableStateProvider("work:${state.selfParticipant}:${state.roomId}") { actions.work() }
             }
         } else if (!state.route.internet || state.anonymous || state.chatOnly || !showCall) {
+            if (callOpen && callable) state.mediaFault?.let { fault ->
+                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    FaultPanel(fault, actions.onCallDiagnostics)
+                }
+            }
             if (state.privateConversationBusy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
             val context = androidx.compose.ui.platform.LocalContext.current
             val minimumChatHeight = (132.dp * LocalDensity.current.fontScale).coerceAtLeast(180.dp)
@@ -1097,7 +1105,7 @@ private fun RoomScreenContent(
                                 .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) { CallStatusNotices(state, actions.onListenHere) }
+                        ) { CallStatusNotices(state, actions.onListenHere, actions.onCallDiagnostics) }
                     } else CallView(
                         state = state,
                         videos = videos,
@@ -1111,7 +1119,7 @@ private fun RoomScreenContent(
                         onSetVolume = actions.onSetVolume,
                         alone = { AloneLine(state, ::shareAllowed) },
                         audioActivity = audioActivity,
-                        notices = { CallStatusNotices(state, actions.onListenHere) },
+                        notices = { CallStatusNotices(state, actions.onListenHere, actions.onCallDiagnostics) },
                     )
                     AgentsAsk(Modifier.align(Alignment.BottomCenter).padding(12.dp))
 
@@ -1278,8 +1286,8 @@ private fun relayLine(state: RoomState): String = when {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CallStatusNotices(state: RoomState, onListenHere: () -> Unit) {
-    state.mediaFault?.let { FaultPanel(it) }
+private fun CallStatusNotices(state: RoomState, onListenHere: () -> Unit, onDiagnostics: (() -> Unit)?) {
+    state.mediaFault?.let { FaultPanel(it, onDiagnostics) }
     if (state.mediaRunning && !state.listeningHere) Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1296,6 +1304,9 @@ private fun CallStatusNotices(state: RoomState, onListenHere: () -> Unit) {
             Text(note, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 style = MaterialTheme.typography.bodySmall)
         }
+    }
+    if (state.mediaFault == null && state.mediaStuck.isNotEmpty()) onDiagnostics?.let { run ->
+        TextButton(run) { Text("Run diagnostics") }
     }
     if (state.onCall && state.agentsMayHear && state.agentCount > 0) AgentsHearChip()
 }
@@ -1352,7 +1363,7 @@ private fun AloneLine(state: RoomState, canShare: () -> Boolean) {
 }
 
 @Composable
-private fun FaultPanel(message: String) {
+private fun FaultPanel(message: String, onDiagnostics: (() -> Unit)?) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1371,6 +1382,7 @@ private fun FaultPanel(message: String) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onErrorContainer,
         )
+        onDiagnostics?.let { TextButton(it) { Text("Run diagnostics") } }
     }
 }
 

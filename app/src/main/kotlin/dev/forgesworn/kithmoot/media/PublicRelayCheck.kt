@@ -1,6 +1,7 @@
 package dev.forgesworn.kithmoot.media
 
 import android.content.Context
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,12 +30,19 @@ internal object PublicRelayCheck {
     internal fun isRelayCandidate(candidate: String): Boolean =
         candidate.split(' ').let { parts -> parts.indexOf("typ").let { at -> at >= 0 && parts.getOrNull(at + 1) == "relay" } }
 
-    suspend fun run(context: Context, relay: PinnedPublicRelay): Boolean = withContext(Dispatchers.Default) {
+    suspend fun run(context: Context, relay: PinnedPublicRelay): Boolean =
+        diagnose(context, CallIceServers.resolveDiscovered(relay, null, relayOnly = true)) == true
+
+    /** Null means this device could not start the probe. */
+    suspend fun diagnose(context: Context, servers: List<PeerConnection.IceServer>): Boolean? = withContext(Dispatchers.Default) {
+        val turn = servers.filter { server -> server.urls.any { it.startsWith("turn:", true) || it.startsWith("turns:", true) } }
+        if (turn.isEmpty()) return@withContext null
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context.applicationContext).createInitializationOptions())
         val audio = JavaAudioDeviceModule.builder(context.applicationContext).createAudioDeviceModule()
         val factory = PeerConnectionFactory.builder().setAudioDeviceModule(audio).createPeerConnectionFactory()
-        val found = CompletableDeferred<Boolean>()
-        val configuration = PeerConnection.RTCConfiguration(CallIceServers.resolveDiscovered(relay, null, relayOnly = true)).apply {
+        val found = CompletableDeferred<Boolean?>()
+        val gathering = AtomicBoolean(false)
+        val configuration = PeerConnection.RTCConfiguration(turn).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             iceTransportsType = PeerConnection.IceTransportsType.RELAY
         }
@@ -58,19 +66,22 @@ internal object PublicRelayCheck {
         val connection = factory.createPeerConnection(configuration, observer)
         var channel: DataChannel? = null
         try {
-            if (connection == null) return@withContext false
+            if (connection == null) return@withContext null
             // A data channel gives the offer one transport to gather for.
             channel = connection.createDataChannel("check", DataChannel.Init())
+            if (channel == null) return@withContext null
             connection.createOffer(object : Sdp() {
                 override fun onCreateSuccess(description: SessionDescription?) {
-                    if (description == null) { found.complete(false); return }
+                    if (description == null) { found.complete(null); return }
                     connection.setLocalDescription(object : Sdp() {
-                        override fun onSetFailure(error: String?) { found.complete(false) }
+                        override fun onSetSuccess() { gathering.set(true) }
+                        override fun onSetFailure(error: String?) { found.complete(null) }
                     }, description)
                 }
-                override fun onCreateFailure(error: String?) { found.complete(false) }
+                override fun onCreateFailure(error: String?) { found.complete(null) }
             }, MediaConstraints())
-            withTimeoutOrNull(TIMEOUT_MS) { found.await() } == true
+            withTimeoutOrNull(TIMEOUT_MS) { found.await() }
+                ?: if (!found.isCompleted && gathering.get()) false else null
         } finally {
             runCatching { channel?.dispose() }
             runCatching { connection?.dispose() }
