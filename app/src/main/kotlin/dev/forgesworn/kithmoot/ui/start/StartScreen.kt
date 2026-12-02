@@ -96,6 +96,7 @@ fun StartScreen(
     callRoomId: String? = null,
     onStopOpening: () -> Unit = {},
     onRoomDiagnostics: (() -> Unit)? = null,
+    onRoomListDiagnostics: (() -> Unit)? = null,
     onOpenProjects: () -> Unit = {},
     onAddRoomToProject: (String) -> Unit = {},
     onShareInvite: (String) -> Unit = {},
@@ -155,7 +156,8 @@ fun StartScreen(
         mergeRooms(listedRooms(state.savedRooms, state.account?.pubkey), state.roomBookmarks.rooms, signedIn, state.account?.pubkey,
             if (state.anonymousMode) dev.forgesworn.kithmoot.account.ProjectAccountSnapshot() else state.projects)
     }
-    val returning = isReturning(homeRooms, signedIn, state.destructTombstones.size)
+    val returning = isReturning(homeRooms, signedIn, state.destructTombstones.size) ||
+        state.savedSignerUnavailable || state.retainedAccount != null
     fun activity(room: HomeRoom) = state.latestMessageTimes[room.id]?.let { RoomActivity(it, null, false, 0, 0, emptyList()) }
     val sortedIds = remember(homeRooms, state.latestMessageTimes) { sortByActivity(homeRooms, ::activity).map { it.id } }
     var previousOrder by rememberSaveable { mutableStateOf<List<String>?>(null) }
@@ -231,10 +233,12 @@ fun StartScreen(
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
         val layout = homeLayout(maxWidth.value.roundToInt(), maxHeight.value.roundToInt())
         when {
-            loadingFirst -> LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter)
-                .semantics { contentDescription = "Loading rooms" })
+            loadingFirst -> Column(Modifier.fillMaxWidth().align(Alignment.TopCenter)) {
+                LinearProgressIndicator(Modifier.fillMaxWidth().semantics { contentDescription = "Loading rooms" })
+                onRoomListDiagnostics?.let { run -> TextButton(run) { Text("Run diagnostics") } }
+            }
 
-            state.storageError -> StorageErrorContent(state, onRetryStorage, onResetStorage, resetting = resetting,
+            state.storageError -> StorageErrorContent(state, onRetryStorage, onResetStorage, onRoomListDiagnostics, resetting = resetting,
                 onResettingChanged = { resetting = it })
 
             !returning -> ColdContent(
@@ -262,6 +266,7 @@ fun StartScreen(
                 onConferenceLengthChanged = onConferenceLengthChanged, onRoomDestructChanged = onRoomDestructChanged, onRoomDurationChanged = onRoomDurationChanged,
                 onJoinUrlChanged = onJoinUrlChanged, onJoin = onJoin, onJoinNearby = onJoinNearby, onSignIn = onSignIn, onOpenProjects = onOpenProjects,
                 onAddOfferedCard = onAddOfferedCard, onDismissCardOffer = onDismissCardOffer, onStopOpening = onStopOpening, onRoomDiagnostics = onRoomDiagnostics,
+                onRoomListDiagnostics = onRoomListDiagnostics,
                 vmlsRooms = vmlsRooms, onDismissTombstone = onDismissTombstone,
                 selectedRoomId = selectedRoomId,
                 onMessageContact = onMessageContact, onAcceptInvitation = onAcceptInvitation, onDeclineInvitation = onDeclineInvitation, onDeclineAndBlockInvitation = onDeclineAndBlockInvitation,
@@ -382,7 +387,7 @@ fun StartScreen(
 }
 
 @Composable
-private fun StorageErrorContent(state: StartState, onRetryStorage: () -> Unit, onResetStorage: () -> Unit,
+private fun StorageErrorContent(state: StartState, onRetryStorage: () -> Unit, onResetStorage: () -> Unit, onRoomListDiagnostics: (() -> Unit)?,
     resetting: Boolean, onResettingChanged: (Boolean) -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.errorContainer) {
@@ -391,6 +396,7 @@ private fun StorageErrorContent(state: StartState, onRetryStorage: () -> Unit, o
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 Text("Your saved data has been kept. Try again before deleting anything.")
                 OutlinedButton(onRetryStorage, enabled = !state.busy && !state.loadingRooms) { Text("Try again") }
+                onRoomListDiagnostics?.let { run -> TextButton(run) { Text("Run diagnostics") } }
                 TextButton({ onResettingChanged(true) }, enabled = !state.busy && !state.loadingRooms) { Text("Delete saved rooms…") }
             }
         }
@@ -521,7 +527,7 @@ private fun BoxWithConstraintsScope.ReturningContent(
     onRoomDestructChanged: (Boolean) -> Unit = {},
     onRoomDurationChanged: (Int) -> Unit = {},
     onJoinUrlChanged: (String) -> Unit, onJoin: () -> Unit, onJoinNearby: ((String, RoomRoute) -> Unit)?, onSignIn: () -> Unit, onOpenProjects: () -> Unit,
-    onAddOfferedCard: () -> Unit, onDismissCardOffer: () -> Unit, onStopOpening: () -> Unit, onRoomDiagnostics: (() -> Unit)?, onRetrySync: () -> Unit,
+    onAddOfferedCard: () -> Unit, onDismissCardOffer: () -> Unit, onRoomListDiagnostics: (() -> Unit)?, onStopOpening: () -> Unit, onRoomDiagnostics: (() -> Unit)?, onRetrySync: () -> Unit,
     vmlsRooms: (@Composable () -> Unit)?,
     onDismissTombstone: (String) -> Unit = {},
     selectedRoomId: String? = null,
@@ -584,10 +590,12 @@ private fun BoxWithConstraintsScope.ReturningContent(
                                 TextButton({ onProjectTabChanged(chatFilterKey(ChatFilter.All)) }, Modifier.heightIn(min = 48.dp)) { Text("Clear") }
                             }
                         }
-                        if (state.account != null && homeRooms.isEmpty()) {
+                        if (homeRooms.isEmpty() && (state.account != null || state.savedSignerUnavailable || state.retainedAccount != null)) {
                             val syncing = state.roomBookmarks.syncing
                             val error = state.roomSyncError ?: state.roomBookmarks.error
                             when {
+                                state.account == null -> Text("Reconnect your account to find its rooms.",
+                                    style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 syncing -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("Looking for rooms saved to your account…", modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                                     LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -599,6 +607,7 @@ private fun BoxWithConstraintsScope.ReturningContent(
                                 invitations.isEmpty() -> Text("No chats yet. Start a room, or open an invite link you were sent.",
                                     style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            onRoomListDiagnostics?.let { run -> TextButton(run) { Text("Run diagnostics") } }
                         }
                     }
                 }

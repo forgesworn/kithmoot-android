@@ -42,6 +42,36 @@ class RoomBookmarksTest {
     private fun TestScope.log(store: Store, net: Network, actor: ParticipantSigner = signer) =
         RoomBookmarks(actor, net, store, backgroundScope, { now })
 
+    @Test fun refusedDecryptionOnFreshDeviceIsReportedAndCanBeRetried() = runTest {
+        val net = Network()
+        val first = log(Store(), net)
+        first.open()
+        first.save(room)
+        runCurrent()
+        first.close()
+        var allowed = false
+        val signerWithPermission = object : ParticipantSigner by signer {
+            override suspend fun nip44Decrypt(peer: String, ciphertext: String): String {
+                if (!allowed) throw SignerException("Synthetic private signer error")
+                return signer.nip44Decrypt(peer, ciphertext)
+            }
+        }
+        val returning = log(Store(), net, signerWithPermission)
+        returning.open()
+        assertEquals(RoomBookmarkFailure.DECRYPTION, returning.state.value.failure)
+        assertTrue(returning.state.value.rooms.isEmpty())
+        assertFalse(returning.state.value.ready)
+        assertFalse(returning.state.value.error.orEmpty().contains("Synthetic private signer error"))
+
+        allowed = true
+        returning.refresh()
+        assertEquals(listOf(room), returning.state.value.rooms)
+        assertNull(returning.state.value.failure)
+        assertTrue(returning.state.value.ready)
+        assertEquals(1, net.sent.size)
+        returning.close()
+    }
+
     @Test fun personalLabelsSyncOnlyToMyAccountAndResetOnOtherDevices() = runTest {
         val net = Network(); val first = log(Store(), net); first.open()
         first.save(room.copy(chatLabel = "Taylor from work")); runCurrent()

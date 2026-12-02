@@ -355,6 +355,11 @@ fun KithMootApp(
                         openAppSettings()
                         settingsPage = dev.forgesworn.kithmoot.ui.settings.SettingsPage.RELAY_SERVER
                     }
+                    DiagnosticAction.ACCOUNT_NETWORK -> {
+                        journey.suspended = true
+                        openAppSettings()
+                        settingsPage = dev.forgesworn.kithmoot.ui.settings.SettingsPage.PRIVACY
+                    }
                     else -> Unit
                 }
             })
@@ -975,6 +980,7 @@ fun KithMootApp(
                         onRoomDurationChanged = model::onRoomDurationChanged,
                         onJoin = { leaveForList(); model.joinFromUrl(startState.joinUrl) },
                         onRoomDiagnostics = { model.launchDiagnostics(DiagnosticSymptom.ROOM) },
+                        onRoomListDiagnostics = { model.launchDiagnostics(DiagnosticSymptom.ROOMS, target = DiagnosticTarget()) },
                         onJoinNearby = { code, route ->
                             val request = Triple(startState.joinUrl, code, route)
                             if (nearbyPermissions.any { androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED }) {
@@ -1146,7 +1152,9 @@ fun KithMootApp(
                         onReturnToDiagnostics = diagnosticJourney?.takeIf { it.suspended && !signInSheetOpen && !startState.busy }?.let { journey ->
                             {
                                 homePage = HomePage.ROOMS
-                                journey.target.room?.takeIf { it != actualRoomState.roomId }?.let(model::reopenRoom)
+                                if (journey.symptom != DiagnosticSymptom.ROOMS) {
+                                    journey.target.room?.takeIf { it != actualRoomState.roomId }?.let(model::reopenRoom)
+                                }
                                 journey.suspended = false
                                 journey.check++
                             }

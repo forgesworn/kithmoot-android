@@ -39,6 +39,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal class DiagnosticJourney(val target: DiagnosticTarget, val firstSymptom: DiagnosticSymptom?) {
     var symptom by mutableStateOf(firstSymptom)
@@ -71,6 +73,7 @@ internal fun DiagnosticsDialog(
     var showDetails by remember(journey.step) { mutableStateOf(false) }
     var summary by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val symptom = journey.symptom
     val preparingCall = symptom == DiagnosticSymptom.CALL && room.roomId == journey.target.room && room.mediaStarting
@@ -97,6 +100,7 @@ internal fun DiagnosticsDialog(
             val stage = when (symptom) {
                 DiagnosticSymptom.CALL -> DiagnosticStage.SIGNALLING
                 DiagnosticSymptom.MESSAGES -> DiagnosticStage.ROUTE
+                DiagnosticSymptom.ROOMS -> DiagnosticStage.ROOM_LIST
                 else -> DiagnosticStage.ROOM
             }
             journey.findings = listOf(DiagnosticFinding(stage, DiagnosticOutcome.UNKNOWN, DiagnosticCode.CHECK_UNAVAILABLE,
@@ -145,6 +149,15 @@ internal fun DiagnosticsDialog(
                                     Button(enabled = !checking, onClick = {
                                         when (action) {
                                             DiagnosticAction.RETRY_ROOM -> { model.retryDiagnosticRoom(journey.target); journey.check++ }
+                                            DiagnosticAction.RETRY_SAVED_ACCOUNT, DiagnosticAction.RETRY_ROOM_LIST, DiagnosticAction.RETRY_LOCAL_ROOMS -> {
+                                                checking = true
+                                                scope.launch {
+                                                    try { withTimeoutOrNull(30_000) { model.recoverRoomList(action) } }
+                                                    catch (error: CancellationException) { throw error }
+                                                    catch (_: Exception) { /* Recheck the current state. */ }
+                                                    finally { checking = false; journey.check++ }
+                                                }
+                                            }
                                             DiagnosticAction.CONFIRM_CALL -> { journey.confirmedCall = room.currentCall; journey.check++ }
                                             else -> onAction(action)
                                         }

@@ -76,8 +76,11 @@ class AccountRoomOwner private constructor(val key: String, val members: List<St
     }
 }
 
+enum class RoomBookmarkFailure { CACHE, DECRYPTION, LOOKUP }
+
 data class RoomBookmarkSnapshot(val rooms: List<AccountRoom> = emptyList(), val ready: Boolean = false,
-    val syncing: Boolean = false, val pending: Int = 0, val error: String? = null)
+    val syncing: Boolean = false, val pending: Int = 0, val error: String? = null,
+    val failure: RoomBookmarkFailure? = null)
 
 /** Wire-compatible with app/src/room-bookmarks.ts in the web app. */
 class RoomBookmarks(
@@ -119,6 +122,7 @@ class RoomBookmarks(
     private var syncing = false
     private var fatal: String? = null
     private var error: String? = null
+    private var lookupFailure: RoomBookmarkFailure? = null
     @Volatile private var closed = false
     private val mutable = MutableStateFlow(RoomBookmarkSnapshot())
     @Volatile private var removedRoomIds: Set<String> = emptySet()
@@ -131,7 +135,8 @@ class RoomBookmarks(
         removedRoomIds = current.values.filter { room(it.value) == null }.map { it.roomId }.toSet()
         mutable.value = RoomBookmarkSnapshot(current.values.mapNotNull { room(it.value) }
             .sortedWith(compareByDescending<AccountRoom> { it.openedAt }.thenBy { it.roomId }),
-            ready && fatal == null && !closed, syncing && !closed, pending.size, fatal ?: error)
+            ready && fatal == null && !closed, syncing && !closed, pending.size, fatal ?: error,
+            if (fatal != null) RoomBookmarkFailure.CACHE else lookupFailure)
     }
     private fun isRecord(e: NostrEvent): Boolean = e.kind == KIND && e.pubkey == identity &&
         e.content.length <= 60_000 && e.createdAt >= 0 && e.createdAt <= now() / 1000 + 60 &&
@@ -225,7 +230,10 @@ class RoomBookmarks(
     }
 
     suspend fun refresh() = syncGate.withLock {
-        gate.withLock { live(); check(loaded && fatal == null); syncing = true; ready = false; error = null; emit() }
+        gate.withLock {
+            live(); check(loaded && fatal == null)
+            syncing = true; ready = false; error = null; lookupFailure = null; emit()
+        }
         collector?.cancelAndJoin()
         val filters = listOf(Filter(kinds = listOf(KIND), authors = listOf(identity), tags = mapOf("#l" to listOf(APP))))
         try {
@@ -233,7 +241,7 @@ class RoomBookmarks(
                 try { transport.subscribe(filters).collect { receive(it) } }
                 catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    gate.withLock { ready = false; error = "Room sync stopped. Check your signer and relays, then retry."; emit() }
+                    gate.withLock { reportLookupFailure(e); emit() }
                 }
             }
             val found = transport.queryAvailable(filters)
@@ -243,8 +251,18 @@ class RoomBookmarks(
             tombstoned.forEach { runCatching { onTombstone(it) } }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            gate.withLock { syncing = false; ready = false
-                error = "Room lookup could not finish. Check your signer's decryption permissions and Relay settings, then retry."; emit() }
+            gate.withLock { syncing = false; reportLookupFailure(e); emit() }
+        }
+    }
+
+    private fun reportLookupFailure(error: Exception) {
+        ready = false
+        if (error is SignerException || lookupFailure == RoomBookmarkFailure.DECRYPTION) {
+            lookupFailure = RoomBookmarkFailure.DECRYPTION
+            this.error = "Your signer could not decrypt a room bookmark. Allow NIP-44 decryption for KithMoot, then retry room sync."
+        } else {
+            lookupFailure = RoomBookmarkFailure.LOOKUP
+            this.error = "Room lookup could not finish. Check your relay settings, then retry."
         }
     }
 
