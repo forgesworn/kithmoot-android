@@ -185,7 +185,10 @@ internal fun DiagnosticsDialog(
                                             DiagnosticAction.CONFIRM_CALL -> { journey.confirmedCall = room.currentCall; journey.check++ }
                                             else -> onAction(action)
                                         }
-                                    }) { Text(action.words) }
+                                    }) {
+                                        Text(if (action == DiagnosticAction.RELAY_SETTINGS && room.onCall)
+                                            "Leave call and open relay settings" else action.words)
+                                    }
                                 }
                                 if (result.action == null) Button(enabled = !checking, onClick = { journey.check++ }) { Text("Check again") }
                                 else TextButton(enabled = !checking, onClick = { journey.check++ }) { Text("Check again") }
