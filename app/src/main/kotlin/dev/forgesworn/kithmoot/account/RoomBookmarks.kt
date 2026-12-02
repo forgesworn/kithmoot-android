@@ -304,6 +304,8 @@ class RoomBookmarks(
     /** The room a newly taken tombstone removes, once the first lookup has settled; null otherwise. */
     private suspend fun receiveLocked(event: NostrEvent): String? = gate.withLock {
         live(); if (fatal != null || !isRecord(event) || records.values.any { it.event.id == event.id }) return@withLock null
+        // An empty signed record has no ciphertext to send to the signer.
+        if (event.content.isEmpty()) return@withLock null
         val text = try { signer.nip44Decrypt(identity, event.content) }
         catch (e: CancellationException) { throw e }
         catch (e: SignerException) { throw e }
