@@ -1787,7 +1787,14 @@ class RoomViewModel @JvmOverloads constructor(
     }
 
     private var nodeManagedCall: dev.forgesworn.kithmoot.node.NodeManagedCall? = null
-    private var nodeOpeningRoom: String? = null
+    /**
+     * This opening's mark in [dev.forgesworn.kithmoot.notifications.ActiveRoomRegistry].
+     * A node room marks itself open before its session starts and again once
+     * it is live; both are the one lease, and [closeSession] releases it once.
+     */
+    private val openMarks = dev.forgesworn.kithmoot.notifications.RoomOpenMarks()
+
+    private fun markOpen(roomId: String) = openMarks.open(roomId)
     private var nodeColdSweep: Job? = null
     private var nodeColdCheckAt = Long.MIN_VALUE
     private val nodeActionBusy = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -7230,10 +7237,7 @@ class RoomViewModel @JvmOverloads constructor(
         oldSessionJob?.join()
         closingKeeper?.join(); closingKeeper = null
         closingNearby?.awaitClosed(); closingNearby = null
-        if (node != null) {
-            nodeOpeningRoom = record.id
-            dev.forgesworn.kithmoot.notifications.ActiveRoomRegistry.mark(record.id)
-        }
+        if (node != null) markOpen(record.id)
         ensureGuestAdmissionCurrent(guest)
         val nativeEntry = if (record.nativeAuthority == null) null else NativeKeeperEntry.openForRoom(record, roomEpochs, savedRooms,
             { NativeKeeperVault.forSavedRoom(getApplication(), record).openForEntry() },
@@ -8105,7 +8109,7 @@ class RoomViewModel @JvmOverloads constructor(
                     }
                 }
             }
-            dev.forgesworn.kithmoot.notifications.ActiveRoomRegistry.mark(record.id)
+            markOpen(record.id)
             // Reply on this room's notification goes through this session, not a second connection.
             // Read once, off the main thread; whether its credential still lasts is asked at each post.
             val replyRoom = withContext(Dispatchers.IO) {
@@ -9159,7 +9163,7 @@ class RoomViewModel @JvmOverloads constructor(
             closingChatComposer = composer.close()
             _room.update { it.copy(composerDraft = null) }
         }
-        val nodeOpening = nodeOpeningRoom; nodeOpeningRoom = null
+        val lease = openMarks.take()
         nodeManagedCall?.let { managed -> managed.dispose(); if (engine === managed.engine) engine = null }; nodeManagedCall = null
         nodeLiveRoom?.close(); nodeLiveRoom = null
         ordinaryRoomNetwork = null
@@ -9203,7 +9207,9 @@ class RoomViewModel @JvmOverloads constructor(
         profilePool?.stop()
         profilePool = null
         pool = null
-        nodeOpening?.takeIf { it != savedRoom?.id }?.let(dev.forgesworn.kithmoot.notifications.ActiveRoomRegistry::unmark)
+        // An opening that never reached its room is let go now; one that did
+        // is let go below, once what it read is written through.
+        if (lease != null && lease.roomId != savedRoom?.id) lease.release()
         // A chat-only room beside a call has no notifications of its own, so it reads through as before.
         val readThrough = chatOnly || notifications.closeReadsThrough()
         if (!chatOnly) notifications.end(keepNotice = !readThrough)
@@ -9221,7 +9227,7 @@ class RoomViewModel @JvmOverloads constructor(
         shownChat = emptyList()
         savedRoom?.let { closed -> CoroutineScope(backgroundInboxWrites).launch {
             if (readThrough) markBackgroundRead(closed, shown)
-            dev.forgesworn.kithmoot.notifications.ActiveRoomRegistry.unmark(closed.id)
+            if (lease?.roomId == closed.id) lease.release()
         } }
         session = null
         identity = null
