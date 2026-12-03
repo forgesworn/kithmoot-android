@@ -758,7 +758,7 @@ class BackgroundCallListenerService : Service() {
             is BellOutcome.Ring ->
                 coordinator.update(watch.stableRoomId, watch.roomName, outcome.callId, outcome.caller, watch.selfParticipant, joined = false, since = outcome.since)
             is BellOutcome.Stop ->
-                coordinator.update(watch.stableRoomId, watch.roomName, null, null, watch.selfParticipant, joined = false)
+                coordinator.ended(watch.stableRoomId, outcome.callId, watch.selfParticipant)
             is BellOutcome.AnsweredElsewhere ->
                 coordinator.answeredElsewhere(watch.stableRoomId, outcome.callId, watch.selfParticipant)
         }

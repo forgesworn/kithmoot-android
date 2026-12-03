@@ -129,6 +129,18 @@ class IncomingCallRingCoordinator(
         IncomingCallRinger.stop(context, roomId, EndReason.ANSWERED_ELSEWHERE)
     }
 
+    /**
+     * A bell said [callId] ended in [roomId]: the ring stops, as missed, only
+     * if it is that call's. A ring for a newer call carries on.
+     */
+    fun ended(roomId: String, callId: String, self: String) {
+        currentRoomId = roomId
+        if (tracker.ended(callId) !is IncomingCallChange.Stop) return
+        Log.i(RING_LOG, "stopped source=$source room=${roomId.take(8)} call=${callId.take(8)} self=${self.take(8)} reason=ended")
+        hideBanner()
+        IncomingCallRinger.stop(context, roomId, EndReason.MISSED)
+    }
+
     /** The open room names the call's earliest participant; the bell names
      *  the device that rang it, the one that declared the call. Two
      *  different things, so they are logged under two names. */

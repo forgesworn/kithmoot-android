@@ -68,6 +68,16 @@ class IncomingCallTrackerTest {
     }
 
     @Test
+    fun `a call's end stops only its own ring`() {
+        val tracker = IncomingCallTracker()
+        val friends = IncomingCall("call-b", "carol")
+        assertEquals(IncomingCallChange.Ring(friends), tracker.update(friends, false))
+        assertNull(tracker.ended(call.id))
+        assertEquals(IncomingCallChange.Stop, tracker.ended(friends.id))
+        assertNull(tracker.ended(friends.id))
+    }
+
+    @Test
     fun `another persons call still rings`() {
         val tracker = IncomingCallTracker()
         assertEquals(IncomingCallChange.Ring(call), tracker.update(call, false))

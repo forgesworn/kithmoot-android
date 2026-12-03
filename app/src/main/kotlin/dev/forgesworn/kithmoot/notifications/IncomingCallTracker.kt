@@ -64,6 +64,13 @@ class IncomingCallTracker {
         return if (ringing == callId) stop() else null
     }
 
+    /**
+     * [callId] ended, as an `end` bell told the background listener: stops
+     * the ring if it is that call's, and leaves a ring for any other call.
+     */
+    @Synchronized
+    fun ended(callId: String): IncomingCallChange? = if (ringing == callId) stop() else null
+
     @Synchronized
     fun reset(): IncomingCallChange? {
         seen.clear()
