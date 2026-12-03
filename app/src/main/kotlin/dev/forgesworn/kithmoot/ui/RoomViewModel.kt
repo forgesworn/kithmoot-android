@@ -9234,8 +9234,10 @@ class RoomViewModel @JvmOverloads constructor(
         val shown = shownChat
         shownChat = emptyList()
         savedRoom?.let { closed -> CoroutineScope(backgroundInboxWrites).launch {
-            if (readThrough) markBackgroundRead(closed, shown)
-            if (lease?.roomId == closed.id) lease.release()
+            // Released whatever the write-through does: a lease never released
+            // keeps the room from the background listener, and from ringing.
+            try { if (readThrough) markBackgroundRead(closed, shown) }
+            finally { if (lease?.roomId == closed.id) lease.release() }
         } }
         session = null
         identity = null
