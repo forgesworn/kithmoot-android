@@ -1620,14 +1620,28 @@ class RoomSession(
      * wins, so picking up your phone moves the microphone to your phone without
      * anything having to agree first.
      */
-    fun claim(role: String) {
+    fun claim(role: String) = claimTogether(setOf(role))
+
+    /**
+     * Takes several singular roles at once, each stamped exactly as [claim]
+     * stamps it, in one roster announcement: the microphone and the sound
+     * move between a person's devices together, so the far end never hears
+     * one device's microphone while another plays the sound back into it.
+     * Either every role is claimed or, when the clocks disagree, none is.
+     * On the wire this is nothing new: one timestamp per role in `claims`.
+     */
+    fun claimTogether(roles: Collection<String>) {
+        if (roles.isEmpty()) return
         lock.withStateLock {
             val at = now()
-            val latest = maxOf(claims[role] ?: 0L, roster.values
+            val mine = roster.values
                 .filter { it.participant == identity.participant && it.updatedAt >= at - timing.presenceTtlSeconds }
-                .maxOfOrNull { it.claims[role] ?: 0L } ?: 0L)
-            check(latest < at + 60) { "Device clocks disagree. Wait a moment and try the handover again." }
-            claims = claims + (role to maxOf(at, latest + 1))
+            val stamps = roles.associateWith { role ->
+                val latest = maxOf(claims[role] ?: 0L, mine.maxOfOrNull { it.claims[role] ?: 0L } ?: 0L)
+                check(latest < at + 60) { "Device clocks disagree. Wait a moment and try the handover again." }
+                maxOf(at, latest + 1)
+            }
+            claims = claims + stamps
             refreshRecordingCaptureStateLocked()
         }
         announce()

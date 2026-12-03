@@ -68,6 +68,7 @@ import dev.forgesworn.kithmoot.ui.room.AddDeviceSheet
 import dev.forgesworn.kithmoot.ui.room.ChatPane
 import dev.forgesworn.kithmoot.ui.room.ContactCardsSheet
 import dev.forgesworn.kithmoot.ui.room.RoomScreen
+import dev.forgesworn.kithmoot.ui.room.callRoleNeedsMicrophone
 import dev.forgesworn.kithmoot.ui.start.ProjectsScreen
 import dev.forgesworn.kithmoot.ui.start.SettingsScreen
 import dev.forgesworn.kithmoot.ui.start.SignInSheet
@@ -1350,7 +1351,29 @@ fun KithMootApp(
                     onLoudspeaker = model::setLoudspeakerOn,
                     onSetVolume = model::setCallVolume,
                     onReadCallConnections = model::readCallConnections,
-                    onListenHere = model::listenOnThisDevice,
+                    onUseHere = { choice ->
+                        // A handover that starts a microphone here asks for it first;
+                        // refused, nothing moves, since the sound alone moving here
+                        // with the microphone left elsewhere is the echo this avoids.
+                        if (!callRoleNeedsMicrophone(choice, roomState.micOn, roomState.micElsewhere) ||
+                            isGranted(context, Manifest.permission.RECORD_AUDIO)) {
+                            model.useCallRolesHere(choice)
+                        } else if (lockedCallOnly) {
+                            // Android's permission prompt cannot show over the lock screen.
+                            onUnlock()
+                        } else {
+                            asker.ask(
+                                PermissionAsk(
+                                    permission = Manifest.permission.RECORD_AUDIO,
+                                    title = "Microphone",
+                                    why = "So the room can hear you. Only one of your devices " +
+                                        "has a live microphone at a time.",
+                                    refused = "Microphone blocked. Allow it in Settings.",
+                                    onGranted = { model.useCallRolesHere(choice) },
+                                ),
+                            )
+                        }
+                    },
                     onLeaveCall = model::leaveCall,
                     onJoinCall = {
                         // Start call and Join call switch the microphone on, as the web does (1 November 2026).

@@ -727,6 +727,10 @@ data class RoomState(
     val waitingFiles: List<dev.forgesworn.kithmoot.session.WaitingFile> = emptyList(),
     val loudspeakerOn: Boolean = true,
     val listeningHere: Boolean = true,
+    /** Another of this person's devices has the live microphone the room hears. */
+    val micElsewhere: Boolean = false,
+    /** That microphone is muted at the source. */
+    val micMutedElsewhere: Boolean = false,
     /**
      * This device's media stack is engaged: peers connected, local capture
      * possible, remote audio routed here.
@@ -8153,7 +8157,10 @@ class RoomViewModel @JvmOverloads constructor(
                             joined = hereOnCall || elsewhereOnCall, since = current?.since, answeredElsewhere = elsewhereOnCall && !hereOnCall,
                             here = hereOnCall)
                         val ownAccount = _start.value.account
+                        val ownMic = dev.forgesworn.kithmoot.session.micElsewhere(people, who.participant, who.devicePubkey)
                         _room.update { it.copy(
+                            micElsewhere = ownMic != null,
+                            micMutedElsewhere = ownMic == true,
                             tiles = buildTiles(people, who.participant, who.devicePubkey, cardNames, volumesFor(people)),
                             chat = chat,
                             agentParticipants = people.filter { it.agent }.map { it.participant }.toSet(),
@@ -10400,9 +10407,11 @@ class RoomViewModel @JvmOverloads constructor(
      * banner, the notification or Telecom): no microphone and no microphone
      * claim, and the speaker claimed only weakly ([RoomSession.claimWeakly]),
      * so the sound stays where it is and comes here only once nothing else of
-     * theirs claims it. The person moves either by hand (the mic button,
-     * Listen here). Nothing starts on its own later. The web client's
-     * `besideOwnDevice` in `joinCall` (app/src/main.ts).
+     * theirs claims it. The person moves them by hand, together (Use mic and
+     * sound here, or the mic button, which brings the sound with it), or one
+     * alone as a deliberate second choice; see [useCallRolesHere]. Nothing
+     * starts on its own later. The web client's `besideOwnDevice` in
+     * `joinCall` (app/src/main.ts).
      *
      * Otherwise this is the person's device on the call, and it takes the
      * speaker outright: a claim left by another of their devices that is not
@@ -10412,14 +10421,17 @@ class RoomViewModel @JvmOverloads constructor(
         val beside = dev.forgesworn.kithmoot.session.ownDeviceElsewhereOnCall(
             live.participants.value, live.identity.participant, live.identity.devicePubkey, live.currentCall()?.id,
         )
+        val roles = dev.forgesworn.kithmoot.ui.room.joinClaims(beside, micOn && _room.value.meetingSpeaker)
         if (beside) {
             Log.i(JOIN_LOG, "call joined beside another own device: microphone and sound left where they are")
-            runCatching { live.claimWeakly(Roles.MONITOR) }
+            roles.weak.forEach { role -> runCatching { live.claimWeakly(role) } }
             return
         }
-        // Clocks that disagree cost only the speaker, never the join or its microphone.
-        runCatching { live.claim(Roles.MONITOR) }.onFailure { Log.w(JOIN_LOG, "speaker claim refused on join") }
-        if (micOn) startMicrophoneForJoin(live)
+        // The microphone and the sound together, in one announcement. Clocks
+        // that disagree cost only the speaker, never the join or its microphone.
+        val together = runCatching { live.claimTogether(roles.claims) }
+            .onFailure { Log.w(JOIN_LOG, "speaker claim refused on join") }.isSuccess
+        if (micOn) startMicrophoneForJoin(live, claimed = together && Roles.MIC in roles.claims)
     }
 
     private fun holdCall() = act {
@@ -10443,17 +10455,55 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
-    fun listenOnThisDevice() { if (_room.value.mediaRunning) session?.claim(Roles.MONITOR) }
+    /**
+     * Moves the person's microphone and sound to this device, together, or
+     * one of them alone when that is what [choice] asks for: see
+     * [dev.forgesworn.kithmoot.ui.room.callRoleHandover]. The device giving
+     * them up stops its microphone and its playback when it sees the claims
+     * (the role collector beside `startMedia`, and the remote audio gate).
+     */
+    fun useCallRolesHere(choice: dev.forgesworn.kithmoot.ui.room.CallRoleChoice) = act {
+        if (chatOnly || _room.value.chatOnly) return@act
+        if (!_room.value.mediaRunning) return@act noteIfJoinPending()
+        val live = session ?: return@act
+        val state = _room.value
+        val plan = dev.forgesworn.kithmoot.ui.room.callRoleHandover(choice, state.micOn, state.micElsewhere, state.micMutedElsewhere)
+        val claims = if (Roles.MIC in plan.claims && !state.micOn && !state.meetingSpeaker) {
+            // Off the stage: no microphone here, so nothing of the microphone moves.
+            if (plan.startMic || Roles.MONITOR !in plan.claims) return@act note(MEETING_LOCKED)
+            plan.claims - Roles.MIC
+        } else plan.claims
+        if (plan.startMic && askRecordingConsent(RecordingConsent.MICROPHONE)) return@act
+        val media = if (plan.startMic) engine?.localMedia ?: return@act note(mediaMissing()) else null
+        val heldSound = live.localRoles.value.holdsMonitor
+        try { live.claimTogether(claims) } catch (e: IllegalStateException) { return@act note(e.message ?: "The handover did not go through.") }
+        if (media != null) startClaimedMicrophone(live, media, heldSound, muted = plan.startMuted)
+    }
+
+    /**
+     * Starts the microphone after its claim, muted when the one it replaces
+     * was. A microphone that will not start gives back what the press took,
+     * the sound included when it was not already here, so the sound never
+     * stays on this device while the microphone is on another.
+     */
+    private fun startClaimedMicrophone(live: RoomSession, media: dev.forgesworn.kithmoot.media.LocalMedia, heldSound: Boolean, muted: Boolean = false) {
+        if (media.startMicrophone() == null) {
+            live.release(Roles.MIC)
+            if (!heldSound) live.release(Roles.MONITOR)
+            note("The microphone would not start.")
+        } else if (muted) media.setMicrophoneMuted(true)
+    }
 
     /**
      * The claim-then-start a joining microphone needs, for [takeJoinRoles].
      * Same shape as [toggleMicrophone]'s Start action.
      */
-    private fun startMicrophoneForJoin(live: RoomSession) {
+    private fun startMicrophoneForJoin(live: RoomSession, claimed: Boolean) {
         // Joined, but off the stage: in, and listening, with the microphone off.
         if (!_room.value.meetingSpeaker) return note(MEETING_LOCKED)
         val media = engine?.localMedia ?: return
-        live.claim(Roles.MIC)
+        // Claimed beside the speaker in takeJoinRoles, unless the clocks refused that.
+        if (!claimed) live.claim(Roles.MIC)
         if (media.startMicrophone() == null) {
             live.release(Roles.MIC)
             note("The microphone would not start.")
@@ -10484,11 +10534,11 @@ class RoomViewModel @JvmOverloads constructor(
                 // appears the roster is republished, and a device that published a
                 // microphone it had not yet claimed would see one of its own others
                 // still holding the role and shut itself straight back off.
-                live.claim(Roles.MIC)
-                if (media.startMicrophone() == null) {
-                    live.release(Roles.MIC)
-                    note("The microphone would not start.")
-                }
+                // The sound comes with it: a microphone here and the sound on
+                // another of this person's devices is an echo for everybody else.
+                val heldSound = live.localRoles.value.holdsMonitor
+                live.claimTogether(dev.forgesworn.kithmoot.ui.room.MIC_BUTTON_CLAIMS)
+                startClaimedMicrophone(live, media, heldSound)
             }
             MicrophoneAction.Mute -> media.setMicrophoneMuted(true)
             MicrophoneAction.Unmute -> media.setMicrophoneMuted(false)

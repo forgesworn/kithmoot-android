@@ -65,9 +65,12 @@ class CallScreenUiTest {
             joinUrl = "https://kithmoot.example/j/#fixture", tiles = listOf(person(self, "Alex", self = true))),
             fontScale = 2f) {
             val audio = ui.onNodeWithText("Call audio is on another of your devices").assertIsDisplayed().getUnclippedBoundsInRoot()
-            val listen = ui.onNodeWithText("Listen here").assertIsDisplayed().getUnclippedBoundsInRoot()
+            val listen = ui.onNodeWithText("Use mic and sound here").assertIsDisplayed().getUnclippedBoundsInRoot()
+            val micOnly = ui.onNodeWithText("Mic only").assertIsDisplayed().getUnclippedBoundsInRoot()
+            val soundOnly = ui.onNodeWithText("Sound only").assertIsDisplayed().getUnclippedBoundsInRoot()
             val alone = ui.onNodeWithText("Nobody else is here yet").assertExists().getUnclippedBoundsInRoot()
-            assertTrue("Audio notice and its action must finish above the invitation", maxOf(audio.bottom, listen.bottom) <= alone.top)
+            assertTrue("Audio notice and its actions must finish above the invitation",
+                maxOf(audio.bottom, listen.bottom, maxOf(micOnly.bottom, soundOnly.bottom)) <= alone.top)
             ui.onNodeWithText("Send link").performScrollTo().assertIsDisplayed()
         }
     }

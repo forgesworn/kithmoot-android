@@ -156,7 +156,7 @@ fun CallView.starter(people: Collection<Participant>): String? =
  *
  * That device has the call, and with it the microphone and the sound: a
  * second device joining beside it takes neither unless the person moves them
- * by hand (the mic button, Listen here), and none of the person's devices
+ * by hand (Use mic and sound here, or the mic button), and none of the person's devices
  * rings for a call one of them is already on. The web client's
  * `ownDeviceElsewhereOnCall` (app/src/main.ts).
  */
@@ -164,6 +164,18 @@ fun ownDeviceElsewhereOnCall(people: Collection<Participant>, participant: Strin
     if (callId == null) return false
     val mine = people.firstOrNull { it.participant == participant } ?: return false
     return mine.call?.id == callId && mine.callDevices.any { it != device }
+}
+
+/**
+ * Whether another of [participant]'s devices, not [device], has the live
+ * microphone the room hears: null when none does, otherwise whether it is
+ * muted at the source. What the call's "Use mic and sound here" moves, as it
+ * stands: a live microphone starts on this device, muted if it was muted.
+ */
+fun micElsewhere(people: Collection<Participant>, participant: String, device: String): Boolean? {
+    val mine = people.firstOrNull { it.participant == participant } ?: return null
+    val holder = mine.micDevice?.takeIf { it != device } ?: return null
+    return mine.liveTracks.firstOrNull { it.role == Roles.MIC && it.device == holder }?.muted
 }
 
 /**
