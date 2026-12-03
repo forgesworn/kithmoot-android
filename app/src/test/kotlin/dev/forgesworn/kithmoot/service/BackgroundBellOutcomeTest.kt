@@ -125,4 +125,14 @@ class BackgroundBellOutcomeTest {
         assertEquals(true, result)
         assertEquals(null, written)
     }
+
+    @Test
+    fun `an account room is watched whatever the case of its stored key`() {
+        val key = "ab".repeat(32)
+        kotlin.test.assertTrue(canWatchAccountRoom(viaAccount = true, participant = key.uppercase(), activeAccount = key))
+        kotlin.test.assertTrue(canWatchAccountRoom(viaAccount = true, participant = key, activeAccount = key.uppercase()))
+        kotlin.test.assertFalse(canWatchAccountRoom(viaAccount = true, participant = key, activeAccount = "cd".repeat(32)))
+        kotlin.test.assertFalse(canWatchAccountRoom(viaAccount = true, participant = key, activeAccount = null))
+        kotlin.test.assertTrue(canWatchAccountRoom(viaAccount = false, participant = key, activeAccount = null))
+    }
 }

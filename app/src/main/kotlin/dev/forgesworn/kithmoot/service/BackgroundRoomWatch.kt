@@ -115,6 +115,15 @@ fun outcomeFor(bell: CallBell, watch: BackgroundRoomWatch, participant: String?)
 }
 
 /**
+ * Whether a saved room may be watched under the account signed in now: a room
+ * joined through an account only while that account is the active one. The
+ * keys are hex, compared without regard to case as [outcomeFor] compares
+ * them, so one stored in capitals still rings.
+ */
+fun canWatchAccountRoom(viaAccount: Boolean, participant: String, activeAccount: String?): Boolean =
+    !viaAccount || activeAccount != null && participant.equals(activeAccount, ignoreCase = true)
+
+/**
  * Which saved rooms the background listener should actually watch: only
  * those set to Ring me, and only while no `RoomViewModel` in this process
  * already has that room open - see `notifications/ActiveRoomRegistry.kt`.

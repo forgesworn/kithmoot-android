@@ -687,7 +687,7 @@ class BackgroundCallListenerService : Service() {
     }
 
     private fun canWatchAccountRoom(application: KithMootApplication, room: dev.forgesworn.kithmoot.storage.SavedRoom): Boolean =
-        !room.viaAccount || room.participant == application.accounts.activePubkey.value
+        canWatchAccountRoom(room.viaAccount, room.participant, application.accounts.activePubkey.value)
 
     private fun notify(candidate: Candidate, unread: List<dev.forgesworn.kithmoot.session.BackgroundInbox.Unread>,
         message: dev.forgesworn.kithmoot.session.ChatMessage) {
