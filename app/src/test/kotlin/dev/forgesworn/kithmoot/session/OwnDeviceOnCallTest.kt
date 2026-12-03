@@ -3,6 +3,7 @@ package dev.forgesworn.kithmoot.session
 import dev.forgesworn.kithmoot.protocol.CallMembership
 import dev.forgesworn.kithmoot.protocol.NostrEvent
 import dev.forgesworn.kithmoot.protocol.RosterEntry
+import dev.forgesworn.kithmoot.protocol.TrackRef
 import dev.forgesworn.kithmoot.support.FakeRelay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
@@ -109,5 +110,90 @@ class OwnDeviceOnCallTest {
 
         assertTrue(phone.localRoles.value.holdsMonitor)
         assertEquals(phone.identity.devicePubkey, laptop.localRoles.value.monitorDevice)
+    }
+
+    @Test
+    fun `using mic and sound on the phone takes both off the laptop in one go`() = runTest {
+        val room = Fixtures.room()
+        val relay = FakeRelay()
+        val aliceLaptop = Fixtures.primary(room, 1, 2)
+        val laptop = session(room, aliceLaptop, relay)
+        val phone = session(room, Fixtures.secondary(room, aliceLaptop, 9), relay, seed = 13)
+        laptop.join(); phone.join()
+        advanceTimeBy(2_000); runCurrent()
+        laptop.claimTogether(setOf(Roles.MIC, Roles.MONITOR))
+        laptop.setTracks(listOf(TrackRef("laptop-mic", Roles.MIC)))
+        advanceTimeBy(1_000); runCurrent()
+        // The phone joined quietly beside it, and sees the laptop's live microphone.
+        phone.claimWeakly(Roles.MONITOR)
+        advanceTimeBy(500); runCurrent()
+        assertEquals(false, micElsewhere(phone.participants.value, phone.identity.participant, phone.identity.devicePubkey))
+
+        phone.claimTogether(dev.forgesworn.kithmoot.ui.room.callRoleHandover(
+            dev.forgesworn.kithmoot.ui.room.CallRoleChoice.MIC_AND_SOUND, micOnHere = false, micLiveElsewhere = true, micMutedElsewhere = false).claims)
+        advanceTimeBy(500); runCurrent()
+
+        // Both sides agree: the phone has the microphone and the sound, the laptop neither.
+        assertTrue(phone.localRoles.value.holdsMic)
+        assertTrue(phone.localRoles.value.holdsMonitor)
+        assertFalse(laptop.localRoles.value.holdsMic)
+        assertFalse(laptop.localRoles.value.holdsMonitor)
+        assertEquals(phone.identity.devicePubkey, laptop.localRoles.value.micDevice)
+        assertEquals(phone.identity.devicePubkey, laptop.localRoles.value.monitorDevice)
+    }
+
+    @Test
+    fun `sound only leaves the microphone where it is`() = runTest {
+        val room = Fixtures.room()
+        val relay = FakeRelay()
+        val aliceLaptop = Fixtures.primary(room, 1, 2)
+        val laptop = session(room, aliceLaptop, relay)
+        val phone = session(room, Fixtures.secondary(room, aliceLaptop, 9), relay, seed = 13)
+        laptop.join(); phone.join()
+        advanceTimeBy(2_000); runCurrent()
+        laptop.claimTogether(setOf(Roles.MIC, Roles.MONITOR))
+        advanceTimeBy(1_000); runCurrent()
+
+        phone.claimTogether(dev.forgesworn.kithmoot.ui.room.callRoleHandover(
+            dev.forgesworn.kithmoot.ui.room.CallRoleChoice.SOUND_ONLY, micOnHere = false, micLiveElsewhere = true, micMutedElsewhere = false).claims)
+        advanceTimeBy(500); runCurrent()
+
+        assertTrue(phone.localRoles.value.holdsMonitor)
+        assertFalse(phone.localRoles.value.holdsMic)
+        assertTrue(laptop.localRoles.value.holdsMic)
+        assertFalse(laptop.localRoles.value.holdsMonitor)
+    }
+
+    @Test
+    fun `a joint claim is one timestamp per role, as single claims are`() = runTest {
+        val room = Fixtures.room()
+        val relay = FakeRelay()
+        val aliceLaptop = Fixtures.primary(room, 1, 2)
+        val laptop = session(room, aliceLaptop, relay)
+        val phone = session(room, Fixtures.secondary(room, aliceLaptop, 9), relay, seed = 13)
+        laptop.join(); phone.join()
+        advanceTimeBy(2_000); runCurrent()
+        // An older client on the laptop claims one role at a time, later than the phone's joint claim.
+        phone.claimTogether(setOf(Roles.MIC, Roles.MONITOR))
+        advanceTimeBy(2_000); runCurrent()
+        laptop.claim(Roles.MIC)
+        advanceTimeBy(500); runCurrent()
+        // The most recent claim wins each role on its own, exactly as before.
+        assertTrue(laptop.localRoles.value.holdsMic)
+        assertTrue(phone.localRoles.value.holdsMonitor)
+        assertFalse(phone.localRoles.value.holdsMic)
+    }
+
+    @Test
+    fun `the live microphone on another of your devices is seen, with its mute`() {
+        val laptop = RosterEntry("alice", "laptop", credential, updatedAt = 10, claims = mapOf(Roles.MIC to 5L),
+            tracks = listOf(TrackRef("m", Roles.MIC, muted = true)))
+        val room = people(laptop, entry("alice", "phone", 20))
+        assertEquals(true, micElsewhere(room, "alice", "phone"))
+        // From the laptop's own side there is nothing elsewhere.
+        assertEquals(null, micElsewhere(room, "alice", "laptop"))
+        // A claim with no live track is no microphone to move.
+        val quiet = people(laptop.copy(tracks = emptyList()), entry("alice", "phone", 20))
+        assertEquals(null, micElsewhere(quiet, "alice", "phone"))
     }
 }

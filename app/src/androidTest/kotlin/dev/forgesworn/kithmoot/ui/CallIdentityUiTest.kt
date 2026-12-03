@@ -82,7 +82,7 @@ class CallIdentityUiTest {
             scenario.onActivity { activity -> activity.setContent { KithMootTheme {
                 RoomScreen(state, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {},
                     modifier = Modifier.fillMaxSize(), chat = { Text("Private chat") },
-                    onListenHere = { handoffs++; state = state.copy(listeningHere = true) })
+                    onUseHere = { choice -> if (choice == CallRoleChoice.MIC_AND_SOUND) { handoffs++; state = state.copy(listeningHere = true) } })
             } } }
             ui.onNodeWithText("Return").performClick()
             // One other person: they fill the call, name and short key on
@@ -101,7 +101,10 @@ class CallIdentityUiTest {
             File(instrumentation.targetContext.getExternalFilesDir("ui-proof"), "private-call-identity.png")
                 .outputStream().use { screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
             screenshot.recycle()
-            ui.onNodeWithText("Listen here").performClick()
+            // Splitting the two is offered, but second to moving both.
+            ui.onNodeWithText("Mic only").assertIsDisplayed()
+            ui.onNodeWithText("Sound only").assertIsDisplayed()
+            ui.onNodeWithText("Use mic and sound here").performClick()
             ui.runOnIdle { assertEquals(1, handoffs) }
             ui.onNodeWithText("Call audio is on another of your devices").assertDoesNotExist()
         }

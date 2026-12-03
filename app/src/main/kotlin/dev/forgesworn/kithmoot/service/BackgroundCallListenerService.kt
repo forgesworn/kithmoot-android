@@ -687,7 +687,7 @@ class BackgroundCallListenerService : Service() {
     }
 
     private fun canWatchAccountRoom(application: KithMootApplication, room: dev.forgesworn.kithmoot.storage.SavedRoom): Boolean =
-        !room.viaAccount || room.participant == application.accounts.activePubkey.value
+        canWatchAccountRoom(room.viaAccount, room.participant, application.accounts.activePubkey.value)
 
     private fun notify(candidate: Candidate, unread: List<dev.forgesworn.kithmoot.session.BackgroundInbox.Unread>,
         message: dev.forgesworn.kithmoot.session.ChatMessage) {
@@ -758,7 +758,7 @@ class BackgroundCallListenerService : Service() {
             is BellOutcome.Ring ->
                 coordinator.update(watch.stableRoomId, watch.roomName, outcome.callId, outcome.caller, watch.selfParticipant, joined = false, since = outcome.since)
             is BellOutcome.Stop ->
-                coordinator.update(watch.stableRoomId, watch.roomName, null, null, watch.selfParticipant, joined = false)
+                coordinator.ended(watch.stableRoomId, outcome.callId, watch.selfParticipant)
             is BellOutcome.AnsweredElsewhere ->
                 coordinator.answeredElsewhere(watch.stableRoomId, outcome.callId, watch.selfParticipant)
         }

@@ -159,13 +159,18 @@ class LocalMedia(
     internal val cameraCaptureFailed: Boolean get() = cameraCapture?.failed == true
     val localScreenTrack: VideoTrack? get() = screenTrack
 
+    /**
+     * Starts the microphone. [muted] starts it silenced at the source, so a
+     * microphone moved here from a device where it was muted never sends a
+     * moment of sound before the mute lands.
+     */
     @Synchronized
-    fun startMicrophone(): AudioTrack? {
+    fun startMicrophone(muted: Boolean = false): AudioTrack? {
         microphoneRequested = true
-        micMuted = false
-        playbackAudio.microphone = true
+        micMuted = muted
+        playbackAudio.microphone = !muted
         val track = ensureAudioTrack()
-        track.setEnabled(true)
+        track.setEnabled(playbackAudio.active || !muted)
         publish()
         return track
     }

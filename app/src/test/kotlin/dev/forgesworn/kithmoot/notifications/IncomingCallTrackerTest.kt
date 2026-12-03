@@ -68,6 +68,16 @@ class IncomingCallTrackerTest {
     }
 
     @Test
+    fun `a call's end stops only its own ring`() {
+        val tracker = IncomingCallTracker()
+        val friends = IncomingCall("call-b", "carol")
+        assertEquals(IncomingCallChange.Ring(friends), tracker.update(friends, false))
+        assertNull(tracker.ended(call.id))
+        assertEquals(IncomingCallChange.Stop, tracker.ended(friends.id))
+        assertNull(tracker.ended(friends.id))
+    }
+
+    @Test
     fun `another persons call still rings`() {
         val tracker = IncomingCallTracker()
         assertEquals(IncomingCallChange.Ring(call), tracker.update(call, false))
@@ -170,5 +180,81 @@ class IncomingCallTrackerTest {
         assertTrue(HandledCalls.justOnCall("room-q", 1_000L + QUIET_AFTER_CALL_MILLIS - 1))
         assertFalse(HandledCalls.justOnCall("room-q", 1_000L + QUIET_AFTER_CALL_MILLIS))
         assertFalse(HandledCalls.justOnCall("room-other", 1_000L))
+    }
+
+    // --- decideRing: what is held quiet, and for how long ------------------
+
+    /** One presence update or bell through the decision and a tracker, as the coordinator runs it. */
+    private fun ring(tracker: IncomingCallTracker, room: String, call: IncomingCall?, at: Long, joined: Boolean = false,
+        here: Boolean = false, since: Long? = at / 1000): IncomingCallChange? {
+        val decision = decideRing(room, call, joined, here, since, at)
+        return tracker.update(call, joined || decision.handled)
+    }
+
+    @Test
+    fun `another of your devices on a call does not hold this device's next call quiet`() {
+        val room = "room-own-elsewhere"
+        val tracker = IncomingCallTracker()
+        // The laptop is on call-a; this phone is not.
+        assertNull(ring(tracker, room, call, 1_000_000L, joined = true, here = false))
+        assertNull(ring(tracker, room, null, 1_010_000L))
+        // A different call straight after rings here.
+        val next = IncomingCall("call-next-1", "bob")
+        assertEquals(IncomingCallChange.Ring(next), ring(tracker, room, next, 1_020_000L))
+    }
+
+    @Test
+    fun `this device just off a call keeps the next call quiet, and only for a while`() {
+        val room = "room-just-on"
+        val tracker = IncomingCallTracker()
+        assertNull(ring(tracker, room, call, 2_000_000L, joined = true, here = true))
+        val stray = IncomingCall("call-stray", "bob")
+        val decision = decideRing(room, stray, joined = false, here = false, since = 2_010L, atMillis = 2_010_000L)
+        assertEquals(RingDecision(true, KeptQuiet.JUST_ON_A_CALL, RING_SECONDS), decision)
+        assertNull(tracker.update(stray, decision.handled))
+        assertTrue(HandledCalls.heldQuiet(room, stray.id, 2_010_000L + QUIET_MARK_MILLIS - 1))
+        assertFalse(HandledCalls.heldQuiet(room, stray.id, 2_010_000L + QUIET_MARK_MILLIS))
+        assertFalse(HandledCalls.contains(room, stray.id))
+        // Later, a different call rings in a fresh tracker (KithMoot closed and reopened) and in this one.
+        val later = IncomingCall("call-later", "carol")
+        val at = 2_010_000L + QUIET_MARK_MILLIS
+        assertEquals(IncomingCallChange.Ring(later), ring(IncomingCallTracker(), room, later, at))
+        assertEquals(IncomingCallChange.Ring(later), ring(tracker, room, later, at))
+    }
+
+    @Test
+    fun `a too-old call never starts ringing, before or after its quiet mark expires`() {
+        val room = "room-too-old"
+        val old = IncomingCall("call-old", "bob")
+        val started = 3_000L
+        val first = decideRing(room, old, joined = false, here = false, since = started, atMillis = (started + RING_SECONDS) * 1000)
+        assertEquals(RingDecision(true, KeptQuiet.TOO_OLD, 0L), first)
+        // Past the mark, the start still says it is too old: worked out again, not remembered.
+        val after = (started + RING_SECONDS) * 1000 + QUIET_MARK_MILLIS
+        assertFalse(HandledCalls.heldQuiet(room, old.id, after))
+        assertEquals(RingDecision(true, KeptQuiet.TOO_OLD, 0L),
+            decideRing(room, old, joined = false, here = false, since = started, atMillis = after))
+        assertNull(ring(IncomingCallTracker(), room, old, after, since = started))
+        // A new call in the same room, started now, rings.
+        val fresh = IncomingCall("call-fresh", "bob")
+        assertEquals(IncomingCallChange.Ring(fresh), ring(IncomingCallTracker(), room, fresh, after))
+    }
+
+    @Test
+    fun `a call this device answered or declined never rings again, however long after`() {
+        val room = "room-answered"
+        HandledCalls.add(room, "call-declined")
+        val declined = IncomingCall("call-declined", "bob")
+        val later = 4_000_000L + 10 * QUIET_MARK_MILLIS
+        assertEquals(RingDecision(true, null, RING_SECONDS), decideRing(room, declined, false, false, later / 1000, later))
+        assertNull(ring(IncomingCallTracker(), room, declined, later))
+    }
+
+    @Test
+    fun `quiet marks never push an answered call out of the handled set`() {
+        val room = "room-churn"
+        HandledCalls.add(room, "call-kept")
+        repeat(200) { HandledCalls.holdQuiet(room, "stray-$it", 5_000_000L + it) }
+        assertTrue(HandledCalls.contains(room, "call-kept"))
     }
 }

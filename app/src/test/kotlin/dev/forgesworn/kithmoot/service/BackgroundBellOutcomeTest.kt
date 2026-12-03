@@ -46,8 +46,27 @@ class BackgroundBellOutcomeTest {
     fun `an end bell stops the ring regardless of who is resolved`() {
         val bell = CallBell(CallBellState.END, call, device = "device-other", createdAt = 100)
 
-        assertEquals(BellOutcome.Stop(watch), outcomeFor(bell, watch, participant = "participant-other"))
-        assertEquals(BellOutcome.Stop(watch), outcomeFor(bell, watch, participant = null))
+        assertEquals(BellOutcome.Stop(watch, call.id), outcomeFor(bell, watch, participant = "participant-other"))
+        assertEquals(BellOutcome.Stop(watch, call.id), outcomeFor(bell, watch, participant = null))
+    }
+
+    @Test
+    fun `an end bell for an earlier call leaves the ring for a newer one`() {
+        val tracker = dev.forgesworn.kithmoot.notifications.IncomingCallTracker()
+        val newer = CallMembership("feedfacefeedfacefeedfacefeedface", since = 200)
+        val start = outcomeFor(CallBell(CallBellState.START, newer, device = "device-other", createdAt = 200), watch, "participant-other")
+        assertIs<BellOutcome.Ring>(start)
+        assertIs<dev.forgesworn.kithmoot.notifications.IncomingCallChange.Ring>(
+            tracker.update(dev.forgesworn.kithmoot.notifications.IncomingCall(start.callId, start.caller), false))
+
+        // The previous call's end arrives late, behind the new call's start.
+        val stale = outcomeFor(CallBell(CallBellState.END, call, device = "device-other", createdAt = 201), watch, "participant-other")
+        assertIs<BellOutcome.Stop>(stale)
+        assertEquals(null, tracker.ended(stale.callId))
+
+        val own = outcomeFor(CallBell(CallBellState.END, newer, device = "device-other", createdAt = 230), watch, "participant-other")
+        assertIs<BellOutcome.Stop>(own)
+        assertEquals(dev.forgesworn.kithmoot.notifications.IncomingCallChange.Stop, tracker.ended(own.callId))
     }
 
     @Test
@@ -105,5 +124,15 @@ class BackgroundBellOutcomeTest {
 
         assertEquals(true, result)
         assertEquals(null, written)
+    }
+
+    @Test
+    fun `an account room is watched whatever the case of its stored key`() {
+        val key = "ab".repeat(32)
+        kotlin.test.assertTrue(canWatchAccountRoom(viaAccount = true, participant = key.uppercase(), activeAccount = key))
+        kotlin.test.assertTrue(canWatchAccountRoom(viaAccount = true, participant = key, activeAccount = key.uppercase()))
+        kotlin.test.assertFalse(canWatchAccountRoom(viaAccount = true, participant = key, activeAccount = "cd".repeat(32)))
+        kotlin.test.assertFalse(canWatchAccountRoom(viaAccount = true, participant = key, activeAccount = null))
+        kotlin.test.assertTrue(canWatchAccountRoom(viaAccount = false, participant = key, activeAccount = null))
     }
 }

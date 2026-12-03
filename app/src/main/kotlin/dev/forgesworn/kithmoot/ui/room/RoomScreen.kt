@@ -218,7 +218,8 @@ fun RoomScreen(
     onProfilesEnabled: (Boolean) -> Unit = {},
     onMirrorSelf: (Boolean) -> Unit = {},
     onLoudspeaker: (Boolean) -> Unit = {},
-    onListenHere: () -> Unit = {},
+    /** Moves the person's microphone and sound here, together or (a deliberate second choice) one alone. */
+    onUseHere: (CallRoleChoice) -> Unit = {},
     onCallDiagnostics: (() -> Unit)? = null,
     onLeaveCall: () -> Unit = {},
     onJoinCall: () -> Unit = {},
@@ -325,7 +326,7 @@ fun RoomScreen(
         onProfilesEnabled = onProfilesEnabled,
         onMirrorSelf = onMirrorSelf,
         onLoudspeaker = onLoudspeaker,
-        onListenHere = onListenHere,
+        onUseHere = onUseHere,
         onCallDiagnostics = onCallDiagnostics,
         onLeaveCall = onLeaveCall,
         onJoinCall = onJoinCall,
@@ -410,7 +411,7 @@ private class RoomScreenActions(
     val onProfilesEnabled: (Boolean) -> Unit,
     val onMirrorSelf: (Boolean) -> Unit,
     val onLoudspeaker: (Boolean) -> Unit,
-    val onListenHere: () -> Unit,
+    val onUseHere: (CallRoleChoice) -> Unit,
     val onCallDiagnostics: (() -> Unit)?,
     val onLeaveCall: () -> Unit,
     val onJoinCall: () -> Unit,
@@ -1105,7 +1106,7 @@ private fun RoomScreenContent(
                                 .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) { CallStatusNotices(state, actions.onListenHere, actions.onCallDiagnostics) }
+                        ) { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics) }
                     } else CallView(
                         state = state,
                         videos = videos,
@@ -1119,7 +1120,7 @@ private fun RoomScreenContent(
                         onSetVolume = actions.onSetVolume,
                         alone = { AloneLine(state, ::shareAllowed) },
                         audioActivity = audioActivity,
-                        notices = { CallStatusNotices(state, actions.onListenHere, actions.onCallDiagnostics) },
+                        notices = { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics) },
                     )
                     AgentsAsk(Modifier.align(Alignment.BottomCenter).padding(12.dp))
 
@@ -1286,17 +1287,31 @@ private fun relayLine(state: RoomState): String = when {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun CallStatusNotices(state: RoomState, onListenHere: () -> Unit, onDiagnostics: (() -> Unit)?) {
+internal fun CallStatusNotices(state: RoomState, onUseHere: (CallRoleChoice) -> Unit, onDiagnostics: (() -> Unit)?) {
     state.mediaFault?.let { FaultPanel(it, onDiagnostics) }
-    if (state.mediaRunning && !state.listeningHere) Surface(
+    val audioElsewhere = callAudioElsewhereLine(state.listeningHere, state.onCall && state.micElsewhere)
+    if (state.mediaRunning && audioElsewhere != null) Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         FlowRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Call audio is on another of your devices", Modifier.align(Alignment.CenterVertically),
+            Text(audioElsewhere, Modifier.align(Alignment.CenterVertically),
                 style = MaterialTheme.typography.bodySmall)
-            TextButton(onListenHere) { Text("Listen here") }
+            // The microphone and the sound move together; one alone is the
+            // second choice, for somebody on headphones. Off the stage in
+            // meeting mode there is no microphone to move, only the sound.
+            if (state.micOn || state.meetingSpeaker) {
+                TextButton({ onUseHere(CallRoleChoice.MIC_AND_SOUND) }) { Text(CallRoleChoice.MIC_AND_SOUND.label) }
+                if (!state.listeningHere && !state.micOn) {
+                    TextButton({ onUseHere(CallRoleChoice.MIC_ONLY) }) {
+                        Text(CallRoleChoice.MIC_ONLY.label, style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton({ onUseHere(CallRoleChoice.SOUND_ONLY) }) {
+                        Text(CallRoleChoice.SOUND_ONLY.label, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            } else if (!state.listeningHere) TextButton({ onUseHere(CallRoleChoice.SOUND_ONLY) }) { Text("Listen here") }
         }
     }
     relayMissingNote(state.onCall, state.callHasRelay || state.callRelayPending, state.mediaConnections, state.mediaStuck)?.let { note ->

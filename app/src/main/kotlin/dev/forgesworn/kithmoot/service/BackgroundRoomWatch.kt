@@ -75,8 +75,9 @@ fun migrateBackgroundRingEnabled(hasStoredValue: Boolean, storedValue: Boolean, 
 sealed interface BellOutcome {
     /** Ring, or update, the incoming-call notification for [watch]. */
     data class Ring(val watch: BackgroundRoomWatch, val callId: String, val caller: String, val since: Long) : BellOutcome
-    /** Stop any ring for [watch]: the call ended. */
-    data class Stop(val watch: BackgroundRoomWatch) : BellOutcome
+    /** [callId] ended: stop a ring for that call, and only that call. An
+     *  `end` for one call says nothing about another ringing in the room. */
+    data class Stop(val watch: BackgroundRoomWatch, val callId: String) : BellOutcome
     /** Another of this person's devices picked [callId] up: stop a ring for
      *  that call, and only that call, as answered elsewhere. */
     data class AnsweredElsewhere(val watch: BackgroundRoomWatch, val callId: String) : BellOutcome
@@ -91,7 +92,8 @@ sealed interface BellOutcome {
  * (compared by device key, so it holds even when nothing names a
  * participant); a `start` from another of this person's devices does not
  * ring, since they are already on the call; a `start` from anybody else
- * rings with the best caller label available; an `end` stops the ring; an
+ * rings with the best caller label available; an `end` stops the ring for
+ * its own call only; an
  * `answer` from another of this person's devices stops the ring for that
  * call, and an `answer` from anybody else, or from nobody known, changes
  * nothing. [participant] is [CallBell.participant] when the bell's own
@@ -107,10 +109,19 @@ fun outcomeFor(bell: CallBell, watch: BackgroundRoomWatch, participant: String?)
         // the notification already names the room under it.
         CallBellState.START ->
             if (ownPerson) BellOutcome.Ignore else BellOutcome.Ring(watch, bell.call.id, participant ?: NAMELESS, bell.call.since)
-        CallBellState.END -> BellOutcome.Stop(watch)
+        CallBellState.END -> BellOutcome.Stop(watch, bell.call.id)
         CallBellState.ANSWER -> if (ownPerson) BellOutcome.AnsweredElsewhere(watch, bell.call.id) else BellOutcome.Ignore
     }
 }
+
+/**
+ * Whether a saved room may be watched under the account signed in now: a room
+ * joined through an account only while that account is the active one. The
+ * keys are hex, compared without regard to case as [outcomeFor] compares
+ * them, so one stored in capitals still rings.
+ */
+fun canWatchAccountRoom(viaAccount: Boolean, participant: String, activeAccount: String?): Boolean =
+    !viaAccount || activeAccount != null && participant.equals(activeAccount, ignoreCase = true)
 
 /**
  * Which saved rooms the background listener should actually watch: only

@@ -40,7 +40,7 @@ class CallDiagnosticsEntryTest {
         var starts = 0
         compose.setContent {
             KithMootTheme {
-                Column { CallStatusNotices(state, onListenHere = {}, onDiagnostics = { starts++ }) }
+                Column { CallStatusNotices(state, onUseHere = {}, onDiagnostics = { starts++ }) }
             }
         }
         val run = compose.onNodeWithText("Run diagnostics")
