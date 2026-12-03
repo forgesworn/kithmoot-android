@@ -63,37 +63,29 @@ class IncomingCallRingCoordinator(
 
     /** Called on every presence update for this room. `caller` and `self`
      *  are participant identities; `joined` is this person's call membership,
-     *  true when any of their devices is on the call; `answeredElsewhere`
+     *  true when any of their devices is on the call; `here` is whether this
+     *  device itself is on it; `answeredElsewhere`
      *  says that device is not this one, so a ring it stops ends as answered
      *  elsewhere rather than missed; `since` is when the call started, in
-     *  seconds, when known. See [IncomingCallTracker.update] for the ring
-     *  rule and [ringSecondsFor] for how long a call may ring. */
-    fun update(roomId: String, roomName: String, callId: String?, caller: String?, self: String, joined: Boolean, since: Long? = null, answeredElsewhere: Boolean = false) {
+     *  seconds, when known. See [decideRing] for what is held quiet,
+     *  [IncomingCallTracker.update] for the ring rule and [ringSecondsFor] for
+     *  how long a call may ring. */
+    fun update(roomId: String, roomName: String, callId: String?, caller: String?, self: String, joined: Boolean, since: Long? = null, answeredElsewhere: Boolean = false, here: Boolean = false) {
         currentRoomId = roomId
         val call = if (callId != null && caller != null) IncomingCall(callId, caller) else null
         val at = now()
-        if (call != null && joined) HandledCalls.add(roomId, call.id)
-        if (joined) HandledCalls.onCall(roomId, at)
         // A call this device already answered or declined counts as joined:
         // it stops any ring and never starts one, whichever tracker sees it.
-        var handled = call != null && HandledCalls.contains(roomId, call.id)
-        // A new call straight after this device was on one here is held
-        // quiet, for good: see QUIET_AFTER_CALL_MILLIS.
-        if (call != null && !joined && !handled && HandledCalls.justOnCall(roomId, at)) {
-            HandledCalls.add(roomId, call.id)
-            handled = true
-            Log.i(RING_LOG, "kept quiet source=$source room=${roomId.take(8)} call=${call.id.take(8)} ${callerField()}=${call.caller.take(8)} self=${self.take(8)} reason=just-on-a-call")
-        }
-        // A minute after a call began it stops asking, banner, sound and
-        // notice together, and a call already older than that never rings:
-        // opening a room where a call has been going a while is not somebody
-        // calling, and the room's "Call on" banner offers Join. Marked
-        // handled so neither path rings it later. Unknown start: as before.
-        val ringFor = since?.let { ringSecondsFor(it, at / 1000) }
-        if (call != null && !joined && !handled && ringFor == 0L) {
-            HandledCalls.add(roomId, call.id)
-            handled = true
-            Log.i(RING_LOG, "kept quiet source=$source room=${roomId.take(8)} call=${call.id.take(8)} ${callerField()}=${call.caller.take(8)} self=${self.take(8)} reason=too-old age=${at / 1000 - (since ?: 0)}s")
+        // A new call straight after this device was on one here, or one
+        // already a minute old, is held quiet for a while: opening a room
+        // where a call has been going a while is not somebody calling, and
+        // the room's "Call on" banner offers Join.
+        val decision = decideRing(roomId, call, joined, here, since, at)
+        val handled = decision.handled
+        val ringFor = decision.ringFor
+        decision.keptQuiet?.let { reason ->
+            val age = if (reason == KeptQuiet.TOO_OLD) " age=${at / 1000 - (since ?: 0)}s" else ""
+            Log.i(RING_LOG, "kept quiet source=$source room=${roomId.take(8)} call=${call?.id?.take(8)} ${callerField()}=${call?.caller?.take(8)} self=${self.take(8)} reason=${reason.log}$age")
         }
         val until = ringFor?.takeIf { it > 0 }?.let { at + it * 1000 }
         val change = tracker.update(call, joined || handled)

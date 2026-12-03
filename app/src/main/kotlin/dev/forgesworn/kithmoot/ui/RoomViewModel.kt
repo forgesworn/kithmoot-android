@@ -8150,7 +8150,8 @@ class RoomViewModel @JvmOverloads constructor(
                         val hereOnCall = onCall.contains(who.devicePubkey)
                         val elsewhereOnCall = dev.forgesworn.kithmoot.session.ownDeviceElsewhereOnCall(people, who.participant, who.devicePubkey, current?.id)
                         if (!route.nearby) callRinger.update(record.id, dev.forgesworn.kithmoot.ui.start.roomLabel(_room.value.name.ifBlank { record.name }, record.id), current?.id, current?.starter(people), who.participant,
-                            joined = hereOnCall || elsewhereOnCall, since = current?.since, answeredElsewhere = elsewhereOnCall && !hereOnCall)
+                            joined = hereOnCall || elsewhereOnCall, since = current?.since, answeredElsewhere = elsewhereOnCall && !hereOnCall,
+                            here = hereOnCall)
                         val ownAccount = _start.value.account
                         _room.update { it.copy(
                             tiles = buildTiles(people, who.participant, who.devicePubkey, cardNames, volumesFor(people)),
