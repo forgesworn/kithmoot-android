@@ -10489,11 +10489,11 @@ class RoomViewModel @JvmOverloads constructor(
      * stays on this device while the microphone is on another.
      */
     private fun startClaimedMicrophone(live: RoomSession, media: dev.forgesworn.kithmoot.media.LocalMedia, heldSound: Boolean, muted: Boolean = false) {
-        if (media.startMicrophone() == null) {
+        if (media.startMicrophone(muted = muted) == null) {
             live.release(Roles.MIC)
             if (!heldSound) live.release(Roles.MONITOR)
             note("The microphone would not start.")
-        } else if (muted) media.setMicrophoneMuted(true)
+        }
     }
 
     /**
