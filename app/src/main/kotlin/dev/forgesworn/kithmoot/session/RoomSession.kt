@@ -147,6 +147,28 @@ private const val MEMBER_EPOCH_REQUESTS_KEPT = 16
 const val WAITING_TO_BE_LET_IN = "Waiting for somebody in this room to let you in"
 
 /**
+ * How recently another endpoint must have been heard from for its say-so
+ * about a call to count, in seconds: two heartbeats and five seconds over,
+ * so one lost or late heartbeat never makes a live call look dead. A live
+ * call that looked dead would be offered to nobody, and the next person to
+ * press Call would start a second call beside it. Kept above two
+ * [SessionTiming.heartbeatIntervalMs] (a test holds it there): if heartbeats
+ * slow, as [SessionTiming.presenceTtlSeconds] allows, this must grow with
+ * them.
+ *
+ * Presence lives for [SessionTiming.presenceTtlSeconds], and a device that
+ * vanishes without a farewell (a crashed app, a phone that lost its signal)
+ * goes on saying it is on its call for that long. Pressing Call in that
+ * window used to join the dead call: the device sent an `answer` bell rather
+ * than a `start`, the call's `since` was already old, and nobody rang. A
+ * call nobody has been heard on for this long is not offered, not joined and
+ * not counted when deciding which bell to ring. A device whose media
+ * connection to this one is up is heard by that fact, as it is for presence.
+ * Matches `CALL_HEARD_SECONDS` in the web client.
+ */
+const val CALL_HEARD_SECONDS = 45L
+
+/**
  * The timings that govern presence. All of them are guesses that can be tuned;
  * none of them changes what is correct.
  */
@@ -176,6 +198,8 @@ data class SessionTiming(
      */
     val presenceTtlSeconds: Long = 100,
     val sweepIntervalMs: Long = 5_000,
+    /** See [CALL_HEARD_SECONDS]. */
+    val callHeardSeconds: Long = CALL_HEARD_SECONDS,
     /** How many chat lines are kept in memory. */
     val chatHistory: Int = 500,
 )
@@ -524,6 +548,18 @@ class RoomSession(
      * clock runs slow is not treated as having gone quiet.
      */
     private val seenAt = mutableMapOf<String, Long>()
+
+    /**
+     * When each endpoint last said something new, by our clock, for deciding
+     * whether a call it says it is on is still going - see
+     * [CALL_HEARD_SECONDS]. Unlike [seenAt], a first sighting counts from when
+     * the entry was stamped, not when it arrived: a relay replays the last
+     * heartbeat of a device that died without a farewell to every new
+     * subscriber, and that heartbeat is not news. A device whose clock runs
+     * behind ours is judged a little early until its next heartbeat, which is
+     * counted on our clock.
+     */
+    private val heardAt = mutableMapOf<String, Long>()
 
     /**
      * Whether the call engine has a working connection to a device. Set by
@@ -1550,7 +1586,7 @@ class RoomSession(
      *  under [lock]. Mirrors `#callMayBeRinging` in `src/session.ts`. */
     private fun callMayBeRingingLocked(id: String): Boolean {
         val began = roster.values
-            .filter { it.device != identity.devicePubkey && !it.left && it.call?.id == id }
+            .filter { it.device != identity.devicePubkey && !it.left && it.call?.id == id && heardRecentlyLocked(it) }
             .minOfOrNull { it.call!!.since } ?: return false
         return now() - began <= CALL_BELL_TTL_SECONDS
     }
@@ -1558,7 +1594,30 @@ class RoomSession(
     /** Whether any other present endpoint - another device, or another page
      *  session of this one - says it is on [id]. Must be called under [lock]. */
     private fun othersOnCallLocked(id: String): Boolean =
-        roster.values.any { it.device != identity.devicePubkey && !it.left && it.call?.id == id }
+        roster.values.any { it.device != identity.devicePubkey && !it.left && it.call?.id == id && heardRecentlyLocked(it) }
+
+    /** Whether what another endpoint says about a call is current: it has been
+     *  heard from within [CALL_HEARD_SECONDS], or its media connection to this
+     *  device is up. Must be called under [lock]. Mirrors `#heardRecently` in
+     *  `src/session.ts`. */
+    private fun heardRecentlyLocked(entry: RosterEntry): Boolean {
+        if (entry.device == identity.devicePubkey) return true
+        if ((heardAt[entry.device] ?: entry.updatedAt) >= now() - timing.callHeardSeconds) return true
+        return mediaConnected(entry.device)
+    }
+
+    /** The calls some present endpoint is still heard on, this device's own
+     *  included. Must be called under [lock]. */
+    private fun heardCallsLocked(): Set<String> {
+        val ids = mutableSetOf<String>()
+        call?.let { ids += it.id }
+        for (entry in roster.values) {
+            if (entry.device == identity.devicePubkey || entry.left) continue
+            val on = entry.call ?: continue
+            if (heardRecentlyLocked(entry)) ids += on.id
+        }
+        return ids
+    }
 
     /**
      * Publish one call bell (kind 1464) for a phone waiting with the app
@@ -1595,8 +1654,15 @@ class RoomSession(
      *
      * Read off presence, so it is only ever as fresh as the last heartbeat,
      * which is exactly right: a call is on while somebody present says it is.
+     * Only calls some endpoint has been heard on within [CALL_HEARD_SECONDS]
+     * (or this device is on) are listed: a call whose every device died
+     * without a farewell would otherwise sort first for as long as presence
+     * lasts, by its old `since`, and draw everybody who pressed Call into it.
      */
-    fun calls(): List<CallView> = callsOf(_participants.value)
+    fun calls(): List<CallView> {
+        val heard = lock.withStateLock { heardCallsLocked() }
+        return callsOf(_participants.value.filter { person -> person.call?.id.let { it == null || it in heard } })
+    }
 
     /**
      * What this device is publishing, for the roster.
@@ -2253,6 +2319,7 @@ class RoomSession(
                 departed[entry.device] = entry.updatedAt
                 respondedTo.remove(entry.device)
                 seenAt.remove(entry.device)
+                heardAt.remove(entry.device)
                 if (roster.remove(entry.device) == null) return
                 respond = false
             } else {
@@ -2265,6 +2332,11 @@ class RoomSession(
                 }
                 roster[entry.device] = entry
                 seenAt[entry.device] = now()
+                // Only a newer restatement is news: the same entry again, from
+                // a second relay or a replay on reconnect, says nothing new.
+                if (existing == null || entry.updatedAt > existing.updatedAt) {
+                    heardAt[entry.device] = if (existing == null) minOf(now(), entry.updatedAt) else now()
+                }
                 respond = respondedTo.add(entry.device)
             }
             refreshRecordingCaptureStateLocked()
@@ -2445,6 +2517,7 @@ class RoomSession(
             for (device in gone) {
                 roster.remove(device)
                 seenAt.remove(device)
+                heardAt.remove(device)
                 // Forgetting that we answered them is what lets a genuine rejoin
                 // be answered again, later, without opening the loop back up:
                 // they are gone from the roster, so the next thing we hear from
