@@ -229,6 +229,11 @@ internal fun CallTile(
                     fill = !item.isScreen,
                     overlay = overlay,
                     onFirstFrame = { renderedTrack = track },
+                    // Marks are zero to one in the shared image, so they sit
+                    // on the letterboxed picture, not across the whole tile.
+                    pictureOverlay = if (item.isScreen) {
+                        { ShareMarksOverlay(context.shareMarks[pane.trackId] ?: emptyList(), Modifier.fillMaxSize()) }
+                    } else null,
                 )
             }
         }
@@ -249,7 +254,6 @@ internal fun CallTile(
                 ))
         }
         if (item.isScreen && pane != null) {
-            ShareMarksOverlay(context.shareMarks[pane.trackId] ?: emptyList(), Modifier.fillMaxSize())
             if (showExpand) TextButton(
                 onClick = { onExpandScreen(pane) },
                 modifier = Modifier.align(Alignment.TopStart).windowInsetsPadding(insets).padding(8.dp)

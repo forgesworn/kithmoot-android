@@ -5,8 +5,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -37,6 +41,11 @@ fun VideoSurface(
      *  surface is attached. */
     overlay: Boolean = false,
     onFirstFrame: () -> Unit = {},
+    /** Drawn over the picture itself, in the box the frame is fitted to
+     *  rather than across the whole tile, so it lines up with the image
+     *  however the tile's shape differs from the frame's. Only a fitted
+     *  ([fill] false) picture has such a box; a filled one is cropped. */
+    pictureOverlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val renderer = rememberRenderer(eglBase, mirror, fill, overlay)
     val aspect = remember(renderer) { mutableFloatStateOf(16f / 9f) }
@@ -73,8 +82,11 @@ fun VideoSurface(
         // SCALE_ASPECT_FIT only changes its preferred measurement, which
         // cannot letterbox a view forced to fill a square tile. Fit the view
         // itself to the decoded frame, keeping the whole shared desktop.
-        val width = minOf(maxWidth, maxHeight * aspect.floatValue)
-        AndroidView(factory = { renderer }, modifier = Modifier.size(width, width / aspect.floatValue))
+        val (width, height) = fitPicture(maxWidth.value, maxHeight.value, aspect.floatValue)
+        Box(Modifier.size(width.dp, height.dp)) {
+            AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize())
+            pictureOverlay?.invoke(this)
+        }
     }
 }
 
