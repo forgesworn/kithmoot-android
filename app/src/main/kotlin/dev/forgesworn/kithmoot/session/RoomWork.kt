@@ -148,7 +148,7 @@ class RoomWork(
         nodeRoom?.let { require(it.room==roomId&&it.authority==authority&&it.endsAt==ends)
             require((transport as? dev.forgesworn.kithmoot.node.NodeRoomTransport)?.boundTo(it,identity.devicePubkey)==true ||
                 it.existing!=null && policy?.quiet==true && (transport as? QuietTransport)?.boundNode(it,identity.devicePubkey)==true)
-            if(it.existing==null)require(initialRoomRelays==null&&initialRoomStorage==null&&initialRoomLogo==null) }
+            if(it.existing==null)require(initialRoomRelays==null&&initialRoomStorage==null) }
     }
     private fun signingEnd():Long?=if(nodeRoom==null||nodeRoom.existing!=null)ends else minOf(now()+dev.forgesworn.kithmoot.protocol.NODE_HORIZON_SECONDS,ends?:Long.MAX_VALUE)
     private val nodeMigrationFrames=dev.forgesworn.kithmoot.protocol.NodeMigrationFrameReceiver()
@@ -245,8 +245,9 @@ class RoomWork(
     fun roomName():RoomNameRecord?=synchronized(names){names.current(trafficEpoch,rekeyedAt)}
     private fun receive(message:ChatMessage,epoch:Int) {
         val control=runCatching{Json.parseToJsonElement(message.body).jsonObject}.getOrNull()?:return
-        if(nodeRoom!=null&&(control.assignmentText("op")=="relays"||nodeRoom.existing==null&&control.assignmentText("op") in setOf("storage","storage-grant","storage-grant?","logo")))return
-        when(control.assignmentText("op")) {
+        val operation=control.assignmentText("op")
+        if(nodeRoom!=null&&(operation=="relays"||nodeRoom.existing==null&&operation in setOf("storage","storage-grant","storage-grant?")))return
+        when(operation) {
             "node-grant" -> { if(control.keys==setOf("op","event")) (control["event"] as? JsonObject)?.let(onNodeGrant);return }
             "node" -> { if(nodeRoom==null&&control.keys==setOf("op","event")) (control["event"] as? JsonObject)?.let(onNodeDestination);return }
             "node-migration" -> { if(nodeRoom==null)nodeMigrationFrames.push(control,message.device,now())?.let(onNodeDestination);return }
@@ -463,7 +464,6 @@ class RoomWork(
 
     /** Confirm a private room override or explicit removal in this epoch only. */
     suspend fun replaceRoomLogo(image:LogoImage?, stillAllowed:()->Boolean={true}):RoomLogoRecord {
-        require(nodeRoom==null||nodeRoom.existing!=null){"Files are off in this node room"}
         check(!closed&&stillAllowed()) {"This room or its logo editor has closed"}
         val generation=transport.publicationGeneration()
         val id=trafficRoomId;val key=trafficRoomKey;val epoch=trafficEpoch

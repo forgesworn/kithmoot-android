@@ -6,7 +6,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -15,9 +17,13 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.forgesworn.kithmoot.node.NodeHostedRoomView
 import dev.forgesworn.kithmoot.protocol.LogoImage
 import dev.forgesworn.kithmoot.protocol.LogoImages
 import dev.forgesworn.kithmoot.ui.room.PrivateLogo
+import dev.forgesworn.kithmoot.ui.room.ROOM_TITLE_TAG
+import dev.forgesworn.kithmoot.ui.room.RoomLogoEditScope
+import dev.forgesworn.kithmoot.ui.room.RoomScreen
 import dev.forgesworn.kithmoot.ui.room.decodePrivateLogo
 import dev.forgesworn.kithmoot.ui.start.RoomRow
 import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
@@ -94,6 +100,27 @@ class RoomLogoUiTest {
         }
         assertNull(decodePrivateLogo(fixture("framed-webp-with-undecodable-pixels")))
         assertNull(decodePrivateLogo(solid(AndroidColor.TRANSPARENT)))
+    }
+
+    @Test fun nodeRoomShowsLogoControlsAndOpensEditor() {
+        val image = solid(AndroidColor.BLUE)
+        var state by mutableStateOf(RoomState(roomId = "11".repeat(32), selfParticipant = "22".repeat(32),
+            name = "Room logo on the node", nodeHosted = NodeHostedRoomView("node.example", keeper = true), logo = image))
+        compose.setContent { KithMootTheme {
+            RoomScreen(state, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {},
+                onEditRoomLogo = {
+                    RoomLogoEditScope(state.name, state.logo, { true }) { replacement, allowed ->
+                        check(allowed())
+                        state = state.copy(logo = replacement)
+                    }
+                }, chat = {})
+        } }
+        compose.onNodeWithTag(ROOM_TITLE_TAG).performClick()
+        compose.onNodeWithText("Name and picture").performClick()
+        compose.onNodeWithText("Change room logo").assertIsDisplayed()
+        screenshot("node-room-logo-android.png")
+        compose.onNodeWithText("Change room logo").performClick()
+        compose.onNodeWithText("Room logo").assertIsDisplayed()
     }
 
     private fun replacement(dark: Boolean) {

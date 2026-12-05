@@ -774,7 +774,7 @@ private fun RoomScreenContent(
                 }
             },
             name = {
-                if (!state.privateConversation && !state.quiet && (state.nodeHosted==null||state.nodeHosted.existingRoom)) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!state.privateConversation && !state.quiet) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     PrivateLogo(state.logo, state.name, Modifier.size(48.dp))
                     TextButton(onClick = { actions.onEditRoomLogo()?.let { logoEdit = it; detailsOpen = false } }) {
                         Text(if (state.logo == null) "Choose room logo" else "Change room logo")

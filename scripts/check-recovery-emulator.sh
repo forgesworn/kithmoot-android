@@ -144,7 +144,7 @@ for picture in chat viewer pip; do
   pull_proof "/sdcard/Android/data/dev.forgesworn.kithmoot/files/chat-share-$picture.png"
 done
 run_tests artwork-picker 5 -e class dev.forgesworn.kithmoot.ui.ArtworkPickerUiTest
-run_tests room-logo-display 5 -e class dev.forgesworn.kithmoot.ui.RoomLogoUiTest
+run_tests room-logo-display 6 -e class dev.forgesworn.kithmoot.ui.RoomLogoUiTest
 run_tests room-logo-editor 9 -e class dev.forgesworn.kithmoot.ui.RoomLogoEditorTest
 run_tests project-logo-editor 6 -e class dev.forgesworn.kithmoot.ui.ProjectLogoEditorTest
 run_tests contextual-project-logo 5 -e class dev.forgesworn.kithmoot.ui.ContextualProjectLogoUiTest
