@@ -1,8 +1,12 @@
 package dev.forgesworn.kithmoot.session
 
+import dev.forgesworn.kithmoot.account.LocalSigner
+import dev.forgesworn.kithmoot.node.NodeDoor
+import dev.forgesworn.kithmoot.node.NodeRoomTransport
 import dev.forgesworn.kithmoot.protocol.*
 import dev.forgesworn.kithmoot.relay.Filter
 import dev.forgesworn.kithmoot.relay.RoomTransport
+import dev.forgesworn.kithmoot.support.FakeSocketFactory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -14,6 +18,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 import kotlin.test.*
@@ -114,6 +119,63 @@ class RoomWorkLogoTest {
         assertNull(assertNotNull(work.roomLogo()).image)
         assertNull(decodeChatEvent(event, room, key, 200))
         work.close()
+    }
+
+    @Test fun `a strict node room accepts an inline logo and publishes its removal to the room door`() = runTest {
+        val service = LocalSigner(ByteArray(32) { 6 })
+        val node = assertNotNull(NodeRooms.read(
+            NodeRooms.sign(ByteArray(32) { 3 }, room, "https://node.example", service.pubkey, 100, endsAt = 500).toJson(), 200,
+        ))
+        val sockets = FakeSocketFactory()
+        val transport = NodeRoomTransport.create(node, LocalSigner(person.deviceSecretKey), NodeDoor.ROOM, sockets,
+            backgroundScope, now = { 200 })
+        val work = RoomWork(room, key, person, transport, storage, backgroundScope, authority = node.authority,
+            ends = node.endsAt, now = { 200 }, nowMs = { 200_250 }, nodeRoom = node)
+        try {
+            transport.start()
+            runCurrent()
+            val socket = sockets.opened.single()
+            socket.onSend = { frame ->
+                val values = Json.parseToJsonElement(frame).jsonArray
+                backgroundScope.launch {
+                    when (values.first().jsonPrimitive.content) {
+                        "AUTH", "EVENT" -> socket.deliverOk(NostrEvent.fromJson(values[1]).id, true)
+                        "REQ" -> socket.deliverRaw("[\"EOSE\",${values[1]}]")
+                    }
+                }
+            }
+            socket.open()
+            socket.deliverAuth("node room logo")
+            runCurrent()
+            assertEquals(setOf(node.relay), transport.connected.value)
+            work.open()
+            runCurrent()
+
+            val event = encodeChatEvent(
+                encodeRoomLogoOp(roomLogoOp(image, 199_500, id)), other.participant, other.credential, room, key,
+                other.deviceSecretKey, 199, channel = "control", roomEnds = node.endsAt, roomLogo = RoomLogoPayload(image),
+            )
+            val controlFilter = deriveChatChannel(room, key, "control").id
+            val controlSubscription = socket.sent.asSequence()
+                .map { Json.parseToJsonElement(it).jsonArray }
+                .first { frame ->
+                    frame.first().jsonPrimitive.content == "REQ" &&
+                        frame[2].jsonObject["#d"]?.jsonArray?.singleOrNull()?.jsonPrimitive?.content == controlFilter
+                }[1].jsonPrimitive.content
+            socket.deliverEvent(controlSubscription, event)
+            runCurrent()
+            assertEquals(image.sha256, work.roomLogo()?.image?.sha256)
+
+            assertNull(work.replaceRoomLogo(null).image)
+            val sent = NostrEvent.fromJson(Json.parseToJsonElement(socket.publishedFrames().last()).jsonArray[1])
+            assertEquals(listOf("expiration", "500"), sent.tags.single { it.first() == "expiration" })
+            val decoded = assertNotNull(decodeChatEvent(sent, room, key, 200, channel = "control"))
+            assertNull(assertNotNull(decoded.roomLogo).image)
+            assertEquals(node.relay, socket.url)
+        } finally {
+            work.close()
+            transport.close()
+        }
     }
 
     @Test fun `a confirmed local override and removal are immediately available`() = runTest {

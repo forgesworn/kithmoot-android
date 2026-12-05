@@ -7699,7 +7699,7 @@ class RoomViewModel @JvmOverloads constructor(
         val nip77Ready = route.internet && !anonymousProfile && record.viaAccount && accountSession?.account?.pubkey == who.participant &&
             ownRelays.singleOrNull()?.let { LinkRelayAddress.canonical(it) == it && it in circleRelaySet() } == true
 
-        val storedLogoSeed = if (node == null) roomLogos.seed(record, epochSeconds()) else null
+        val storedLogoSeed = roomLogos.seed(record, epochSeconds())
         val logoSeed = storedLogoSeed?.let { seed ->
             val logos = dev.forgesworn.kithmoot.protocol.RoomLogoBook().apply { this.seed(seed.record, seed.epoch) }
             logos.current(openedEpoch.epoch) { epoch -> roomEpochs.rekeyAt(record.id, epoch)?.createdAt }
@@ -13222,7 +13222,6 @@ class RoomViewModel @JvmOverloads constructor(
 
     /** Open a local image preview bound to this admitted room and epoch. */
     fun openRoomLogoEditor(): dev.forgesworn.kithmoot.ui.room.RoomLogoEditScope? {
-        if (session?.nodeRoom?.let {it.existing==null}==true) return null
         val work = roomWork ?: return null
         val live = session ?: return null
         val target = savedRoom ?: return null
