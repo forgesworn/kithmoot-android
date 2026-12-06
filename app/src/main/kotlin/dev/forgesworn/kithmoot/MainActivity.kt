@@ -42,7 +42,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import dev.forgesworn.kithmoot.account.Nip55Bridge
 import dev.forgesworn.kithmoot.account.SignetSignIn
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The only activity.
@@ -120,9 +122,12 @@ class MainActivity : ComponentActivity() {
         return try {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             answer.await()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
-            micPermissionAnswer = null
             false
+        } finally {
+            if (micPermissionAnswer === answer) micPermissionAnswer = null
         }
     }
     override fun onDestroy() {
@@ -292,26 +297,29 @@ class MainActivity : ComponentActivity() {
                     answerCallRoom.value = null
                     model.forgetParkedRoom()
                     answering.value = true
+                    var joining = false
                     try {
-                    if (visiting) backToCall()
-                    model.start.first { state -> !state.loadingRooms }
-                    model.awaitAccountRestored()
-                    model.openNotificationRoom(id)
-                    // joinCall() is a no-op until the room actually reaches
-                    // Stage.ROOM, which this waits for below.
-                    kotlinx.coroutines.flow.combine(model.stage, model.room) { s, r -> s to r.roomId }
-                        .first { (s, roomId) -> s == Stage.ROOM && roomId == id }
-                    // Answer means straight in, talking, like a phone call -
-                    // the microphone goes live with the join. Camera stays off.
-                    // Android's permission prompt cannot show over the lock
-                    // screen, so a phone still locked joins without the mic
-                    // rather than waiting on a prompt nobody can see.
-                    val locked = getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
-                    val micAllowed = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                    model.joinCall(micOn = if (micAllowed || !locked) ensureMicForAnswer() else false)
-                    // Straight to the call, not the chat, now and after unlocking.
-                    model.showCallView()
-                    } finally { answering.value = false }
+                        if (visiting) backToCall()
+                        val began = android.os.SystemClock.elapsedRealtime()
+                        val opened = withTimeoutOrNull(OVER_LOCK_JOIN_MS) { model.openRoomForCallAnswer(id) } == true
+                        android.util.Log.i("KithMootJoin", "answer room ${if (opened) "ready" else "unavailable"} afterMs=${android.os.SystemClock.elapsedRealtime() - began}")
+                        if (!opened) {
+                            model.showNotice(model.start.value.error ?: "Couldn’t open the room to answer. Open the room and try joining again.")
+                            return@collect
+                        }
+                        model.showCallView()
+                        if (!model.room.value.onCall) {
+                            // Android cannot show the mic permission prompt over the lock screen.
+                            val locked = getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+                            val micAllowed = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                            val micOn = (micAllowed || !locked) && ensureMicForAnswer()
+                            model.joinCall(micOn = micOn, expectedRoom = id)
+                        }
+                        joining = true
+                    } finally {
+                        answering.value = false
+                        if (!joining && answerCallRoom.value == null) hideUnderLock()
+                    }
                 } }
                 val overLock by answeredOverLock.collectAsState()
                 val answeringNow by answering.collectAsState()
