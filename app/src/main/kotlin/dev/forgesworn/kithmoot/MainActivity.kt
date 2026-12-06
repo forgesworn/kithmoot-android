@@ -377,7 +377,8 @@ class MainActivity : ComponentActivity() {
                 // switch or a reboot: reconciled each time the app comes to
                 // the front, not once per start, so notifications allowed in
                 // Android's settings meanwhile start it on the way back.
-                // The running service keeps itself current.
+                // Watch saves too: on a fresh install the first foreground
+                // check can run before there is a room to listen to.
                 LaunchedEffect(onScreen) {
                     if (!onScreen) return@LaunchedEffect
                     val delivery = dev.forgesworn.kithmoot.service.BackgroundDeliverySettings(this@MainActivity)
@@ -388,7 +389,15 @@ class MainActivity : ComponentActivity() {
                             delivery.report(dev.forgesworn.kithmoot.service.DeliveryState.STOPPED, running = false)
                         }
                     }
-                    dev.forgesworn.kithmoot.service.startBackgroundServiceIfWanted(this@MainActivity)
+                    val savedRooms = (application as KithMootApplication).savedRooms
+                    var firstCheck = true
+                    savedRooms.revision.collect {
+                        // Once running, the service keeps its own watches current.
+                        if (firstCheck || !dev.forgesworn.kithmoot.service.BackgroundCallListenerService.alive) {
+                            dev.forgesworn.kithmoot.service.startBackgroundServiceIfWanted(this@MainActivity)
+                        }
+                        firstCheck = false
+                    }
                 }
                 val inPip by pictureInPicture.collectAsState()
                 // Still locked: the call alone, never the rest of the room.
