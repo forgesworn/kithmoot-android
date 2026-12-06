@@ -24,6 +24,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.union
@@ -1055,15 +1056,14 @@ fun KithMootApp(
             }
         }
         val offline = startState.offlineRoom?.takeIf { preview ->
-            stage == Stage.START && !lockedCallOnly && !inPictureInPicture &&
+            stage == Stage.START && !lockedCallOnly && !callAnswering && !inPictureInPicture &&
                 (preview.account == null || preview.account == startState.account?.pubkey) &&
                 startState.savedRooms.any { it.id == preview.room && !it.ended }
         }
         if (offline != null) {
             SavedConversationScreen(offline, model, startState, Modifier.padding(padding))
-        } else if (lockedCallOnly && stage != Stage.ROOM) {
-            // The room is still opening: never the rooms list over the lock screen.
-            Column(Modifier.fillMaxSize().padding(padding).padding(24.dp),
+        } else if ((lockedCallOnly || callAnswering) && stage == Stage.START) {
+            Column(Modifier.fillMaxSize().padding(padding).windowInsetsPadding(WindowInsets.safeDrawing).padding(24.dp),
                 verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center, horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
                 Text("Joining the call…", style = MaterialTheme.typography.headlineSmall)
             }

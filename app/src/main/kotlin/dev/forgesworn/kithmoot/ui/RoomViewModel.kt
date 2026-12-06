@@ -1555,6 +1555,55 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
+    /** The room list and archived messages are not needed to answer a live call. */
+    internal suspend fun openRoomForCallAnswer(id: String): Boolean {
+        if (!Regex("[a-f0-9]{64}").matches(id)) return false
+        if (isOpenRoom(id)) return true
+
+        // Check the encrypted record before leaving the current room.
+        val target = try {
+            withContext(Dispatchers.IO) { savedRooms.get(id) }
+        } catch (_: RoomStorageException) {
+            storageFailed()
+            return false
+        } ?: return false
+        // Restore can advance the account network generation and cancel an
+        // entry in flight, even for a room joined under a local identity.
+        awaitAccountRestored()
+        if (isOpenRoom(id)) return true
+        if (_stage.value == Stage.ROOM) {
+            leave()
+            if (_stage.value != Stage.START) return false
+            start.first { !it.busy }
+        }
+        val answerContext = currentCoroutineContext()
+        val attempt = DiagnosticEntry(target.name, id) { reopenRoom(id) }
+        enter(label = target.name, opening = openingLine(target.name, "the room"),
+            waitForRoomList = false, diagnostic = attempt) {
+            answerContext.ensureActive()
+            // A private route may need to finish its saved activation or withdrawal
+            // before the room can open. Wait for that recovery and reread the record.
+            if (linkConsents.all().any { it.roomId == id } || standaloneWokConsents.all().any { it.roomId == id }) {
+                start.first { !it.loadingRooms }
+            }
+            val saved = savedRooms.get(id) ?: throw RoomRecoveryException("This room is no longer saved on this device.")
+            openSaved(saved)
+        }
+        return try {
+            combine(stage, room, start) { _, _, _ ->
+                when {
+                    isOpenRoom(id) -> true
+                    !_start.value.busy -> false
+                    else -> null
+                }
+            }.mapNotNull { it }.first()
+        } finally {
+            if (!answerContext.isActive && diagnosticEntry === attempt && queuedEnter.waiting == null) stopOpening()
+        }
+    }
+
+    private fun isOpenRoom(id: String) = _stage.value == Stage.ROOM && _room.value.roomId == id
+
 
     /**
      * Every renderable video track, keyed `device|role`.
@@ -5777,14 +5826,18 @@ class RoomViewModel @JvmOverloads constructor(
 
     /** Storage and network failures stay on the entry screen; parallel taps cannot open two sessions. */
     private fun enter(label: String = "That room", opening: String = "Opening the room…", guest: GuestAdmissionAttempt? = null,
-        nodeAdmission: Boolean = false, diagnostic: DiagnosticEntry = DiagnosticEntry(label), block: suspend () -> Unit) {
+        nodeAdmission: Boolean = false, diagnostic: DiagnosticEntry = DiagnosticEntry(label),
+        waitForRoomList: Boolean = true, block: suspend () -> Unit) {
         diagnosticRetryFrom?.next = diagnostic
         // Another room tap or incoming link retires a delayed node admission.
         if (!nodeAdmission) cancelNodeJoin()
         val token = networkPolicy.token()
         val currentBlock: suspend () -> Unit = {
-            check(networkPolicy.token() == token) { NOSTR_MODE_REQUIRED }
-            block()
+            if (waitForRoomList) start.first { !it.loadingRooms }
+            if (!_start.value.storageError) {
+                check(networkPolicy.token() == token) { NOSTR_MODE_REQUIRED }
+                block()
+            }
         }
         if (guest == null) { guestAdmissionGate.clear(); projectPreviewAccount = null }
         else if (!guestAdmissionGate.isCurrent(guest)) return
@@ -5897,12 +5950,9 @@ class RoomViewModel @JvmOverloads constructor(
         entryJob = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             var opened = false
             try {
-                start.first { !it.loadingRooms }
-                if (!_start.value.storageError) {
-                    block()
-                    opened = session != null
-                    attempt.opened = opened
-                }
+                block()
+                opened = session != null
+                attempt.opened = opened
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 lastRoomEntryDiagnostic = roomEntryFailureDiagnostic(e)
@@ -5941,13 +5991,12 @@ class RoomViewModel @JvmOverloads constructor(
                     // tapped since then owns its busy line and its timer.
                     if (!stopped) {
                         disarmStopOpening()
-                        _start.update { it.copy(busy = false, opening = null) }
                         if (opened && session != null) {
                             _stage.value = Stage.ROOM
-                            _start.update { it.copy(offlineRoom = null) }
                             // Opened behind other apps: the wait to park starts now.
                             if (!appVisible && parkJob?.isActive != true) armPark()
                         }
+                        _start.update { it.copy(busy = false, opening = null, offlineRoom = if (opened) null else it.offlineRoom) }
                     }
                 }
             }
@@ -10364,7 +10413,8 @@ class RoomViewModel @JvmOverloads constructor(
      *   for the RECORD_AUDIO permission ask; a refusal there still calls this
      *   with `micOn = false` rather than failing the join.
      */
-    fun joinCall(micOn: Boolean = false) = act {
+    fun joinCall(micOn: Boolean = false, expectedRoom: String? = null) = act {
+        if (expectedRoom != null && !isOpenRoom(expectedRoom)) return@act
         if (chatOnly || _room.value.chatOnly) return@act
         if (_room.value.route.nearby) return@act note("Choose Internet only for audio and video calls while nearby chat is being qualified.")
         if (askRecordingConsent(if (micOn) RecordingConsent.JOIN_WITH_MIC else RecordingConsent.JOIN)) return@act
