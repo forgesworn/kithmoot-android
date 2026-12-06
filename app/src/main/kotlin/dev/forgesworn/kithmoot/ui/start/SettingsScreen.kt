@@ -74,6 +74,7 @@ import dev.forgesworn.kithmoot.ui.settings.CallAdvancedPage
 import dev.forgesworn.kithmoot.ui.settings.CallPathView
 import dev.forgesworn.kithmoot.ui.settings.CallPathWords
 import dev.forgesworn.kithmoot.ui.settings.CallsPage
+import dev.forgesworn.kithmoot.ui.settings.MicrophonePage
 import dev.forgesworn.kithmoot.ui.settings.PublicCallRelaysPage
 import dev.forgesworn.kithmoot.ui.settings.RelayServerPage
 import dev.forgesworn.kithmoot.ui.settings.SpryPage
@@ -166,6 +167,7 @@ fun SettingsScreen(
     nodePage: (@Composable () -> Unit)? = null,
     onRunDiagnostics: () -> Unit = {},
     onReturnToDiagnostics: (() -> Unit)? = null,
+    callUsesMicrophone: Boolean = false,
 ) {
     val config = LocalConfiguration.current
     val expanded = config.screenWidthDp >= EXPANDED_WIDTH_DP && config.screenHeightDp >= EXPANDED_HEIGHT_DP
@@ -244,6 +246,7 @@ fun SettingsScreen(
             }
             SettingsPage.CALLS -> CallsPage(callPath, state.hideIpOnCalls, onHideIpOnCalls,
                 publicShown = publicCallRelays != null, nodeSummary = nodeSummary, onOpen = { go(it) })
+            SettingsPage.MICROPHONE -> MicrophonePage(shown == target, callUsesMicrophone)
             SettingsPage.NODE -> nodePage?.invoke() ?: dev.forgesworn.kithmoot.ui.settings.SettingsNote("Node settings are unavailable.")
             SettingsPage.SPRY -> {
                 val failedAt by SpryRoomAccess.ownFailedAt.collectAsState()
@@ -300,6 +303,7 @@ internal fun settingsTitle(page: SettingsPage): String = when (page) {
     SettingsPage.PRIVACY -> "Privacy"
     SettingsPage.FILES -> dev.forgesworn.kithmoot.ui.room.WHERE_FILES_GO
     SettingsPage.CALLS -> CallPathWords.TITLE
+    SettingsPage.MICROPHONE -> "My microphone"
     SettingsPage.NODE -> "Your KithMoot node"
     SettingsPage.SPRY -> CallPathWords.SPRY_TITLE
     SettingsPage.RELAY_SERVER -> CallPathWords.SRV_TITLE

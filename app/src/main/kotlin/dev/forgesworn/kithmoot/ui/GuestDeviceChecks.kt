@@ -13,6 +13,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.*
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 /** Local inputs only: no relay, peer connection, call track or recorded file. */
@@ -73,9 +74,23 @@ internal class GuestDeviceChecks(
         camera = null
     }
 
+    override fun startMicrophone(scope: CoroutineScope, onLevel: (Float) -> Unit, onFailure: () -> Unit) {
+        captureMicrophone(scope, MediaRecorder.AudioSource.MIC, false, onLevel, onFailure)
+    }
+
+    fun startMicrophoneMeter(scope: CoroutineScope, onLevel: (Float) -> Unit, onFailure: () -> Unit) {
+        captureMicrophone(scope, MediaRecorder.AudioSource.VOICE_COMMUNICATION, true, onLevel, onFailure)
+    }
+
     /** Permission is checked by the explicit UI action; construction may still refuse it. */
     @SuppressLint("MissingPermission")
-    override fun startMicrophone(scope: CoroutineScope, onLevel: (Float) -> Unit, onFailure: () -> Unit) {
+    private fun captureMicrophone(
+        scope: CoroutineScope,
+        source: Int,
+        peakMeter: Boolean,
+        onLevel: (Float) -> Unit,
+        onFailure: () -> Unit,
+    ) {
         if (closed) return
         if (!isGranted(context, android.Manifest.permission.RECORD_AUDIO)) { onFailure(); return }
         stopMicrophone()
@@ -85,7 +100,7 @@ internal class GuestDeviceChecks(
             try {
                 val minimum = AudioRecord.getMinBufferSize(16_000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 check(minimum > 0)
-                val record = AudioRecord(MediaRecorder.AudioSource.MIC, 16_000,
+                val record = AudioRecord(source, 16_000,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, 4096))
                 owned = record
                 synchronized(lock) {
@@ -97,12 +112,21 @@ internal class GuestDeviceChecks(
                 }
                 val samples = ShortArray(512)
                 while (isActive && !closed && microphoneGeneration.get() == generation) {
-                    val count = record.read(samples, 0, samples.size, AudioRecord.READ_NON_BLOCKING)
+                    val count = synchronized(lock) {
+                        if (microphoneGeneration.get() != generation) return@launch
+                        record.read(samples, 0, samples.size, AudioRecord.READ_NON_BLOCKING)
+                    }
                     check(count >= 0)
                     if (count > 0) {
-                        val rms = sqrt(samples.take(count).sumOf { it.toDouble() * it } / count).toFloat() / 32768f
+                        val amplitude = if (peakMeter) {
+                            var peak = 0
+                            for (sample in 0 until count) peak = maxOf(peak, abs(samples[sample].toInt()))
+                            peak.toFloat()
+                        } else {
+                            sqrt((0 until count).sumOf { samples[it].toDouble() * samples[it] } / count).toFloat()
+                        }
                         withContext(Dispatchers.Main.immediate) {
-                            if (!closed && microphoneGeneration.get() == generation) onLevel(rms.coerceIn(0f, 1f))
+                            if (!closed && microphoneGeneration.get() == generation) onLevel((amplitude / 32768f).coerceIn(0f, 1f))
                         }
                     }
                     delay(60)
@@ -114,8 +138,11 @@ internal class GuestDeviceChecks(
                 }
             } finally {
                 synchronized(lock) {
-                    if (microphone === owned) microphone = null
-                    owned?.let { runCatching { it.stop() }; runCatching { it.release() } }
+                    if (microphone === owned) {
+                        microphone = null
+                        owned?.let { runCatching { it.stop() } }
+                    }
+                    owned?.let { runCatching { it.release() } }
                 }
             }
         }
@@ -126,7 +153,7 @@ internal class GuestDeviceChecks(
         microphoneJob?.cancel()
         microphoneJob = null
         synchronized(lock) {
-            microphone?.let { runCatching { it.stop() }; runCatching { it.release() } }
+            microphone?.let { runCatching { it.stop() } }
             microphone = null
         }
     }
