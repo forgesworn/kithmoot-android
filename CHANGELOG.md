@@ -1,3 +1,8 @@
+## 0.6.212 (6 December 2026)
+
+- The top bar and chat stay clear of system bars while a saved room connects.
+- Answering an incoming call opens call controls sooner. If a room is unavailable, KithMoot returns to where you were so you can answer the next call.
+
 ## 0.6.211 (6 December 2026)
 
 Tap your own tile in a call to set a microphone noise gate. The live level meter shows you where to set the threshold, and the app remembers it for your next call.
