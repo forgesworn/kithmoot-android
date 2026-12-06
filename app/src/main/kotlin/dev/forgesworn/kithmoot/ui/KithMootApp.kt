@@ -1268,6 +1268,7 @@ fun KithMootApp(
                     onSpryShare = model::setSpryShare,
                     state = roomState,
                     audioActivity = model.audioActivity,
+                    microphoneGate = model.microphoneGate,
                     workspaceTarget = workspaceOrigin?.takeIf { it.account == startState.account?.pubkey && it.room == roomState.roomId },
                     accountMenu = accountMenu.takeIf { model === accountModel },
                     videos = videos,

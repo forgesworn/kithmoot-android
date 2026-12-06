@@ -278,13 +278,14 @@ fun RoomScreen(
     /** Invite › Make a link from this phone, for a member that cannot answer for the room's link. */
     onMintOwnInvitation: () -> Unit = {},
     audioActivity: kotlinx.coroutines.flow.StateFlow<dev.forgesworn.kithmoot.media.CallAudioActivity>? = null,
+    microphoneGate: dev.forgesworn.kithmoot.media.MicrophoneGateSettings? = null,
     onRecoverExposedLink: () -> Unit = {},
     onRenewRoomAccess: () -> Unit = {},
     /** The room's own board, shown in place of the chat from the ⋮ menu, or null where the room has none here.
      *  Given the way back to the chat and the room's invitation. */
     roomBoard: (@Composable (onBack: () -> Unit, onInvite: () -> Unit) -> Unit)? = null,
 ) {
-    RoomScreenContent(state, videos, eglBase, audioActivity, modifier, RoomScreenActions(
+    RoomScreenContent(state, videos, eglBase, audioActivity, microphoneGate, modifier, RoomScreenActions(
         onToggleMic = onToggleMic,
         onToggleAgentsMayHear = onToggleAgentsMayHear,
         onToggleCamera = onToggleCamera,
@@ -473,6 +474,7 @@ private fun RoomScreenContent(
     videos: Map<String, VideoTrack>,
     eglBase: EglBase?,
     audioActivity: kotlinx.coroutines.flow.StateFlow<dev.forgesworn.kithmoot.media.CallAudioActivity>?,
+    microphoneGate: dev.forgesworn.kithmoot.media.MicrophoneGateSettings?,
     modifier: Modifier,
     actions: RoomScreenActions,
 ) {
@@ -887,7 +889,7 @@ private fun RoomScreenContent(
                         onLeave = { actions.onLeaveCall(); callOpen = false; workOpen = false },
                     )
                     AgentsAsk(Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-                    if (state.onCall) AudioActivityPanel(audioActivity, state)
+                    if (state.onCall) AudioActivityPanel(audioActivity, state, microphoneGate)
                 }
                 state.callJoinPending || state.mediaStarting -> Text(if (state.callJoinPending) JOIN_PENDING_LABEL else "Audio and video are starting…",
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
@@ -1120,6 +1122,7 @@ private fun RoomScreenContent(
                         onSetVolume = actions.onSetVolume,
                         alone = { AloneLine(state, ::shareAllowed) },
                         audioActivity = audioActivity,
+                        microphoneGate = microphoneGate.takeIf { state.onCall },
                         notices = { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics) },
                     )
                     AgentsAsk(Modifier.align(Alignment.BottomCenter).padding(12.dp))

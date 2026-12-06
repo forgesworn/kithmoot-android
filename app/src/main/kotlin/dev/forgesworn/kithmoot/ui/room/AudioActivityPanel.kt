@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -17,8 +18,14 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
@@ -36,14 +43,25 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.forgesworn.kithmoot.media.CallAudioActivity
+import dev.forgesworn.kithmoot.media.MicrophoneGateSettings
 import dev.forgesworn.kithmoot.ui.RoomState
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.sqrt
 
 /** Named microphones stay visible when the gallery is collapsed or chat is open. */
 @Composable
-internal fun AudioActivityPanel(activity: StateFlow<CallAudioActivity>?, call: RoomState) {
+internal fun AudioActivityPanel(activity: StateFlow<CallAudioActivity>?, call: RoomState, microphoneGate: MicrophoneGateSettings? = null) {
     val levels = activity?.collectAsStateWithLifecycle()?.value ?: CallAudioActivity()
+    var microphoneOpen by remember(call.roomId, call.onCall) { mutableStateOf(false) }
+    if (microphoneOpen && microphoneGate != null) AlertDialog(
+        onDismissRequest = { microphoneOpen = false },
+        title = { Text("My microphone") },
+        text = {
+            val waveform = levels.microphoneWaveform.takeIf { levels.roomId == call.roomId && call.micOn && !call.micMuted }.orEmpty()
+            MicrophoneGateControls(microphoneGate, waveform)
+        },
+        confirmButton = { TextButton({ microphoneOpen = false }) { Text("Done") } },
+    )
     val self = call.tiles.firstOrNull { it.isSelf }
         ?: ParticipantTile(call.selfParticipant, true, 1, emptyList(), null, false)
     val onCall = call.currentCall?.participants.orEmpty().toSet()
@@ -64,7 +82,9 @@ internal fun AudioActivityPanel(activity: StateFlow<CallAudioActivity>?, call: R
                 val label = if (tile.isSelf) "You" else ownName(tile, profiles, tile.participant)
                     ?.let { keyedName(it, tile.participant, collisions) } ?: NAMELESS
                 val signal = tileMicrophoneReading(tile, levels, call.roomId, call.selfDevice, call.micOn, call.micMuted)
-                AudioSignal(label, signal.reading.level, signal.status, Modifier.width(width),
+                val settings = if (tile.isSelf && microphoneGate != null)
+                    Modifier.clickable(onClickLabel = "My microphone settings") { microphoneOpen = true } else Modifier
+                AudioSignal(label, signal.reading.level, signal.status, Modifier.width(width).then(settings),
                     waveform = signal.reading.waveform, describeLocalMic = tile.isSelf && (tile.micDevice == null || tile.micDevice == call.selfDevice))
             }
         }

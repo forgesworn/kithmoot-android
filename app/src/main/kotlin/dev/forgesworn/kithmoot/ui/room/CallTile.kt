@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.forgesworn.kithmoot.account.npubOf
 import dev.forgesworn.kithmoot.account.shortNpub
 import dev.forgesworn.kithmoot.media.CallVolume
@@ -108,6 +109,7 @@ internal class CallTileContext(
     val roomId: String = "",
     val micOn: Boolean = false,
     val micMuted: Boolean = false,
+    val microphoneGate: dev.forgesworn.kithmoot.media.MicrophoneGateSettings? = null,
 ) {
     fun videoFor(track: TileTrack): VideoTrack? = videos["${track.device}|${track.role}"]
     /** The tile's name, keyed only when somebody else here claims it too;
@@ -276,6 +278,7 @@ internal fun CallTile(
             silenced = tile.isSilencedForYou,
             solid = cue.solidLabel,
             compact = !large,
+            clickLabel = if (tile.isSelf && context.microphoneGate != null) "My microphone settings" else "Who this is and their volume",
             onClick = { personOpen = true },
             modifier = Modifier.align(Alignment.BottomStart).windowInsetsPadding(insets)
                 .onSizeChanged { labelHeightPx = it.height }
@@ -315,6 +318,7 @@ private fun NameLabel(
     silenced: Boolean,
     solid: Boolean,
     compact: Boolean,
+    clickLabel: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     audio: (@Composable () -> Unit)? = null,
@@ -324,7 +328,7 @@ private fun NameLabel(
     Column(
         modifier
             .background(background, RoundedCornerShape(8.dp))
-            .clickable(onClickLabel = "Who this is and their volume", onClick = onClick)
+            .clickable(onClickLabel = clickLabel, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
         Row(if (audio != null) Modifier.fillMaxWidth() else Modifier, verticalAlignment = Alignment.CenterVertically,
@@ -365,6 +369,12 @@ private fun PersonDialog(
                 }
                 val cardName = tile.cardName
                 if (cardName != null && !tile.isSelf) Text(if (cardName.isEmpty()) "You hold their card." else "You hold their card: $cardName", style = MaterialTheme.typography.bodyMedium)
+                if (tile.isSelf) context.microphoneGate?.let { settings ->
+                    val levels = context.audioActivity?.collectAsStateWithLifecycle()?.value
+                    val waveform = levels?.takeIf { it.roomId == context.roomId && context.micOn && !context.micMuted }
+                        ?.microphoneWaveform.orEmpty()
+                    MicrophoneGateControls(settings, waveform)
+                }
                 if (!tile.isSelf) VolumeRow(tile, name, onSetVolume)
             }
         },
