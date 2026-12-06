@@ -231,10 +231,11 @@ private fun IntroCard(person: Person, label: String, profile: PublicProfile?, re
                 PersonAvatar(person.pubkey, label, if (request) null else profile, size = 48.dp)
                 Column {
                     Text(label, style = MaterialTheme.typography.titleMedium)
-                    if (!request) Text(shortNpub(person.pubkey), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!request) Text(person.address ?: shortNpub(person.pubkey), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (request) Text(PeopleWords.REQUEST, style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+            if (!request) person.about?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
             Text(PeopleWords.INTRO, style = MaterialTheme.typography.bodyMedium)
             Text(PeopleWords.INTRO_OLDER, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (request) Text(PeopleWords.INTRO_REQUEST, style = MaterialTheme.typography.bodyMedium)
@@ -388,8 +389,9 @@ internal fun PeopleContactInfo(
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 PersonAvatar(person.pubkey, label, profile, size = 64.dp)
-                Text(shortNpub(person.pubkey), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(person.address ?: shortNpub(person.pubkey), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            if (!person.request) person.about?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
             Text(PeopleWords.PRIVATE_CHAT, style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
             if (person.chatId != null) TextButton({ actions.openChat(person.chatId) }, Modifier.heightIn(min = 48.dp)) { Text(PeopleWords.OPEN_PRIVATE_CHAT) }
             else TextButton(onInvite, Modifier.heightIn(min = 48.dp)) { Text(PeopleWords.INVITE) }

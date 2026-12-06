@@ -3504,7 +3504,7 @@ class RoomViewModel @JvmOverloads constructor(
 
     /** Explicit public profile lookup from People. No account authentication
      * or private-room routing is supplied to the short-lived search pool. */
-    internal suspend fun searchPeopleOnNostr(input: String): List<Pair<String, String?>> = withContext(Dispatchers.IO) {
+    internal suspend fun searchPeopleOnNostr(input: String): List<PeopleSearchResult> = withContext(Dispatchers.IO) {
         val query = requireNotNull(peopleSearchQuery(input))
         val account = requireNotNull(_start.value.account?.pubkey)
         val token = networkPolicy.token()
@@ -3514,9 +3514,11 @@ class RoomViewModel @JvmOverloads constructor(
         }
         fun blocked(peer: String) = peer == account || signetContacts?.let { blockedFor(it, peer) } == true || deviceBlocks?.contains(peer) == true
         check(current())
-        val peer = peopleSearchKey(query)
-        if (peer != null && blocked(peer)) return@withContext emptyList()
         networkPolicy.guardJob(token, currentCoroutineContext()[Job]!!)
+        val address = peopleSearchAddress(query)
+        val peer = if (address != null) resolvePeopleAddress(address, networkPolicy, token) else peopleSearchKey(query)
+        check(current())
+        if (address != null && peer == null || peer != null && blocked(peer)) return@withContext emptyList()
         val relays = if (peer == null) listOf(PEOPLE_SEARCH_RELAY) else listOf(PEOPLE_PROFILE_RELAY, PEOPLE_SEARCH_RELAY)
         val filter = if (peer == null) Filter(kinds = listOf(0), search = query, limit = PEOPLE_SEARCH_LIMIT)
             else Filter(kinds = listOf(0), authors = listOf(peer), limit = PEOPLE_EXACT_PROFILE_LIMIT)
@@ -3539,7 +3541,7 @@ class RoomViewModel @JvmOverloads constructor(
             if (profiles.isNotEmpty()) break
         }
         check(current())
-        if (peer != null && profiles.isEmpty() && !blocked(peer)) return@withContext listOf(peer to null)
+        if (peer != null && profiles.isEmpty() && !blocked(peer)) return@withContext listOf(PeopleSearchResult(peer))
 
         val state = _start.value
         val known = state.follows.orEmpty().toSet() + state.nostrPeople.threads.map { it.peer } +
@@ -3555,7 +3557,7 @@ class RoomViewModel @JvmOverloads constructor(
                 }
             }
         }
-        profiles.map { it.event.pubkey to it.profile.name }
+        profiles.map { it.searchResult(address) }
     }
 
     private suspend fun peopleNostrRelays(authors: List<String>): Map<String, List<String>> {
