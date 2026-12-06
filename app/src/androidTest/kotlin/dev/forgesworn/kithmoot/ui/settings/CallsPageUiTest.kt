@@ -8,12 +8,20 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import dev.forgesworn.kithmoot.media.MICROPHONE_GATE_DEFAULT_DB
+import dev.forgesworn.kithmoot.media.MicrophoneGateSettings
+import dev.forgesworn.kithmoot.ui.room.MicrophoneGateControls
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -45,5 +53,31 @@ class CallsPageUiTest {
         }
         assertEquals(6, opened.size)
         assertEquals(1, compose.onAllNodesWithText("Hide my IP address on calls").fetchSemanticsNodes().size)
+    }
+
+    @Test fun microphoneCalibrationAppliesAThresholdThatCanBeResetAndAdjusted() {
+        val settings = MicrophoneGateSettings.forDevice(InstrumentationRegistry.getInstrumentation().targetContext)
+        val original = settings.thresholdDb.value
+        val meter = flow {
+            while (true) {
+                emit(.001f)
+                delay(60)
+            }
+        }
+        try {
+            settings.setThreshold(null)
+            compose.setContent { MaterialTheme { MicrophoneGateControls(settings, .001f, meter) } }
+            compose.onNodeWithText("Calibrate automatically").performClick()
+            compose.onNodeWithText("Stay quiet for 3 seconds", substring = true).assertIsDisplayed()
+            compose.waitUntil(timeoutMillis = 6_000) { settings.thresholdDb.value == -54 }
+            compose.onNodeWithText("Threshold set to -54 dBFS.").assertIsDisplayed()
+            compose.onNodeWithText("Reset to default").performClick()
+            assertEquals(MICROPHONE_GATE_DEFAULT_DB, settings.thresholdDb.value)
+            compose.onNodeWithContentDescription("Noise gate threshold")
+                .performSemanticsAction(SemanticsActions.SetProgress) { it(-42f) }
+            assertEquals(-42, settings.thresholdDb.value)
+        } finally {
+            settings.setThreshold(original)
+        }
     }
 }

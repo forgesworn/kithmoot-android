@@ -1,6 +1,7 @@
 package dev.forgesworn.kithmoot.media
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -9,6 +10,13 @@ import java.nio.ByteOrder
 class PcmNoiseGateTest {
     private val rate = 48_000
     private val frames = 480
+
+    @Test fun calibrationUsesQuietPeaksAndRejectsInsufficientOrLoudInput() {
+        assertEquals(-54, calibratedGateThreshold(List(29) { -60 } + -12))
+        assertEquals(MICROPHONE_GATE_MIN_DB, calibratedGateThreshold(List(30) { -90 }))
+        assertNull(calibratedGateThreshold(List(30) { -25 }))
+        assertNull(calibratedGateThreshold(List(9) { -60 }))
+    }
 
     private fun block(left: Int, right: Int): ByteBuffer =
         ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.LITTLE_ENDIAN).apply {

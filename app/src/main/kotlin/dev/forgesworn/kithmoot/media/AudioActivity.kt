@@ -9,7 +9,9 @@ data class CallAudioActivity(val microphone: Double? = null, val microphoneWavef
     /** Microphone-only readings, keyed by the device holding that person's mic. */
     val microphones: Map<String, AudioReading> = emptyMap(), val roomId: String? = null,
     /** Somebody else's sound is playing and this device is not speaking: its microphone is hearing them. */
-    val microphoneHearsOthers: Boolean = false)
+    val microphoneHearsOthers: Boolean = false,
+    /** Identifies fresh meter readings even when consecutive samples are identical. */
+    val microphoneSample: Long = 0)
 data class DeviceAudioActivity(val microphone: Double? = null, val incoming: Map<String, Double?> = emptyMap(), val sample: Long = 0,
     val microphoneWaveform: List<Float> = emptyList(), val incomingWaveforms: Map<String, List<Float>> = emptyMap(),
     val microphones: Map<String, AudioReading> = emptyMap(),

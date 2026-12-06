@@ -2,7 +2,10 @@ package dev.forgesworn.kithmoot.ui.room
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -14,7 +17,13 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -23,32 +32,99 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.forgesworn.kithmoot.media.CallAudioActivity
+import dev.forgesworn.kithmoot.media.MICROPHONE_GATE_CALIBRATION_MS
 import dev.forgesworn.kithmoot.media.MICROPHONE_GATE_DEFAULT_DB
 import dev.forgesworn.kithmoot.media.MICROPHONE_GATE_MAX_DB
 import dev.forgesworn.kithmoot.media.MICROPHONE_GATE_MIN_DB
+import dev.forgesworn.kithmoot.media.MICROPHONE_GATE_MIN_READINGS
 import dev.forgesworn.kithmoot.media.MicrophoneGateSettings
+import dev.forgesworn.kithmoot.media.calibratedGateThreshold
+import dev.forgesworn.kithmoot.media.microphonePeakDb
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
-import kotlin.math.log10
 import kotlin.math.roundToInt
 
 @Composable
-internal fun MicrophoneGateControls(settings: MicrophoneGateSettings, waveform: List<Float>) {
-    MicrophoneGateControls(settings, waveform.maxOfOrNull { abs(it) })
+internal fun LiveMicrophoneGateControls(
+    settings: MicrophoneGateSettings,
+    activity: StateFlow<CallAudioActivity>?,
+    roomId: String?,
+    micLive: Boolean,
+) {
+    val levels = activity?.collectAsStateWithLifecycle()?.value
+    val peak = levels?.takeIf { micLive && it.roomId == roomId }?.microphoneWaveform?.maxOfOrNull { abs(it) }
+    val readings = remember(activity, roomId, micLive) {
+        activity?.takeIf { micLive }?.drop(1)?.distinctUntilChangedBy { it.microphoneSample }?.mapNotNull { update ->
+            update.takeIf { it.roomId == roomId && it.microphoneSample > 0 }?.microphoneWaveform?.maxOfOrNull { abs(it) }
+        }
+    }
+    MicrophoneGateControls(settings, peak, readings, "Turn on your microphone to calibrate.")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun MicrophoneGateControls(settings: MicrophoneGateSettings, peak: Float?) {
+internal fun MicrophoneGateControls(
+    settings: MicrophoneGateSettings,
+    peak: Float?,
+    readings: Flow<Float>?,
+    calibrationHint: String = "Test your microphone to calibrate.",
+) {
     val threshold = settings.thresholdDb.collectAsStateWithLifecycle().value
-    val peakDb = peak?.let { (20 * log10(it.coerceAtLeast(.000032f))).roundToInt().coerceIn(-90, 0) }
+    val peakDb = peak?.let(::microphonePeakDb)
+    val canCalibrate = peak != null && readings != null
+    var calibrating by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<String?>(null) }
+    fun setManually(db: Int?) {
+        calibrating = false
+        result = null
+        settings.setThreshold(db)
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        if (calibrating) result = "Calibration stopped. Your threshold was kept."
+        calibrating = false
+    }
+    LaunchedEffect(calibrating, canCalibrate, readings) {
+        if (!calibrating) return@LaunchedEffect
+        if (!canCalibrate) {
+            calibrating = false
+            result = "Calibration stopped. Your threshold was kept."
+            return@LaunchedEffect
+        }
+        val peaks = mutableListOf<Int>()
+        withTimeoutOrNull(MICROPHONE_GATE_CALIBRATION_MS) {
+            readings.collect { if (it.isFinite()) peaks.add(microphonePeakDb(it)) }
+        }
+        if (!calibrating) return@LaunchedEffect
+        val automatic = calibratedGateThreshold(peaks)
+        calibrating = false
+        result = when {
+            peaks.size < MICROPHONE_GATE_MIN_READINGS -> "Couldn’t measure enough microphone input. Try again."
+            automatic == null -> "It was too loud to calibrate. Try again when it’s quieter."
+            else -> {
+                settings.setThreshold(automatic)
+                "Threshold set to $automatic dBFS."
+            }
+        }
+    }
     val colours = MaterialTheme.colorScheme
     Surface(shape = MaterialTheme.shapes.medium, color = colours.surfaceVariant) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth().toggleable(threshold != null, role = Role.Switch) { on ->
-                settings.setThreshold(if (on) MICROPHONE_GATE_DEFAULT_DB else null)
+                setManually(if (on) MICROPHONE_GATE_DEFAULT_DB else null)
             }, verticalAlignment = Alignment.CenterVertically) {
                 Text("Noise gate", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 Switch(checked = threshold != null, onCheckedChange = null)
@@ -89,7 +165,7 @@ internal fun MicrophoneGateControls(settings: MicrophoneGateSettings, peak: Floa
                 }
                 Slider(
                     value = threshold.toFloat(),
-                    onValueChange = { settings.setThreshold(it.roundToInt()) },
+                    onValueChange = { setManually(it.roundToInt()) },
                     valueRange = MICROPHONE_GATE_MIN_DB.toFloat()..MICROPHONE_GATE_MAX_DB.toFloat(),
                     steps = MICROPHONE_GATE_MAX_DB - MICROPHONE_GATE_MIN_DB - 1,
                     colors = SliderDefaults.colors(
@@ -100,6 +176,27 @@ internal fun MicrophoneGateControls(settings: MicrophoneGateSettings, peak: Floa
                     ),
                     modifier = Modifier.semantics { contentDescription = "Noise gate threshold" },
                 )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    enabled = canCalibrate,
+                    onClick = {
+                        result = if (calibrating) "Calibration cancelled. Your threshold was kept." else null
+                        calibrating = !calibrating
+                    },
+                ) { Text(if (calibrating) "Cancel calibration" else "Calibrate automatically") }
+                TextButton(
+                    enabled = threshold != null && threshold != MICROPHONE_GATE_DEFAULT_DB,
+                    onClick = {
+                        setManually(MICROPHONE_GATE_DEFAULT_DB)
+                        result = "Threshold reset to $MICROPHONE_GATE_DEFAULT_DB dBFS."
+                    },
+                ) { Text("Reset to default") }
+            }
+            val status = if (calibrating) "Stay quiet for 3 seconds while we measure background noise."
+                else result ?: calibrationHint.takeUnless { canCalibrate }
+            Box(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+                status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
         }
     }
