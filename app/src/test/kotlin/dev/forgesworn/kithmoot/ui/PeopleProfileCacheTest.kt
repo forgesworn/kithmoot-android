@@ -38,6 +38,24 @@ class PeopleProfileCacheTest {
         assertEquals("Rowan", results.single().profile.name)
     }
 
+    @Test fun `an exact address displays a signed profile and only its matching address`() {
+        val address = assertNotNull(peopleSearchAddress(assertNotNull(peopleSearchQuery(" _@Ellis.test "))))
+        assertEquals("_@ellis.test", address.value)
+        assertNull(peopleSearchQuery("ellis@127.0.0.1"))
+        assertNull(peopleSearchQuery("nsec1private@ellis.test"))
+        val signed = Events.sign(ByteArray(32) { 1 }, 0, 100, emptyList(),
+            """{"name":"Ellis","nip05":"_@ellis.test","about":"Illustration and printmaking","picture":"https://ellis.test/photo.png"}""")
+        val match = peopleSearchProfiles(listOf(signed), address.value, 100, signed.pubkey).single()
+        val person = match.searchResult(address)
+        assertEquals(signed.pubkey, person.pubkey)
+        assertEquals("Ellis", person.profile?.name)
+        assertEquals("https://ellis.test/photo.png", person.profile?.picture)
+        assertEquals("Illustration and printmaking", person.about)
+        assertEquals(address.value, person.profile?.nip05)
+        assertNull(match.searchResult(peopleSearchAddress("_@other.test")).profile?.nip05)
+        assertNull(match.searchResult(null).profile?.nip05)
+    }
+
     @Test fun `verified names and picture URLs survive a new cache instance without a relay request`() = runTest {
         val storage = Memory()
         PeopleProfileCache(account, storage) { 100 }.put(listOf(event))

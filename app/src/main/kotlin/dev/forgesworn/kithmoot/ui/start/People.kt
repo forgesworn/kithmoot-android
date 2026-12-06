@@ -87,6 +87,8 @@ import dev.forgesworn.kithmoot.account.AccountNetworkMode
 import dev.forgesworn.kithmoot.ui.directChatName
 import dev.forgesworn.kithmoot.ui.peopleSearchKey
 import dev.forgesworn.kithmoot.ui.peopleSearchQuery
+import dev.forgesworn.kithmoot.ui.peopleSearchAddress
+import dev.forgesworn.kithmoot.ui.PeopleSearchResult
 import dev.forgesworn.kithmoot.ui.room.PublicProfile
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
@@ -115,16 +117,17 @@ internal data class Person(
     val request: Boolean = false,
     val publicResult: Boolean = false,
     val searchName: String? = null,
+    val about: String? = null,
+    val address: String? = null,
 )
 
 /**
  * A row's second line, as on the web: a Signet contact's tier and "checked"
  * when the directory shares them, else "Signet"; a card's "Contact card".
- * Someone only followed shows nothing: a Nostr address would be shown only
- * once verified, and this app does not verify them, so it shows none.
+ * A public search result shows its verified address or a shortened key.
  */
 internal fun personSubline(person: Person): String? = when {
-    person.publicResult -> person.name?.let { shortNpub(person.pubkey) }
+    person.publicResult -> person.address ?: person.name?.let { shortNpub(person.pubkey) }
     person.signet -> listOfNotNull(person.tier, "checked".takeIf { person.checked }).joinToString(" · ").ifEmpty { "Signet" }
     person.card -> "Contact card"
     person.chatId != null -> PeopleWords.PRIVATE_CHAT
@@ -246,7 +249,7 @@ data class PeopleActions(
     val loadNostrRelays: () -> Unit = {},
     val saveNostrRelays: (List<String>) -> Unit = {},
     val openChat: (String) -> Unit = {},
-    val searchNostr: suspend (String) -> List<Pair<String, String?>> = { emptyList() },
+    val searchNostr: suspend (String) -> List<PeopleSearchResult> = { emptyList() },
 )
 
 /** One line of the list, in order, so the A to Z strip can point at where a row really sits. */
@@ -295,18 +298,24 @@ fun PeopleDestination(
     var notice by remember(state.account?.pubkey) { mutableStateOf("") }
     val canSearchNostr = state.account != null && state.publicProfiles && state.accountNetworkMode == AccountNetworkMode.NOSTR
     var submitted by remember(state.account?.pubkey, canSearchNostr) { mutableStateOf<String?>(null) }
-    var publicResults by remember(state.account?.pubkey, canSearchNostr, query) { mutableStateOf<List<Pair<String, String?>>>(emptyList()) }
+    var publicResults by remember(state.account?.pubkey, canSearchNostr, query) { mutableStateOf<List<PeopleSearchResult>>(emptyList()) }
     var searchNote by remember(state.account?.pubkey, canSearchNostr, query) { mutableStateOf("") }
     var lastSearch by remember { mutableStateOf(-1_500L) }
     LaunchedEffect(state.account?.pubkey, canSearchNostr, submitted) {
         val term = submitted ?: return@LaunchedEffect
         if (!canSearchNostr) return@LaunchedEffect
-        searchNote = "Searching Nostr…"
+        val address = peopleSearchAddress(term)
+        searchNote = if (address == null) "Searching Nostr…" else "Looking up Nostr address…"
         try {
             publicResults = actions.searchNostr(term)
-            searchNote = if (publicResults.isEmpty()) "No matching Nostr profiles found." else ""
+            searchNote = when {
+                publicResults.isNotEmpty() -> ""
+                address != null -> "No profile found for that Nostr address."
+                else -> "No matching Nostr profiles found."
+            }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { searchNote = "The Nostr search relay could not be reached. Try again." }
+        catch (_: Exception) { searchNote = if (address == null) "The Nostr search relay could not be reached. Try again."
+            else "Could not look up that Nostr address. Try again." }
         submitted = null
     }
     val twoPane = listWidth != null
@@ -314,12 +323,14 @@ fun PeopleDestination(
     androidx.compose.runtime.SideEffect { onThreadShown(shown) }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onThreadShown(false) } }
 
-    val sorted = peopleSections(state, query, publicResults.toMap())
+    val sorted = peopleSections(state, query, publicResults.associate { it.pubkey to it.profile?.name })
     val everyone = peopleSections(state).let { it.messages + it.contacts + it.following }.associateBy { it.pubkey }
     val localKeys = (sorted.messages + sorted.contacts + sorted.following).mapTo(HashSet()) { it.pubkey }
     val blocked = state.signetContacts.blocked + state.blockedHere.map { it.participant }
-    val discovered = publicResults.filter { (key, _) -> key !in localKeys && key !in blocked && key != state.account?.pubkey }
-        .map { (key, name) -> Person(key, name, publicResult = true) }
+    val pastedKey = peopleSearchKey(query.trim())?.takeIf { it !in everyone && it !in blocked && it != state.account?.pubkey }
+    val discovered = publicResults.filter { it.pubkey !in localKeys && it.pubkey !in blocked && it.pubkey != state.account?.pubkey }
+        .map { Person(it.pubkey, it.profile?.name, publicResult = true, address = it.profile?.nip05) }
+        .ifEmpty { listOfNotNull(pastedKey?.let { Person(it, null, publicResult = true) }) }
     // Someone blocked leaves People, and their thread closes with a line in the list's status.
     val blockedOpen = thread?.takeIf { it in blocked }
     LaunchedEffect(blockedOpen) {
@@ -335,11 +346,18 @@ fun PeopleDestination(
     val inbox = state.nostrPeople
     LaunchedEffect(state.account?.pubkey) { actions.loadNostrRelays() }
 
+    fun openThread(key: String, showInfo: Boolean) {
+        thread = key
+        infoOpen = showInfo
+        notice = ""
+        if (canSearchNostr && key == pastedKey && submitted == null && publicResults.none { it.pubkey == key }) submitted = key
+    }
+
     val listPane: @Composable (Modifier) -> Unit = { paneModifier ->
         PeopleList(state, actions, sorted, discovered, query, { query = it }, searchOpen, { searchOpen = it },
             canSearchNostr, searchNote, { searchNote = it }, { submitted = it }, submitted, lastSearch, { lastSearch = it },
-            thread, notice, insets, accountButton, now, online, onOpen = { key -> thread = key; infoOpen = false; notice = "" },
-            onInfo = { key -> thread = key; infoOpen = true; notice = "" },
+            thread, notice, insets, accountButton, now, online, onOpen = { key -> openThread(key, false) },
+            onInfo = { key -> openThread(key, true) },
             onBlock = { key, name -> actions.block(key); notice = PeopleWords.blockedHere(name) },
             onSetUp = { relaysOpen = true }, onAdd = { addOpen = true }, onLink = { linkOpen = true }, modifier = paneModifier)
     }
@@ -348,10 +366,12 @@ fun PeopleDestination(
         if (peer == null) Box(paneModifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
             Text(PeopleWords.PICK_SOMEONE, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            val person = everyone[peer] ?: discovered.find { it.pubkey == peer } ?: Person(peer, null)
+            val selected = everyone[peer] ?: discovered.find { it.pubkey == peer } ?: Person(peer, null)
+            val result = publicResults.find { it.pubkey == peer }?.takeUnless { selected.request }
+            val person = selected.copy(searchName = result?.profile?.name, about = result?.about, address = result?.profile?.nip05)
             val profiles = if (state.publicProfiles && !person.request) state.privateChatProfiles + state.followProfiles else emptyMap()
             val label = personLabel(person, profiles)
-            val profile = profiles[peer]
+            val profile = result?.profile ?: profiles[peer]
             val threadInsets = if (twoPane) insets else insets
             val pane: @Composable (Modifier) -> Unit = { m ->
                 PeopleThreadPane(state, person, label, profile, actions, onBack = if (twoPane) null else ({ thread = null }),
@@ -380,7 +400,7 @@ fun PeopleDestination(
     LaunchedEffect(blockedNotice) { if (blockedNotice != null) notice = PeopleWords.blockedHere(blockedNotice) }
 
     inviteFor?.let { peer ->
-        val person = everyone[peer] ?: Person(peer, null)
+        val person = everyone[peer] ?: discovered.find { it.pubkey == peer } ?: Person(peer, null)
         val label = personLabel(person, if (state.publicProfiles && !person.request) state.privateChatProfiles + state.followProfiles else emptyMap())
         InviteMenu(state, person, label, actions, onSetUp = { relaysOpen = true }, onDismiss = { inviteFor = null })
     }
@@ -465,7 +485,7 @@ private fun PeopleList(
     else if (state.followsError != null && state.follows == null) { lines += ListLine.Heading(PeopleWords.FOLLOWING); lines += ListLine.Item("following-error") }
     else if (following.isNotEmpty()) { lines += ListLine.Heading(PeopleWords.FOLLOWING); following.forEach { lines += ListLine.Row(it, "follow") } }
     if (discovered.isNotEmpty()) { lines += ListLine.Heading(PeopleWords.ON_NOSTR); discovered.forEach { lines += ListLine.Row(it, "nostr") } }
-    if (canSearchNostr && term != null) lines += ListLine.Item("search-row")
+    if (canSearchNostr && term != null && (peopleSearchKey(term) == null || discovered.isEmpty())) lines += ListLine.Item("search-row")
     if (searchNote.isNotEmpty() || notice.isNotEmpty() || query.isNotBlank() && nobody && discovered.isEmpty()) lines += ListLine.Item("search-status")
 
     // The A to Z strip: where each character's first row sits in the list.
@@ -489,7 +509,12 @@ private fun PeopleList(
     val requests = (sections.messages).filter { it.request }.mapTo(HashSet()) { it.pubkey }
     LaunchedEffect(listState, state.account?.pubkey, state.publicProfiles) {
         if (!state.publicProfiles) return@LaunchedEffect
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.substringAfter("-person-", "")?.takeIf { k -> k.isNotEmpty() } } }
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.mapNotNull {
+                (it.key as? String)?.takeUnless { key -> key.startsWith("nostr-person-") }
+                    ?.substringAfter("-person-", "")?.takeIf { key -> key.isNotEmpty() }
+            }
+        }
             .collectLatest { keys -> delay(PROFILE_SETTLE_MS); keys.filter { it !in requests }.takeIf { it.isNotEmpty() }?.let(actions.lookUpProfiles) }
     }
 
@@ -511,6 +536,7 @@ private fun PeopleList(
             Column(Modifier.padding(horizontal = 16.dp)) {
                 OutlinedTextField(query, { onQuery(it); onSubmit(null) }, Modifier.fillMaxWidth().padding(bottom = 8.dp), singleLine = true,
                     label = { Text("Find a person") },
+                    placeholder = { Text("Name, Nostr address or npub") },
                     trailingIcon = { if (query.isNotEmpty()) IconButton({ onQuery(""); onSubmit(null) }) { Icon(Icons.Filled.Close, "Clear search") } })
             }
         }
@@ -573,8 +599,11 @@ private fun PeopleList(
                                 val at = android.os.SystemClock.elapsedRealtime()
                                 if (at - lastSearch >= 1_500) { onLastSearch(at); onSubmit(term) } else onSearchNote("Wait a moment and try again.")
                             }.padding(horizontal = 8.dp, vertical = 8.dp), verticalArrangement = Arrangement.Center) {
-                            Text(PeopleWords.searchRow(query.trim()), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(PeopleWords.SEARCH_SUB, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            val address = term?.let(::peopleSearchAddress)
+                            Text(if (address == null) PeopleWords.searchRow(query.trim()) else "Look up ${address.value}",
+                                style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(if (address == null) PeopleWords.SEARCH_SUB else "Asks ${address.domain}",
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         "search-status" -> Text(searchNote.ifEmpty { notice.ifEmpty { "No matching contacts or conversations." } },
                             Modifier.padding(horizontal = 8.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite })
