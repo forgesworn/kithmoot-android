@@ -1,3 +1,7 @@
+## 0.6.211 (6 December 2026)
+
+Tap your own tile in a call to set a microphone noise gate. The live level meter shows you where to set the threshold, and the app remembers it for your next call.
+
 ## 0.6.200 (2 December 2026)
 
 Use **Run diagnostics** in Chats when the room list is empty. Check whether KithMoot could open the rooms on this phone, reconnect the saved account or decrypt its room bookmarks. Retry the failed step from the result.

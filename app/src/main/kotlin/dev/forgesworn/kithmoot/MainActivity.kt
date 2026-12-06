@@ -425,7 +425,8 @@ class MainActivity : ComponentActivity() {
                                 onToggleMic = model::toggleMicrophone, onBack = backToCall, onLeave = model::leave,
                                 onStopRecording = model::stopNativeRecording, onToggleRecordingPause = model::toggleNativeRecordingPause,
                                 videos = callVideos, eglBase = model.eglBase, onSetVolume = model::setCallVolume,
-                                audioActivity = model.audioActivity, onStopSharing = model::stopScreenShare)
+                                audioActivity = model.audioActivity, microphoneGate = model.microphoneGate,
+                                onStopSharing = model::stopScreenShare)
                         }) else null,
                         callRoomId = callRoom.roomId.takeIf { callStage == Stage.ROOM },
                         onBackToCall = backToCall,

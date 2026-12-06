@@ -107,6 +107,7 @@ internal fun CallView(
     modifier: Modifier = Modifier,
     audioActivity: kotlinx.coroutines.flow.StateFlow<dev.forgesworn.kithmoot.media.CallAudioActivity>? = null,
     voiceRoster: Boolean = true,
+    microphoneGate: dev.forgesworn.kithmoot.media.MicrophoneGateSettings? = null,
     notices: @Composable () -> Unit = {},
 ) {
     val context = CallTileContext(
@@ -121,6 +122,7 @@ internal fun CallView(
         agentsHearing = if (state.agentsMayHear) state.agentParticipants else emptySet(),
         sameNamed = sameNamed(state.tiles, if (state.profilesEnabled) state.profiles else emptyMap()),
         audioActivity = audioActivity, showAudio = true, roomId = state.roomId, micOn = state.micOn, micMuted = state.micMuted,
+        microphoneGate = microphoneGate,
     )
     val present = state.tiles.filter { !it.isSelf }.map { it.participant }
     val speaker = rememberActiveSpeaker(state.speaking, present)

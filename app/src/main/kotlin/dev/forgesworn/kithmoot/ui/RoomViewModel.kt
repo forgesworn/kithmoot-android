@@ -1572,6 +1572,7 @@ class RoomViewModel @JvmOverloads constructor(
     val videos: StateFlow<Map<String, VideoTrack>> = _videos.asStateFlow()
     private val _audioActivity = MutableStateFlow(dev.forgesworn.kithmoot.media.CallAudioActivity())
     val audioActivity = _audioActivity.asStateFlow()
+    val microphoneGate = dev.forgesworn.kithmoot.media.MicrophoneGateSettings.forDevice(application)
 
     private var sessionScope: CoroutineScope? = null
     private var closingChatComposer: Job? = null
@@ -8511,6 +8512,7 @@ class RoomViewModel @JvmOverloads constructor(
                     synchronized(mediaControlLock) {
                         if (session !== live || engine != null) return@synchronized false
                         Log.i(JOIN_LOG, "media built in ${android.os.SystemClock.elapsedRealtime() - begun}ms")
+                        media.microphoneGate = microphoneGate
                         engine = media
                         iceSelector?.attach { servers -> media.updateIceServers(servers) }
                         if (media.localMedia.usesFrontCamera() != diagnosticCameraFront) media.localMedia.switchCamera()

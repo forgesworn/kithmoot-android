@@ -216,6 +216,8 @@ class WebRtcEngine(
      * [dispose] gives them back.
      */
     private val playbackAudio = PlaybackAudio()
+    private val captureGate = PcmNoiseGate()
+    @Volatile internal var microphoneGate: MicrophoneGateSettings? = null
     private val recordingLock = Any()
     @Volatile private var audioRecording: CallAudioCapture? = null
     private var recordingVideo: RecordingVideoScene? = null
@@ -314,7 +316,11 @@ class WebRtcEngine(
             .setAudioBufferCallback { buffer, format, channels, rate, bytes, timestamp ->
                 // Measured before any app sound is mixed in, so the speaking
                 // cue follows this person's voice rather than a shared video.
-                if (format == android.media.AudioFormat.ENCODING_PCM_16BIT) runCatching { microphoneLevel.addPcm16(buffer, bytes) }
+                if (format == android.media.AudioFormat.ENCODING_PCM_16BIT) {
+                    runCatching { microphoneLevel.addPcm16(buffer, bytes) }
+                    val threshold = if (playbackAudio.microphone) microphoneGate?.thresholdDb?.value else null
+                    captureGate.apply(buffer, channels, rate, bytes, threshold)
+                }
                 playbackAudio.fill(buffer, format, channels, rate, bytes)
                 // The buffer now contains exactly the outgoing, post-mute
                 // microphone/app mix. Never tap the raw microphone above.
