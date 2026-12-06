@@ -31,6 +31,7 @@ import dev.forgesworn.kithmoot.media.MicrophoneGateSettings
 import dev.forgesworn.kithmoot.ui.GuestDeviceChecks
 import dev.forgesworn.kithmoot.ui.isGranted
 import dev.forgesworn.kithmoot.ui.room.MicrophoneGateControls
+import kotlinx.coroutines.flow.MutableSharedFlow
 
 @Composable
 internal fun MicrophonePage(visible: Boolean, callUsesMicrophone: Boolean) {
@@ -39,6 +40,7 @@ internal fun MicrophonePage(visible: Boolean, callUsesMicrophone: Boolean) {
     val scope = rememberCoroutineScope()
     val devices = remember(context) { GuestDeviceChecks(context) }
     val settings = remember(context) { MicrophoneGateSettings.forDevice(context) }
+    val readings = remember { MutableSharedFlow<Float>(extraBufferCapacity = 1) }
     val canTest = visible && !callUsesMicrophone
     var testing by remember { mutableStateOf(false) }
     var requesting by remember { mutableStateOf(false) }
@@ -56,7 +58,10 @@ internal fun MicrophonePage(visible: Boolean, callUsesMicrophone: Boolean) {
         if (!canTest || !owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
         error = null
         testing = true
-        devices.startMicrophoneMeter(scope, onLevel = { peak = it }, onFailure = {
+        devices.startMicrophoneMeter(scope, onLevel = {
+            peak = it
+            readings.tryEmit(it)
+        }, onFailure = {
             stop()
             error = "Couldn’t start the microphone. Check Android’s microphone access and try again."
         })
@@ -75,7 +80,9 @@ internal fun MicrophonePage(visible: Boolean, callUsesMicrophone: Boolean) {
 
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Test privately on this phone. Your settings apply to future calls.", style = MaterialTheme.typography.bodyMedium)
-        MicrophoneGateControls(settings, if (canTest) peak else null)
+        MicrophoneGateControls(settings, if (canTest) peak else null, readings,
+            if (callUsesMicrophone) "Open your microphone settings in the call to calibrate."
+            else "Test your microphone to calibrate.")
         Button(
             enabled = canTest && !requesting,
             onClick = {
@@ -91,7 +98,6 @@ internal fun MicrophonePage(visible: Boolean, callUsesMicrophone: Boolean) {
             },
         ) { Text(if (testing) "Stop test" else "Test microphone") }
         val status = when {
-            callUsesMicrophone -> "Open your microphone settings in the call to see its live level."
             error != null -> error
             testing && peak == null -> "Starting microphone…"
             testing -> "Speak, then pause to see where the background noise sits."

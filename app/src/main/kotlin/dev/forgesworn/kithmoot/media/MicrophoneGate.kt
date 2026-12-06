@@ -7,12 +7,25 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
 const val MICROPHONE_GATE_MIN_DB = -70
 const val MICROPHONE_GATE_MAX_DB = -20
 const val MICROPHONE_GATE_DEFAULT_DB = -48
+internal const val MICROPHONE_GATE_CALIBRATION_MS = 3_000L
+internal const val MICROPHONE_GATE_MIN_READINGS = 10
+
+internal fun microphonePeakDb(peak: Float): Int =
+    (20 * log10(peak.coerceAtLeast(.000032f))).roundToInt().coerceIn(-90, 0)
+
+internal fun calibratedGateThreshold(peaksDb: List<Int>): Int? {
+    if (peaksDb.size < MICROPHONE_GATE_MIN_READINGS) return null
+    // Ignore brief bumps and leave room for the gate's 4 dB hysteresis.
+    val floor = peaksDb.sorted()[(peaksDb.size * 9 - 1) / 10]
+    return (floor + 6).coerceAtLeast(MICROPHONE_GATE_MIN_DB).takeIf { it <= MICROPHONE_GATE_MAX_DB }
+}
 
 /** The outgoing microphone setting belongs to this device. */
 class MicrophoneGateSettings private constructor(context: Context) {

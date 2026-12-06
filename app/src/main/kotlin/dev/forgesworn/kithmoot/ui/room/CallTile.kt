@@ -26,8 +26,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.MicOff
@@ -68,7 +70,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.forgesworn.kithmoot.account.npubOf
 import dev.forgesworn.kithmoot.account.shortNpub
 import dev.forgesworn.kithmoot.media.CallVolume
@@ -361,7 +362,7 @@ private fun PersonDialog(
         onDismissRequest = onDone,
         title = { Text(if (tile.isSelf) "You" else name) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SelectionContainer { Text(npubOf(tile.participant)) }
                 Text(micLine(tile), style = MaterialTheme.typography.bodyMedium)
                 if (tile.isSelf && tile.deviceCount > 1) {
@@ -370,10 +371,7 @@ private fun PersonDialog(
                 val cardName = tile.cardName
                 if (cardName != null && !tile.isSelf) Text(if (cardName.isEmpty()) "You hold their card." else "You hold their card: $cardName", style = MaterialTheme.typography.bodyMedium)
                 if (tile.isSelf) context.microphoneGate?.let { settings ->
-                    val levels = context.audioActivity?.collectAsStateWithLifecycle()?.value
-                    val waveform = levels?.takeIf { it.roomId == context.roomId && context.micOn && !context.micMuted }
-                        ?.microphoneWaveform.orEmpty()
-                    MicrophoneGateControls(settings, waveform)
+                    LiveMicrophoneGateControls(settings, context.audioActivity, context.roomId, context.micOn && !context.micMuted)
                 }
                 if (!tile.isSelf) VolumeRow(tile, name, onSetVolume)
             }
