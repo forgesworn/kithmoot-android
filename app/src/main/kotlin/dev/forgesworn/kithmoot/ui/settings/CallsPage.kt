@@ -116,6 +116,9 @@ internal fun CallsPage(
     nodeSummary: String? = null,
     onOpen: (SettingsPage) -> Unit,
 ) {
+    SettingsSection(null) {
+        SettingsNavRow("My microphone", "Test your input and set the noise gate") { onOpen(SettingsPage.MICROPHONE) }
+    }
     Column(Modifier.fillMaxWidth().padding(start = RowHorizontal, end = RowHorizontal, top = 12.dp, bottom = 4.dp)) {
         Text(view.head, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite; heading() })

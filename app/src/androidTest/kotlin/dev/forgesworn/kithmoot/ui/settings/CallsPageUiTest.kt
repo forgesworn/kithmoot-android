@@ -36,13 +36,14 @@ class CallsPageUiTest {
     @Test fun everyRowOpensItsPage() {
         val opened = mutableListOf<SettingsPage>()
         compose.setContent { MaterialTheme { CallsPage(view, hideIpOnCalls = false, onHideIpOnCalls = {}, publicShown = true, onOpen = { opened += it }) } }
-        for ((title, page) in listOf("Call relay on this phone" to SettingsPage.CALL_RELAY, "Your Spry node" to SettingsPage.SPRY,
+        for ((title, page) in listOf("My microphone" to SettingsPage.MICROPHONE,
+            "Call relay on this phone" to SettingsPage.CALL_RELAY, "Your Spry node" to SettingsPage.SPRY,
             "Relay server" to SettingsPage.RELAY_SERVER, "Public call relays" to SettingsPage.PUBLIC_RELAYS, "Advanced" to SettingsPage.CALL_ADVANCED)) {
             compose.onNodeWithText(title).assertHasClickAction().performSemanticsAction(SemanticsActions.OnClick)
             compose.waitForIdle()
             assertEquals(page, opened.lastOrNull())
         }
-        assertEquals(5, opened.size)
+        assertEquals(6, opened.size)
         assertEquals(1, compose.onAllNodesWithText("Hide my IP address on calls").fetchSemanticsNodes().size)
     }
 }

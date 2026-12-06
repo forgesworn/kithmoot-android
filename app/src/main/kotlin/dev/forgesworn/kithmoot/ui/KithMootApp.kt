@@ -1154,6 +1154,7 @@ fun KithMootApp(
                         // Released: its row is in Settings › Calls, off until the person turns it on.
                         // The Developer page's previews stay debug-only (SettingsScreen).
                         callRelay = remember(model) { model.callRelayPanel() },
+                        callUsesMicrophone = callBusy,
                         notificationSettings = { dev.forgesworn.kithmoot.notifications.NotificationSettings(model.notifications, null, showHeading = false,
                             prompt = promptFor(null), savedRoomCount = startState.savedRooms.size, invitationAccount = startState.invitationAlertAccount()) },
                         onRunDiagnostics = { model.launchDiagnostics(target = model.diagnosticTarget().let {
