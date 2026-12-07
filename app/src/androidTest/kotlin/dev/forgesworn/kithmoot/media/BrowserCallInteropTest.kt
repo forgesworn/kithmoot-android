@@ -29,6 +29,11 @@ import java.util.concurrent.atomic.AtomicReference
 class BrowserCallInteropTest {
     private enum class VideoCase { BROWSER_REOFFER, UNSIGNALLED }
 
+    private enum class BrowserPeer(val argument: String, val script: String, val source: String) {
+        RELEASED("released", "browser-peer-current.js", "source-current.json"),
+        LEGACY("legacy", "browser-peer.js", "source.json"),
+    }
+
     @get:Rule val activity = ActivityScenarioRule(MainActivity::class.java)
     @Test fun browserAndNativeExchangeMediaWithNativePolite() = exchange(true)
     @Test fun browserAndNativeExchangeMediaWithNativeImpolite() = exchange(false)
@@ -44,11 +49,16 @@ class BrowserCallInteropTest {
 
     /** Opt-in, emulator-only endurance check; ordinary CI keeps its short exchanges. */
     @Test fun browserAndNativeSustainMediaAcrossRecovery() {
-        val seconds = InstrumentationRegistry.getArguments().getString("callSoakSeconds")?.toIntOrNull()
+        val arguments = InstrumentationRegistry.getArguments()
+        val seconds = arguments.getString("callSoakSeconds")?.toIntOrNull()
         org.junit.Assume.assumeTrue("Set callSoakSeconds for an explicit endurance run", seconds != null)
         val duration = requireNotNull(seconds)
         require(duration in 60..2700) { "callSoakSeconds must be between 60 and 2700" }
-        exchange(true, soakSeconds = duration)
+        val peerName = arguments.getString("callSoakBrowserPeer") ?: BrowserPeer.RELEASED.argument
+        val browserPeer = requireNotNull(BrowserPeer.entries.find { it.argument == peerName }) {
+            "callSoakBrowserPeer must be released or legacy"
+        }
+        exchange(true, soakSeconds = duration, browserPeer = browserPeer)
     }
 
     /**
@@ -244,10 +254,20 @@ class BrowserCallInteropTest {
         nativeLow: Boolean, relayOnly: Boolean = false, captureAudio: Boolean = false,
         captureVideo: Boolean = false, soakSeconds: Int = 0, activityProbe: Boolean = false,
         videoCase: VideoCase? = null,
+        browserPeer: BrowserPeer = if (videoCase == null) BrowserPeer.LEGACY else BrowserPeer.RELEASED,
     ) {
         assertTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
+        val assets = instrumentation.context.assets
+        val browserSourceSha256 = if (soakSeconds > 0) {
+            val metadata = assets.open(browserPeer.source).bufferedReader().use { it.readText() }
+            org.json.JSONObject(metadata).getString("sha256").also { actual ->
+                require(actual.matches(Regex("[a-f0-9]{64}"))) { "Invalid browser peer source SHA-256" }
+                val expected = InstrumentationRegistry.getArguments().getString("callSoakBrowserPeerSha256")
+                require(expected == null || actual == expected) { "Browser peer source SHA-256 mismatch for ${browserPeer.argument}" }
+            }
+        } else null
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.RECORD_AUDIO)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val failure = AtomicReference<String?>(null)
@@ -452,8 +472,7 @@ class BrowserCallInteropTest {
                     capturedVideo.incrementAndGet()
                 } finally { frame.release() }
             }, 0, 66, TimeUnit.MILLISECONDS)
-            val asset = if (videoCase == null) "browser-peer.js" else "browser-peer-current.js"
-            val code = instrumentation.context.assets.open(asset).bufferedReader().use { it.readText() }
+            val code = assets.open(browserPeer.script).bufferedReader().use { it.readText() }
             activity.scenario.onActivity {
                 view = WebView(it); viewCreated = true; view.settings.javaScriptEnabled = true
                 view.settings.mediaPlaybackRequiresUserGesture = false
@@ -597,6 +616,8 @@ class BrowserCallInteropTest {
             if (soakSeconds > 0) {
                 val report = org.json.JSONObject().put("requestedSeconds", soakSeconds)
                     .put("scope", "emulator native WebRTC and actual browser Peer; synthetic media, local signalling")
+                    .put("browserPeer", browserPeer.argument)
+                    .put("browserPeerSha256", checkNotNull(browserSourceSha256))
                 val samples = org.json.JSONArray()
                 report.put("samples", samples)
                 val reportFile = java.io.File(context.getExternalFilesDir(null), "call-soak.json")

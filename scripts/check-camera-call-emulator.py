@@ -18,11 +18,21 @@ def main():
     parser.add_argument("--serial", required=True)
     parser.add_argument("--reports", required=True, type=Path)
     parser.add_argument("--seconds", type=int, default=2700)
+    parser.add_argument("--browser-peer", choices=["released", "legacy"],
+                        help="Browser fixture for the call check (default: released)")
+    parser.add_argument("--browser-peer-sha256",
+                        help="Require the packaged call fixture's peer.ts source SHA-256")
     args = parser.parse_args()
     if not re.fullmatch(r"emulator-[0-9]+", args.serial):
         parser.error("Choose a disposable emulator explicitly")
     if not 60 <= args.seconds <= 2700:
         parser.error("--seconds must be between 60 and 2700")
+    if args.suite == "camera" and (args.browser_peer or args.browser_peer_sha256 is not None):
+        parser.error("Browser peer options apply only to the call check")
+    expected_sha256 = args.browser_peer_sha256
+    if expected_sha256 is not None and re.fullmatch(r"[a-f0-9]{64}", expected_sha256) is None:
+        parser.error("--browser-peer-sha256 must be a lower-case SHA-256 digest")
+    browser_peer = args.browser_peer or "released"
     adb = [args.adb, "-s", args.serial]
 
     def shell(*command):
@@ -43,7 +53,10 @@ def main():
         filename = "camera-lifecycle-profile.json"
         timeout = 600
     else:
-        command += ["-e", "callSoakSeconds", str(args.seconds), "-e", "class",
+        command += ["-e", "callSoakSeconds", str(args.seconds), "-e", "callSoakBrowserPeer", browser_peer]
+        if expected_sha256 is not None:
+            command += ["-e", "callSoakBrowserPeerSha256", expected_sha256]
+        command += ["-e", "class",
                     package + ".media.BrowserCallInteropTest#browserAndNativeSustainMediaAcrossRecovery"]
         expected_tests = 1
         filename = "call-soak.json"
@@ -52,6 +65,8 @@ def main():
     # A previous successful report must never stand in for the current run.
     remote = f"/sdcard/Android/data/{package}/files/{filename}"
     shell("rm", "-f", remote)
+    destination = args.reports / filename
+    destination.unlink(missing_ok=True)
     partial = args.reports / f"partial-{filename}"
     partial.unlink(missing_ok=True)
 
@@ -80,13 +95,20 @@ def main():
             re.search(r"FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed|^INSTRUMENTATION_STATUS_CODE: -[234]$", text, re.M)):
         save_partial_report()
         raise RuntimeError(f"Qualification failed; inspect {log}\n{text[-8000:]}")
-    destination = args.reports / filename
-    subprocess.run(adb + ["pull", remote, str(destination)], check=True, timeout=20)
-    report = json.loads(destination.read_text())
+    subprocess.run(adb + ["pull", remote, str(partial)], check=True, timeout=20)
+    report = json.loads(partial.read_text())
     if report.get("passed") is not True:
         raise RuntimeError("The device report does not confirm completion")
-    if args.suite == "call" and report.get("elapsedMs", 0) < args.seconds * 1000:
-        raise RuntimeError("The call ended before the requested duration")
+    if args.suite == "call":
+        if report.get("elapsedMs", 0) < args.seconds * 1000:
+            raise RuntimeError("The call ended before the requested duration")
+        sha256 = report.get("browserPeerSha256")
+        if (report.get("browserPeer") != browser_peer or not isinstance(sha256, str) or
+                not re.fullmatch(r"[a-f0-9]{64}", sha256)):
+            raise RuntimeError("The device report does not identify the requested browser peer; rebuild both APKs")
+        if expected_sha256 is not None and sha256 != expected_sha256:
+            raise RuntimeError(f"The device reported browser peer SHA-256 {sha256}, expected {expected_sha256}")
+    partial.replace(destination)
     print(f"PASS: {args.suite}; report: {destination}")
 
 
