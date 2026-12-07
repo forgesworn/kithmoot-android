@@ -7,14 +7,24 @@ thermal behaviour and real network handovers remain separate.
 
 ## Build and run
 
-Prepare the three pinned native components as described in [AGENTS.md](../AGENTS.md).
-Use JDK21 and the Android35 SDK, then bundle the browser implementation being
-qualified and record its `app/build/browser-call-interop/source.json`:
+Prepare the pinned native components as described in [AGENTS.md](../AGENTS.md).
+Use JDK 21 and the Android 35 SDK. Use a web checkout at the release being
+qualified. For the same peer as CI, use the immutable
+`RELEASED_BROWSER_CALL_REVISION` in [ci.yml](../.github/workflows/ci.yml).
+Install the locked web dependencies before bundling the released peer.
 
 ```sh
-node scripts/prepare-browser-call-interop.mjs ../kithmoot
+web_release_checkout=/path/to/kithmoot-release-checkout
+npm ci --prefix "$web_release_checkout"
+node scripts/prepare-browser-call-interop.mjs "$web_release_checkout" current
+browser_sha256=$(git -C "$web_release_checkout" show HEAD:src/peer.ts | shasum -a 256 | cut -d ' ' -f 1)
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
 ```
+
+To include the compatibility control, run the same browser bundler with the
+older checkout and omit `current` before building the APKs. CI bundles both
+peers. The legacy pin is listed under the browser recording checkout in the
+same workflow.
 
 Start a disposable API35 ARM64 emulator with both cameras enabled. The camera
 checks require compatible OpenGL support even though model inference uses CPU.
@@ -45,15 +55,21 @@ export ANDROID_SERIAL=emulator-5564
 "$ANDROID_HOME/platform-tools/adb" -s "$ANDROID_SERIAL" shell input keyevent KEYCODE_WAKEUP
 "$ANDROID_HOME/platform-tools/adb" -s "$ANDROID_SERIAL" shell wm dismiss-keyguard
 python3 scripts/check-camera-call-emulator.py camera --adb "$ANDROID_HOME/platform-tools/adb" --serial "$ANDROID_SERIAL" --reports build/qualification/camera
-python3 scripts/check-camera-call-emulator.py call --adb "$ANDROID_HOME/platform-tools/adb" --serial "$ANDROID_SERIAL" --reports build/qualification/call --seconds 2700
+python3 scripts/check-camera-call-emulator.py call --adb "$ANDROID_HOME/platform-tools/adb" --serial "$ANDROID_SERIAL" \
+  --reports build/qualification/call --seconds 2700 --browser-peer-sha256 "$browser_sha256"
 ```
 
 The runner refuses physical devices, requires completed boot, rejects skipped
 tests and process crashes, and checks the pulled completion report. On an
 instrumentation failure or timeout, it saves any available device report as
 `partial-camera-lifecycle-profile.json` or `partial-call-soak.json`. It never
-installs or clears the app. Use `--seconds 125` for a preliminary call run that
-includes every recovery action; it does not qualify the 45-minute duration.
+installs or clears the app. The call check defaults to the released browser
+fixture and records the chosen fixture and bundled `peer.ts` SHA-256 in
+each report. Use `--browser-peer legacy` for a compatibility run. Pass the
+SHA-256 of the selected source with `--browser-peer-sha256` to verify the
+installed fixture before starting the call. Rebuild both APKs if the runner
+reports a missing or mismatched fixture. Use `--seconds 125` for a preliminary
+run through every recovery action. Full endurance requires 2700 seconds.
 Stop and delete only the emulator/AVD created for the task after retaining its
 reports. No physical phone is needed for this procedure.
 
