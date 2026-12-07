@@ -539,8 +539,12 @@ private fun BoxWithConstraintsScope.ReturningContent(
     val projectsAvailable = remember(homeRooms) { homeRooms.mapNotNull { it.project }.distinct().sorted() }
     val filter = chatFilterOf(projectTab, projectsAvailable)
     val shown = orderedRooms.filter { matchesFilter(it, filter, state.unreadCounts, state.mentionedRooms) }
-    val groups = groupRooms(shown, query, sections)
-    val filtered = shown.filter { matchesQuery(it, query) }
+    val privateProfiles = state.privateChatProfiles.takeIf { state.publicProfiles }.orEmpty()
+    val selfName = state.account?.profile?.name
+    val privateNames = remember(homeRooms, privateProfiles, selfName) {
+        privateChatRowNames(homeRooms, selfName) { privateProfiles[it]?.name }
+    }
+    val groups = groupRooms(shown, query, sections, privateNames)
     var inviteOpen by rememberSaveable { mutableStateOf(false) }
     var newSheetOpen by rememberSaveable { mutableStateOf(false) }
     val invitations = waitingInvitations(state)
@@ -581,8 +585,9 @@ private fun BoxWithConstraintsScope.ReturningContent(
                         Preamble(state, onAddOfferedCard, onDismissCardOffer, onStopOpening, onRoomDiagnostics)
                         vmlsRooms?.invoke()
                         if (query.isNotBlank()) {
-                            val label = if (filtered.isEmpty()) "No chats match “${query.trim()}”."
-                                else if (filtered.size == 1) "1 chat found" else "${filtered.size} chats found"
+                            val count = groups.single().rooms.size
+                            val label = if (count == 0) "No chats match “${query.trim()}”."
+                                else if (count == 1) "1 chat found" else "$count chats found"
                             Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         } else if (filter != ChatFilter.All && shown.isEmpty()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -630,22 +635,21 @@ private fun BoxWithConstraintsScope.ReturningContent(
                     if (open) items(group.rooms, key = { it.id }) { room ->
                         val rowState = roomRowState(room, null, callRoomId, state.account?.pubkey, now, zone, locale, is24Hour,
                             latestMessageAt = state.latestMessageTimes[room.id])
-                        val peerProfile = if (state.publicProfiles) room.privatePeer?.let(state.privateChatProfiles::get) else null
-                        val title = if (room.privatePeer != null) dev.forgesworn.kithmoot.ui.directChatName(
-                            chatLabel = room.chatLabel, peerName = peerProfile?.name, rememberedName = room.label, selfName = state.account?.profile?.name) else room.label
-                        RoomRow(room.id, title, rowState.status, rowState.time, rowState.timeSpoken, enabled, { openRoom(room) }, actionsFor(room),
+                        val privateName = privateNames[room.id]
+                        RoomRow(room.id, privateName?.title ?: room.label, rowState.status, rowState.time, rowState.timeSpoken, enabled, { openRoom(room) }, actionsFor(room),
                             pinned = room.pinned, ended = room.ended || conferenceEnded(room.endsAt, now),
                             unread = state.unreadCounts[room.id] ?: 0,
                             logo = room.logo,
                             privatePeer = room.privatePeer.takeIf { state.publicProfiles },
-                            profile = if (state.publicProfiles) room.privatePeer?.let(state.privateChatProfiles::get) else null,
+                            profile = room.privatePeer?.let(privateProfiles::get),
                             countdown = if (showsCountdown(room, now)) ({
                                 dev.forgesworn.kithmoot.ui.room.CountdownPill(room.endsAt!!, room.startsAt, room.destruct,
                                     dev.forgesworn.kithmoot.ui.room.rememberNow())
                             }) else null,
                             selected = room.id == selectedRoomId,
                             mentioned = room.id in state.mentionedRooms,
-                            muted = room.id in state.mutedRooms)
+                            muted = room.id in state.mutedRooms,
+                            peerNpub = privateName?.shortNpub)
                     }
                 }
                 // Rooms that self-destructed here: greyed, naming none (D2), until dismissed or seven days pass.

@@ -1,7 +1,11 @@
 package dev.forgesworn.kithmoot.ui.start
 
 import dev.forgesworn.kithmoot.account.AccountRoom
+import dev.forgesworn.kithmoot.account.LocalSigner
 import dev.forgesworn.kithmoot.account.shortNpub
+import dev.forgesworn.kithmoot.protocol.NodeExistingRoomPolicy
+import dev.forgesworn.kithmoot.protocol.NodeRooms
+import dev.forgesworn.kithmoot.session.dmPolicy
 import dev.forgesworn.kithmoot.storage.SavedRoomSummary
 import java.time.ZoneId
 import java.util.Locale
@@ -96,6 +100,25 @@ class RoomRowsTest {
         val bookmarks = listOf(AccountRoom("private", link, "Peer", 10), AccountRoom("broken", "bad", "Group", 10))
         assertEquals(listOf(peer, null), mergeRooms(emptyList(), bookmarks, true, account).map { it.privatePeer })
         assertTrue(mergeRooms(emptyList(), bookmarks, true, "3".repeat(64)).all { it.privatePeer == null })
+    }
+
+    @Test fun `synced node chats recover their peer from the signed link for this room and account`() {
+        val account = LocalSigner(ByteArray(32) { 1 })
+        val peer = LocalSigner(ByteArray(32) { 2 })
+        val service = LocalSigner(ByteArray(32) { 3 })
+        val now = 1_800_000_000L
+        val node = NodeRooms.sign(account.secretKeyForStorage(), id, "https://node.example", service.pubkey, now,
+            existing = NodeExistingRoomPolicy(false, dmPolicy(account.pubkey, peer.pubkey).toJson())).toJson()
+        val base = "https://app.example/j/"
+        for (link in listOf(NodeRooms.encodeLink(base, node, now), NodeRooms.encodeShortLink(base, node, now))) {
+            val bookmark = AccountRoom(id, link, "Ellis", now, chatLabel = "Ellis from work")
+            val merged = mergeRooms(emptyList(), listOf(bookmark), true, account.pubkey).single()
+            assertEquals(peer.pubkey, merged.privatePeer)
+            assertEquals("Ellis from work", merged.chatLabel)
+            assertNull(mergeRooms(emptyList(), listOf(bookmark), true, service.pubkey).single().privatePeer)
+            val wrongRoom = bookmark.copy(roomId = "f".repeat(64))
+            assertNull(mergeRooms(emptyList(), listOf(wrongRoom), true, account.pubkey).single().privatePeer)
+        }
     }
 
     @Test fun `private labels are account scoped and a synced reset wins over the saved label`() {
