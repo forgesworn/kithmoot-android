@@ -198,6 +198,35 @@ internal class NodeClient(
         if (parsed is ParsedGrant) require(parsed.scopes.all { it in listOf("turn", "relay-read", "relay-write") })
         require(NodeEvidence.bool(request(node.origin, "/groups/v1/events", event.toJson(), authority), "accepted"))
     }
+    /** An older Node or an active ordinary room has no Veil step. A live
+     * admission is recovered through the same device's authenticated request. */
+    suspend fun veilChallenge(record: NodeRoomRecord, device: ParticipantSigner): JsonObject? {
+        val node = NodeEvidence.pinned(record, now())
+        val end = node.endsAt ?: return null
+        require(end > now())
+        val body = try {
+            request(node.origin, "/node/v1/veil/challenge", buildJsonObject { put("room", node.room); put("resume", true) }, device)
+        } catch (failure: NodeRequestException) {
+            if (failure.status == 404 && failure.code in setOf(null, "not-found", "veil-not-enabled")) return null
+            throw failure
+        }
+        if ("sessionPubkey" !in body) return body
+        requireVeilReceipt(body, device, end)
+        return null
+    }
+    suspend fun submitVeilAdmission(record: NodeRoomRecord, admission: JsonObject, device: ParticipantSigner) {
+        val node = NodeEvidence.pinned(record, now())
+        val end = requireNotNull(node.endsAt)
+        val challenge = admission.getValue("challenge").jsonObject
+        require(end > now() && NodeEvidence.string(challenge, "applicantPubkey") == device.pubkey
+            && NodeEvidence.string(challenge, "audience") == "wok-room:${node.room}")
+        val body = request(node.origin, "/node/v1/veil/admit", buildJsonObject { put("room", node.room); put("request", admission) }, device)
+        requireVeilReceipt(body, device, end)
+    }
+    private fun requireVeilReceipt(body: JsonObject, device: ParticipantSigner, end: Long) {
+        require(body.keys == setOf("sessionPubkey", "expiresAt") && NodeEvidence.string(body, "sessionPubkey") == device.pubkey
+            && NodeEvidence.number(body, "expiresAt") == end && end > now())
+    }
     suspend fun access(record: NodeRoomRecord, grantId: String?, device: ParticipantSigner): NodeAccess {
         val node = NodeEvidence.pinned(record, now()); if (node.endsAt?.let { it <= now() } == true) return NodeAccess.Ended
         require(if(grantId==null)node.existing!=null else NodeEvidence.operation.matches(grantId))
@@ -244,7 +273,8 @@ internal class NodeClient(
         return NodeOperation(phase, if (phase == "done") requireNotNull(NodeRooms.receipt(body["result"]?.jsonObject?.get("receipt"), serviceKey, operation, now())) else null)
     }
     companion object {
-        private val PATHS = setOf("/node/v1/claim", "/node/v1/enrol", "/groups/v1/events", "/node/v1/access", "/node/v1/close", "/node/v1/operation", "/node/v1/status", "/v1/credentials")
+        private val PATHS = setOf("/node/v1/claim", "/node/v1/enrol", "/groups/v1/events", "/node/v1/access", "/node/v1/close",
+            "/node/v1/operation", "/node/v1/status", "/node/v1/veil/challenge", "/node/v1/veil/admit", "/v1/credentials")
         private val defaultHttp by lazy { OkHttpClient.Builder().callTimeout(6, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).cookieJar(CookieJar.NO_COOKIES).authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE).dns(PublicOnlyDns()).build() }
     }
