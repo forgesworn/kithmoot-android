@@ -39,17 +39,30 @@ def main():
     if args.suite == "camera":
         command += ["-e", "cameraProfile", "true", "-e", "class",
                     package + ".media.CameraLifecycleProfileTest"]
+        expected_tests = 2
         filename = "camera-lifecycle-profile.json"
         timeout = 600
     else:
         command += ["-e", "callSoakSeconds", str(args.seconds), "-e", "class",
                     package + ".media.BrowserCallInteropTest#browserAndNativeSustainMediaAcrossRecovery"]
+        expected_tests = 1
         filename = "call-soak.json"
         timeout = args.seconds + 240
     command += [package + ".test/androidx.test.runner.AndroidJUnitRunner"]
     # A previous successful report must never stand in for the current run.
     remote = f"/sdcard/Android/data/{package}/files/{filename}"
     shell("rm", "-f", remote)
+    partial = args.reports / f"partial-{filename}"
+    partial.unlink(missing_ok=True)
+
+    def save_partial_report():
+        try:
+            subprocess.run(adb + ["pull", remote, str(partial)],
+                           capture_output=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            # A diagnostic pull must not replace the original test failure.
+            pass
+
     log = args.reports / f"{args.suite}-instrumentation.txt"
     try:
         with log.open("w") as output:
@@ -57,12 +70,15 @@ def main():
     except subprocess.TimeoutExpired:
         # The adb client timing out does not stop instrumentation on Android.
         shell("am", "force-stop", package)
+        save_partial_report()
         raise
     text = log.read_text()
     # am instrument returns zero for some crashes and skipped tests.
-    if (result.returncode or not re.search(r"^OK \(1 test\)", text, re.M) or
-            len(re.findall(r"^INSTRUMENTATION_STATUS_CODE: 0$", text, re.M)) != 1 or
+    passed = re.search(rf"^OK \({expected_tests} tests?\)$", text, re.M)
+    completed = len(re.findall(r"^INSTRUMENTATION_STATUS_CODE: 0$", text, re.M))
+    if (result.returncode or not passed or completed != expected_tests or
             re.search(r"FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed|^INSTRUMENTATION_STATUS_CODE: -[234]$", text, re.M)):
+        save_partial_report()
         raise RuntimeError(f"Qualification failed; inspect {log}\n{text[-8000:]}")
     destination = args.reports / filename
     subprocess.run(adb + ["pull", remote, str(destination)], check=True, timeout=20)
