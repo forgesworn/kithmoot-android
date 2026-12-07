@@ -49,7 +49,9 @@ python3 scripts/check-camera-call-emulator.py call --adb "$ANDROID_HOME/platform
 ```
 
 The runner refuses physical devices, requires completed boot, rejects skipped
-tests and process crashes, and checks the pulled completion report. It never
+tests and process crashes, and checks the pulled completion report. On an
+instrumentation failure or timeout, it saves any available device report as
+`partial-camera-lifecycle-profile.json` or `partial-call-soak.json`. It never
 installs or clears the app. Use `--seconds 125` for a preliminary call run that
 includes every recovery action; it does not qualify the 45-minute duration.
 Stop and delete only the emulator/AVD created for the task after retaining its
