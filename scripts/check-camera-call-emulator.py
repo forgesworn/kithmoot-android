@@ -39,11 +39,13 @@ def main():
     if args.suite == "camera":
         command += ["-e", "cameraProfile", "true", "-e", "class",
                     package + ".media.CameraLifecycleProfileTest"]
+        expected_tests = 2
         filename = "camera-lifecycle-profile.json"
         timeout = 600
     else:
         command += ["-e", "callSoakSeconds", str(args.seconds), "-e", "class",
                     package + ".media.BrowserCallInteropTest#browserAndNativeSustainMediaAcrossRecovery"]
+        expected_tests = 1
         filename = "call-soak.json"
         timeout = args.seconds + 240
     command += [package + ".test/androidx.test.runner.AndroidJUnitRunner"]
@@ -60,8 +62,9 @@ def main():
         raise
     text = log.read_text()
     # am instrument returns zero for some crashes and skipped tests.
-    if (result.returncode or not re.search(r"^OK \(1 test\)", text, re.M) or
-            len(re.findall(r"^INSTRUMENTATION_STATUS_CODE: 0$", text, re.M)) != 1 or
+    passed = re.search(rf"^OK \({expected_tests} tests?\)$", text, re.M)
+    completed = len(re.findall(r"^INSTRUMENTATION_STATUS_CODE: 0$", text, re.M))
+    if (result.returncode or not passed or completed != expected_tests or
             re.search(r"FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed|^INSTRUMENTATION_STATUS_CODE: -[234]$", text, re.M)):
         raise RuntimeError(f"Qualification failed; inspect {log}\n{text[-8000:]}")
     destination = args.reports / filename
