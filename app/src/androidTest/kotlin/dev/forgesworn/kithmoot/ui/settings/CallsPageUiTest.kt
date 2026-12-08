@@ -1,7 +1,10 @@
 package dev.forgesworn.kithmoot.ui.settings
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -16,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.forgesworn.kithmoot.media.MICROPHONE_GATE_DEFAULT_DB
@@ -93,12 +97,14 @@ class CallsPageUiTest {
         try {
             settings.setThreshold(-42)
             compose.setContent { KithMootTheme {
-                RoomScreen(
-                    state = room.value, videos = emptyMap(), eglBase = null,
-                    onToggleMic = { micToggles++ }, onToggleAgentsMayHear = {}, onToggleCamera = {},
-                    onSwitchCamera = {}, onToggleScreenShare = {}, onAddDevice = {},
-                    onRotateInvitation = {}, onLeave = {}, chat = {}, microphoneGate = settings,
-                )
+                Box(Modifier.width(320.dp)) {
+                    RoomScreen(
+                        state = room.value, videos = emptyMap(), eglBase = null,
+                        onToggleMic = { micToggles++ }, onToggleAgentsMayHear = {}, onToggleCamera = {},
+                        onSwitchCamera = {}, onToggleScreenShare = {}, onAddDevice = {},
+                        onRotateInvitation = {}, onLeave = {}, chat = {}, microphoneGate = settings,
+                    )
+                }
             } }
             compose.onNodeWithText("Mic setup").assertIsDisplayed().performClick()
             compose.onNodeWithText("Test microphone").assertIsDisplayed()
@@ -109,6 +115,10 @@ class CallsPageUiTest {
             compose.onNodeWithText("Reset to default").performClick()
             assertEquals(MICROPHONE_GATE_DEFAULT_DB, settings.thresholdDb.value)
             compose.onNodeWithText("Done").performClick()
+            compose.onNodeWithText("Chat").performClick()
+            compose.onNodeWithText("Mic setup").assertIsDisplayed().performClick()
+            compose.onNodeWithText("Done").performClick()
+            compose.onNodeWithContentDescription("Leave call").assertIsDisplayed()
             assertEquals(0, micToggles)
         } finally {
             settings.setThreshold(original)
