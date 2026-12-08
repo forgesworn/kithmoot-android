@@ -228,8 +228,7 @@ internal fun CallTile(
                     eglBase = eglBase,
                     modifier = Modifier.fillMaxSize(),
                     mirror = mirroredPane(tile.isSelf, pane.role, context.mirrorSelf),
-                    // Fit the entire shared screen and crop cameras to fill the tile.
-                    fill = !item.isScreen,
+                    isScreenShare = item.isScreen,
                     overlay = overlay,
                     onFirstFrame = { renderedTrack = track },
                     // Marks are zero to one in the shared image, so they sit
