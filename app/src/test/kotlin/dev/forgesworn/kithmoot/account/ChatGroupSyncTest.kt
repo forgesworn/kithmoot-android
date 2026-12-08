@@ -94,4 +94,27 @@ class ChatGroupSyncTest {
         assertEquals("#123456", group.background)
         assertEquals("#f0f0f0", group.text)
     }
+
+    @Test fun newGroupMovesBothChatsAndKeepsThePinOnTheOtherDevice() = runTest {
+        val a = "a".repeat(64)
+        val b = "b".repeat(64)
+        val relay = Relay()
+        var first = ChatLayout()
+        var second = ChatLayout()
+        val author = ChatGroupSync(signer, Store(), relay, backgroundScope, { true }, { true }, { first = it }, {}, { today })
+        val listener = ChatGroupSync(signer, Store(), relay, backgroundScope, { true }, { true }, { second = it }, {}, { today })
+        backgroundScope.launch { author.run() }
+        backgroundScope.launch { listener.run() }
+        runCurrent()
+        author.change(ChatGroupEdit.Save(null, "Previous"))
+        runCurrent()
+        author.change(ChatGroupEdit.Move(a, first.groups.single().id))
+        author.change(ChatGroupEdit.Pin(a, true))
+        author.change(ChatGroupEdit.Save(null, "Together", chats = setOf(a, b)))
+        runCurrent()
+        assertEquals(listOf("Previous", "Together"), second.groups.map { it.name })
+        val group = second.groups.last().id
+        assertEquals(mapOf(a to group, b to group), second.moves)
+        assertEquals(mapOf(a to true), second.pins)
+    }
 }

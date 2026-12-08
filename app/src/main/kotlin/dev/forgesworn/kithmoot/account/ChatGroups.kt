@@ -30,7 +30,8 @@ data class ChatLayout(
 
 sealed interface ChatGroupEdit {
     data class Save(val id: String?, val name: String, val background: String? = null,
-        val text: String? = null, val image: String? = null, val original: ChatGroup? = null) : ChatGroupEdit
+        val text: String? = null, val image: String? = null, val original: ChatGroup? = null,
+        val chats: Set<String> = emptySet()) : ChatGroupEdit
     data class Delete(val id: String) : ChatGroupEdit
     data class Order(val ids: List<String>) : ChatGroupEdit
     data class Move(val chat: String, val to: String?) : ChatGroupEdit
@@ -199,12 +200,15 @@ internal class ChatGroupSync(
                             val id = edit.id ?: Entropy.bytes(16).toHex()
                             if (edit.id != null) require(id in ids) else require(ids.size < 250)
                             val name = chatGroupName(edit.name)
+                            require(name.isNotEmpty())
+                            require(edit.chats.isEmpty() || edit.id == null && edit.chats.size == 2)
                             if (name != edit.original?.name) set("group", id, json(name))
                             if (edit.background != edit.original?.background || edit.text != edit.original?.text) {
                                 set("colours", id, JsonArray(listOf(json(edit.background), json(edit.text))))
                             }
                             if (edit.image != edit.original?.image) set("image", id, json(edit.image))
                             if (edit.id == null) order(ids + id)
+                            for (chat in edit.chats) set("move", chat, json(id))
                         }
                         is ChatGroupEdit.Delete -> {
                             set("group", edit.id, JsonNull)
