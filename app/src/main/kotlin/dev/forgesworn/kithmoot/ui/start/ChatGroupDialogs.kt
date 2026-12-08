@@ -135,7 +135,8 @@ internal fun ChatGroupManager(layout: ChatLayout, onEdit: (ChatGroupEdit) -> Uni
 }
 
 @Composable
-private fun ChatGroupEditor(group: ChatGroup?, cancel: () -> Unit, save: (ChatGroupEdit.Save) -> Unit) {
+internal fun ChatGroupEditor(group: ChatGroup?, cancel: () -> Unit,
+    pair: List<Pair<String, String>> = emptyList(), canCreate: Boolean = true, save: (ChatGroupEdit.Save) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(group?.name.orEmpty()) }
@@ -159,7 +160,9 @@ private fun ChatGroupEditor(group: ChatGroup?, cancel: () -> Unit, save: (ChatGr
     val valid = chatGroupName(name).isNotEmpty() && listOf(background, text).all { it.isBlank() || isChatGroupColour(it) }
     AlertDialog(onDismissRequest = cancel, title = { Text(if (group == null) "New chat group" else "Customise chat group") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (pair.isNotEmpty()) Text(pair.joinToString(" · ") { it.second })
             OutlinedTextField(name, { name = it.take(120) }, label = { Text("Group name") }, singleLine = true)
+            if (!canCreate) Text("The chat list has reached 250 groups.", color = MaterialTheme.colorScheme.error)
             if (group != null) {
                 ChatGroupBar(group.copy(name = chatGroupName(name).ifBlank { "Header preview" }, background = background, text = text, image = image)) {}
                 ColourField("Background colour", background) { background = it }
@@ -174,8 +177,11 @@ private fun ChatGroupEditor(group: ChatGroup?, cancel: () -> Unit, save: (ChatGr
             }
         }
     }, confirmButton = {
-        Button({ save(ChatGroupEdit.Save(group?.id, name, background.ifBlank { null }, text.ifBlank { null }, image, original = group)) },
-            enabled = valid && !loading) { Text(if (group == null) "Add group" else "Save group") }
+        Button({ save(ChatGroupEdit.Save(group?.id, name, background.ifBlank { null }, text.ifBlank { null }, image,
+            original = group, chats = pair.map { it.first }.toSet())) },
+            enabled = valid && !loading && canCreate) {
+            Text(if (pair.isNotEmpty()) "Create group" else if (group == null) "Add group" else "Save group")
+        }
     }, dismissButton = { TextButton(cancel) { Text("Cancel") } })
 }
 
@@ -204,7 +210,8 @@ private fun encodeChatHeader(source: Bitmap): String {
 }
 
 @Composable
-internal fun ChatMoveDialog(title: String, selected: String?, groups: List<ChatGroup>, cancel: () -> Unit, move: (String?) -> Unit) {
+internal fun ChatMoveDialog(title: String, selected: String?, groups: List<ChatGroup>, cancel: () -> Unit,
+    createWithChat: (() -> Unit)? = null, move: (String?) -> Unit) {
     var destination by remember { mutableStateOf(selected) }
     val options = listOf(null to "Ungrouped") + groups.map { it.id to it.name }
     AlertDialog(onDismissRequest = cancel, title = { Text("Move to group") }, text = {
@@ -219,8 +226,22 @@ internal fun ChatMoveDialog(title: String, selected: String?, groups: List<ChatG
                     Text(label)
                 }
             }
+            if (createWithChat != null) TextButton(createWithChat, Modifier.heightIn(min = 48.dp)) {
+                Text("Create group with another chat…")
+            }
         }
     }, confirmButton = {
         Button({ move(destination) }, enabled = options.any { it.first == destination }) { Text("Move chat") }
     }, dismissButton = { TextButton(cancel) { Text("Cancel") } })
+}
+
+@Composable
+internal fun ChatPairPicker(rooms: List<Pair<String, String>>, cancel: () -> Unit, choose: (String) -> Unit) {
+    AlertDialog(onDismissRequest = cancel, title = { Text("Choose another chat") }, text = {
+        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+            for ((id, label) in rooms) {
+                TextButton({ choose(id) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(label) }
+            }
+        }
+    }, confirmButton = {}, dismissButton = { TextButton(cancel) { Text("Cancel") } })
 }

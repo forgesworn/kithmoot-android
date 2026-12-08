@@ -30,7 +30,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -156,7 +158,9 @@ fun StartScreen(
 
     val chatLayout = state.chatLayout.takeUnless { state.account == null || state.anonymousMode }
     var managingChatGroups by remember(state.account?.pubkey) { mutableStateOf(false) }
-    var movingChat by remember(state.account?.pubkey) { mutableStateOf<HomeRoom?>(null) }
+    var movingChat by remember(state.account?.pubkey, state.anonymousMode) { mutableStateOf<String?>(null) }
+    var choosingPair by remember(state.account?.pubkey, state.anonymousMode) { mutableStateOf<String?>(null) }
+    var groupingPair by remember(state.account?.pubkey, state.anonymousMode) { mutableStateOf<Pair<String, String>?>(null) }
     val homeRooms = remember(state.savedRooms, state.roomBookmarks.rooms, state.account?.pubkey, state.projects, state.anonymousMode, chatLayout?.pins) {
         mergeRooms(listedRooms(state.savedRooms, state.account?.pubkey), state.roomBookmarks.rooms, signedIn, state.account?.pubkey,
             if (state.anonymousMode) dev.forgesworn.kithmoot.account.ProjectAccountSnapshot() else state.projects)
@@ -168,12 +172,13 @@ fun StartScreen(
     val sortedIds = remember(homeRooms, state.latestMessageTimes) { sortByActivity(homeRooms, ::activity).map { it.id } }
     var previousOrder by rememberSaveable { mutableStateOf<List<String>?>(null) }
     val listState = rememberLazyListState()
+    val chatDrag = remember(state.account?.pubkey, state.anonymousMode) { ChatGroupDrag() }
     // The full hold-order rule (design-home-rooms.md section 6) also freezes
     // while a row's menu is open or the list has focus, and releases on
     // TalkBack's own schedule; this covers the scrolling case, the one a
     // finger notices most, and is simplest to build without wiring a shared
     // "any menu open" signal through every row.
-    val held = listState.isScrollInProgress
+    val held = listState.isScrollInProgress || chatDrag.source != null
     val orderedIds = holdOrder(previousOrder, sortedIds, held)
     SideEffect { previousOrder = orderedIds }
     val now = System.currentTimeMillis() / 1000
@@ -186,6 +191,21 @@ fun StartScreen(
 
     val savedById = remember(state.savedRooms) { state.savedRooms.associateBy { it.id } }
     val bookmarksById = remember(state.roomBookmarks.rooms) { state.roomBookmarks.rooms.associateBy { it.roomId } }
+    val privateProfiles = state.privateChatProfiles.takeIf { state.publicProfiles }.orEmpty()
+    val selfName = state.account?.profile?.name
+    val privateNames = remember(homeRooms, privateProfiles, selfName) {
+        privateChatRowNames(homeRooms, selfName) { privateProfiles[it]?.name }
+    }
+    val groupable = if (chatLayout?.ready == true) homeRooms.filter { room ->
+        !room.anonymous && (room.account == state.account?.pubkey || room.id in bookmarksById)
+    }.associate { room -> room.id to (privateNames[room.id]?.title ?: room.label) } else emptyMap()
+
+    fun beginMove(id: String) {
+        if (id !in groupable) return
+        if (chatLayout?.groups.isNullOrEmpty()) {
+            if (groupable.size > 1) choosingPair = id else managingChatGroups = true
+        } else movingChat = id
+    }
 
     fun openRoom(room: HomeRoom) {
         val bookmark = bookmarksById[room.id]
@@ -195,14 +215,11 @@ fun StartScreen(
     fun actionsFor(room: HomeRoom): List<ConversationAction> = buildList {
         if (room.canShareInvite) add(ConversationAction("Share invite link") { onShareInvite(room.id) })
         val saved = savedById[room.id]
-        val canGroup = chatLayout?.ready == true && !room.anonymous &&
-            (room.account == state.account?.pubkey || room.id in bookmarksById)
+        val canGroup = room.id in groupable
         if (saved != null || canGroup) add(0, ConversationAction(if (room.pinned) "Unpin" else "Pin") {
             if (canGroup) onChatGroupEdit(ChatGroupEdit.Pin(room.id, !room.pinned)) else onPin(room.id, !room.pinned)
         })
-        if (canGroup) add(ConversationAction("Move to group…") {
-            if (chatLayout?.groups.isNullOrEmpty()) managingChatGroups = true else movingChat = room
-        })
+        if (canGroup) add(ConversationAction("Move to group…") { beginMove(room.id) })
         if (saved != null) {
             if (saved.id != callRoomId) add(ConversationAction("Connection: ${saved.route.label}") { connectionRoom = saved })
             if (roomNotify != null) add(1, ConversationAction("Notifications") { notifyRoom = saved.id })
@@ -227,10 +244,28 @@ fun StartScreen(
     }
 
     if (chatLayout?.ready == true && managingChatGroups) ChatGroupManager(chatLayout, onChatGroupEdit) { managingChatGroups = false }
-    if (chatLayout?.ready == true) movingChat?.let { room ->
-        ChatMoveDialog(room.label, chatLayout.moves[room.id], chatLayout.groups, cancel = { movingChat = null }) { target ->
-            onChatGroupEdit(ChatGroupEdit.Move(room.id, target))
-            movingChat = null
+    if (chatLayout?.ready == true) {
+        movingChat?.let { id -> groupable[id]?.let { label ->
+            ChatMoveDialog(label, chatLayout.moves[id], chatLayout.groups, cancel = { movingChat = null },
+                createWithChat = if (groupable.size > 1) ({ movingChat = null; choosingPair = id }) else null) { target ->
+                onChatGroupEdit(ChatGroupEdit.Move(id, target))
+                movingChat = null
+            }
+        } }
+        choosingPair?.takeIf { it in groupable }?.let { id ->
+            ChatPairPicker(groupable.filterKeys { it != id }.toList(), cancel = { choosingPair = null }) { other ->
+                groupingPair = id to other
+                choosingPair = null
+            }
+        }
+        groupingPair?.let { (first, second) ->
+            val a = groupable[first]
+            val b = groupable[second]
+            if (a != null && b != null) ChatGroupEditor(null, cancel = { groupingPair = null },
+                pair = listOf(first to a, second to b), canCreate = chatLayout.groups.size < 250) { edit ->
+                onChatGroupEdit(edit)
+                groupingPair = null
+            }
         }
     }
 
@@ -282,6 +317,13 @@ fun StartScreen(
                 query = query, onQueryChanged = { query = it }, searchOpen = searchOpen, projectTab = projectTab,
                 onProjectTabChanged = { projectTab = it; prefs.edit().putString("projectTab", it).apply() },
                 openRoom = ::openRoom, onRetrySync = accountRooms.refresh, actionsFor = ::actionsFor, callRoomId = callRoomId,
+                groupable = groupable, drag = chatDrag, onMoveToGroup = ::beginMove,
+                onGroupDrop = { id, destination ->
+                    when (destination) {
+                        is ChatDrop.Group -> onChatGroupEdit(ChatGroupEdit.Move(id, destination.id))
+                        is ChatDrop.Chat -> groupingPair = id to destination.id
+                    }
+                },
                 now = now, zone = zone, locale = locale, is24Hour = is24Hour,
                 listState = listState, newRoomOpen = newRoomOpen, onNewRoomOpenChanged = { newRoomOpen = it },
                 onRoomNameChanged = onRoomNameChanged, onAnonymousModeChanged = onAnonymousModeChanged, onStartRoom = onStartRoom, onStartNearby = onStartNearby,
@@ -541,6 +583,8 @@ private fun BoxWithConstraintsScope.ReturningContent(
     sections: Map<String, HomeSection>, foldOpen: Map<HomeSection, Boolean>, onFoldToggled: (HomeSection) -> Unit,
     query: String, onQueryChanged: (String) -> Unit, searchOpen: Boolean, projectTab: String, onProjectTabChanged: (String) -> Unit,
     openRoom: (HomeRoom) -> Unit, actionsFor: (HomeRoom) -> List<ConversationAction>, callRoomId: String?,
+    groupable: Map<String, String>, drag: ChatGroupDrag,
+    onMoveToGroup: (String) -> Unit, onGroupDrop: (String, ChatDrop) -> Unit,
     now: Long, zone: java.time.ZoneId, locale: java.util.Locale, is24Hour: Boolean,
     listState: androidx.compose.foundation.lazy.LazyListState, newRoomOpen: Boolean, onNewRoomOpenChanged: (Boolean) -> Unit,
     onRoomNameChanged: (String) -> Unit, onAnonymousModeChanged: (Boolean) -> Unit, onStartRoom: () -> Unit,
@@ -568,6 +612,8 @@ private fun BoxWithConstraintsScope.ReturningContent(
     }
     val chatLayout = state.chatLayout.takeUnless { state.account == null || state.anonymousMode }
     val personalGroups = chatLayout?.groups.orEmpty().takeIf { filter == ChatFilter.All && query.isBlank() }.orEmpty()
+    val dragChats = groupable.takeIf { enabled && filter == ChatFilter.All && query.isBlank() }.orEmpty()
+    val dragGroups = personalGroups.associate { it.id to it.name }
     val shownByGroup = shown.filterNot { it.pinned }.groupBy { chatLayout?.moves?.get(it.id) }
     var collapsedGroups by remember(state.account?.pubkey) { mutableStateOf(emptySet<String>()) }
     val groups = if (personalGroups.isEmpty()) groupRooms(shown, query, sections, privateNames)
@@ -613,7 +659,11 @@ private fun BoxWithConstraintsScope.ReturningContent(
             // Padded for the keyboard: the search field and the sheets' fields
             // would otherwise sit under it.
             LazyColumn(Modifier.fillMaxSize().align(Alignment.TopCenter)
-                .let { if (maxListWidth != Dp.Unspecified) it.widthIn(max = maxListWidth) else it }.imePadding(),
+                .let { if (maxListWidth != Dp.Unspecified) it.widthIn(max = maxListWidth) else it }.imePadding()
+                .then(chatDragModifier(drag, listState, dragChats, dragGroups) { id, destination ->
+                    if (destination is ChatDrop.Group) collapsedGroups = collapsedGroups - destination.id
+                    onGroupDrop(id, destination)
+                }),
                 state = listState, contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 96.dp)) {
                 item(key = "preamble") {
                     Column(Modifier.padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -666,8 +716,10 @@ private fun BoxWithConstraintsScope.ReturningContent(
                     val personal = group.personal
                     val open = if (personal != null) personal.id !in collapsedGroups
                         else section == null || !section.foldable || foldOpen[section] == true
-                    if (personal != null) item(key = "heading-group-${personal.id}") {
-                        ChatGroupBar(personal, Modifier.fillMaxWidth().padding(vertical = 4.dp), group.rooms.size, open) {
+                    if (personal != null) item(key = chatGroupItemKey(personal.id)) {
+                        val highlighted = drag.target == ChatDrop.Group(personal.id)
+                        ChatGroupBar(personal, Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                            .then(chatDropOutline(highlighted)), group.rooms.size, open) {
                             collapsedGroups = if (open) collapsedGroups - personal.id else collapsedGroups + personal.id
                         }
                     } else if (personalGroups.isNotEmpty() && group.rooms.isNotEmpty() &&
@@ -680,6 +732,10 @@ private fun BoxWithConstraintsScope.ReturningContent(
                         val rowState = roomRowState(room, null, callRoomId, state.account?.pubkey, now, zone, locale, is24Hour,
                             latestMessageAt = state.latestMessageTimes[room.id])
                         val privateName = privateNames[room.id]
+                        val canDrag = room.id in dragChats
+                        if (canDrag) DisposableEffect(drag, room.id) {
+                            onDispose { drag.handles.remove(room.id) }
+                        }
                         RoomRow(room.id, privateName?.title ?: room.label, rowState.status, rowState.time, rowState.timeSpoken, enabled, { openRoom(room) }, actionsFor(room),
                             pinned = room.pinned, ended = room.ended || conferenceEnded(room.endsAt, now),
                             unread = state.unreadCounts[room.id] ?: 0,
@@ -693,7 +749,11 @@ private fun BoxWithConstraintsScope.ReturningContent(
                             selected = room.id == selectedRoomId,
                             mentioned = room.id in state.mentionedRooms,
                             muted = room.id in state.mutedRooms,
-                            peerNpub = privateName?.shortNpub)
+                            peerNpub = privateName?.shortNpub,
+                            dropTarget = drag.target == ChatDrop.Chat(room.id),
+                            dragging = drag.source == room.id,
+                            groupGrip = Modifier.onGloballyPositioned { drag.handles[room.id] = it },
+                            onMoveToGroup = if (canDrag) ({ onMoveToGroup(room.id) }) else null)
                     }
                 }
                 // Rooms that self-destructed here: greyed, naming none (D2), until dismissed or seven days pass.
@@ -713,6 +773,7 @@ private fun BoxWithConstraintsScope.ReturningContent(
                 Spacer(Modifier.width(12.dp))
                 Text("New room")
             }
+            ChatDragLabel(drag, dragChats, dragGroups, Modifier.align(AbsoluteAlignment.TopLeft))
         }
     }
 
