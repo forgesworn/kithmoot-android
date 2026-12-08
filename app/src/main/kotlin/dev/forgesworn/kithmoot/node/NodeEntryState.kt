@@ -5,7 +5,8 @@ import dev.forgesworn.kithmoot.storage.SavedRoom
 
 internal data class NodeJoinView(val node: NodeRoomRecord, val url: String, val busy: Boolean = false,
     val waitingUntil: Long? = null, val message: String? = null, val contactAccount: String? = null, val contactPeer: String? = null)
-internal data class NodeHostChoice(val origin: String, val pendingRoom: String? = null, val moderated: Boolean = false)
+internal data class NodeHostChoice(val origin: String, val pendingRoom: String? = null, val moderated: Boolean = false,
+    val pendingModerated: Boolean = false)
 
 /**
  * Whether the signed-in [account] already keeps the room a node link names:

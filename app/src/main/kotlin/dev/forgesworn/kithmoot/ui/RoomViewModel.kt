@@ -2096,17 +2096,18 @@ class RoomViewModel @JvmOverloads constructor(
         val name = _start.value.roomName
         val length = _start.value.conferenceLength
         val duration = _start.value.roomDurationSeconds
-        if (length == ConferenceLength.CUSTOM && duration < 60) { _start.update { it.copy(error = "Choose at least one minute for the room lifetime.") }; return }
+        if (choice.pendingRoom == null && length == ConferenceLength.CUSTOM && duration < 60) { _start.update { it.copy(error = "Choose at least one minute for the room lifetime.") }; return }
         enter(opening = if (choice.pendingRoom == null) "Starting a room on your node…" else "Resuming your node room…") {
             fun current() = accountSigner === actor
             val pair = requireNotNull(nodeStore.pair(actor.pubkey))
             require(pair.origin == choice.origin)
             val creator = dev.forgesworn.kithmoot.node.NodeRoomCreator(nodeStore, nodeJoinIdentities,
                 dev.forgesworn.kithmoot.node.NodeClient(now = ::epochSeconds, allowed = ::current), ::current, ::epochSeconds)
-            val room = choice.pendingRoom ?: creator.prepare(pair, actor, length.endsFrom(epochSeconds(), duration)).node.room
+            val room = choice.pendingRoom ?: creator.prepare(pair, actor, length.endsFrom(epochSeconds(), duration),
+                pendingModerationAt = System.currentTimeMillis().takeIf { choice.moderated }).node.room
             val created = creator.complete(room, actor)
             check(current())
-            val saved = created.saved(selectedWebApp.joinBase, name, epochSeconds()).withPendingModeration(System.currentTimeMillis().takeIf { choice.moderated })
+            val saved = created.saved(selectedWebApp.joinBase, name, epochSeconds())
             savedRooms.save(saved); openSaved(saved)
         }
     }
@@ -6262,7 +6263,8 @@ class RoomViewModel @JvmOverloads constructor(
                 if (accountSigner !== actor) return@launch
                 if (pair == null) { startRelayRoom(moderated); return@launch }
                 val pending = nodeStore.recoverableCreations(actor.pubkey).firstOrNull { savedRooms.get(it.node.room) == null && it.node.origin == pair.origin && it.node.serviceKey == pair.serviceKey }
-                _nodeHostChoice.value = dev.forgesworn.kithmoot.node.NodeHostChoice(pair.origin, pending?.node?.room, moderated)
+                _nodeHostChoice.value = dev.forgesworn.kithmoot.node.NodeHostChoice(pair.origin, pending?.node?.room, moderated,
+                    pendingModerated = pending?.pendingModerationAt != null)
             } catch (_: Exception) { _start.update { it.copy(error = "The saved node pairing could not be read. Check Settings › Calls › Your KithMoot node.") } }
         }
     }
@@ -8106,6 +8108,11 @@ class RoomViewModel @JvmOverloads constructor(
                 record.pendingModerationAt?.let { version ->
                     try {
                         work.publishInitialModeration(version)
+                        if (nodeCustody?.pendingModerationAt == version) {
+                            nodeStore.update(who.participant, record.id) { current ->
+                                if (current.pendingModerationAt == version) current.without("pendingModerationAt") else current
+                            }
+                        }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
