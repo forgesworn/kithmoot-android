@@ -660,7 +660,7 @@ private fun RoomScreenContent(
     val openMicSetup: (() -> Unit)? = microphoneGate?.takeIf { callable && !actions.lockedCallOnly }?.let {
         { micSetupOpen = true }
     }
-    if (micSetupOpen && openMicSetup != null && microphoneGate != null) {
+    if (micSetupOpen && openMicSetup != null) {
         MicrophoneSetupDialog(state, microphoneGate, audioActivity, privateMicTestAvailable) { micSetupOpen = false }
     }
     // Joining opens the call: there is no Call tab to go to afterwards.
