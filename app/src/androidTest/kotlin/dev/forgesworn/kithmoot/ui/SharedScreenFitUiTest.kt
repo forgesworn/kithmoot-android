@@ -74,7 +74,7 @@ class SharedScreenFitUiTest {
                     KithMootTheme {
                         if (expanded) ScreenShareViewer(track, egl, "Large desktop", false, null, {}, shareId = shareId)
                         else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            VideoSurface(track, egl, Modifier.size(220.dp).semantics { contentDescription = "Fitted share tile" }, fill = false)
+                            VideoSurface(track, egl, Modifier.size(220.dp).semantics { contentDescription = "Fitted share tile" }, isScreenShare = true)
                         }
                     }
                 } }

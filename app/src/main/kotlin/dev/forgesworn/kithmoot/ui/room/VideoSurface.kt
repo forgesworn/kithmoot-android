@@ -35,7 +35,7 @@ fun VideoSurface(
     eglBase: EglBase,
     modifier: Modifier = Modifier,
     mirror: Boolean = false,
-    fill: Boolean = true,
+    isScreenShare: Boolean = false,
     /** Drawn over another video surface, as the floating picture is. Fixed
      *  for the life of the renderer: Android reads it only before the
      *  surface is attached. */
@@ -43,12 +43,11 @@ fun VideoSurface(
     onFirstFrame: () -> Unit = {},
     /** Drawn over the picture itself, in the box the frame is fitted to
      *  rather than across the whole tile, so it lines up with the image
-     *  however the tile's shape differs from the frame's. Only a fitted
-     *  ([fill] false) picture has such a box; a filled one is cropped. */
+     *  however the tile's shape differs from the frame's. */
     pictureOverlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
-    val renderer = rememberRenderer(eglBase, mirror, fill, overlay)
-    val aspect = remember(renderer) { mutableFloatStateOf(16f / 9f) }
+    val renderer = rememberRenderer(eglBase, mirror, fill = !isScreenShare, overlay = overlay)
+    val aspect = remember(renderer) { mutableFloatStateOf(0f) }
     val firstFrame = rememberUpdatedState(onFirstFrame)
     DisposableEffect(track, renderer) {
         val active = AtomicBoolean(true)
@@ -76,13 +75,14 @@ fun VideoSurface(
         }
     }
 
-    if (fill) AndroidView(factory = { renderer }, modifier = modifier)
-    else BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         // Compose supplies exact dimensions to AndroidView. The renderer's
         // SCALE_ASPECT_FIT only changes its preferred measurement, which
         // cannot letterbox a view forced to fill a square tile. Fit the view
-        // itself to the decoded frame, keeping the whole shared desktop.
-        val (width, height) = fitPicture(maxWidth.value, maxHeight.value, aspect.floatValue)
+        // itself to the decoded frame. Keep a single AndroidView as the size
+        // changes so orientation and framing updates keep the same renderer.
+        val (width, height) = if (isScreenShare) fitPicture(maxWidth.value, maxHeight.value, aspect.floatValue)
+            else frameCamera(maxWidth.value, maxHeight.value, aspect.floatValue)
         Box(Modifier.size(width.dp, height.dp)) {
             AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize())
             pictureOverlay?.invoke(this)
