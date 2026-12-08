@@ -1,0 +1,20 @@
+{
+  "event": {
+    "kind": 30078,
+    "tags": [
+      [
+        "d",
+        "79914e49a48e6fde9a4219b71b2025bbb2f8f1693534aa0ed46f8ec91d6b81ba"
+      ],
+      [
+        "l",
+        "kithmoot.chat-groups.v1"
+      ]
+    ],
+    "created_at": 1796745600,
+    "content": "Ar61hGa1HAhTBlarhdmvNLPJhJBpKNvIPgOwhr6nY7C34t0f6orcmX0lF1OW1erCVvxkCv0w2BG0BG3fSuRjrnQ7hRw/EPkB/CuIXdiU9X4dmxaXGEuwjzIF/Ze5lZ+79DVxvylsIihOvofELLo1fUK8tv4Z51FmtrkzjRfOntIcu8QI2fM8/7yvFNzZ5gwKnR16CVjjOe8rhkKSJ+lKztkLsJuhuLeTVxBSgmNoyR1OKV+Ayq5vN4GCTOJCEpnoLPjQqxCIj7RXjPm6fdxb8/ilfZZ1kBesgm9OmFh29UXHdY3RU9Ck4g+ZzBRlJICSTjkeuHU8KfJ8x0J+5IActu8oJuRGVkFrA5VKLMioQVHDLzXFdMKyj7wJ48BMkJl9Y6q1z6osEieaVsIp7Nj0x4yxMHpqYzic5l84m3AuaBvQXHXfp+r4InWn1BiE4GkBvyNgW+lzx8+DX75GfTlzlfJX4Jdg9F1yg/w+y4RXfYgNlnv7U0funrcyrni1b8V8gBZmQRQMd2CRso8KYcdCQEBXcgInV8VB3KCioNQjwGx6odoz6PfbRWcBpsInaYLVrFYlhmJ8Hsdq64OnJmcLoG3slQ==",
+    "pubkey": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+    "id": "0a99d104fb4a1b6948df5c215456ce07351520cfaaf6e39ae6057fd18d5f26bd",
+    "sig": "38de0bc518563a29048da299444ae1a8bf21f7e9ca875ff9d1e9eb40558261e97096372bf18a23d45e63e091f94675a11c63823ec8ba64bc5c8468b71f197203"
+  }
+}
