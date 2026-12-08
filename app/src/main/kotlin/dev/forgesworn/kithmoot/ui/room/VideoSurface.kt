@@ -41,6 +41,7 @@ fun VideoSurface(
      *  surface is attached. */
     overlay: Boolean = false,
     onFirstFrame: () -> Unit = {},
+    onAspectChanged: ((Float) -> Unit)? = null,
     /** Drawn over the picture itself, in the box the frame is fitted to
      *  rather than across the whole tile, so it lines up with the image
      *  however the tile's shape differs from the frame's. */
@@ -49,6 +50,7 @@ fun VideoSurface(
     val renderer = rememberRenderer(eglBase, mirror, fill = !isScreenShare, overlay = overlay)
     val aspect = remember(renderer) { mutableFloatStateOf(0f) }
     val firstFrame = rememberUpdatedState(onFirstFrame)
+    val aspectChanged = rememberUpdatedState(onAspectChanged)
     DisposableEffect(track, renderer) {
         val active = AtomicBoolean(true)
         var reported = false
@@ -63,6 +65,7 @@ fun VideoSurface(
                 renderer.post {
                     if (active.get()) {
                         aspect.floatValue = ratio
+                        aspectChanged.value?.invoke(ratio)
                         if (first) firstFrame.value()
                     }
                 }

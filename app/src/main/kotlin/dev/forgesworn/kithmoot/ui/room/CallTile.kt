@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -181,6 +182,7 @@ internal fun CallTile(
     insets: WindowInsets = WindowInsets(0, 0, 0, 0),
     labelFraction: Float = 1f,
     placeholderPadding: PaddingValues = PaddingValues(0.dp),
+    thumbnailSize: DpSize? = null,
 ) {
     val name = context.nameOf(tile)
     val speaking = tile.participant in context.speaking && !item.isScreen
@@ -189,9 +191,27 @@ internal fun CallTile(
     var labelHeightPx by remember { mutableIntStateOf(0) }
     if (personOpen) PersonDialog(tile, name, context, onSetVolume) { personOpen = false }
 
+    val livePane = item.screen ?: tile.videos.firstOrNull { it.role == Roles.CAMERA && context.videoFor(it) != null }
+        ?: tile.videos.firstOrNull { it.role == Roles.CAMERA }
+    val held = rememberHeldPicture(item, livePane, livePane?.let(context::videoFor))
+    val pane = held?.pane ?: livePane
+    val track = held?.track
+    val eglBase = context.eglBase
+    val hasSurface = track != null && eglBase != null
+    val thumbnailAspect = thumbnailSize?.let {
+        remember(tile.participant, pane?.device, hasSurface) { mutableFloatStateOf(0f) }
+    }
+    val tileSize = thumbnailSize?.let { size ->
+        val aspect = thumbnailAspect?.floatValue ?: 0f
+        val width = if (aspect > 0f && aspect < 1f) {
+            // Leave space for names and the microphone strip.
+            (size.height * aspect).coerceAtLeast(80.dp).coerceAtMost(size.width)
+        } else size.width
+        Modifier.size(width, size.height)
+    } ?: Modifier
     val border = if (cue.solidLabel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.18f)
     Box(
-        modifier
+        modifier.then(tileSize)
             .background(Color(0xFF1B1B1F), shape)
             .border(cue.borderWidth, border, shape)
             .then(
@@ -204,13 +224,6 @@ internal fun CallTile(
             )
             .semantics { cue.stateDescription?.let { stateDescription = it } },
     ) {
-        val livePane = item.screen ?: tile.videos.firstOrNull { it.role == Roles.CAMERA && context.videoFor(it) != null }
-            ?: tile.videos.firstOrNull { it.role == Roles.CAMERA }
-        val held = rememberHeldPicture(item, livePane, livePane?.let(context::videoFor))
-        val pane = held?.pane ?: livePane
-        val track = held?.track
-        val eglBase = context.eglBase
-        val hasSurface = track != null && eglBase != null
         var renderedTrack by remember(tile.participant, pane?.device, pane?.role, hasSurface) {
             mutableStateOf<VideoTrack?>(null)
         }
@@ -231,6 +244,7 @@ internal fun CallTile(
                     isScreenShare = item.isScreen,
                     overlay = overlay,
                     onFirstFrame = { renderedTrack = track },
+                    onAspectChanged = thumbnailAspect?.let { aspect -> { ratio -> aspect.floatValue = ratio } },
                     // Marks are zero to one in the shared image, so they sit
                     // on the letterboxed picture, not across the whole tile.
                     pictureOverlay = if (item.isScreen) {

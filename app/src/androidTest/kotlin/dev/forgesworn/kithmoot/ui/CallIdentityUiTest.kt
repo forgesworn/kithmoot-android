@@ -27,6 +27,7 @@ import org.webrtc.EglBase
 import org.webrtc.JavaI420Buffer
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.VideoFrame
+import org.webrtc.VideoSource
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -108,13 +109,7 @@ class CallIdentityUiTest {
 
                 fun checkPicture(rotation: Int, expectedHeight: Float, proof: String) {
                     ui.waitUntil(8_000) {
-                        val buffer = JavaI420Buffer.allocate(320, 180)
-                        for (i in 0 until buffer.dataY.capacity()) buffer.dataY.put(i, 220.toByte())
-                        for (plane in listOf(buffer.dataU, buffer.dataV)) {
-                            for (i in 0 until plane.capacity()) plane.put(i, 128.toByte())
-                        }
-                        val frame = VideoFrame(buffer, rotation, System.nanoTime())
-                        try { source.capturerObserver.onFrameCaptured(frame) } finally { frame.release() }
+                        pushCameraFrame(source, rotation)
                         val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
                         try {
                             val lit = (0 until height).count { row ->
@@ -143,6 +138,67 @@ class CallIdentityUiTest {
             factory.dispose()
             egl.release()
         }
+    }
+
+    @Test fun portraitThumbnailGivesTheScreenShareTheSameStage() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
+        val egl = EglBase.create()
+        val factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
+        val source = factory.createVideoSource(false)
+        val track = factory.createVideoTrack("camera", source)
+        val camera = "22".repeat(32)
+        val presenter = "33".repeat(32)
+        val cameraPane = TileTrack("camera-device", track.id(), Roles.CAMERA)
+        val sharePane = TileTrack("presenter-device", "presentation", Roles.SCREEN)
+        val state = RoomState(roomId = "call", onCall = true, tiles = listOf(
+            ParticipantTile(camera, false, 1, listOf(cameraPane), null, false, name = "Ada"),
+            ParticipantTile(presenter, false, 1, listOf(sharePane), null, false, name = "Rowan"),
+        ))
+        source.capturerObserver.onCapturerStarted(true)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CallView(state, mapOf("${cameraPane.device}|${cameraPane.role}" to track), egl, remember { CallChrome() },
+                            CallLayoutChoice.AUTOMATIC, swapped = false, onSwap = {}, hideSelf = false,
+                            onExpandScreen = {}, onSetVolume = { _, _ -> }, alone = {},
+                            modifier = Modifier.size(360.dp, 520.dp))
+                    }
+                } } }
+                val thumbnail = ui.onNodeWithTag("call-thumbnail-$camera")
+                val wide = thumbnail.fetchSemanticsNode().boundsInRoot.size
+                val stageLabel = ui.onNodeWithText("Rowan’s screen").fetchSemanticsNode().boundsInRoot
+                ui.waitUntil(8_000) {
+                    pushCameraFrame(source, rotation = 90)
+                    thumbnail.fetchSemanticsNode().boundsInRoot.width <= wide.width * 0.65f
+                }
+                assertEquals(wide.height, thumbnail.fetchSemanticsNode().boundsInRoot.height)
+                assertEquals(stageLabel, ui.onNodeWithText("Rowan’s screen").fetchSemanticsNode().boundsInRoot)
+                ui.onNodeWithText("Ada").assertIsDisplayed()
+                ui.waitUntil(8_000) {
+                    pushCameraFrame(source, rotation = 0)
+                    thumbnail.fetchSemanticsNode().boundsInRoot.size == wide
+                }
+                assertEquals(stageLabel, ui.onNodeWithText("Rowan’s screen").fetchSemanticsNode().boundsInRoot)
+            }
+        } finally {
+            source.capturerObserver.onCapturerStopped()
+            track.dispose()
+            source.dispose()
+            factory.dispose()
+            egl.release()
+        }
+    }
+
+    private fun pushCameraFrame(source: VideoSource, rotation: Int) {
+        val buffer = JavaI420Buffer.allocate(320, 180)
+        for (i in 0 until buffer.dataY.capacity()) buffer.dataY.put(i, 220.toByte())
+        for (plane in listOf(buffer.dataU, buffer.dataV)) {
+            for (i in 0 until plane.capacity()) plane.put(i, 128.toByte())
+        }
+        val frame = VideoFrame(buffer, rotation, System.nanoTime())
+        try { source.capturerObserver.onFrameCaptured(frame) } finally { frame.release() }
     }
 
     @Test fun profileIdentityAndExplicitAudioHandoffAppearInPrivateCall() {

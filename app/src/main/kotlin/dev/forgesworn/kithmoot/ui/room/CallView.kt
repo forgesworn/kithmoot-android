@@ -167,6 +167,7 @@ internal fun CallView(
         onTap: (() -> Unit)? = chrome::toggle,
         tapLabel: String? = "Show or hide call controls",
         placeholderPadding: PaddingValues = PaddingValues(0.dp),
+        thumbnailSize: DpSize? = null,
     ) {
         val tile = byId[item.participant] ?: return
         CallTile(
@@ -183,6 +184,7 @@ internal fun CallView(
             insets = if (fullBleed) insets else none,
             labelFraction = if (fullBleed && arrangement.floating != null) 0.5f else 1f,
             placeholderPadding = placeholderPadding,
+            thumbnailSize = thumbnailSize,
         )
     }
 
@@ -225,9 +227,10 @@ internal fun CallView(
                 fun Thumbnail(item: CallItem) {
                     val canPin = arrangement.mode == CallLayoutMode.SPEAKER && item.participant != state.selfParticipant
                     Tile(
-                        item, Modifier.size(STRIP_WIDTH, STRIP_HEIGHT),
+                        item, Modifier.testTag("call-thumbnail-${item.participant}"),
                         onTap = if (canPin) ({ pinned = item.participant }) else chrome::toggle,
                         tapLabel = if (canPin) "Show large" else "Show or hide call controls",
+                        thumbnailSize = DpSize(STRIP_WIDTH, STRIP_HEIGHT),
                     )
                 }
                 val stageTap: () -> Unit = if (pin != null) ({ pinned = null; chrome.show() }) else chrome::toggle
@@ -236,6 +239,7 @@ internal fun CallView(
                     if (arrangement.strip.isNotEmpty()) LazyColumn(
                         Modifier.width(STRIP_WIDTH).fillMaxHeight(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         items(arrangement.strip, key = { it.participant }) { Thumbnail(it) }
                     }
@@ -243,7 +247,7 @@ internal fun CallView(
                     stage?.let { Tile(it, Modifier.weight(1f).fillMaxWidth(), large = true, onTap = stageTap) }
                     if (arrangement.strip.isNotEmpty()) LazyRow(
                         Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     ) {
                         items(arrangement.strip, key = { it.participant }) { Thumbnail(it) }
                     }
