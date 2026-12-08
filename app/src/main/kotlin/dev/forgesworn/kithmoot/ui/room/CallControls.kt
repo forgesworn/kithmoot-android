@@ -363,13 +363,13 @@ private fun CallControlButton(
 internal fun MoreCallSheet(
     state: RoomState,
     layoutToggle: Boolean,
-    preferGrid: Boolean,
+    layout: CallLayoutChoice,
     selfHidden: Boolean,
     canHideSelf: Boolean,
     onDismiss: () -> Unit,
     onOpenEffects: () -> Unit,
     onToggleScreenShare: () -> Unit,
-    onSetGrid: (Boolean) -> Unit,
+    onSetLayout: (CallLayoutChoice) -> Unit,
     onToggleSelfHidden: () -> Unit,
     onToggleAgentsMayHear: () -> Unit,
     onMirrorSelf: (Boolean) -> Unit,
@@ -408,8 +408,9 @@ internal fun MoreCallSheet(
                     trailing = { Icon(if (layoutOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null) })
                 if (layoutOpen) {
                     if (layoutToggle) {
-                        SheetChoiceRow("Gallery", selected = preferGrid) { onSetGrid(true) }
-                        SheetChoiceRow("Speaker", selected = !preferGrid) { onSetGrid(false) }
+                        SheetChoiceRow("Automatic", selected = layout == CallLayoutChoice.AUTOMATIC) { onSetLayout(CallLayoutChoice.AUTOMATIC) }
+                        SheetChoiceRow("Gallery", selected = layout == CallLayoutChoice.GALLERY) { onSetLayout(CallLayoutChoice.GALLERY) }
+                        SheetChoiceRow("Speaker", selected = layout == CallLayoutChoice.SPEAKER) { onSetLayout(CallLayoutChoice.SPEAKER) }
                     }
                     if (canHideSelf) SheetSwitchRow(null, "Hide my picture", selfHidden) { onToggleSelfHidden() }
                 }

@@ -74,7 +74,7 @@ class CallLayoutTest {
 
     @Test
     fun `a large call can ask for the grid instead`() {
-        val arrangement = arrangeCall(listOf(me) + others(6), activeSpeaker = "p2", preferGrid = true)
+        val arrangement = arrangeCall(listOf(me) + others(6), activeSpeaker = "p2", layout = CallLayoutChoice.GALLERY)
         assertEquals(CallLayoutMode.GRID, arrangement.mode)
         assertEquals(6, arrangement.grid.size)
     }
@@ -148,6 +148,38 @@ class CallLayoutTest {
         assertEquals(3 to 1, gridShape(3, landscape = true))
         assertEquals(2 to 2, gridShape(4, landscape = true))
         assertEquals(0 to 0, gridShape(0, landscape = true))
+    }
+
+    @Test
+    fun `every layout keeps all people reachable at every size from one to 32`() {
+        for (count in 1..32) {
+            val tiles = listOf(me) + others(count - 1)
+            for (layout in CallLayoutChoice.entries) {
+                val active = tiles.last().participant
+                val result = arrangeCall(tiles, activeSpeaker = active, layout = layout)
+                val shown = result.grid + result.strip + listOfNotNull(result.stage, result.floating)
+                assertEquals(tiles.size, shown.size, "$count people in $layout")
+                assertEquals(tiles.map { it.participant }.toSet(), shown.map { it.participant }.toSet())
+                if (count >= 3 && layout == CallLayoutChoice.SPEAKER) {
+                    assertEquals(active, result.stage?.participant, "$count people in Speaker")
+                }
+                if (count >= 3 && layout == CallLayoutChoice.GALLERY) {
+                    assertEquals(CallLayoutMode.GRID, result.mode)
+                    assertEquals(tiles.drop(1).map { it.participant }, result.grid.map { it.participant })
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `the speaker gets the first thumbnail while the presentation keeps the stage`() {
+        val tiles = listOf(me, person("presenter", false, Roles.SCREEN)) + others(30)
+        val result = arrangeCall(tiles, activeSpeaker = "p30", layout = CallLayoutChoice.GALLERY)
+
+        assertEquals(CallLayoutMode.SHARE, result.mode)
+        assertEquals("presenter", result.stage?.participant)
+        assertEquals("p30", result.strip.first().participant)
+        assertEquals(32, result.strip.map { it.participant }.distinct().size)
     }
 
     // --- active speaker ------------------------------------------------------

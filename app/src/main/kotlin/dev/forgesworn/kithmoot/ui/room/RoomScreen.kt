@@ -493,7 +493,7 @@ private fun RoomScreenContent(
     var callOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
     var moreOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
     var connectionsOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
-    var preferGrid by rememberSaveable(state.roomId) { mutableStateOf(false) }
+    var callLayout by rememberSaveable(state.roomId) { mutableStateOf(CallLayoutChoice.AUTOMATIC) }
     var swapped by rememberSaveable(state.roomId) { mutableStateOf(false) }
     var selfHidden by rememberSaveable(state.roomId) { mutableStateOf(false) }
     var workOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
@@ -589,15 +589,15 @@ private fun RoomScreenContent(
         val others = state.tiles.count { !it.isSelf }
         MoreCallSheet(
             state = state,
-            layoutToggle = others >= SPEAKER_LAYOUT_FROM,
-            preferGrid = preferGrid,
+            layoutToggle = others >= 2,
+            layout = callLayout,
             selfHidden = selfHidden,
             canHideSelf = others > 0,
             onDismiss = { moreOpen = false },
             onOpenEffects = { backgroundOpen = true },
             onOpenConnections = { connectionsOpen = true },
             onToggleScreenShare = actions.onToggleScreenShare,
-            onSetGrid = { preferGrid = it },
+            onSetLayout = { callLayout = it },
             onToggleSelfHidden = { selfHidden = !selfHidden; swapped = false },
             onToggleAgentsMayHear = actions.onToggleAgentsMayHear,
             onMirrorSelf = actions.onMirrorSelf,
@@ -1128,7 +1128,7 @@ private fun RoomScreenContent(
                         videos = videos,
                         eglBase = eglBase,
                         chrome = chrome,
-                        preferGrid = preferGrid,
+                        layout = callLayout,
                         swapped = swapped,
                         onSwap = { swapped = !swapped },
                         hideSelf = selfHidden,

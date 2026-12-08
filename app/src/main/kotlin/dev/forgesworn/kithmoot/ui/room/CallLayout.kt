@@ -24,6 +24,8 @@ enum class CallLayoutMode {
     SHARE,
 }
 
+enum class CallLayoutChoice { AUTOMATIC, GALLERY, SPEAKER }
+
 /** One box on the call view: a person's camera, or one of their shared screens. */
 data class CallItem(val participant: String, val screen: TileTrack? = null) {
     val isScreen: Boolean get() = screen != null
@@ -63,7 +65,7 @@ fun stageableShare(tiles: List<ParticipantTile>, selfDevice: String, preferredDe
  * Arranges the call.
  *
  * @param activeSpeaker whoever [ActiveSpeaker] has settled on, if anyone.
- * @param preferGrid the person asked for equal tiles in a large call.
+ * @param layout the selected layout for groups of at least three.
  * @param swapped in a one-to-one call, your picture is large and theirs small.
  * @param selfDevice this device's own key, so that only the share it is itself
  *   sending is kept off its stage; see [stageableShare].
@@ -73,7 +75,7 @@ fun stageableShare(tiles: List<ParticipantTile>, selfDevice: String, preferredDe
 fun arrangeCall(
     tiles: List<ParticipantTile>,
     activeSpeaker: String? = null,
-    preferGrid: Boolean = false,
+    layout: CallLayoutChoice = CallLayoutChoice.AUTOMATIC,
     swapped: Boolean = false,
     hideSelf: Boolean = false,
     selfDevice: String = "",
@@ -86,7 +88,7 @@ fun arrangeCall(
 
     val share = stageableShare(tiles, selfDevice, preferredShareDevice)
     if (share != null) {
-        val people = others.map { CallItem(it.participant) } + listOfNotNull(floatingSelf)
+        val people = others.sortedBy { it.participant != activeSpeaker }.map { CallItem(it.participant) } + listOfNotNull(floatingSelf)
         return CallArrangement(CallLayoutMode.SHARE, stage = share, strip = people)
     }
 
@@ -97,7 +99,8 @@ fun arrangeCall(
             if (swapped && selfItem != null) CallArrangement(CallLayoutMode.ONE_TO_ONE, stage = selfItem, floating = other)
             else CallArrangement(CallLayoutMode.ONE_TO_ONE, stage = other, floating = floatingSelf)
         }
-        others.size < SPEAKER_LAYOUT_FROM || preferGrid ->
+        layout == CallLayoutChoice.GALLERY ||
+            (layout == CallLayoutChoice.AUTOMATIC && others.size < SPEAKER_LAYOUT_FROM) ->
             CallArrangement(CallLayoutMode.GRID, grid = others.map { CallItem(it.participant) }, floating = floatingSelf)
         else -> {
             val lead = others.firstOrNull { it.participant == activeSpeaker } ?: others.first()

@@ -3,7 +3,6 @@ package dev.forgesworn.kithmoot.ui.room
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,6 +25,9 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -97,7 +99,7 @@ internal fun CallView(
     videos: Map<String, VideoTrack>,
     eglBase: EglBase?,
     chrome: CallChrome,
-    preferGrid: Boolean,
+    layout: CallLayoutChoice,
     swapped: Boolean,
     onSwap: () -> Unit,
     hideSelf: Boolean,
@@ -138,7 +140,7 @@ internal fun CallView(
     val arrangement = if (voiceOnly) CallArrangement(
         CallLayoutMode.GRID,
         grid = callers.filter { !hideSelf || !it.isSelf }.map { CallItem(it.participant) },
-    ) else arrangeCall(state.tiles, pin ?: speaker, preferGrid, swapped, hideSelf, state.selfDevice, shareDevice)
+    ) else arrangeCall(state.tiles, pin ?: speaker, layout, swapped, hideSelf, state.selfDevice, shareDevice)
     SideEffect { shareDevice = arrangement.stage?.screen?.device }
     val byId = state.tiles.associateBy { it.participant }
     // With the bars showing, the header and the controls already keep the
@@ -224,13 +226,23 @@ internal fun CallView(
                 val stageTap: () -> Unit = if (pin != null) ({ pinned = null; chrome.show() }) else chrome::toggle
                 if (landscape) Row(Modifier.fillMaxSize().windowInsetsPadding(insets).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     stage?.let { Tile(it, Modifier.weight(1f).fillMaxHeight(), large = true, onTap = stageTap) }
-                    Column(Modifier.width(STRIP_LONG).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        arrangement.strip.forEach { key(it.participant, it.screen?.device, it.screen?.role) { Tile(it, Modifier.size(STRIP_LONG, STRIP_SHORT), onTap = stripTap(it), tapLabel = stripLabel) } }
+                    if (arrangement.strip.isNotEmpty()) LazyColumn(
+                        Modifier.width(STRIP_LONG).fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(arrangement.strip, key = { it.participant }) {
+                            Tile(it, Modifier.size(STRIP_LONG, STRIP_SHORT), onTap = stripTap(it), tapLabel = stripLabel)
+                        }
                     }
                 } else Column(Modifier.fillMaxSize().windowInsetsPadding(insets).padding(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     stage?.let { Tile(it, Modifier.weight(1f).fillMaxWidth(), large = true, onTap = stageTap) }
-                    if (arrangement.strip.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        arrangement.strip.forEach { key(it.participant, it.screen?.device, it.screen?.role) { Tile(it, Modifier.size(STRIP_SHORT, STRIP_LONG), onTap = stripTap(it), tapLabel = stripLabel) } }
+                    if (arrangement.strip.isNotEmpty()) LazyRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(arrangement.strip, key = { it.participant }) {
+                            Tile(it, Modifier.size(STRIP_SHORT, STRIP_LONG), onTap = stripTap(it), tapLabel = stripLabel)
+                        }
                     }
                 }
             }

@@ -81,7 +81,7 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
             if (call.onCall && !galleryVisible) AudioActivityPanel(audioActivity, call, microphoneGate)
             if (call.onCall && galleryVisible) CallView(
                 state = call, videos = videos, eglBase = eglBase, chrome = chrome,
-                preferGrid = false, swapped = false, onSwap = {}, hideSelf = false,
+                layout = CallLayoutChoice.AUTOMATIC, swapped = false, onSwap = {}, hideSelf = false,
                 onExpandScreen = { onBack() }, onSetVolume = onSetVolume,
                 alone = {}, modifier = Modifier.fillMaxWidth().height(180.dp)
                     .semantics { contentDescription = "Call gallery" },
