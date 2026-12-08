@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -198,11 +199,9 @@ internal fun CallTile(
     val track = held?.track
     val eglBase = context.eglBase
     val hasSurface = track != null && eglBase != null
-    val thumbnailAspect = thumbnailSize?.let {
-        remember(tile.participant, pane?.device, hasSurface) { mutableFloatStateOf(0f) }
-    }
+    val cameraAspect = remember(tile.participant, pane?.device, pane?.role, hasSurface) { mutableFloatStateOf(0f) }
+    val aspect = cameraAspect.floatValue
     val tileSize = thumbnailSize?.let { size ->
-        val aspect = thumbnailAspect?.floatValue ?: 0f
         val width = if (aspect > 0f && aspect < 1f) {
             // Leave space for names and the microphone strip.
             (size.height * aspect).coerceAtLeast(80.dp).coerceAtMost(size.width)
@@ -210,10 +209,19 @@ internal fun CallTile(
         Modifier.size(width, size.height)
     } ?: Modifier
     val border = if (cue.solidLabel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.18f)
+    val card = Modifier.background(Color(0xFF1B1B1F), shape).border(cue.borderWidth, border, shape)
+    var tileBounds by remember { mutableStateOf(IntSize.Zero) }
+    // Keep the slot stable when the camera turns. Draw the portrait card
+    // and its label inside the same crop limit as the native surface.
+    val sideInset = if (aspect > 0f && aspect < 1f) {
+        val width = tileBounds.width.toFloat()
+        val framedWidth = frameCamera(width, tileBounds.height.toFloat(), aspect).first
+        with(LocalDensity.current) { ((width - framedWidth) / 2).toDp() }
+    } else 0.dp
     Box(
         modifier.then(tileSize)
-            .background(Color(0xFF1B1B1F), shape)
-            .border(cue.borderWidth, border, shape)
+            .onSizeChanged { tileBounds = it }
+            .then(if (sideInset > 0.dp) Modifier else card)
             .then(
                 if (onTap != null) Modifier.clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -224,6 +232,7 @@ internal fun CallTile(
             )
             .semantics { cue.stateDescription?.let { stateDescription = it } },
     ) {
+        if (sideInset > 0.dp) Box(Modifier.matchParentSize().padding(horizontal = sideInset).then(card))
         var renderedTrack by remember(tile.participant, pane?.device, pane?.role, hasSurface) {
             mutableStateOf<VideoTrack?>(null)
         }
@@ -244,7 +253,7 @@ internal fun CallTile(
                     isScreenShare = item.isScreen,
                     overlay = overlay,
                     onFirstFrame = { renderedTrack = track },
-                    onAspectChanged = thumbnailAspect?.let { aspect -> { ratio -> aspect.floatValue = ratio } },
+                    onAspectChanged = if (item.isScreen) null else { ratio -> cameraAspect.floatValue = ratio },
                     // Marks are zero to one in the shared image, so they sit
                     // on the letterboxed picture, not across the whole tile.
                     pictureOverlay = if (item.isScreen) {
@@ -294,7 +303,7 @@ internal fun CallTile(
             compact = !large,
             clickLabel = if (tile.isSelf && context.microphoneGate != null) "My microphone settings" else "Who this is and their volume",
             onClick = { personOpen = true },
-            modifier = Modifier.align(Alignment.BottomStart).windowInsetsPadding(insets)
+            modifier = Modifier.align(Alignment.BottomStart).windowInsetsPadding(insets).padding(horizontal = sideInset)
                 .onSizeChanged { labelHeightPx = it.height }
                 .then(if (context.showAudio && !item.isScreen) Modifier.widthIn(max = 320.dp).fillMaxWidth(labelFraction)
                     else Modifier.widthIn(max = 280.dp))

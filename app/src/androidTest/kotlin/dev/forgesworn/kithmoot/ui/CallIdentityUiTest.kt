@@ -3,12 +3,14 @@ package dev.forgesworn.kithmoot.ui
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -89,16 +91,18 @@ class CallIdentityUiTest {
         val participant = "22".repeat(32)
         val device = "33".repeat(32)
         val pane = TileTrack(device, track.id(), Roles.CAMERA)
-        val tile = ParticipantTile(participant, false, 1, listOf(pane), null, false)
+        val tile = ParticipantTile(participant, false, 1, listOf(pane), null, false, name = "Ada")
+        val wideSlot = mutableStateOf(false)
         source.capturerObserver.onCapturerStarted(true)
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent { KithMootTheme {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0xff005c31)), contentAlignment = Alignment.Center) {
+                        val size = if (wideSlot.value) DpSize(240.dp, 160.dp) else DpSize(160.dp, 240.dp)
                         CallTile(tile, CallItem(participant), CallTileContext(
                             mapOf("$device|${Roles.CAMERA}" to track), egl, emptyMap(), emptyMap(),
                             false, "self", emptySet(), emptyMap(),
-                        ), Modifier.size(160.dp, 240.dp).testTag("framing-tile"), showLabel = false, showExpand = false)
+                        ), Modifier.size(size).testTag("framing-tile"), showLabel = wideSlot.value, showExpand = false)
                     }
                 } } }
                 val tile = ui.onNodeWithTag("framing-tile").fetchSemanticsNode().boundsInWindow
@@ -130,6 +134,27 @@ class CallIdentityUiTest {
                 // fills the card immediately after the same source turns.
                 checkPicture(rotation = 0, expectedHeight = 0.625f, proof = "wide-camera-framing.png")
                 checkPicture(rotation = 90, expectedHeight = 1f, proof = "upright-camera-framing.png")
+
+                ui.runOnIdle { wideSlot.value = true }
+                val wideTile = ui.onNodeWithTag("framing-tile").fetchSemanticsNode().boundsInWindow
+                ui.waitUntil(8_000) {
+                    pushCameraFrame(source, rotation = 90)
+                    val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                    try {
+                        val x = wideTile.left.roundToInt()
+                        val y = wideTile.center.y.roundToInt()
+                        val gutter = screenshot.getPixel(x + 8, y)
+                        val liveCentre = Color.red(screenshot.getPixel(wideTile.center.x.roundToInt(), y)) > 175
+                        val label = ui.onNodeWithText("Ada").fetchSemanticsNode().boundsInWindow
+                        val labelOnPicture = label.left > wideTile.left + wideTile.width * .18f
+                        val matched = Color.green(gutter) > 75 && Color.red(gutter) < 20 && labelOnPicture && liveCentre
+                        if (matched) {
+                            File(instrumentation.targetContext.getExternalFilesDir("ui-proof"), "upright-camera-wide-slot.png")
+                                .outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        }
+                        matched
+                    } finally { screenshot.recycle() }
+                }
             }
         } finally {
             source.capturerObserver.onCapturerStopped()
