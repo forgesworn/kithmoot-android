@@ -46,6 +46,7 @@ fun VideoSurface(
      *  rather than across the whole tile, so it lines up with the image
      *  however the tile's shape differs from the frame's. */
     pictureOverlay: (@Composable BoxScope.() -> Unit)? = null,
+    galleryCamera: Boolean = false,
 ) {
     val renderer = rememberRenderer(eglBase, mirror, fill = !isScreenShare, overlay = overlay)
     val aspect = remember(renderer) { mutableFloatStateOf(0f) }
@@ -85,7 +86,7 @@ fun VideoSurface(
         // itself to the decoded frame. Keep a single AndroidView as the size
         // changes so orientation and framing updates keep the same renderer.
         val (width, height) = if (isScreenShare) fitPicture(maxWidth.value, maxHeight.value, aspect.floatValue)
-            else frameCamera(maxWidth.value, maxHeight.value, aspect.floatValue)
+            else frameCamera(maxWidth.value, maxHeight.value, aspect.floatValue, galleryCamera)
         Box(Modifier.size(width.dp, height.dp)) {
             AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize())
             pictureOverlay?.invoke(this)

@@ -184,6 +184,7 @@ internal fun CallTile(
     labelFraction: Float = 1f,
     placeholderPadding: PaddingValues = PaddingValues(0.dp),
     thumbnailSize: DpSize? = null,
+    galleryCamera: Boolean = false,
 ) {
     val name = context.nameOf(tile)
     val speaking = tile.participant in context.speaking && !item.isScreen
@@ -215,7 +216,7 @@ internal fun CallTile(
     // and its label inside the same crop limit as the native surface.
     val sideInset = if (aspect > 0f && aspect < 1f) {
         val width = tileBounds.width.toFloat()
-        val framedWidth = frameCamera(width, tileBounds.height.toFloat(), aspect).first
+        val framedWidth = frameCamera(width, tileBounds.height.toFloat(), aspect, galleryCamera).first
         with(LocalDensity.current) { ((width - framedWidth) / 2).toDp() }
     } else 0.dp
     Box(
@@ -252,6 +253,7 @@ internal fun CallTile(
                     mirror = mirroredPane(tile.isSelf, pane.role, context.mirrorSelf),
                     isScreenShare = item.isScreen,
                     overlay = overlay,
+                    galleryCamera = galleryCamera,
                     onFirstFrame = { renderedTrack = track },
                     onAspectChanged = if (item.isScreen) null else { ratio -> cameraAspect.floatValue = ratio },
                     // Marks are zero to one in the shared image, so they sit

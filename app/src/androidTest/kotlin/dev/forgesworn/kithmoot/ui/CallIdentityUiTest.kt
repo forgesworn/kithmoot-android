@@ -102,7 +102,8 @@ class CallIdentityUiTest {
                         CallTile(tile, CallItem(participant), CallTileContext(
                             mapOf("$device|${Roles.CAMERA}" to track), egl, emptyMap(), emptyMap(),
                             false, "self", emptySet(), emptyMap(),
-                        ), Modifier.size(size).testTag("framing-tile"), showLabel = wideSlot.value, showExpand = false)
+                        ), Modifier.size(size).testTag("framing-tile"), showLabel = wideSlot.value, showExpand = false,
+                            galleryCamera = wideSlot.value)
                     }
                 } } }
                 val tile = ui.onNodeWithTag("framing-tile").fetchSemanticsNode().boundsInWindow
@@ -144,10 +145,12 @@ class CallIdentityUiTest {
                         val x = wideTile.left.roundToInt()
                         val y = wideTile.center.y.roundToInt()
                         val gutter = screenshot.getPixel(x + 8, y)
-                        val liveCentre = Color.red(screenshot.getPixel(wideTile.center.x.roundToInt(), y)) > 175
+                        val wideWidth = wideTile.width.roundToInt()
+                        val lit = (0 until wideWidth).count { column -> Color.red(screenshot.getPixel(x + column, y)) > 175 }
                         val label = ui.onNodeWithText("Ada").fetchSemanticsNode().boundsInWindow
-                        val labelOnPicture = label.left > wideTile.left + wideTile.width * .18f
-                        val matched = Color.green(gutter) > 75 && Color.red(gutter) < 20 && labelOnPicture && liveCentre
+                        val labelOnPicture = label.left > wideTile.left + wideTile.width * .25f
+                        val matched = Color.green(gutter) > 75 && Color.red(gutter) < 20 && labelOnPicture &&
+                            abs(lit.toFloat() / wideWidth - 0.5f) < 0.03f
                         if (matched) {
                             File(instrumentation.targetContext.getExternalFilesDir("ui-proof"), "upright-camera-wide-slot.png")
                                 .outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }

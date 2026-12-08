@@ -185,6 +185,7 @@ internal fun CallView(
             labelFraction = if (fullBleed && arrangement.floating != null) 0.5f else 1f,
             placeholderPadding = placeholderPadding,
             thumbnailSize = thumbnailSize,
+            galleryCamera = arrangement.mode == CallLayoutMode.GRID,
         )
     }
 
