@@ -8669,6 +8669,7 @@ class RoomViewModel @JvmOverloads constructor(
                         roomId = live.room.roomId,
                         microphoneHearsOthers = levels.microphoneHearsOthers && !held,
                         microphoneSample = levels.sample.takeIf { !held && levels.microphoneWaveform.isNotEmpty() } ?: 0,
+                        privateMicrophone = levels.privateMicrophone,
                     )
                 }.collect { if (session === live) _audioActivity.value = it }
             }

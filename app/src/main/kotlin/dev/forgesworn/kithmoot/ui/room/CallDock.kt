@@ -51,7 +51,8 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
     var galleryVisible by androidx.compose.runtime.saveable.rememberSaveable(call.roomId) { mutableStateOf(true) }
     var micSetupOpen by remember(call.roomId, call.onCall) { mutableStateOf(false) }
     if (micSetupOpen && microphoneGate != null) {
-        MicrophoneSetupDialog(call, microphoneGate, audioActivity, privateTestAvailable = false) { micSetupOpen = false }
+        MicrophoneSetupDialog(call, microphoneGate, audioActivity,
+            privateTestAvailable = !call.callJoinPending && !call.callChanging) { micSetupOpen = false }
     }
     val chrome = remember(call.roomId) { CallChrome() }
     val mic = microphoneAction(call.micOn, call.micMuted)

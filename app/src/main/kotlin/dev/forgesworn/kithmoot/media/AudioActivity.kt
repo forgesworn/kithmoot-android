@@ -11,12 +11,16 @@ data class CallAudioActivity(val microphone: Double? = null, val microphoneWavef
     /** Somebody else's sound is playing and this device is not speaking: its microphone is hearing them. */
     val microphoneHearsOthers: Boolean = false,
     /** Identifies fresh meter readings even when consecutive samples are identical. */
-    val microphoneSample: Long = 0)
+    val microphoneSample: Long = 0,
+    /** Local setup only. A present sample with no peak means the call still owns the recorder. */
+    val privateMicrophone: MicrophoneTestSample? = null)
+data class MicrophoneTestSample(val sample: Long, val peak: Float?)
 data class DeviceAudioActivity(val microphone: Double? = null, val incoming: Map<String, Double?> = emptyMap(), val sample: Long = 0,
     val microphoneWaveform: List<Float> = emptyList(), val incomingWaveforms: Map<String, List<Float>> = emptyMap(),
     val microphones: Map<String, AudioReading> = emptyMap(),
     /** Somebody else's sound is playing and this device is not speaking: its microphone is hearing them. */
-    val microphoneHearsOthers: Boolean = false)
+    val microphoneHearsOthers: Boolean = false,
+    val privateMicrophone: MicrophoneTestSample? = null)
 data class AudioReading(val level: Double?, val waveform: List<Float> = emptyList())
 
 internal data class PeerAudioActivity(val incoming: AudioReading?, val microphone: AudioReading?)

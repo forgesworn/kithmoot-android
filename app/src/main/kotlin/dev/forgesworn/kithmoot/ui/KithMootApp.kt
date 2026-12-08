@@ -617,6 +617,8 @@ fun KithMootApp(
     // Notifications & sound offers it for as long as it is missing.
     val callBusy = roomState.onCall || roomState.callJoinPending || roomState.callChanging ||
         lockedCallOnly || callAnswering || inPictureInPicture || callRoomId != null
+    val canTestRoomMic = !roomState.callJoinPending && !roomState.callChanging &&
+        !lockedCallOnly && !callAnswering && !inPictureInPicture && callRoomId == null
     var fullScreenAsk by remember { mutableStateOf(false) }
     LaunchedEffect(stage, callBusy) {
         if (stage != Stage.ROOM || callBusy) return@LaunchedEffect
@@ -1270,7 +1272,7 @@ fun KithMootApp(
                     state = roomState,
                     audioActivity = model.audioActivity,
                     microphoneGate = model.microphoneGate,
-                    privateMicTestAvailable = !callBusy,
+                    privateMicTestAvailable = canTestRoomMic,
                     workspaceTarget = workspaceOrigin?.takeIf { it.account == startState.account?.pubkey && it.room == roomState.roomId },
                     accountMenu = accountMenu.takeIf { model === accountModel },
                     videos = videos,

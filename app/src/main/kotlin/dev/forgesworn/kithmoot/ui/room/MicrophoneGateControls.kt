@@ -76,10 +76,15 @@ internal fun MicrophoneSetupDialog(
         title = { Text("Microphone & background noise") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (call.onCall) {
-                    LiveMicrophoneGateControls(settings, activity, call.roomId, call.micOn && !call.micMuted)
+                if (call.onCall && call.micOn && !call.micMuted) {
+                    Text("Your mic is live in this call. The noise gate applies in every room on this phone.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(bottom = 14.dp))
+                    LiveMicrophoneGateControls(settings, activity, call.roomId, micLive = true)
                 } else {
-                    MicrophonePage(visible = true, callUsesMicrophone = !privateTestAvailable, modifier = Modifier)
+                    MicrophonePage(visible = true, callUsesMicrophone = !privateTestAvailable, modifier = Modifier,
+                        callRoomId = call.roomId.takeIf { call.onCall },
+                        callActivity = activity.takeIf { call.onCall })
                 }
             }
         },

@@ -279,7 +279,7 @@ fun RoomScreen(
     onMintOwnInvitation: () -> Unit = {},
     audioActivity: kotlinx.coroutines.flow.StateFlow<dev.forgesworn.kithmoot.media.CallAudioActivity>? = null,
     microphoneGate: dev.forgesworn.kithmoot.media.MicrophoneGateSettings? = null,
-    privateMicTestAvailable: Boolean = !state.onCall && !state.callJoinPending && !state.callChanging,
+    privateMicTestAvailable: Boolean = !state.callJoinPending && !state.callChanging,
     onRecoverExposedLink: () -> Unit = {},
     onRenewRoomAccess: () -> Unit = {},
     /** The room's own board, shown in place of the chat from the ⋮ menu, or null where the room has none here.
