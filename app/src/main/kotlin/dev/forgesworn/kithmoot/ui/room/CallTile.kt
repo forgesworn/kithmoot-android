@@ -183,7 +183,7 @@ internal fun CallTile(
     insets: WindowInsets = WindowInsets(0, 0, 0, 0),
     labelFraction: Float = 1f,
     placeholderPadding: PaddingValues = PaddingValues(0.dp),
-    thumbnailSize: DpSize? = null,
+    cardSize: DpSize? = null,
     galleryCamera: Boolean = false,
 ) {
     val name = context.nameOf(tile)
@@ -202,19 +202,21 @@ internal fun CallTile(
     val hasSurface = track != null && eglBase != null
     val cameraAspect = remember(tile.participant, pane?.device, pane?.role, hasSurface) { mutableFloatStateOf(0f) }
     val aspect = cameraAspect.floatValue
-    val tileSize = thumbnailSize?.let { size ->
-        val width = if (aspect > 0f && aspect < 1f) {
-            // Leave space for names and the microphone strip.
-            (size.height * aspect).coerceAtLeast(80.dp).coerceAtMost(size.width)
-        } else size.width
+    val upright = aspect > 0f && aspect < 1f
+    val tileSize = cardSize?.let { size ->
+        val width = when {
+            !upright -> size.width
+            galleryCamera -> frameCamera(size.width.value, size.height.value, aspect, galleryCamera = true).first.dp
+            // Leave space for names and the microphone strip in thumbnails.
+            else -> (size.height * aspect).coerceAtLeast(80.dp).coerceAtMost(size.width)
+        }
         Modifier.size(width, size.height)
     } ?: Modifier
     val border = if (cue.solidLabel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.18f)
     val card = Modifier.background(Color(0xFF1B1B1F), shape).border(cue.borderWidth, border, shape)
     var tileBounds by remember { mutableStateOf(IntSize.Zero) }
-    // Keep the slot stable when the camera turns. Draw the portrait card
-    // and its label inside the same crop limit as the native surface.
-    val sideInset = if (aspect > 0f && aspect < 1f) {
+    // Fixed boxes, including the featured stage, keep the label on the picture.
+    val sideInset = if (upright && !(galleryCamera && cardSize != null)) {
         val width = tileBounds.width.toFloat()
         val framedWidth = frameCamera(width, tileBounds.height.toFloat(), aspect, galleryCamera).first
         with(LocalDensity.current) { ((width - framedWidth) / 2).toDp() }

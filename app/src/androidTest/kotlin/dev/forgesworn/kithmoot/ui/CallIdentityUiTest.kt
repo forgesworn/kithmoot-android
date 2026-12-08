@@ -168,6 +168,80 @@ class CallIdentityUiTest {
         }
     }
 
+    @Test fun uprightGalleryCameraKeepsAnEvenGapWhenItTurns() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(instrumentation.targetContext).createInitializationOptions())
+        val egl = EglBase.create()
+        val factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
+        val source = factory.createVideoSource(false)
+        val track = factory.createVideoTrack("gallery-camera", source)
+        val self = "11".repeat(32)
+        val camera = "22".repeat(32)
+        val third = "33".repeat(32)
+        val cameraPane = TileTrack("camera-device", track.id(), Roles.CAMERA)
+        val state = RoomState(roomId = "call", onCall = true, tiles = listOf(
+            ParticipantTile(self, true, 1, emptyList(), null, false, name = "You"),
+            ParticipantTile(camera, false, 1, listOf(cameraPane), null, false, name = "Ada"),
+            ParticipantTile(third, false, 1, emptyList(), null, false, name = "Rowan"),
+        ))
+        source.capturerObserver.onCapturerStarted(true)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black),
+                        contentAlignment = Alignment.Center) {
+                        CallView(state, mapOf("${cameraPane.device}|${cameraPane.role}" to track), egl,
+                            remember { CallChrome() }, CallLayoutChoice.GALLERY, swapped = false, onSwap = {}, hideSelf = false,
+                            onExpandScreen = {}, onSetVolume = { _, _ -> }, alone = {}, modifier = Modifier.size(360.dp, 295.dp))
+                    }
+                } } }
+                fun bounds(participant: String) = ui.onNodeWithTag("gallery-$participant").fetchSemanticsNode().boundsInWindow
+                val wide = bounds(camera)
+                val neighbour = bounds(self)
+                val otherRow = bounds(third)
+                assertEquals(neighbour.top, wide.top, 1f)
+                ui.waitUntil(8_000) {
+                    pushCameraFrame(source, rotation = 90)
+                    bounds(camera).width < wide.width * 0.7f
+                }
+                val upright = bounds(camera)
+                assertEquals(wide.height, upright.height, 1f)
+                assertEquals(wide.left - neighbour.right, upright.left - bounds(self).right, 1f)
+                assertEquals(otherRow, bounds(third))
+                ui.onNodeWithText("Ada").assertIsDisplayed()
+                ui.waitUntil(8_000) {
+                    pushCameraFrame(source, rotation = 90)
+                    val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                    try {
+                        val x = upright.left.roundToInt() + 3
+                        val y = upright.center.y.roundToInt()
+                        val filled = Color.red(screenshot.getPixel(x, y)) > 175
+                        if (filled) {
+                            val top = (upright.top - 24).roundToInt()
+                            val height = (otherRow.bottom + 24).roundToInt() - top
+                            val stage = Bitmap.createBitmap(screenshot, 0, top, screenshot.width, height)
+                            try {
+                                File(instrumentation.targetContext.getExternalFilesDir("ui-proof"), "packed-upright-gallery.png")
+                                    .outputStream().use { stage.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                            } finally { stage.recycle() }
+                        }
+                        filled
+                    } finally { screenshot.recycle() }
+                }
+                ui.waitUntil(8_000) {
+                    pushCameraFrame(source, rotation = 0)
+                    bounds(camera) == wide
+                }
+            }
+        } finally {
+            source.capturerObserver.onCapturerStopped()
+            track.dispose()
+            source.dispose()
+            factory.dispose()
+            egl.release()
+        }
+    }
+
     @Test fun portraitThumbnailGivesTheScreenShareTheSameStage() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())

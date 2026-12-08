@@ -167,7 +167,7 @@ internal fun CallView(
         onTap: (() -> Unit)? = chrome::toggle,
         tapLabel: String? = "Show or hide call controls",
         placeholderPadding: PaddingValues = PaddingValues(0.dp),
-        thumbnailSize: DpSize? = null,
+        cardSize: DpSize? = null,
     ) {
         val tile = byId[item.participant] ?: return
         CallTile(
@@ -184,7 +184,7 @@ internal fun CallView(
             insets = if (fullBleed) insets else none,
             labelFraction = if (fullBleed && arrangement.floating != null) 0.5f else 1f,
             placeholderPadding = placeholderPadding,
-            thumbnailSize = thumbnailSize,
+            cardSize = cardSize,
             galleryCamera = arrangement.mode == CallLayoutMode.GRID,
         )
     }
@@ -219,7 +219,7 @@ internal fun CallView(
             CallLayoutMode.GRID -> Gallery(
                 arrangement.grid, galleryPages, galleryPage, { galleryPage = it }, speaker,
                 Modifier.fillMaxSize().windowInsetsPadding(insets).padding(8.dp),
-            ) { item, tileModifier -> Tile(item, tileModifier) }
+            ) { item, tileModifier, size -> Tile(item, tileModifier, cardSize = size) }
             CallLayoutMode.SPEAKER, CallLayoutMode.SHARE -> {
                 val stage = arrangement.stage
                 // In a large call a strip tile is pinned to the stage by a
@@ -231,7 +231,7 @@ internal fun CallView(
                         item, Modifier.testTag("call-thumbnail-${item.participant}"),
                         onTap = if (canPin) ({ pinned = item.participant }) else chrome::toggle,
                         tapLabel = if (canPin) "Show large" else "Show or hide call controls",
-                        thumbnailSize = DpSize(STRIP_WIDTH, STRIP_HEIGHT),
+                        cardSize = DpSize(STRIP_WIDTH, STRIP_HEIGHT),
                     )
                 }
                 val stageTap: () -> Unit = if (pin != null) ({ pinned = null; chrome.show() }) else chrome::toggle
@@ -304,8 +304,7 @@ internal fun CallView(
     }
 }
 
-/** Equal tiles fill the stage. Larger galleries keep their pictures readable
- * by showing a bounded set of tiles at a time. */
+/** Larger galleries keep pictures readable by showing a bounded set at a time. */
 @Composable
 private fun Gallery(
     items: List<CallItem>,
@@ -314,7 +313,7 @@ private fun Gallery(
     onSelect: (Int) -> Unit,
     speaker: String?,
     modifier: Modifier,
-    tile: @Composable (CallItem, Modifier) -> Unit,
+    tile: @Composable (CallItem, Modifier, DpSize) -> Unit,
 ) {
     if (items.isEmpty()) return
     BoxWithConstraints(modifier) {
@@ -325,7 +324,7 @@ private fun Gallery(
         SideEffect { if (page.index != selection) onSelect(page.index) }
         val byId = items.associateBy { it.participant }
         Column(Modifier.fillMaxSize()) {
-            EqualGrid(page.visible.mapNotNull(byId::get), grid, Modifier.weight(1f).fillMaxWidth(), tile)
+            GalleryRows(page.visible.mapNotNull(byId::get), grid, Modifier.weight(1f).fillMaxWidth(), tile)
             if (page.count > 1) {
                 val pagerColors = ButtonDefaults.textButtonColors(
                     contentColor = Color.White,
@@ -346,19 +345,20 @@ private fun Gallery(
 }
 
 @Composable
-private fun EqualGrid(
+private fun GalleryRows(
     items: List<CallItem>,
     grid: CallGalleryGrid,
     modifier: Modifier,
-    tile: @Composable (CallItem, Modifier) -> Unit,
+    tile: @Composable (CallItem, Modifier, DpSize) -> Unit,
 ) {
     val gap = CALL_GALLERY_GAP.dp
+    val cardSize = DpSize(grid.width.dp, grid.height.dp)
     Box(modifier, contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(gap)) {
             for (row in items.chunked(grid.columns)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                     for (item in row) key(item.participant) {
-                        tile(item, Modifier.size(grid.width.dp, grid.height.dp).testTag("gallery-${item.participant}"))
+                        tile(item, Modifier.testTag("gallery-${item.participant}"), cardSize)
                     }
                 }
             }
