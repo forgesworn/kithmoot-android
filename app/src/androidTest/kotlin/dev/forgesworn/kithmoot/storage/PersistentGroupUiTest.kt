@@ -79,7 +79,7 @@ class PersistentGroupUiTest {
         val epoch = requireNotNull(activeEpochFor(record, app.roomEpochs.get(record.id)))
         val signed = server.snapshot().asSequence()
             .mapNotNull { decodeChatEvent(it, epoch.id, epoch.key, now, record.policy, "control", credentialRoomId = record.id) }
-            .mapNotNull { decodeMeetingOp(it.text) }
+            .mapNotNull { decodeMeetingOp(it.body) }
             .single()
         assertTrue(signed.policy.on)
         assertEquals(listOf(record.participant), signed.policy.speakers)
