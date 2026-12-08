@@ -9,10 +9,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,14 +26,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -128,6 +125,9 @@ internal fun CallView(
     )
     val present = state.tiles.filter { !it.isSelf }.map { it.participant }
     val speaker = rememberActiveSpeaker(state.speaking, present)
+    val galleryPages = remember(state.roomId) { CallGalleryPages() }
+    var galleryPage by rememberSaveable(state.roomId) { mutableStateOf(0) }
+
     // A strip tile tapped in a large call stays on the stage until tapped
     // again or they leave, whoever is talking.
     var pinned by rememberSaveable(state.roomId, state.onCall) { mutableStateOf<String?>(null) }
@@ -212,9 +212,10 @@ internal fun CallView(
                     Tile(it, Modifier.fillMaxSize(), large = true, fullBleed = true,
                         placeholderPadding = placeholderPadding)
                 }
-            CallLayoutMode.GRID -> EqualGrid(arrangement.grid, landscape, Modifier.fillMaxSize().windowInsetsPadding(insets).padding(6.dp)) { item, tileModifier ->
-                Tile(item, tileModifier)
-            }
+            CallLayoutMode.GRID -> Gallery(
+                arrangement.grid, landscape, galleryPages, galleryPage, { galleryPage = it }, speaker,
+                Modifier.fillMaxSize().windowInsetsPadding(insets).padding(6.dp),
+            ) { item, tileModifier -> Tile(item, tileModifier) }
             CallLayoutMode.SPEAKER, CallLayoutMode.SHARE -> {
                 val stage = arrangement.stage
                 // In a large call a strip tile is pinned to the stage by a
@@ -296,35 +297,73 @@ internal fun CallView(
     }
 }
 
-/** Equal tiles that share the space, or scroll once there are too many to share it. */
+/** Equal tiles fill the stage. Larger galleries keep their pictures readable
+ * by showing a bounded set of tiles at a time. */
 @Composable
-private fun EqualGrid(
+private fun Gallery(
     items: List<CallItem>,
     landscape: Boolean,
+    pages: CallGalleryPages,
+    selection: Int,
+    onSelect: (Int) -> Unit,
+    speaker: String?,
     modifier: Modifier,
     tile: @Composable (CallItem, Modifier) -> Unit,
 ) {
-    val (columns, rows) = gridShape(items.size, landscape)
-    if (items.size > MAX_SHARED_GRID) {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(columns.coerceAtMost(if (landscape) 4 else 2)),
-            modifier = modifier,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            items(items, key = { it.participant }) { tile(it, Modifier.fillMaxWidth().aspectRatio(if (landscape) 16f / 10f else 3f / 4f)) }
+    BoxWithConstraints(modifier) {
+        val (columns, rows) = callGalleryShape(maxWidth.value.toInt(), maxHeight.value.toInt(), landscape)
+        if (items.size <= 4) {
+            val (smallColumns, smallRows) = gridShape(items.size, landscape)
+            EqualGrid(items, smallColumns, smallRows, Modifier.fillMaxSize(), tile)
+        } else if (items.size <= columns * rows) {
+            val usedRows = (items.size + columns - 1) / columns
+            EqualGrid(items, columns, usedRows, Modifier.fillMaxSize(), tile)
+        } else {
+            val (_, pageRows) = callGalleryShape(maxWidth.value.toInt(), (maxHeight - 48.dp).value.toInt(), landscape)
+            val page = remember(items, columns, pageRows, selection, speaker) {
+                pages.update(items.map { it.participant }, columns * pageRows, selection, speaker)
+            }
+            SideEffect { if (page.index != selection) onSelect(page.index) }
+            val byId = items.associateBy { it.participant }
+            val pagerColors = ButtonDefaults.textButtonColors(
+                contentColor = Color.White,
+                disabledContentColor = Color.LightGray.copy(alpha = 0.65f),
+            )
+            Column(Modifier.fillMaxSize()) {
+                EqualGrid(page.visible.mapNotNull(byId::get), columns, pageRows, Modifier.weight(1f).fillMaxWidth(), tile)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = { onSelect(page.index - 1) }, enabled = page.index > 0, colors = pagerColors) { Text("Previous") }
+                    Text("Page ${page.index + 1} of ${page.count}", color = Color.White)
+                    TextButton(onClick = { onSelect(page.index + 1) }, enabled = page.index + 1 < page.count, colors = pagerColors) { Text("Next") }
+                }
+            }
         }
-        return
     }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (row in 0 until rows) {
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (column in 0 until columns) {
-                    val index = row * columns + column
-                    // Keyed, so a reordered roster moves a tile and its surface
-                    // rather than handing the surface to somebody else.
-                    if (index < items.size) key(items[index].participant) { tile(items[index], Modifier.weight(1f).fillMaxHeight()) }
-                    else Spacer(Modifier.weight(1f))
+}
+
+@Composable
+private fun EqualGrid(
+    items: List<CallItem>,
+    columns: Int,
+    rows: Int,
+    modifier: Modifier,
+    tile: @Composable (CallItem, Modifier) -> Unit,
+) {
+    if (items.isEmpty()) return
+    val gap = 6.dp
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        val width = ((maxWidth - gap * (columns - 1)) / columns).coerceAtLeast(0.dp)
+        val height = ((maxHeight - gap * (rows - 1)) / rows).coerceAtLeast(0.dp)
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(gap)) {
+            for (row in items.chunked(columns)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    for (item in row) key(item.participant) {
+                        tile(item, Modifier.size(width, height))
+                    }
                 }
             }
         }
@@ -363,4 +402,3 @@ private val STRIP_SHORT = 104.dp
 private val STRIP_LONG = 140.dp
 
 /** Past this many equal tiles, they get a fixed shape and scroll. */
-private const val MAX_SHARED_GRID = 6

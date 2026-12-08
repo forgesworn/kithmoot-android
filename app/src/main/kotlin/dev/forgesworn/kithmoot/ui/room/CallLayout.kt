@@ -128,6 +128,47 @@ fun gridShape(count: Int, landscape: Boolean): Pair<Int, Int> {
     return columns to rows
 }
 
+/** The gallery keeps its tile slots until the caller opens the first page.
+ * Then recent stage speakers can replace lower-priority first-page tiles. */
+internal class CallGalleryPages {
+    private val order = mutableListOf<String>()
+    private val recent = mutableListOf<String>()
+
+    data class Page(val index: Int, val count: Int, val visible: List<String>)
+
+    fun update(ids: List<String>, capacity: Int, selection: Int, speaker: String?): Page {
+        val present = ids.toSet()
+        order.retainAll(present)
+        recent.retainAll(present)
+        order.addAll(present - order.toSet())
+        if (speaker != null && speaker in present && speaker != recent.firstOrNull()) {
+            recent.remove(speaker)
+            recent.add(0, speaker)
+        }
+        val count = ((order.size + capacity - 1) / capacity).coerceAtLeast(1)
+        val page = selection.coerceIn(0, count - 1)
+        if (page == 0 && count > 1) {
+            val priority = recent.take(capacity).toSet()
+            var slot = capacity - 1
+            for (id in priority) {
+                val from = order.indexOf(id)
+                if (from < capacity) continue
+                while (order[slot] in priority) slot--
+                order[from] = order[slot]
+                order[slot--] = id
+            }
+        }
+        return Page(page, count, order.drop(page * capacity).take(capacity))
+    }
+}
+
+/** Slots sized from the available space, leaving room for the page controls. */
+internal fun callGalleryShape(width: Int, height: Int, landscape: Boolean): Pair<Int, Int> {
+    val columns = (width / 132).coerceIn(1, if (landscape) 3 else 2)
+    val rows = (height / if (landscape) 96 else 136).coerceIn(1, 3)
+    return columns to rows
+}
+
 /**
  * Who is on the stage of a large call, with some reluctance to change.
  *

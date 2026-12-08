@@ -10,12 +10,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.forgesworn.kithmoot.MainActivity
 import dev.forgesworn.kithmoot.media.*
+import dev.forgesworn.kithmoot.session.Roles
 import dev.forgesworn.kithmoot.ui.room.*
 import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -75,6 +77,71 @@ class CallTileAudioUiTest {
             meter("Rowan").assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Muted"))
             meter("Alex").assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Quiet"))
             ui.onNodeWithContentDescription("Muted", useUnmergedTree = true).assertIsDisplayed()
+        }
+    }
+
+    @Test fun three_people_can_switch_between_gallery_and_speaker() {
+        val third = peer.copy(participant = "33".repeat(32), micDevice = "tablet", name = "Toni")
+        val withCamera = peer.copy(videos = listOf(TileTrack("laptop", "camera", Roles.CAMERA)))
+        val state = RoomState(roomId = "call", selfParticipant = self, selfDevice = "phone", onCall = true,
+            speaking = setOf(other), tiles = listOf(me, withCamera, third))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                RoomScreen(state, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {}, {}, modifier = Modifier.fillMaxSize(),
+                    chat = { Text("Chat here") })
+            } } }
+            ui.onNodeWithText("Return").performClick()
+            fun openLayout() {
+                ui.onNodeWithText("More").performClick()
+                ui.onNodeWithText("Layout").performClick()
+            }
+            fun dismissLayout() { androidx.test.espresso.Espresso.pressBack() }
+            val pin = SemanticsMatcher("Pin a thumbnail on the stage") {
+                it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show large"
+            }
+
+            openLayout()
+            ui.onNodeWithText("Automatic").assertIsDisplayed()
+            ui.onNodeWithText("Speaker").performClick()
+            dismissLayout()
+            ui.onNode(pin, useUnmergedTree = true).assertIsDisplayed().performClick()
+            ui.onNodeWithText("Toni").assertIsDisplayed()
+
+            openLayout()
+            ui.onNodeWithText("Gallery").performClick()
+            dismissLayout()
+            ui.onNode(pin, useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithText("Rowan").assertIsDisplayed()
+            ui.onNodeWithText("Toni").assertIsDisplayed()
+        }
+    }
+
+    @Test fun crowded_gallery_keeps_the_selected_page_and_prioritises_speakers_on_page_one() {
+        val guests = (1..31).map { index ->
+            peer.copy(participant = index.toString(16).padStart(64, '0'), micDevice = "guest-$index", name = "Guest $index")
+        }
+        var state by mutableStateOf(RoomState(roomId = "call", selfParticipant = self, selfDevice = "phone",
+            onCall = true, speaking = setOf(guests.last().participant), tiles = listOf(me) + guests))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                RoomScreen(state, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {}, {}, modifier = Modifier.fillMaxSize(),
+                    chat = { Text("Chat here") })
+            } } }
+            ui.onNodeWithText("Return").performClick()
+            ui.onNodeWithText("Page 1 of", substring = true).assertIsDisplayed()
+            ui.onNodeWithText("Guest 31").assertIsDisplayed()
+            screenshot("crowded-gallery-page-one.png")
+
+            ui.onNodeWithText("Next").performClick()
+            ui.onNodeWithText("Page 2 of", substring = true).assertIsDisplayed()
+            ui.runOnIdle { state = state.copy(speaking = setOf(guests[29].participant)) }
+            ui.onNodeWithText("Page 2 of", substring = true).assertIsDisplayed()
+            ui.onNodeWithText("Previous").performClick()
+            ui.waitUntil(timeoutMillis = 5_000) {
+                ui.onAllNodesWithText("Guest 30").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("Guest 30").assertIsDisplayed()
+            ui.onNodeWithText("Guest 31").assertIsDisplayed()
         }
     }
 

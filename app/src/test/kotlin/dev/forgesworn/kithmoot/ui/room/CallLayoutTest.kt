@@ -182,6 +182,23 @@ class CallLayoutTest {
         assertEquals(32, result.strip.map { it.participant }.distinct().size)
     }
 
+    @Test
+    fun `gallery pages keep every person reachable and bring the active speaker onto page one`() {
+        val roster = (1..32).map { "p$it" }
+        for ((width, height, landscape) in listOf(Triple(320, 510, false), Triple(710, 300, true))) {
+            val (columns, rows) = callGalleryShape(width, height, landscape)
+            val capacity = columns * rows
+            val pages = CallGalleryPages()
+            val first = pages.update(roster, capacity, 0, null)
+            val last = pages.update(roster, capacity, first.count - 1, "p32")
+            assertTrue("p32" in last.visible)
+            assertTrue("p32" in pages.update(roster, capacity, 0, "p32").visible)
+            val shown = (0 until first.count).flatMap { pages.update(roster, capacity, it, "p32").visible }
+            assertEquals(32, shown.size)
+            assertEquals(roster.toSet(), shown.toSet())
+        }
+    }
+
     // --- active speaker ------------------------------------------------------
 
     @Test
