@@ -1,15 +1,12 @@
 package dev.forgesworn.kithmoot.ui.room
 
 import dev.forgesworn.kithmoot.session.Roles
-import kotlin.math.ceil
-import kotlin.math.sqrt
 
 /**
  * How the call view is arranged, decided without Compose so it can be tested.
  *
- * The rule of thumb is Signal's: the people you are talking to fill the
- * screen, you are a small picture you can move out of the way, and what is
- * large changes only when there is a reason.
+ * In one-to-one calls the other person fills the screen, with a movable
+ * preview of yourself. In group layouts, your picture has its own slot.
  */
 enum class CallLayoutMode {
     /** Nobody else here: your own picture and one line saying so. */
@@ -69,8 +66,8 @@ fun stageableShare(tiles: List<ParticipantTile>, selfDevice: String, preferredDe
  * @param swapped in a one-to-one call, your picture is large and theirs small.
  * @param selfDevice this device's own key, so that only the share it is itself
  *   sending is kept off its stage; see [stageableShare].
- * @param hideSelf your own picture is tucked away. You are never removed
- *   from a stage you asked for, only from the floating tile.
+ * @param hideSelf hides your own picture from the preview, gallery or strip.
+ *   You stay on the stage when you have chosen to put yourself there.
  */
 fun arrangeCall(
     tiles: List<ParticipantTile>,
@@ -84,11 +81,11 @@ fun arrangeCall(
     val self = tiles.firstOrNull { it.isSelf }
     val others = tiles.filter { !it.isSelf }
     val selfItem = self?.let { CallItem(it.participant) }
-    val floatingSelf = selfItem.takeIf { !hideSelf }
+    val visibleSelf = selfItem.takeIf { !hideSelf }
 
     val share = stageableShare(tiles, selfDevice, preferredShareDevice)
     if (share != null) {
-        val people = others.sortedBy { it.participant != activeSpeaker }.map { CallItem(it.participant) } + listOfNotNull(floatingSelf)
+        val people = others.sortedBy { it.participant != activeSpeaker }.map { CallItem(it.participant) } + listOfNotNull(visibleSelf)
         return CallArrangement(CallLayoutMode.SHARE, stage = share, strip = people)
     }
 
@@ -97,35 +94,20 @@ fun arrangeCall(
         others.size == 1 -> {
             val other = CallItem(others.single().participant)
             if (swapped && selfItem != null) CallArrangement(CallLayoutMode.ONE_TO_ONE, stage = selfItem, floating = other)
-            else CallArrangement(CallLayoutMode.ONE_TO_ONE, stage = other, floating = floatingSelf)
+            else CallArrangement(CallLayoutMode.ONE_TO_ONE, stage = other, floating = visibleSelf)
         }
         layout == CallLayoutChoice.GALLERY ||
             (layout == CallLayoutChoice.AUTOMATIC && others.size < SPEAKER_LAYOUT_FROM) ->
-            CallArrangement(CallLayoutMode.GRID, grid = others.map { CallItem(it.participant) }, floating = floatingSelf)
+            CallArrangement(CallLayoutMode.GRID, grid = listOfNotNull(visibleSelf) + others.map { CallItem(it.participant) })
         else -> {
             val lead = others.firstOrNull { it.participant == activeSpeaker } ?: others.first()
             CallArrangement(
                 CallLayoutMode.SPEAKER,
                 stage = CallItem(lead.participant),
-                strip = others.filter { it !== lead }.map { CallItem(it.participant) },
-                floating = floatingSelf,
+                strip = others.filter { it !== lead }.map { CallItem(it.participant) } + listOfNotNull(visibleSelf),
             )
         }
     }
-}
-
-/** Columns and rows for [count] equal tiles. Two across on a phone held upright. */
-fun gridShape(count: Int, landscape: Boolean): Pair<Int, Int> {
-    if (count <= 0) return 0 to 0
-    val columns = when {
-        count == 1 -> 1
-        count == 2 -> if (landscape) 2 else 1
-        count == 4 -> 2
-        landscape -> minOf(count, ceil(sqrt(count * 16.0 / 9.0)).toInt().coerceAtLeast(2))
-        else -> 2
-    }
-    val rows = (count + columns - 1) / columns
-    return columns to rows
 }
 
 /** The gallery keeps its tile slots until the caller opens the first page.
@@ -162,11 +144,36 @@ internal class CallGalleryPages {
     }
 }
 
-/** Slots sized from the available space, leaving room for the page controls. */
-internal fun callGalleryShape(width: Int, height: Int, landscape: Boolean): Pair<Int, Int> {
-    val columns = (width / 132).coerceIn(1, if (landscape) 3 else 2)
-    val rows = (height / if (landscape) 96 else 136).coerceIn(1, 3)
-    return columns to rows
+internal const val CALL_GALLERY_GAP = 8
+internal const val CALL_GALLERY_PAGER_HEIGHT = 48
+
+internal data class CallGalleryGrid(val capacity: Int, val columns: Int, val width: Float, val height: Float)
+
+/** Fit equal, named tiles in the view. A partial final page uses the same
+ *  dimensions as the full page, with its shorter rows centred. */
+internal fun callGalleryGrid(width: Float, height: Float, count: Int): CallGalleryGrid {
+    val landscape = width > height
+    val aspect = if (landscape) 1.5f else .8f
+    val floor = if (landscape) 128f else maxOf(118f, width * .39f)
+    val maxColumns = if (landscape) 4 else 2
+    val gap = CALL_GALLERY_GAP
+
+    fun fit(availableHeight: Float, tiles: Int): CallGalleryGrid =
+        (1..minOf(maxColumns, tiles)).map { columns ->
+            val rows = (tiles + columns - 1) / columns
+            val byWidth = (width - (columns - 1) * gap) / columns
+            val byHeight = (availableHeight - (rows - 1) * gap) / rows * aspect
+            val tileWidth = minOf(byWidth, byHeight).coerceAtLeast(0f)
+            CallGalleryGrid(tiles, columns, tileWidth, tileWidth / aspect)
+        }.maxBy { it.width }
+
+    val whole = fit(height, count.coerceIn(1, 9))
+    if (count <= 9 && (whole.width >= floor || count == 1)) return whole
+    val pageHeight = (height - CALL_GALLERY_PAGER_HEIGHT).coerceAtLeast(0f)
+    return (minOf(9, count - 1) downTo 2).asSequence()
+        .map { fit(pageHeight, it) }
+        .firstOrNull { it.width >= floor }
+        ?: fit(pageHeight, 1)
 }
 
 /**

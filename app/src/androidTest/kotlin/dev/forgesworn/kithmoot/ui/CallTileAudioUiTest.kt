@@ -99,20 +99,26 @@ class CallTileAudioUiTest {
             val pin = SemanticsMatcher("Pin a thumbnail on the stage") {
                 it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show large"
             }
+            val nameLabel = SemanticsMatcher("Show person details") {
+                it.config.getOrNull(SemanticsActions.OnClick)?.label == "Who this is and their volume"
+            }
 
             openLayout()
             ui.onNodeWithText("Automatic").assertIsDisplayed()
             ui.onNodeWithText("Speaker").performClick()
             dismissLayout()
             ui.onNode(pin, useUnmergedTree = true).assertIsDisplayed().performClick()
-            ui.onNodeWithText("Toni").assertIsDisplayed()
+            ui.onNode(nameLabel and hasText("Toni")).assertIsDisplayed()
 
             openLayout()
             ui.onNodeWithText("Gallery").performClick()
             dismissLayout()
             ui.onNode(pin, useUnmergedTree = true).assertDoesNotExist()
-            ui.onNodeWithText("Rowan").assertIsDisplayed()
-            ui.onNodeWithText("Toni").assertIsDisplayed()
+            ui.onNode(hasTestTag("gallery-$other")).assertIsDisplayed()
+            ui.onNode(hasTestTag("gallery-${third.participant}")).assertIsDisplayed()
+            val sizes = state.tiles.map { ui.onNodeWithTag("gallery-${it.participant}").fetchSemanticsNode().boundsInRoot.size }
+            assertEquals(1, sizes.distinct().size)
+            screenshot("three-person-gallery.png")
         }
     }
 
@@ -130,6 +136,7 @@ class CallTileAudioUiTest {
             ui.onNodeWithText("Return").performClick()
             ui.onNodeWithText("Page 1 of", substring = true).assertIsDisplayed()
             ui.onNodeWithText("Guest 31").assertIsDisplayed()
+            val firstSize = ui.onNodeWithTag("gallery-$self").fetchSemanticsNode().boundsInRoot.size
             screenshot("crowded-gallery-page-one.png")
 
             ui.onNodeWithText("Next").performClick()
@@ -142,6 +149,15 @@ class CallTileAudioUiTest {
             }
             ui.onNodeWithText("Guest 30").assertIsDisplayed()
             ui.onNodeWithText("Guest 31").assertIsDisplayed()
+            while (ui.onAllNodesWithText("Next").fetchSemanticsNodes().single()
+                    .config.getOrNull(SemanticsProperties.Disabled) == null) {
+                ui.onNodeWithText("Next").performClick()
+            }
+            val cards = ui.onAllNodes(SemanticsMatcher("gallery cards") {
+                it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("gallery-") == true
+            }).fetchSemanticsNodes()
+            assertEquals(listOf(firstSize), cards.map { it.boundsInRoot.size }.distinct())
+            screenshot("crowded-gallery-final-page.png")
         }
     }
 
