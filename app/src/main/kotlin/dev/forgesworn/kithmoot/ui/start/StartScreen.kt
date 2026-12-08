@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import dev.forgesworn.kithmoot.account.AccountRoom
+import dev.forgesworn.kithmoot.account.ChatGroupEdit
 import dev.forgesworn.kithmoot.storage.SavedRoomSummary
 import dev.forgesworn.kithmoot.relay.RoomRoute
 import dev.forgesworn.kithmoot.ui.StartState
@@ -75,6 +76,7 @@ fun StartScreen(
     onForget: (String) -> Unit,
     onProject: (String, String) -> Unit,
     onPin: (String, Boolean) -> Unit = { _, _ -> },
+    onChatGroupEdit: (ChatGroupEdit) -> Unit = {},
     onRoomRoute: (String, dev.forgesworn.kithmoot.relay.RoomRoute) -> Unit = { _, _ -> },
     onPairBothy: (String, String) -> Unit = { _, _ -> },
     onDisconnectBothy: (String) -> Unit = {},
@@ -152,9 +154,13 @@ fun StartScreen(
     val enabled = !state.busy && !state.loadingRooms && !state.storageError
     val signedIn = state.account != null
 
-    val homeRooms = remember(state.savedRooms, state.roomBookmarks.rooms, state.account?.pubkey, state.projects, state.anonymousMode) {
+    val chatLayout = state.chatLayout.takeUnless { state.account == null || state.anonymousMode }
+    var managingChatGroups by remember(state.account?.pubkey) { mutableStateOf(false) }
+    var movingChat by remember(state.account?.pubkey) { mutableStateOf<HomeRoom?>(null) }
+    val homeRooms = remember(state.savedRooms, state.roomBookmarks.rooms, state.account?.pubkey, state.projects, state.anonymousMode, chatLayout?.pins) {
         mergeRooms(listedRooms(state.savedRooms, state.account?.pubkey), state.roomBookmarks.rooms, signedIn, state.account?.pubkey,
             if (state.anonymousMode) dev.forgesworn.kithmoot.account.ProjectAccountSnapshot() else state.projects)
+            .map { room -> chatLayout?.pins?.get(room.id)?.let { room.copy(pinned = it) } ?: room }
     }
     val returning = isReturning(homeRooms, signedIn, state.destructTombstones.size) ||
         state.savedSignerUnavailable || state.retainedAccount != null
@@ -189,9 +195,16 @@ fun StartScreen(
     fun actionsFor(room: HomeRoom): List<ConversationAction> = buildList {
         if (room.canShareInvite) add(ConversationAction("Share invite link") { onShareInvite(room.id) })
         val saved = savedById[room.id]
+        val canGroup = chatLayout?.ready == true && !room.anonymous &&
+            (room.account == state.account?.pubkey || room.id in bookmarksById)
+        if (saved != null || canGroup) add(0, ConversationAction(if (room.pinned) "Unpin" else "Pin") {
+            if (canGroup) onChatGroupEdit(ChatGroupEdit.Pin(room.id, !room.pinned)) else onPin(room.id, !room.pinned)
+        })
+        if (canGroup) add(ConversationAction("Move to group…") {
+            if (chatLayout?.groups.isNullOrEmpty()) managingChatGroups = true else movingChat = room
+        })
         if (saved != null) {
             if (saved.id != callRoomId) add(ConversationAction("Connection: ${saved.route.label}") { connectionRoom = saved })
-            add(0, ConversationAction(if (saved.pinned) "Unpin" else "Pin") { onPin(saved.id, !saved.pinned) })
             if (roomNotify != null) add(1, ConversationAction("Notifications") { notifyRoom = saved.id })
             add(ConversationAction("Add to a project") { onAddRoomToProject(saved.id) })
             add(ConversationAction(if (saved.project != null) "Change local group" else "Group on this phone") { filing = saved; filedAs = saved.project.orEmpty() })
@@ -213,6 +226,14 @@ fun StartScreen(
         }
     }
 
+    if (chatLayout?.ready == true && managingChatGroups) ChatGroupManager(chatLayout, onChatGroupEdit) { managingChatGroups = false }
+    if (chatLayout?.ready == true) movingChat?.let { room ->
+        ChatMoveDialog(room.label, chatLayout.moves[room.id], chatLayout.groups, cancel = { movingChat = null }) { target ->
+            onChatGroupEdit(ChatGroupEdit.Move(room.id, target))
+            movingChat = null
+        }
+    }
+
     val loadingFirst = state.loadingRooms && state.savedRooms.isEmpty() && !state.storageError
     var searchOpen by rememberSaveable { mutableStateOf(false) }
 
@@ -225,6 +246,7 @@ fun StartScreen(
             returning = listed, searchOpen = searchOpen,
             onSearch = { if (searchOpen) query = ""; searchOpen = !searchOpen },
             accountButton = accountButton, insets = topBarInsets,
+            manageGroups = if (chatLayout?.ready == true) ({ managingChatGroups = true }) else null,
         )
         state.unfinishedNativeRoom?.let { pending ->
             Text("Unfinished room: ${pending.name.ifBlank { "Nearby room" }}", Modifier.padding(horizontal = 16.dp))
@@ -544,7 +566,20 @@ private fun BoxWithConstraintsScope.ReturningContent(
     val privateNames = remember(homeRooms, privateProfiles, selfName) {
         privateChatRowNames(homeRooms, selfName) { privateProfiles[it]?.name }
     }
-    val groups = groupRooms(shown, query, sections, privateNames)
+    val chatLayout = state.chatLayout.takeUnless { state.account == null || state.anonymousMode }
+    val personalGroups = chatLayout?.groups.orEmpty().takeIf { filter == ChatFilter.All && query.isBlank() }.orEmpty()
+    val shownByGroup = shown.filterNot { it.pinned }.groupBy { chatLayout?.moves?.get(it.id) }
+    var collapsedGroups by remember(state.account?.pubkey) { mutableStateOf(emptySet<String>()) }
+    val groups = if (personalGroups.isEmpty()) groupRooms(shown, query, sections, privateNames)
+    else {
+        val pinned = shown.filter { it.pinned }
+        val ungrouped = shownByGroup[null].orEmpty()
+        buildList {
+            if (pinned.isNotEmpty()) add(RoomSectionGroup(HomeSection.PINNED, pinned))
+            for (group in personalGroups) add(RoomSectionGroup(null, shownByGroup[group.id].orEmpty(), group))
+            addAll(groupRooms(ungrouped, query, sections, privateNames))
+        }
+    }
     var inviteOpen by rememberSaveable { mutableStateOf(false) }
     var newSheetOpen by rememberSaveable { mutableStateOf(false) }
     val invitations = waitingInvitations(state)
@@ -628,8 +663,17 @@ private fun BoxWithConstraintsScope.ReturningContent(
                 }
                 for (group in groups) {
                     val section = group.section
-                    val open = section == null || !section.foldable || foldOpen[section] == true
-                    if (section != null) item(key = "heading-${section.name}") {
+                    val personal = group.personal
+                    val open = if (personal != null) personal.id !in collapsedGroups
+                        else section == null || !section.foldable || foldOpen[section] == true
+                    if (personal != null) item(key = "heading-group-${personal.id}") {
+                        ChatGroupBar(personal, Modifier.fillMaxWidth().padding(vertical = 4.dp), group.rooms.size, open) {
+                            collapsedGroups = if (open) collapsedGroups - personal.id else collapsedGroups + personal.id
+                        }
+                    } else if (personalGroups.isNotEmpty() && group.rooms.isNotEmpty() &&
+                        (section == null || section == HomeSection.CHATS)) item(key = "heading-ungrouped") {
+                        ListHeading("Ungrouped")
+                    } else if (section != null) item(key = "heading-${section.name}") {
                         SectionHeading(section, group.rooms.size, folded = !open, onToggle = { onFoldToggled(section) })
                     }
                     if (open) items(group.rooms, key = { it.id }) { room ->
@@ -835,13 +879,16 @@ private fun SectionHeading(section: HomeSection, count: Int, folded: Boolean, on
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatsTopBar(returning: Boolean, searchOpen: Boolean, onSearch: () -> Unit,
-    accountButton: (@Composable () -> Unit)?, insets: WindowInsets) {
+    accountButton: (@Composable () -> Unit)?, insets: WindowInsets, manageGroups: (() -> Unit)? = null) {
     TopAppBar(
         title = { if (returning) Text("Chats", style = dev.forgesworn.kithmoot.ui.theme.cappedTitleStyle(), maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() }) },
         actions = {
             if (returning) IconButton(onSearch, Modifier.size(48.dp)) {
                 Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, if (searchOpen) "Close search" else "Search chats")
+            }
+            if (returning && manageGroups != null) IconButton(manageGroups, Modifier.size(48.dp)) {
+                Icon(Icons.Outlined.Folder, "Manage chat groups")
             }
             accountButton?.invoke()
         },
