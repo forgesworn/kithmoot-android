@@ -13,6 +13,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -118,7 +120,8 @@ class CallsPageUiTest {
             compose.onNodeWithText("Chat").performClick()
             compose.onNodeWithText("Mic setup").assertIsDisplayed().performClick()
             compose.onNodeWithText("Done").performClick()
-            compose.onNodeWithContentDescription("Leave call").assertIsDisplayed()
+            compose.onNodeWithText("Return").assertIsDisplayed()
+            compose.onNode(hasContentDescription("Leave call") and hasText("Leave")).assertIsDisplayed()
             assertEquals(0, micToggles)
         } finally {
             settings.setThreshold(original)
