@@ -9,8 +9,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.forgesworn.kithmoot.KithMootApplication
 import dev.forgesworn.kithmoot.MainActivity
+import dev.forgesworn.kithmoot.epoch.activeEpochFor
 import dev.forgesworn.kithmoot.protocol.*
 import dev.forgesworn.kithmoot.relay.RelayChoice
+import dev.forgesworn.kithmoot.session.decodeChatEvent
 import dev.forgesworn.kithmoot.ui.RoomViewModel
 import dev.forgesworn.kithmoot.ui.Stage
 import kotlinx.serialization.json.*
@@ -62,6 +64,27 @@ class PersistentGroupUiTest {
     private fun webLink(server: StoredGroupRelay): String {
         val invitation = decodeInvitationUrl(fixture.getValue("url").jsonPrimitive.content)!!.invitation
         return encodeInvitationUrl("https://kithmoot.forgesworn.dev/j/", invitation, listOf(server.url))
+    }
+
+    @Test fun creates_with_a_signed_moderated_call() {
+        val server = StoredGroupRelay().also { relay = it }
+        reset()
+        chooseRelay(server.url)
+        ui.replace("Room name (optional)", "Moderated from creation")
+        ui.click("Moderated call")
+        ui.click("Start a room")
+        ui.room()
+        val record = requireNotNull(app.savedRooms.get(app.savedRooms.list().single().id))
+        val now = System.currentTimeMillis() / 1000
+        val epoch = requireNotNull(activeEpochFor(record, app.roomEpochs.get(record.id)))
+        val signed = server.snapshot().asSequence()
+            .mapNotNull { decodeChatEvent(it, epoch.id, epoch.key, now, record.policy, "control", credentialRoomId = record.id) }
+            .mapNotNull { decodeMeetingOp(it.text) }
+            .single()
+        assertTrue(signed.policy.on)
+        assertEquals(listOf(record.participant), signed.policy.speakers)
+        assertTrue(verifyMeetingPolicy(record.id, signed.policy, signed.sig, requireNotNull(record.authority)))
+        assertNull(record.pendingModerationAt)
     }
 
     @Test fun a_create_and_join_web_group() {

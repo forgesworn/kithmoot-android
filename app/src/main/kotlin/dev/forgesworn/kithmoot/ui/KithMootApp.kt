@@ -978,7 +978,7 @@ fun KithMootApp(
                         onRelaysChanged = model::onRelaysChanged,
                         onAnonymousModeChanged = model::onAnonymousModeChanged,
                         onPersistentGroupChanged = model::onPersistentGroupChanged,
-                        onStartRoom = { leaveForList(); model.startRoom() },
+                        onStartRoom = { moderated -> leaveForList(); model.startRoom(moderated) },
                         onStartNearby = { route ->
                             if (nearbyPermissions.any { androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED }) {
                                 nearbyRoomRequest = null; nearbyInviteRequest = null; nearbyCreateRequest = route

@@ -798,6 +798,14 @@ class RoomWork(
         if(on&&identity.participant.lowercase() !in next.speakers)next=withSpeaker(next,identity.participant,true,next.version)
         publishMeeting(next)
     }
+    /** Reuse the creation version after an uncertain acknowledgement, so a
+     * retry cannot overwrite a later change to the stage. */
+    internal suspend fun publishInitialModeration(version: Long) {
+        if (stagePolicy().version < version) {
+            publishMeeting(MeetingPolicy(true, listOf(identity.participant.lowercase()), version))
+        }
+    }
+
     /** Put [participant] on the stage, or take them off it. A raised hand
      *  comes down with it, as every device reads the new policy. */
     suspend fun setSpeaker(participant:String,speaking:Boolean)=publishMeeting(withSpeaker(stagePolicy(),participant,speaking,nowMs()))

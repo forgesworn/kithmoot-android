@@ -438,6 +438,12 @@ class SavedRoom private constructor(internal val json: JsonObject) {
         }.also { it.validate() }
     }
 
+    /** A new owner's room opens only after a relay accepts its initial speaker policy. */
+    val pendingModerationAt: Long? get() = (json["pendingModerationAt"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 }
+    fun withPendingModeration(at: Long?): SavedRoom = changed {
+        if (at == null) remove("pendingModerationAt") else put("pendingModerationAt", at)
+    }
+
     fun withDestructHeadsUp(): SavedRoom = if (destructHeadsUp) this else changed { put("destructHeadsUp", true) }
     fun withPinned(pinned: Boolean): SavedRoom = changed { if (pinned) put("pinned", JsonPrimitive(true)) else remove("pinned") }
     fun withRelays(relays: List<String>): SavedRoom = changed {

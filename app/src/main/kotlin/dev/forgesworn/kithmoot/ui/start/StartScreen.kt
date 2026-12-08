@@ -63,7 +63,7 @@ fun StartScreen(
     onRelaysChanged: (String) -> Unit,
     onAnonymousModeChanged: (Boolean) -> Unit,
     onPersistentGroupChanged: (Boolean) -> Unit,
-    onStartRoom: () -> Unit,
+    onStartRoom: (moderated: Boolean) -> Unit,
     onStartNearby: ((RoomRoute) -> Unit)? = null,
     onRecoverNativeCreation: () -> Unit = {},
     onConferenceLengthChanged: (ConferenceLength) -> Unit = {},
@@ -448,7 +448,7 @@ private fun ColumnScope.Preamble(state: StartState, onAddOfferedCard: () -> Unit
 @Composable
 private fun BoxWithConstraintsScope.ColdContent(
     layout: HomeLayout, state: StartState, enabled: Boolean,
-    onRoomNameChanged: (String) -> Unit, onAnonymousModeChanged: (Boolean) -> Unit, onStartRoom: () -> Unit,
+    onRoomNameChanged: (String) -> Unit, onAnonymousModeChanged: (Boolean) -> Unit, onStartRoom: (moderated: Boolean) -> Unit,
     onStartNearby: ((RoomRoute) -> Unit)?,
     onConferenceLengthChanged: (ConferenceLength) -> Unit,
     onRoomDestructChanged: (Boolean) -> Unit = {},
@@ -521,7 +521,7 @@ private fun BoxWithConstraintsScope.ReturningContent(
     openRoom: (HomeRoom) -> Unit, actionsFor: (HomeRoom) -> List<ConversationAction>, callRoomId: String?,
     now: Long, zone: java.time.ZoneId, locale: java.util.Locale, is24Hour: Boolean,
     listState: androidx.compose.foundation.lazy.LazyListState, newRoomOpen: Boolean, onNewRoomOpenChanged: (Boolean) -> Unit,
-    onRoomNameChanged: (String) -> Unit, onAnonymousModeChanged: (Boolean) -> Unit, onStartRoom: () -> Unit,
+    onRoomNameChanged: (String) -> Unit, onAnonymousModeChanged: (Boolean) -> Unit, onStartRoom: (moderated: Boolean) -> Unit,
     onStartNearby: ((RoomRoute) -> Unit)?,
     onConferenceLengthChanged: (ConferenceLength) -> Unit,
     onRoomDestructChanged: (Boolean) -> Unit = {},

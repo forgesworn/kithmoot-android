@@ -1900,7 +1900,11 @@ class RoomViewModel @JvmOverloads constructor(
     private val _nodeHostChoice = MutableStateFlow<dev.forgesworn.kithmoot.node.NodeHostChoice?>(null)
     internal val nodeHostChoice = _nodeHostChoice.asStateFlow()
     internal fun cancelNodeHostChoice() { _nodeHostChoice.value = null }
-    internal fun chooseRelayRoom() { _nodeHostChoice.value = null; startRelayRoom() }
+    internal fun chooseRelayRoom() {
+        val choice = _nodeHostChoice.value ?: return
+        _nodeHostChoice.value = null
+        startRelayRoom(choice.moderated)
+    }
     /** Deciding whether a node link names the account's own room, before it is offered. */
     private var nodeOfferCheck: Job? = null
     internal fun cancelNodeJoin() { nodeOfferCheck?.cancel(); nodeOfferCheck = null; nodeJoinController.cancel() }
@@ -2102,7 +2106,7 @@ class RoomViewModel @JvmOverloads constructor(
             val room = choice.pendingRoom ?: creator.prepare(pair, actor, length.endsFrom(epochSeconds(), duration)).node.room
             val created = creator.complete(room, actor)
             check(current())
-            val saved = created.saved(selectedWebApp.joinBase, name, epochSeconds())
+            val saved = created.saved(selectedWebApp.joinBase, name, epochSeconds()).withPendingModeration(System.currentTimeMillis().takeIf { choice.moderated })
             savedRooms.save(saved); openSaved(saved)
         }
     }
@@ -6248,22 +6252,22 @@ class RoomViewModel @JvmOverloads constructor(
      * cold, busy device is comfortably long enough for the platform to call the
      * application unresponsive.
      */
-    fun startRoom() {
+    fun startRoom(moderated: Boolean = false) {
         if (!nostrActionAllowed()) return
         val actor = accountSigner
-        if (actor == null || _start.value.anonymousMode) { startRelayRoom(); return }
+        if (actor == null || _start.value.anonymousMode) { startRelayRoom(moderated); return }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val pair = nodeStore.pair(actor.pubkey)
                 if (accountSigner !== actor) return@launch
-                if (pair == null) { startRelayRoom(); return@launch }
+                if (pair == null) { startRelayRoom(moderated); return@launch }
                 val pending = nodeStore.recoverableCreations(actor.pubkey).firstOrNull { savedRooms.get(it.node.room) == null && it.node.origin == pair.origin && it.node.serviceKey == pair.serviceKey }
-                _nodeHostChoice.value = dev.forgesworn.kithmoot.node.NodeHostChoice(pair.origin, pending?.node?.room)
+                _nodeHostChoice.value = dev.forgesworn.kithmoot.node.NodeHostChoice(pair.origin, pending?.node?.room, moderated)
             } catch (_: Exception) { _start.update { it.copy(error = "The saved node pairing could not be read. Check Settings › Calls › Your KithMoot node.") } }
         }
     }
 
-    private fun startRelayRoom() {
+    private fun startRelayRoom(moderated: Boolean) {
         if (!nostrActionAllowed()) return
         val anonymous = _start.value.anonymousMode
         val relays = try {
@@ -6324,6 +6328,7 @@ class RoomViewModel @JvmOverloads constructor(
                 roomRelays = roomRelays,
                 roomRelaysSigned = true,
                 destruct = destruct,
+                initialModeration = moderated && !anonymous,
             )
         }
     }
@@ -7208,6 +7213,7 @@ class RoomViewModel @JvmOverloads constructor(
         projectContext: ProjectReference? = null,
         guest: GuestAdmissionAttempt? = null,
         ownerApprovedEpoch: OwnerApprovedRoomEpoch? = null,
+        initialModeration: Boolean = false,
     ) = gate.withLock {
         currentCoroutineContext().ensureActive()
         ensureGuestAdmissionCurrent(guest)
@@ -7275,7 +7281,7 @@ class RoomViewModel @JvmOverloads constructor(
             // rekey; pin the one its link names, as a fresh join would.
             .withInvitationAuthority()
             .withEpochHint(expectedEpoch)
-        var record = preparedRecord
+        var record = if (initialModeration) preparedRecord.withPendingModeration(System.currentTimeMillis()) else preparedRecord
         // A fresh device must not overwrite its own synced label while opening the link.
         roomBookmarks?.takeIf { it.identity == record.participant && it.state.value.ready && isDmPolicy(record.policy) }
             ?.state?.value?.rooms?.firstOrNull { it.roomId == record.id }?.let { bookmark ->
@@ -8086,7 +8092,7 @@ class RoomViewModel @JvmOverloads constructor(
                     onMeetingNews={ news -> if (session === live) onMeetingNews(news) },
                     // The room's own key, only on the device that made it: the
                     // one device that may run its calls as meetings.
-                    authoritySecretKey=epochAuthorityHost?.inviterSecretKey,
+                    authoritySecretKey=epochAuthorityHost?.inviterSecretKey ?: nodeCustody?.rootKey,
                     recordingStops=recordingApplication.recordingStops,
                     participantRecordingCall={live.currentCall()?.id},
                     participantRecordingCompatible={live.currentCall()?.id?.let(live::participantRecordingCompatible)==true},
@@ -8097,6 +8103,17 @@ class RoomViewModel @JvmOverloads constructor(
                         }
                     })
                 roomWork=work
+                record.pendingModerationAt?.let { version ->
+                    try {
+                        work.publishInitialModeration(version)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        throw RoomRecoveryException("Moderation could not be confirmed. Reopen this room to retry.")
+                    }
+                    savedRooms.update(record.id) { it.withPendingModeration(null) }?.let { savedRoom = it }
+                    withContext(Dispatchers.Main.immediate) { adoptMeeting(work.meeting.state.value) }
+                }
                 // Every room has its board, as on the web, except a quiet one, which says why (as decided for the
                 // web), and those whose route this app cannot yet give one: a Bothy or other single-box route, which
                 // grants the board's stream at activation, and nearby rooms.
@@ -8301,6 +8318,9 @@ class RoomViewModel @JvmOverloads constructor(
             if (!anonymousProfile && !chatOnly && standaloneConsent == null) startMedia(live, scope, who)
         }
         val epochAtOpen = live.epochState.value
+        if (record.pendingModerationAt != null && epochAtOpen !is dev.forgesworn.kithmoot.session.RoomEpochState.Active) {
+            throw RoomRecoveryException("Moderation is waiting for the secure room update. Reopen this room to retry.")
+        }
         if (epochAtOpen is dev.forgesworn.kithmoot.session.RoomEpochState.Active) {
             Log.i(JOIN_LOG, "epoch active at open epoch=${epochAtOpen.epoch}")
             activate()

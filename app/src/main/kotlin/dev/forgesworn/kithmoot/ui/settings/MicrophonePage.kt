@@ -79,10 +79,8 @@ internal fun MicrophonePage(visible: Boolean, callUsesMicrophone: Boolean) {
     LaunchedEffect(canTest) { if (!canTest) stop() }
 
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("Test privately on this phone. Your settings apply to future calls.", style = MaterialTheme.typography.bodyMedium)
-        MicrophoneGateControls(settings, if (canTest) peak else null, readings,
-            if (callUsesMicrophone) "Open your microphone settings in the call to calibrate."
-            else "Test your microphone to calibrate.")
+        Text("Your noise gate applies in every room on this phone. This microphone test is private.",
+            style = MaterialTheme.typography.bodyMedium)
         Button(
             enabled = canTest && !requesting,
             onClick = {
@@ -97,6 +95,9 @@ internal fun MicrophonePage(visible: Boolean, callUsesMicrophone: Boolean) {
                 }
             },
         ) { Text(if (testing) "Stop test" else "Test microphone") }
+        MicrophoneGateControls(settings, if (canTest) peak else null, readings,
+            if (callUsesMicrophone) "Open your microphone settings in the call to calibrate."
+            else "Tap Test microphone, then Calibrate automatically. You can also adjust the threshold manually.")
         val status = when {
             error != null -> error
             testing && peak == null -> "Starting microphone…"
