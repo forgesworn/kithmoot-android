@@ -188,8 +188,8 @@ internal fun CallView(
 
     BoxWithConstraints(modifier.fillMaxSize().background(Color.Black)) {
         val landscape = maxWidth > maxHeight
-        val preferredPreview = if (landscape) DpSize(148.dp, 99.dp) else DpSize(112.dp, 146.dp)
-        val previewScale = minOf(1f, maxWidth * .32f / preferredPreview.width, maxHeight * .32f / preferredPreview.height)
+        val preferredPreview = if (landscape) DpSize(212.dp, 140.dp) else DpSize(168.dp, 190.dp)
+        val previewScale = minOf(1f, maxWidth * .42f / preferredPreview.width, maxHeight * .46f / preferredPreview.height)
         val previewSize = DpSize(preferredPreview.width * previewScale, preferredPreview.height * previewScale)
         val previewBottomPadding = 4.dp
         // Keep the avatar and its message in the part of the stage beside the
@@ -265,7 +265,7 @@ internal fun CallView(
                     tile = tile,
                     item = item,
                     context = context,
-                    modifier = placed,
+                    modifier = placed.testTag("call-floating-picture"),
                     overlay = true,
                     // Only a one-to-one call has two pictures to swap.
                     onTap = if (arrangement.mode == CallLayoutMode.ONE_TO_ONE) onSwap else chrome::toggle,

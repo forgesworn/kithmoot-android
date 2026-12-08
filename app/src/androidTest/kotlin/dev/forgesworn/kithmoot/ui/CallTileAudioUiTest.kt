@@ -80,6 +80,24 @@ class CallTileAudioUiTest {
         }
     }
 
+    @Test fun two_people_have_a_larger_floating_preview() {
+        val withCamera = peer.copy(videos = listOf(TileTrack("laptop", "camera", Roles.CAMERA)))
+        val state = RoomState(roomId = "call", selfParticipant = self, selfDevice = "phone", onCall = true,
+            tiles = listOf(me, withCamera))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                RoomScreen(state, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {}, {}, modifier = Modifier.fillMaxSize(),
+                    chat = { Text("Chat here") })
+            } } }
+            ui.onNodeWithText("Return").performClick()
+            val stage = ui.onNodeWithTag("call-video-stage").fetchSemanticsNode().boundsInRoot
+            val preview = ui.onNodeWithTag("call-floating-picture").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(preview.width >= stage.width * .38f)
+            assertTrue(preview.left >= stage.left && preview.right <= stage.right && preview.bottom <= stage.bottom)
+            screenshot("two-person-larger-self-view.png")
+        }
+    }
+
     @Test fun three_people_can_switch_between_gallery_and_speaker() {
         val third = peer.copy(participant = "33".repeat(32), micDevice = "tablet", name = "Toni")
         val withCamera = peer.copy(videos = listOf(TileTrack("laptop", "camera", Roles.CAMERA)))
