@@ -11,6 +11,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -49,6 +52,8 @@ import dev.forgesworn.kithmoot.media.MICROPHONE_GATE_MIN_READINGS
 import dev.forgesworn.kithmoot.media.MicrophoneGateSettings
 import dev.forgesworn.kithmoot.media.calibratedGateThreshold
 import dev.forgesworn.kithmoot.media.microphonePeakDb
+import dev.forgesworn.kithmoot.ui.RoomState
+import dev.forgesworn.kithmoot.ui.settings.MicrophonePage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChangedBy
@@ -57,6 +62,30 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+@Composable
+internal fun MicrophoneSetupDialog(
+    call: RoomState,
+    settings: MicrophoneGateSettings,
+    activity: StateFlow<CallAudioActivity>?,
+    privateTestAvailable: Boolean,
+    onDone: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text("Microphone & background noise") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (call.onCall) {
+                    LiveMicrophoneGateControls(settings, activity, call.roomId, call.micOn && !call.micMuted)
+                } else {
+                    MicrophonePage(visible = true, callUsesMicrophone = !privateTestAvailable, modifier = Modifier)
+                }
+            }
+        },
+        confirmButton = { TextButton(onDone) { Text("Done") } },
+    )
+}
 
 @Composable
 internal fun LiveMicrophoneGateControls(

@@ -49,6 +49,10 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
     onStopSharing: (() -> Unit)? = null,
 ) {
     var galleryVisible by androidx.compose.runtime.saveable.rememberSaveable(call.roomId) { mutableStateOf(true) }
+    var micSetupOpen by remember(call.roomId, call.onCall) { mutableStateOf(false) }
+    if (micSetupOpen && microphoneGate != null) {
+        MicrophoneSetupDialog(call, microphoneGate, audioActivity, privateTestAvailable = false) { micSetupOpen = false }
+    }
     val chrome = remember(call.roomId) { CallChrome() }
     val mic = microphoneAction(call.micOn, call.micMuted)
     val regular = !call.anonymous && !call.quiet && !call.privateConversation && !call.conferenceEnded
@@ -96,6 +100,7 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
                         onClick(label = mic.label, action = null)
                     },
                 ) { Text(mic.label) }
+                if (call.onCall && microphoneGate != null) TextButton(onClick = { micSetupOpen = true }) { Text("Mic setup") }
                 Button(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) { Text("Return") }
                 if (call.onCall) OutlinedButton(
                     onClick = onLeave,

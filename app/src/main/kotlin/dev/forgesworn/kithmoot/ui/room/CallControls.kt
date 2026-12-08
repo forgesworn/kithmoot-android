@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.automirrored.filled.StopScreenShare
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.HideImage
 import androidx.compose.material.icons.filled.Mic
@@ -196,6 +197,7 @@ internal fun CallControlsBar(
     onOpenChat: () -> Unit,
     onMore: () -> Unit,
     onLeaveCall: () -> Unit,
+    onMicSetup: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     vertical: Boolean = false,
 ) {
@@ -217,6 +219,13 @@ internal fun CallControlsBar(
             description = "Microphone",
             status = if (!state.micOn && !state.meetingSpeaker) "Locked: meeting mode" else mic.status,
             onClick = onToggleMic,
+            modifier = itemModifier,
+            compact = vertical,
+        )
+        if (onMicSetup != null) CallControlButton(
+            icon = Icons.Filled.Tune,
+            label = "Mic setup",
+            onClick = onMicSetup,
             modifier = itemModifier,
             compact = vertical,
         )
@@ -273,7 +282,7 @@ internal fun CallControlsBar(
             Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 4.dp, vertical = 10.dp)
                 .semantics { paneTitle = "Call controls" },
         ) {
-            val count = if (state.onCall) 5 else 4
+            val count = 4 + (if (state.onCall) 1 else 0) + (if (onMicSetup != null) 1 else 0)
             val columns = (maxWidth / minimumWidth).toInt().coerceIn(1, count)
             // Round down once in physical pixels, otherwise each child's
             // rounding can push the last control onto an unnecessary row.

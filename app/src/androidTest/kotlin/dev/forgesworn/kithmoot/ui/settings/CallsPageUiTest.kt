@@ -1,6 +1,7 @@
 package dev.forgesworn.kithmoot.ui.settings
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -19,7 +20,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.forgesworn.kithmoot.media.MICROPHONE_GATE_DEFAULT_DB
 import dev.forgesworn.kithmoot.media.MicrophoneGateSettings
+import dev.forgesworn.kithmoot.ui.RoomState
 import dev.forgesworn.kithmoot.ui.room.MicrophoneGateControls
+import dev.forgesworn.kithmoot.ui.room.RoomScreen
+import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import org.junit.Assert.assertEquals
@@ -76,6 +80,36 @@ class CallsPageUiTest {
             compose.onNodeWithContentDescription("Noise gate threshold")
                 .performSemanticsAction(SemanticsActions.SetProgress) { it(-42f) }
             assertEquals(-42, settings.thresholdDb.value)
+        } finally {
+            settings.setThreshold(original)
+        }
+    }
+
+    @Test fun micSetupOpensFromTheRoomAndFromTheCallControls() {
+        val settings = MicrophoneGateSettings.forDevice(InstrumentationRegistry.getInstrumentation().targetContext)
+        val original = settings.thresholdDb.value
+        val room = mutableStateOf(RoomState(roomId = "01".repeat(32), name = "Mic setup fixture"))
+        var micToggles = 0
+        try {
+            settings.setThreshold(-42)
+            compose.setContent { KithMootTheme {
+                RoomScreen(
+                    state = room.value, videos = emptyMap(), eglBase = null,
+                    onToggleMic = { micToggles++ }, onToggleAgentsMayHear = {}, onToggleCamera = {},
+                    onSwitchCamera = {}, onToggleScreenShare = {}, onAddDevice = {},
+                    onRotateInvitation = {}, onLeave = {}, chat = {}, microphoneGate = settings,
+                )
+            } }
+            compose.onNodeWithText("Mic setup").assertIsDisplayed().performClick()
+            compose.onNodeWithText("Test microphone").assertIsDisplayed()
+            compose.onNodeWithText("Done").performClick()
+            compose.runOnIdle { room.value = room.value.copy(onCall = true, mediaRunning = true, callViewRequest = 1) }
+            compose.onNodeWithText("Mic setup").assertIsDisplayed().performClick()
+            compose.onNodeWithText("Microphone & background noise").assertIsDisplayed()
+            compose.onNodeWithText("Reset to default").performClick()
+            assertEquals(MICROPHONE_GATE_DEFAULT_DB, settings.thresholdDb.value)
+            compose.onNodeWithText("Done").performClick()
+            assertEquals(0, micToggles)
         } finally {
             settings.setThreshold(original)
         }

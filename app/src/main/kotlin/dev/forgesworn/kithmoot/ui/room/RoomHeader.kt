@@ -200,7 +200,8 @@ internal fun CallBanner(text: String, joinEnabled: Boolean, onJoin: () -> Unit) 
  *  when large text leaves no room beside them. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun OnCallBar(text: String, mic: MicrophoneAction, leaving: Boolean, onMic: () -> Unit, onReturn: () -> Unit, onLeave: () -> Unit) {
+internal fun OnCallBar(text: String, mic: MicrophoneAction, leaving: Boolean, onMic: () -> Unit,
+    onMicSetup: (() -> Unit)?, onReturn: () -> Unit, onLeave: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
         FlowRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -212,6 +213,7 @@ internal fun OnCallBar(text: String, mic: MicrophoneAction, leaving: Boolean, on
                     stateDescription = mic.status
                     onClick(label = mic.label, action = null)
                 }) { Text(mic.label) }
+                if (onMicSetup != null) TextButton(onClick = onMicSetup, enabled = !leaving) { Text("Mic setup") }
                 FilledTonalButton(onClick = onReturn, enabled = !leaving, modifier = Modifier.heightIn(min = 48.dp)) { Text("Return") }
                 Button(onClick = onLeave, enabled = !leaving, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Leave call" },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)) {

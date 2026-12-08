@@ -34,7 +34,11 @@ import dev.forgesworn.kithmoot.ui.room.MicrophoneGateControls
 import kotlinx.coroutines.flow.MutableSharedFlow
 
 @Composable
-internal fun MicrophonePage(visible: Boolean, callUsesMicrophone: Boolean) {
+internal fun MicrophonePage(
+    visible: Boolean,
+    callUsesMicrophone: Boolean,
+    modifier: Modifier = Modifier.padding(16.dp),
+) {
     val context = LocalContext.current.applicationContext
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -78,7 +82,7 @@ internal fun MicrophonePage(visible: Boolean, callUsesMicrophone: Boolean) {
     LifecycleEventEffect(Lifecycle.Event.ON_STOP, owner) { stop() }
     LaunchedEffect(canTest) { if (!canTest) stop() }
 
-    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Your noise gate applies in every room on this phone. This microphone test is private.",
             style = MaterialTheme.typography.bodyMedium)
         Button(

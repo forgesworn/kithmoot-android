@@ -1270,6 +1270,7 @@ fun KithMootApp(
                     state = roomState,
                     audioActivity = model.audioActivity,
                     microphoneGate = model.microphoneGate,
+                    privateMicTestAvailable = !callBusy,
                     workspaceTarget = workspaceOrigin?.takeIf { it.account == startState.account?.pubkey && it.room == roomState.roomId },
                     accountMenu = accountMenu.takeIf { model === accountModel },
                     videos = videos,
