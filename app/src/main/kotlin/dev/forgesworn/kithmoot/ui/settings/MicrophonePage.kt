@@ -7,9 +7,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -21,9 +21,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -34,6 +31,7 @@ import dev.forgesworn.kithmoot.media.MicrophoneGateSettings
 import dev.forgesworn.kithmoot.ui.GuestDeviceChecks
 import dev.forgesworn.kithmoot.ui.isGranted
 import dev.forgesworn.kithmoot.ui.room.MicrophoneGateControls
+import dev.forgesworn.kithmoot.ui.room.PrivateMicrophoneCalibration
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,11 +62,13 @@ internal fun MicrophonePage(
     val readings = remember(usingCallInput) { MutableSharedFlow<Float>(extraBufferCapacity = 1) }
     var testing by remember { mutableStateOf(false) }
     var requesting by remember { mutableStateOf(false) }
+    var automaticTest by remember { mutableStateOf(false) }
     var peak by remember(usingCallInput) { mutableStateOf<Float?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
     fun stop() {
         requesting = false
+        automaticTest = false
         devices.stopMicrophone()
         testing = false
         peak = null
@@ -94,7 +94,21 @@ internal fun MicrophonePage(
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (requesting) {
             requesting = false
-            if (granted) start() else error = "Allow microphone access in Android’s app permissions to run the test."
+            if (granted) start() else {
+                automaticTest = false
+                error = "Allow microphone access in Android’s app permissions, then try again."
+            }
+        }
+    }
+    fun requestInput(forCalibration: Boolean) {
+        if (!canTest || testing || requesting || !owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        error = null
+        automaticTest = forCalibration
+        if (usingCallInput || isGranted(context, permission)) {
+            start()
+        } else {
+            requesting = true
+            request.launch(permission)
         }
     }
     DisposableEffect(devices) { onDispose { devices.close() } }
@@ -126,31 +140,18 @@ internal fun MicrophonePage(
             else "This microphone test is private."
         Text("Your noise gate applies in every room on this phone. $privacy",
             style = MaterialTheme.typography.bodyMedium)
-        Button(
-            enabled = canTest && !requesting,
-            onClick = {
-                when {
-                    testing -> stop()
-                    isGranted(context, permission) -> start()
-                    else -> {
-                        error = null
-                        requesting = true
-                        request.launch(permission)
-                    }
-                }
-            },
-        ) { Text(if (testing) "Stop test" else "Test microphone") }
+        val privateInput = if (canTest) PrivateMicrophoneCalibration(
+            start = { requestInput(forCalibration = true) },
+            release = { if (automaticTest) stop() },
+            starting = requesting || waitingForInput,
+            error = error,
+        ) else null
         MicrophoneGateControls(settings, if (canTest) peak else null, readings,
-            if (callUsesMicrophone) "Open your microphone settings in the call to calibrate."
-            else "Tap Test microphone, then Calibrate automatically. You can also adjust the threshold manually.")
-        val status = when {
-            error != null -> error
-            testing && peak == null -> "Starting microphone…"
-            testing -> "Speak, then pause to see where the background noise sits."
-            else -> null
-        }
-        status?.let {
-            Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)
-        }
+            privateInput = privateInput,
+            calibrationHint = "Open your microphone settings in the call to calibrate.")
+        TextButton(
+            enabled = canTest && !requesting && !automaticTest,
+            onClick = { if (testing) stop() else requestInput(forCalibration = false) },
+        ) { Text(if (testing && !automaticTest) "Stop test" else "Test microphone") }
     }
 }

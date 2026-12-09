@@ -117,12 +117,12 @@ class CallsPageUiTest {
                 }
             } }
             compose.onNodeWithText("Mic setup").assertIsDisplayed().performClick()
-            compose.onNodeWithText("Test microphone").assertIsDisplayed()
+            compose.onNodeWithText("Calibrate automatically").assertIsDisplayed().assertIsEnabled()
             compose.onNodeWithText("Done").performClick()
             compose.runOnIdle { room.value = room.value.copy(onCall = true, mediaRunning = true, callViewRequest = 1) }
             compose.onNodeWithText("Mic setup").assertIsDisplayed().performClick()
             compose.onNodeWithText("Microphone & background noise").assertIsDisplayed()
-            compose.onNodeWithText("Test microphone").assertIsEnabled()
+            compose.onNodeWithText("Test microphone").performScrollTo().assertIsEnabled()
             compose.onNodeWithText("Reset to default").performClick()
             assertEquals(MICROPHONE_GATE_DEFAULT_DB, settings.thresholdDb.value)
             compose.onNodeWithText("Done").performClick()
@@ -131,6 +131,10 @@ class CallsPageUiTest {
             compose.onNodeWithText("Done").performClick()
             compose.onNodeWithText("Return").assertIsDisplayed()
             compose.onNode(hasContentDescription("Leave call") and hasText("Leave")).assertIsDisplayed()
+            compose.runOnIdle { room.value = RoomState(roomId = "04".repeat(32), name = "Second mic setup fixture") }
+            compose.onNodeWithText("Mic setup").assertIsDisplayed().performClick()
+            compose.onNodeWithText("${MICROPHONE_GATE_DEFAULT_DB} dBFS").assertIsDisplayed()
+            compose.onNodeWithText("Done").performClick()
             assertEquals(0, micToggles)
         } finally {
             settings.setThreshold(original)
@@ -158,21 +162,25 @@ class CallsPageUiTest {
             }
             compose.onNodeWithText("Mic setup").performClick()
             compose.onNodeWithText("Your call mic stays off on this phone.", substring = true).assertIsDisplayed()
-            compose.onNodeWithText("Test microphone").performClick()
-            compose.onNodeWithText("Stop test").assertIsDisplayed()
+            compose.onNodeWithText("Calibrate automatically").performClick()
+            compose.onNodeWithText("Starting microphone…").assertIsDisplayed()
+            compose.onNodeWithText("Cancel calibration").performClick()
+            compose.onNodeWithText("Calibration cancelled.", substring = true).assertIsDisplayed()
+            assertEquals(-42, settings.thresholdDb.value)
+            compose.onNodeWithText("Calibrate automatically").performClick()
             assertEquals(0, audio.activeRecordingConfigurations.size)
             activity.value = activity.value.copy(privateMicrophone = MicrophoneTestSample(2, .001f))
             compose.waitUntil(timeoutMillis = 1_500) {
                 compose.onAllNodesWithText("-60 dBFS").fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNodeWithText("-60 dBFS").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("Calibrate automatically").performScrollTo().performClick()
             compose.onNodeWithText("Stay quiet for 3 seconds", substring = true).performScrollTo().assertIsDisplayed()
             for (sample in 3L..26L) {
                 activity.value = activity.value.copy(privateMicrophone = MicrophoneTestSample(sample, .001f))
                 Thread.sleep(75)
             }
             compose.waitUntil(timeoutMillis = 5_000) { settings.thresholdDb.value == -54 }
+            compose.onNodeWithText("Threshold set to -54 dBFS.").performScrollTo().assertIsDisplayed()
             assertEquals(0, audio.activeRecordingConfigurations.size)
             compose.onNodeWithText("Done").performClick()
             assertEquals(0, micToggles)
@@ -202,7 +210,7 @@ class CallsPageUiTest {
         }
         compose.onNodeWithText("Mic setup").performClick()
         assertEquals(0, audio.activeRecordingConfigurations.size)
-        compose.onNodeWithText("Test microphone").performClick()
+        compose.onNodeWithText("Test microphone").performScrollTo().performClick()
         compose.waitUntil(timeoutMillis = 3_000) { audio.activeRecordingConfigurations.size == 1 }
         compose.onNodeWithText("Done").performClick()
         compose.waitUntil(timeoutMillis = 3_000) { audio.activeRecordingConfigurations.isEmpty() }

@@ -4,8 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -14,6 +12,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -24,6 +23,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,6 +54,7 @@ import dev.forgesworn.kithmoot.media.calibratedGateThreshold
 import dev.forgesworn.kithmoot.media.microphonePeakDb
 import dev.forgesworn.kithmoot.ui.RoomState
 import dev.forgesworn.kithmoot.ui.settings.MicrophonePage
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChangedBy
@@ -81,7 +82,7 @@ internal fun MicrophoneSetupDialog(
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(bottom = 14.dp))
                     LiveMicrophoneGateControls(settings, activity, call.roomId, micLive = true)
-                } else {
+                } else key(call.roomId) {
                     MicrophonePage(visible = true, callUsesMicrophone = !privateTestAvailable, modifier = Modifier,
                         callRoomId = call.roomId.takeIf { call.onCall },
                         callActivity = activity.takeIf { call.onCall })
@@ -106,57 +107,112 @@ internal fun LiveMicrophoneGateControls(
             update.takeIf { it.roomId == roomId && it.microphoneSample > 0 }?.microphoneWaveform?.maxOfOrNull { abs(it) }
         }
     }
-    MicrophoneGateControls(settings, peak, readings, "Turn on your microphone to calibrate.")
+    key(roomId) {
+        MicrophoneGateControls(settings, peak, readings, canWaitForLiveInput = micLive && readings != null,
+            calibrationHint = "Turn on your microphone to calibrate.")
+    }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+internal class PrivateMicrophoneCalibration(
+    val start: () -> Unit,
+    val release: () -> Unit,
+    val starting: Boolean,
+    val error: String?,
+)
+
+private enum class Calibration { IDLE, WAITING, MEASURING }
+
 @Composable
 internal fun MicrophoneGateControls(
     settings: MicrophoneGateSettings,
     peak: Float?,
     readings: Flow<Float>?,
-    calibrationHint: String = "Test your microphone to calibrate.",
+    privateInput: PrivateMicrophoneCalibration? = null,
+    canWaitForLiveInput: Boolean = false,
+    calibrationHint: String? = null,
 ) {
     val threshold = settings.thresholdDb.collectAsStateWithLifecycle().value
     val peakDb = peak?.let(::microphonePeakDb)
     val canCalibrate = peak != null && readings != null
-    var calibrating by remember { mutableStateOf(false) }
+    var phase by remember { mutableStateOf(Calibration.IDLE) }
     var result by remember { mutableStateOf<String?>(null) }
+    fun finishCalibration(message: String?) {
+        if (phase != Calibration.IDLE) privateInput?.release?.invoke()
+        phase = Calibration.IDLE
+        result = message
+    }
     fun setManually(db: Int?) {
-        calibrating = false
-        result = null
+        finishCalibration(null)
         settings.setThreshold(db)
     }
+    val stopped = "Calibration stopped. Your threshold was kept."
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        if (calibrating) result = "Calibration stopped. Your threshold was kept."
-        calibrating = false
+        if (phase != Calibration.IDLE) finishCalibration(stopped)
     }
-    LaunchedEffect(calibrating, canCalibrate, readings) {
-        if (!calibrating) return@LaunchedEffect
-        if (!canCalibrate) {
-            calibrating = false
-            result = "Calibration stopped. Your threshold was kept."
-            return@LaunchedEffect
+    LaunchedEffect(phase, canCalibrate, readings, privateInput?.error, privateInput?.starting, canWaitForLiveInput) {
+        when (phase) {
+            Calibration.IDLE -> return@LaunchedEffect
+            Calibration.WAITING -> {
+                when {
+                    canCalibrate -> phase = Calibration.MEASURING
+                    privateInput?.error != null -> finishCalibration(privateInput.error)
+                    canWaitForLiveInput -> {
+                        delay(2_500)
+                        finishCalibration("Couldn’t get a live microphone reading. Try again.")
+                    }
+                    privateInput?.starting != true -> finishCalibration(stopped)
+                }
+                return@LaunchedEffect
+            }
+            Calibration.MEASURING -> if (!canCalibrate) {
+                finishCalibration(stopped)
+                return@LaunchedEffect
+            }
         }
         val peaks = mutableListOf<Int>()
         withTimeoutOrNull(MICROPHONE_GATE_CALIBRATION_MS) {
-            readings.collect { if (it.isFinite()) peaks.add(microphonePeakDb(it)) }
+            readings?.collect { if (it.isFinite()) peaks.add(microphonePeakDb(it)) }
         }
-        if (!calibrating) return@LaunchedEffect
+        if (phase != Calibration.MEASURING) return@LaunchedEffect
         val automatic = calibratedGateThreshold(peaks)
-        calibrating = false
-        result = when {
+        finishCalibration(when {
             peaks.size < MICROPHONE_GATE_MIN_READINGS -> "Couldn’t measure enough microphone input. Try again."
             automatic == null -> "It was too loud to calibrate. Try again when it’s quieter."
             else -> {
                 settings.setThreshold(automatic)
                 "Threshold set to $automatic dBFS."
             }
-        }
+        })
     }
     val colours = MaterialTheme.colorScheme
     Surface(shape = MaterialTheme.shapes.medium, color = colours.surfaceVariant) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = phase != Calibration.IDLE || canCalibrate || privateInput != null || canWaitForLiveInput,
+                onClick = {
+                    if (phase != Calibration.IDLE) {
+                        finishCalibration("Calibration cancelled. Your threshold was kept.")
+                    } else {
+                        result = null
+                        phase = if (canCalibrate) Calibration.MEASURING else Calibration.WAITING
+                        if (!canCalibrate) privateInput?.start?.invoke()
+                    }
+                },
+            ) { Text(if (phase == Calibration.IDLE) "Calibrate automatically" else "Cancel calibration") }
+            val status = when (phase) {
+                Calibration.WAITING -> "Starting microphone…"
+                Calibration.MEASURING -> "Stay quiet for 3 seconds while we measure background noise."
+                Calibration.IDLE -> when {
+                    privateInput?.starting == true -> "Starting microphone…"
+                    privateInput?.error != null -> privateInput.error
+                    else -> result ?: calibrationHint.takeUnless {
+                        canCalibrate || privateInput != null || canWaitForLiveInput
+                    }
+                }
+            }
+            Box(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+                status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
             Row(Modifier.fillMaxWidth().toggleable(threshold != null, role = Role.Switch) { on ->
                 setManually(if (on) MICROPHONE_GATE_DEFAULT_DB else null)
             }, verticalAlignment = Alignment.CenterVertically) {
@@ -211,27 +267,13 @@ internal fun MicrophoneGateControls(
                     modifier = Modifier.semantics { contentDescription = "Noise gate threshold" },
                 )
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
-                    enabled = canCalibrate,
-                    onClick = {
-                        result = if (calibrating) "Calibration cancelled. Your threshold was kept." else null
-                        calibrating = !calibrating
-                    },
-                ) { Text(if (calibrating) "Cancel calibration" else "Calibrate automatically") }
-                TextButton(
-                    enabled = threshold != null && threshold != MICROPHONE_GATE_DEFAULT_DB,
-                    onClick = {
-                        setManually(MICROPHONE_GATE_DEFAULT_DB)
-                        result = "Threshold reset to $MICROPHONE_GATE_DEFAULT_DB dBFS."
-                    },
-                ) { Text("Reset to default") }
-            }
-            val status = if (calibrating) "Stay quiet for 3 seconds while we measure background noise."
-                else result ?: calibrationHint.takeUnless { canCalibrate }
-            Box(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
-                status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            }
+            TextButton(
+                enabled = threshold != null && threshold != MICROPHONE_GATE_DEFAULT_DB,
+                onClick = {
+                    setManually(MICROPHONE_GATE_DEFAULT_DB)
+                    result = "Threshold reset to $MICROPHONE_GATE_DEFAULT_DB dBFS."
+                },
+            ) { Text("Reset to default") }
         }
     }
 }
