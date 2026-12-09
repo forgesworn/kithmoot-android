@@ -1006,6 +1006,7 @@ fun KithMootApp(
                         onForget = model::forgetRoom,
                         onProject = model::setRoomProject,
                         onPin = model::setRoomPinned,
+                        onChatGroupEdit = model::editChatGroups,
                         roomNotify = roomNotify,
                         onRoomRoute = model::setRoomRoute,
                         onPairBothy = model::pairBothy,

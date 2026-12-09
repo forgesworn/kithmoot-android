@@ -197,7 +197,8 @@ internal enum class HomeSection(val label: String, val foldable: Boolean) {
 }
 
 /** A run of rooms under one heading; a null [section] is the flat list, with no heading. */
-internal data class RoomSectionGroup(val section: HomeSection?, val rooms: List<HomeRoom>)
+internal data class RoomSectionGroup(val section: HomeSection?, val rooms: List<HomeRoom>,
+    val personal: dev.forgesworn.kithmoot.account.ChatGroup? = null)
 
 /** The one section a room belongs to: pinned beats everything, then ended
  *  (including a conference past its end), and everything else is a chat. */
@@ -236,7 +237,11 @@ internal fun groupRooms(rooms: List<HomeRoom>, query: String, sections: Map<Stri
         return listOf(RoomSectionGroup(null, pinned + rest))
     }
     val fold = rooms.size > SECTIONING_MAX_FLAT_ROOMS
-    fun sectionOf(room: HomeRoom) = (sections[room.id] ?: HomeSection.CHATS).let { if (it == HomeSection.ENDED && !fold) HomeSection.CHATS else it }
+    fun sectionOf(room: HomeRoom): HomeSection {
+        if (room.pinned) return HomeSection.PINNED
+        val saved = sections[room.id] ?: HomeSection.CHATS
+        return if (saved == HomeSection.PINNED || saved == HomeSection.ENDED && !fold) HomeSection.CHATS else saved
+    }
     val ordered = if (fold) rooms else rooms.sortedBy { sections[it.id] == HomeSection.ENDED }
     val groups = HomeSection.entries.mapNotNull { section ->
         ordered.filter { sectionOf(it) == section }.takeIf { it.isNotEmpty() }?.let { RoomSectionGroup(section, it) }

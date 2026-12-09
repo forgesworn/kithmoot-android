@@ -8,6 +8,11 @@ import dev.forgesworn.kithmoot.protocol.CredentialCheck
 
 import dev.forgesworn.kithmoot.lab.MetadataHttp
 import dev.forgesworn.kithmoot.account.AccountNetworkMode
+import dev.forgesworn.kithmoot.account.ChatGroupEdit
+import dev.forgesworn.kithmoot.account.ChatGroupSync
+import dev.forgesworn.kithmoot.account.ChatLayout
+import dev.forgesworn.kithmoot.account.ImportChatPins
+import dev.forgesworn.kithmoot.storage.AccountSettingsVault
 import dev.forgesworn.kithmoot.account.AccountNetworkServices
 import dev.forgesworn.kithmoot.account.NOSTR_MODE_REQUIRED
 import dev.forgesworn.kithmoot.account.SignetContactDirectory
@@ -426,6 +431,7 @@ data class StartState(
     val contactsError: String? = null,
     val unfinishedNativeRoom: SavedRoomSummary? = null,
     val roomBookmarks: RoomBookmarkSnapshot = RoomBookmarkSnapshot(),
+    val chatLayout: ChatLayout = ChatLayout(),
     val roomSyncBusy: Boolean = false,
     val roomSyncError: String? = null,
     val sprySyncStatus: String = "",
@@ -2812,6 +2818,8 @@ class RoomViewModel @JvmOverloads constructor(
     private var contactConfirmation: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
     private var roomBookmarkScope: CoroutineScope? = null
     private var roomBookmarkLifecycle: Job? = null
+    private var chatGroupSync: ChatGroupSync? = null
+    private var chatGroupJob: Job? = null
     private val roomBookmarkEditing = Mutex()
     private val projectEditing = AtomicBoolean(false)
     private var accountScope: CoroutineScope? = null
@@ -3113,7 +3121,7 @@ class RoomViewModel @JvmOverloads constructor(
                 }
                 pauseStaleOrdinaryRoom(snapshot)
                 if (enabled) _room.update { it.copy(profilesEnabled = it.route.internet && !it.anonymous && display.getBoolean("publicProfiles", true)) }
-                if (!chatOnly) networkServices.reconcile(accountSession)
+                if (!chatOnly) reconcileAccountServices(accountSession)
                 initialNetworkPolicyObservation.complete(Unit)
             } }
         }
@@ -3226,7 +3234,7 @@ class RoomViewModel @JvmOverloads constructor(
         networkPolicy.invalidate()
         networkPolicy.joinInvalidated()
         try { activateSavedPersona() } catch (e: RoomStorageException) {
-            networkServices.reconcile(previous)
+            reconcileAccountServices(previous)
             throw e
         }
         // Signing in over another session is an account change: cancel the old
@@ -3270,7 +3278,7 @@ class RoomViewModel @JvmOverloads constructor(
             )
         }
         if (guestPreview != null) guestAdmissionGate.selectPersona(guestPreview, account.pubkey, account.displayName.orEmpty())
-        networkServices.reconcile(session)
+        reconcileAccountServices(session)
         viewModelScope.launch(Dispatchers.IO) { recoverCircleGrantCleanup(account.pubkey, session.signer) }
     }
 
@@ -3807,7 +3815,41 @@ class RoomViewModel @JvmOverloads constructor(
     private fun blockedFor(directory: SignetContactDirectory, peer: String): Boolean =
         directory.blocked(peer) || deviceBlocks?.contains(peer) == true
 
+    private suspend fun reconcileAccountServices(account: AccountSession?) {
+        networkServices.reconcile(account)
+        if (account != null && chatGroupSync == null) {
+            openChatGroups(account, null, viewModelScope) { false }
+        }
+    }
+
+    private fun openChatGroups(account: AccountSession, pool: RelayPool?, parent: CoroutineScope, permitted: () -> Boolean) {
+        check(chatGroupSync == null)
+        val child = SupervisorJob(parent.coroutineContext[Job])
+        val scope = CoroutineScope(parent.coroutineContext + child + Dispatchers.IO)
+        val layout = ChatGroupSync(account.signer,
+            AccountSettingsVault(getApplication(), "${ChatGroupSync.LABEL}.${account.signer.pubkey}", 16 * 1024 * 1024),
+            pool, scope, current = { child.isActive && accountSession === account },
+            canSync = permitted, changed = { value -> _start.update { it.copy(chatLayout = value) } },
+            beforePublish = { AccountWriteHold.process.awaitReleased() })
+        chatGroupSync = layout
+        chatGroupJob = child
+        scope.launch { layout.run() }
+        scope.launch {
+            _start.map { current ->
+                if (!current.chatLayout.ready) emptySet() else current.savedRooms
+                    .filter { it.pinned && !it.anonymous && it.account == account.signer.pubkey }
+                    .map { it.id }.toSet()
+            }.distinctUntilChanged().collect { pins ->
+                if (pins.isNotEmpty()) layout.change(ImportChatPins(pins))
+            }
+        }
+    }
+
     private suspend fun stopRoomBookmarks() {
+        chatGroupJob?.cancelAndJoin()
+        chatGroupJob = null
+        chatGroupSync = null
+        _start.update { it.copy(chatLayout = ChatLayout()) }
         spryAccountAction?.cancelAndJoin(); spryAccountAction = null
         roomBookmarkScope?.coroutineContext?.get(Job)?.cancelAndJoin()
         roomBookmarkLifecycle?.join()
@@ -3850,6 +3892,7 @@ class RoomViewModel @JvmOverloads constructor(
         spryAccountSync = spry
         _start.update { it.copy(sprySyncAvailable = true) }
         roomBookmarks = bookmarks; roomBookmarkScope = scope
+        openChatGroups(account, pool, scope) { networkPolicy.current(networkToken) }
         _start.update { it.copy(roomBookmarks = RoomBookmarkSnapshot(syncing = true), roomSyncError = null) }
         roomBookmarkLifecycle = scope.launch {
             pool.start()
@@ -5291,7 +5334,21 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
     fun setRoomProject(id: String, project: String) = changeSavedRooms { savedRooms.update(id) { it.inProject(project) } }
-    fun setRoomPinned(id: String, pinned: Boolean) = changeSavedRooms { savedRooms.update(id) { it.withPinned(pinned) } }
+    fun setRoomPinned(id: String, pinned: Boolean) {
+        val owner = borrowedAccountOwner ?: this
+        val state = owner._start.value
+        if (state.chatLayout.ready && !state.anonymousMode &&
+            (state.savedRooms.any { it.id == id && it.account == state.account?.pubkey && !it.anonymous } ||
+                state.roomBookmarks.rooms.any { it.roomId == id })) {
+            owner.editChatGroups(ChatGroupEdit.Pin(id, pinned))
+        } else changeSavedRooms { savedRooms.update(id) { it.withPinned(pinned) } }
+    }
+
+    fun editChatGroups(edit: ChatGroupEdit) {
+        if (_start.value.anonymousMode || !_start.value.chatLayout.ready) return
+        AccountWriteHold.process.personActed()
+        chatGroupSync?.change(edit)
+    }
 
     /** The link for the room row's "Share invite link": read fresh from
      *  storage, handed straight to the share intent, and never kept in
@@ -11019,7 +11076,7 @@ class RoomViewModel @JvmOverloads constructor(
             } finally {
                 networkPolicy.joinInvalidated()
                 pauseStaleOrdinaryRoom(networkPolicy.token())
-                if (!chatOnly) networkServices.reconcile(accountSession)
+                if (!chatOnly) reconcileAccountServices(accountSession)
             }
         } }
     }

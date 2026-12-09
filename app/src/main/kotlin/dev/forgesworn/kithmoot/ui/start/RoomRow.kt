@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AlternateEmail
+import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material3.*
@@ -55,7 +56,11 @@ internal fun RoomRow(roomId: String, name: String, status: String?, time: String
     mentioned: Boolean = false,
     /** Muted on this phone: a bell-off glyph, and the count in grey. */
     muted: Boolean = false,
-    peerNpub: String? = null) {
+    peerNpub: String? = null,
+    dropTarget: Boolean = false,
+    dragging: Boolean = false,
+    groupGrip: Modifier = Modifier,
+    onMoveToGroup: (() -> Unit)? = null) {
     var menu by remember { mutableStateOf(false) }
     val stacked = LocalDensity.current.fontScale >= 1.5f
     // "No messages yet" says nothing the row does not already show, so the
@@ -71,7 +76,8 @@ internal fun RoomRow(roomId: String, name: String, status: String?, time: String
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .then(if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
+                .then(if (selected || dropTarget) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
+                .then(chatDropOutline(dropTarget, dragging))
                 .combinedClickable(
                     enabled = enabled,
                     onClick = open, onClickLabel = "Open",
@@ -122,6 +128,9 @@ internal fun RoomRow(roomId: String, name: String, status: String?, time: String
                     }
                     countdown?.invoke()
                 }
+            }
+            if (onMoveToGroup != null) IconButton(onMoveToGroup, groupGrip.size(48.dp), enabled = enabled) {
+                Icon(Icons.Filled.DragIndicator, "Move $name to a chat group", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         DropdownMenu(menu, { menu = false }) {

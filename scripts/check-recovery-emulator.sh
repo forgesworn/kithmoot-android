@@ -107,7 +107,7 @@ run_tests relay-server-page 1 -e class dev.forgesworn.kithmoot.ui.settings.Relay
 run_tests calls-page 6 -e class dev.forgesworn.kithmoot.ui.settings.CallsPageUiTest
 run_tests nostr-inbox-setup 6 -e class dev.forgesworn.kithmoot.ui.NostrInboxSetupUiTest
 run_tests people-thread-ui 5 -e class dev.forgesworn.kithmoot.ui.PeopleThreadUiTest
-run_tests home-screen 27 -e class dev.forgesworn.kithmoot.ui.HomeScreenUiTest
+run_tests home-screen 28 -e class dev.forgesworn.kithmoot.ui.HomeScreenUiTest
 run_tests invitation-admission-ui 6 -e class dev.forgesworn.kithmoot.ui.InvitationAdmissionUiTest
 run_tests guest-admission-ui 12 -e class dev.forgesworn.kithmoot.ui.GuestAdmissionUiTest
 run_tests guest-admission-entry 7 -e class dev.forgesworn.kithmoot.ui.GuestAdmissionEntryTest
