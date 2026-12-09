@@ -261,9 +261,9 @@ internal fun CallTile(
                     modifier = Modifier.fillMaxSize(),
                     mirror = mirroredPane(tile.isSelf, pane.role, context.mirrorSelf),
                     isScreenShare = item.isScreen,
-                    overlay = overlay,
                     galleryCamera = galleryCamera,
                     shape = if (item.isScreen) RectangleShape else shape,
+                    useTexture = large || item.isScreen || overlay,
                     onFirstFrame = { renderedTrack = track },
                     onAspectChanged = if (item.isScreen) null else { ratio -> cameraAspect.floatValue = ratio },
                     // Marks are zero to one in the shared image, so they sit

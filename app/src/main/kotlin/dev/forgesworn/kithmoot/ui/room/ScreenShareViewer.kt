@@ -1,7 +1,5 @@
 package dev.forgesworn.kithmoot.ui.room
 
-import android.graphics.SurfaceTexture
-import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -29,7 +27,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.webrtc.*
-import java.util.concurrent.CountDownLatch
 
 data class SharedScreen(val participant: String, val device: String)
 
@@ -118,42 +115,21 @@ fun ScreenShareViewer(
 private fun ScreenTexture(track: VideoTrack, eglBase: EglBase, onAspect: (Float) -> Unit, modifier: Modifier) {
     val context = LocalContext.current
     val callback by rememberUpdatedState(onAspect)
-    val view = remember(track, eglBase) {
-        object : TextureView(context), VideoSink, TextureView.SurfaceTextureListener {
-            private val renderer = EglRenderer("KithMoot expanded screen")
-            private var lastWidth = 0
-            private var lastHeight = 0
-            init { renderer.init(eglBase.eglBaseContext, EglBase.CONFIG_PLAIN, GlRectDrawer()); surfaceTextureListener = this; isOpaque = false }
-            override fun onFrame(frame: VideoFrame) {
-                if (lastWidth != frame.rotatedWidth || lastHeight != frame.rotatedHeight) {
-                    lastWidth = frame.rotatedWidth; lastHeight = frame.rotatedHeight
-                    val ratio = lastWidth.toFloat() / lastHeight.coerceAtLeast(1)
-                    post { callback(ratio) }
-                }
-                renderer.onFrame(frame)
-            }
-            override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-                // The first surface need not receive a subsequent size-change
-                // callback. Its buffer and renderer must use the fitted bounds
-                // from the first frame, including very wide desktop shares.
-                texture.setDefaultBufferSize(width.coerceAtLeast(1), height.coerceAtLeast(1))
-                renderer.setLayoutAspectRatio(width.toFloat() / height.coerceAtLeast(1))
-                renderer.createEglSurface(texture)
-            }
-            override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
-                texture.setDefaultBufferSize(width.coerceAtLeast(1), height.coerceAtLeast(1))
-                renderer.setLayoutAspectRatio(width.toFloat() / height.coerceAtLeast(1))
-            }
-            override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
-            override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                val released = CountDownLatch(1); renderer.releaseEglSurface { released.countDown() }; ThreadUtils.awaitUninterruptibly(released); return true
-            }
-            fun release() { renderer.release() }
-        }
-    }
+    val view = remember(track, eglBase) { RoomVideoTexture(context, eglBase) }
     DisposableEffect(track, view) {
-        track.addSink(view)
-        onDispose { runCatching { track.removeSink(view) }; view.release() }
+        var lastWidth = 0
+        var lastHeight = 0
+        val sink = VideoSink { frame ->
+            if (lastWidth != frame.rotatedWidth || lastHeight != frame.rotatedHeight) {
+                lastWidth = frame.rotatedWidth
+                lastHeight = frame.rotatedHeight
+                val ratio = lastWidth.toFloat() / lastHeight.coerceAtLeast(1)
+                view.post { callback(ratio) }
+            }
+            view.onFrame(frame)
+        }
+        track.addSink(sink)
+        onDispose { runCatching { track.removeSink(sink) }; view.release() }
     }
     AndroidView(factory = { view }, modifier = modifier)
 }

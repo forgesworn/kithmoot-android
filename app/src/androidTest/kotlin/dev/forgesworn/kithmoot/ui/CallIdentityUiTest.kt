@@ -2,7 +2,8 @@ package dev.forgesworn.kithmoot.ui
 
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.view.SurfaceHolder
+import android.graphics.SurfaceTexture
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.compose.setContent
@@ -29,11 +30,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
-import org.junit.Assert.assertTrue
 import org.webrtc.EglBase
 import org.webrtc.JavaI420Buffer
 import org.webrtc.PeerConnectionFactory
-import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSource
 import java.io.File
@@ -333,24 +332,19 @@ class CallIdentityUiTest {
                                 ui.onAllNodesWithTag("resizable-call").fetchSemanticsNodes().isNotEmpty()
                         }
 
-                        lateinit var original: SurfaceViewRenderer
-                        var destroyed = 0
+                        lateinit var original: TextureView
+                        lateinit var surface: SurfaceTexture
                         scenario.onActivity { activity ->
-                            original = videoRenderers(activity.window.decorView).single()
-                            assertTrue("The $role surface has drawn before turning", original.holder.surface.isValid)
-                            original.holder.addCallback(object : SurfaceHolder.Callback {
-                                override fun surfaceCreated(holder: SurfaceHolder) = Unit
-                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-                                override fun surfaceDestroyed(holder: SurfaceHolder) { destroyed++ }
-                            })
+                            original = videoTextures(activity.window.decorView).single()
+                            surface = checkNotNull(original.surfaceTexture) { "The $role surface has drawn before turning" }
                         }
                         for (next in listOf(wide, upright)) {
                             ui.runOnIdle { size = next }
                             val bounds = ui.onNodeWithTag("resizable-call").fetchSemanticsNode().boundsInRoot
                             assertEquals(next.width > next.height, bounds.width > bounds.height)
                             scenario.onActivity { activity ->
-                                assertSame("$role keeps the same native renderer", original, videoRenderers(activity.window.decorView).single())
-                                assertEquals("$role keeps its live surface", 0, destroyed)
+                                assertSame("$role keeps the same native renderer", original, videoTextures(activity.window.decorView).single())
+                                assertSame("$role keeps its live surface", surface, original.surfaceTexture)
                             }
                         }
                     }
@@ -366,9 +360,9 @@ class CallIdentityUiTest {
         }
     }
 
-    private fun videoRenderers(view: View): List<SurfaceViewRenderer> = when (view) {
-        is SurfaceViewRenderer -> listOf(view)
-        is ViewGroup -> (0 until view.childCount).flatMap { videoRenderers(view.getChildAt(it)) }
+    private fun videoTextures(view: View): List<TextureView> = when (view) {
+        is TextureView -> listOf(view)
+        is ViewGroup -> (0 until view.childCount).flatMap { videoTextures(view.getChildAt(it)) }
         else -> emptyList()
     }
 

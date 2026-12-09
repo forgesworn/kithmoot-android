@@ -5,6 +5,7 @@ import android.view.View
 import android.view.ViewOutlineProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableFloatStateOf
@@ -21,6 +22,7 @@ import androidx.compose.ui.graphics.Outline as ComposeOutline
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
@@ -46,10 +48,6 @@ fun VideoSurface(
     modifier: Modifier = Modifier,
     mirror: Boolean = false,
     isScreenShare: Boolean = false,
-    /** Drawn over another video surface, as the floating picture is. Fixed
-     *  for the life of the renderer: Android reads it only before the
-     *  surface is attached. */
-    overlay: Boolean = false,
     onFirstFrame: () -> Unit = {},
     onAspectChanged: ((Float) -> Unit)? = null,
     /** Drawn over the picture itself, in the box the frame is fitted to
@@ -58,8 +56,17 @@ fun VideoSurface(
     pictureOverlay: (@Composable BoxScope.() -> Unit)? = null,
     galleryCamera: Boolean = false,
     shape: Shape = RectangleShape,
+    /** Keep featured and floating pictures in the same layer as the room layout. */
+    useTexture: Boolean = false,
 ) {
-    val renderer = rememberRenderer(eglBase, mirror, fill = !isScreenShare, overlay = overlay)
+    val renderer: View = if (useTexture) {
+        val context = LocalContext.current
+        val texture = remember(eglBase) { RoomVideoTexture(context, eglBase) }
+        SideEffect { texture.setMirror(mirror) }
+        DisposableEffect(texture) { onDispose { texture.release() } }
+        texture
+    } else rememberRenderer(eglBase, mirror)
+    val renderVideo = renderer as VideoSink
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
     val pictureOutline = remember(shape, direction, density) {
@@ -81,7 +88,7 @@ fun VideoSurface(
         var reported = false
         var lastAspect = 0f
         val sink = VideoSink { frame ->
-            renderer.onFrame(frame)
+            renderVideo.onFrame(frame)
             val ratio = frame.rotatedWidth.toFloat() / frame.rotatedHeight.coerceAtLeast(1)
             val first = !reported
             if (ratio != lastAspect || first) {
@@ -124,13 +131,10 @@ fun VideoSurface(
 }
 
 @Composable
-private fun rememberRenderer(eglBase: EglBase, mirror: Boolean, fill: Boolean, overlay: Boolean): SurfaceViewRenderer {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val renderer = androidx.compose.runtime.remember(eglBase, overlay) {
+private fun rememberRenderer(eglBase: EglBase, mirror: Boolean): SurfaceViewRenderer {
+    val context = LocalContext.current
+    val renderer = remember(eglBase) {
         SurfaceViewRenderer(context).apply {
-            // Two surfaces that overlap have no defined order unless one of
-            // them says it sits on top.
-            if (overlay) setZOrderMediaOverlay(true)
             runCatching { init(eglBase.eglBaseContext, null) }
             // The surface stays at the view's size. With the hardware scaler
             // on, every change in the incoming frame size (a sender stepping
@@ -140,16 +144,10 @@ private fun rememberRenderer(eglBase: EglBase, mirror: Boolean, fill: Boolean, o
             // beside it: the call "flash" seen on 1 December 2026. The
             // renderer still crops each frame to the view in GL.
             setEnableHardwareScaler(false)
+            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
         }
     }
-    androidx.compose.runtime.SideEffect {
-        renderer.setMirror(mirror)
-        // A shared screen is letterboxed rather than cropped. Cropping a slide to
-        // fill a tile cuts the edges off the thing being shown.
-        renderer.setScalingType(
-            if (fill) RendererCommon.ScalingType.SCALE_ASPECT_FILL else RendererCommon.ScalingType.SCALE_ASPECT_FIT,
-        )
-    }
+    SideEffect { renderer.setMirror(mirror) }
     DisposableEffect(renderer) {
         onDispose { runCatching { renderer.release() } }
     }
