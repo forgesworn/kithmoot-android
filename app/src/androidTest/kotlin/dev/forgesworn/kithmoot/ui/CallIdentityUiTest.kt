@@ -24,6 +24,7 @@ import dev.forgesworn.kithmoot.MainActivity
 import dev.forgesworn.kithmoot.account.npubOf
 import dev.forgesworn.kithmoot.account.shortNpub
 import dev.forgesworn.kithmoot.session.Roles
+import dev.forgesworn.kithmoot.session.BroadcastGuestNotice
 import dev.forgesworn.kithmoot.ui.room.*
 import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
 import org.junit.Rule
@@ -43,6 +44,35 @@ import kotlin.math.roundToInt
 
 class CallIdentityUiTest {
     @get:Rule val ui = createEmptyComposeRule()
+
+    @Test fun broadcastReviewNamesTheDestinationAndLeavesWithdrawalReachable() {
+        val destination = "https://x.com/i/spaces/Example"
+        var notice by mutableStateOf(BroadcastGuestNotice("offer", "Ada", destination, true,
+            live = false, choice = BroadcastGuestNotice.Choice.ASK))
+        val answers = mutableListOf<Pair<String, Boolean>>()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                    BroadcastNotice(notice) { offer, allow ->
+                        answers += offer to allow
+                        notice = notice.copy(live = true, choice = if (allow) BroadcastGuestNotice.Choice.ALLOWED
+                            else BroadcastGuestNotice.Choice.PRIVATE)
+                    }
+                    Text("Call still connected")
+                }
+            } } }
+            ui.onNodeWithText("Broadcast request for X Spaces").performClick()
+            ui.onNodeWithText(destination).assertIsDisplayed()
+            ui.onNodeWithText("Allow your microphone audio", substring = true).assertIsDisplayed()
+            ui.onNodeWithText("Stay private").assertIsDisplayed()
+            ui.onNodeWithText("Allow this broadcast").performClick()
+            ui.onNodeWithText("X Spaces broadcast · permission active").performClick()
+            ui.onNodeWithText("Withdraw permission").performClick()
+            ui.onNodeWithText("X Spaces broadcast · you're private").assertIsDisplayed()
+            ui.onNodeWithText("Call still connected").assertIsDisplayed()
+            ui.runOnIdle { assertEquals(listOf("offer" to true, "offer" to false), answers) }
+        }
+    }
 
     @Test fun replacingACameraTrackKeepsThePictureWithoutShowingConnectingAgain() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

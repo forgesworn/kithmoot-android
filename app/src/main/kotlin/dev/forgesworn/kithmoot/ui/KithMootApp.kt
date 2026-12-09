@@ -1399,6 +1399,7 @@ fun KithMootApp(
                     },
                     onRaiseHand = model::raiseHand,
                     onSetMeetingMode = model::setMeetingMode,
+                    onAnswerBroadcast = model::answerBroadcast,
                     onSetSpeaker = model::setSpeaker,
                     onAnswerRecordingConsent = model::answerRecordingConsent,
                     onAnswerMemberRelay = model::answerMemberRelay,

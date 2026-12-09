@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.account.shortNpub
 import dev.forgesworn.kithmoot.protocol.RecordingView
+import dev.forgesworn.kithmoot.session.BroadcastGuestNotice
 import dev.forgesworn.kithmoot.ui.RoomState
 import java.time.Instant
 import java.time.ZoneId
@@ -246,5 +247,51 @@ internal fun RecordingConsentDialog(onAnswer: (Boolean) -> Unit, description: St
         },
         confirmButton = { TextButton(onClick = { onAnswer(true) }) { Text("Join and be recorded") } },
         dismissButton = { TextButton(onClick = { onAnswer(false) }) { Text("Not now") } },
+    )
+}
+
+@Composable
+internal fun BroadcastNotice(notice: BroadcastGuestNotice?, onAnswer: (String, Boolean) -> Unit) {
+    if (notice == null) return
+    val service = if (notice.audioOnly) "X Spaces" else "YouTube"
+    val allowed = notice.choice == BroadcastGuestNotice.Choice.ALLOWED
+    var open by remember(notice.offer, notice.live, notice.choice) { mutableStateOf(false) }
+    val status = when {
+        notice.live && allowed -> "$service broadcast · permission active"
+        notice.live -> "$service broadcast · you're private"
+        allowed -> "$service broadcast · permission given"
+        notice.choice == BroadcastGuestNotice.Choice.PRIVATE -> "$service broadcast · you're private"
+        else -> "Broadcast request for $service"
+    }
+    TextButton(onClick = { open = true }, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+        Text(status)
+    }
+    if (open) AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text(status) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val media = if (notice.audioOnly) "microphone audio" else "microphone, camera and shared screen"
+                Text("${notice.producer} chose this public destination")
+                Text(notice.url, style = MaterialTheme.typography.bodySmall)
+                if (notice.choice == BroadcastGuestNotice.Choice.ASK) {
+                    Text("Allow your $media to be included in this broadcast? You can stay in the room privately.")
+                } else if (allowed) {
+                    Text("This broadcast can include your $media. You can withdraw and stay in the room.")
+                }
+            }
+        },
+        confirmButton = {
+            if (notice.choice == BroadcastGuestNotice.Choice.ASK) {
+                TextButton(onClick = { open = false; onAnswer(notice.offer, true) }) { Text("Allow this broadcast") }
+            } else TextButton(onClick = { open = false }) { Text("Done") }
+        },
+        dismissButton = {
+            if (notice.choice != BroadcastGuestNotice.Choice.PRIVATE) {
+                TextButton(onClick = { open = false; onAnswer(notice.offer, false) }) {
+                    Text(if (allowed) "Withdraw permission" else "Stay private")
+                }
+            }
+        },
     )
 }

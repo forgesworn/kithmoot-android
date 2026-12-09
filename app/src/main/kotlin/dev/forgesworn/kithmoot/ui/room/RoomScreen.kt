@@ -246,6 +246,7 @@ fun RoomScreen(
     onRetryRecordingStop: () -> Unit = {},
     /** The host turns meeting mode on or off. */
     onSetMeetingMode: (Boolean) -> Unit = {},
+    onAnswerBroadcast: (String, Boolean) -> Unit = { _, _ -> },
     /** The host puts somebody on the meeting's stage, or takes them off it. */
     onSetSpeaker: (String, Boolean) -> Unit = { _, _ -> },
     onSelectSharingParticipant: (String, Boolean) -> Unit = { _, _ -> },
@@ -345,6 +346,7 @@ fun RoomScreen(
         onToggleRecordingPause = onToggleRecordingPause,
         onRetryRecordingStop = onRetryRecordingStop,
         onSetMeetingMode = onSetMeetingMode,
+        onAnswerBroadcast = onAnswerBroadcast,
         onSetSpeaker = onSetSpeaker,
         onSelectSharingParticipant = onSelectSharingParticipant,
         onStartRoomSharing = onStartRoomSharing,
@@ -430,6 +432,7 @@ private class RoomScreenActions(
     val onToggleRecordingPause: () -> Unit,
     val onRetryRecordingStop: () -> Unit,
     val onSetMeetingMode: (Boolean) -> Unit,
+    val onAnswerBroadcast: (String, Boolean) -> Unit,
     val onSetSpeaker: (String, Boolean) -> Unit,
     val onSelectSharingParticipant: (String, Boolean) -> Unit,
     val onStartRoomSharing: () -> Unit,
@@ -1024,6 +1027,9 @@ private fun RoomScreenContent(
                     }
                 }
                 MeetingNotice(state, actions.onRaiseHand, onOpenMeeting = { meetingOpen = true })
+                if (state.onCall && !actions.lockedCallOnly && !actions.inPictureInPicture) {
+                    BroadcastNotice(state.broadcastNotice, actions.onAnswerBroadcast)
+                }
             }
         }
 

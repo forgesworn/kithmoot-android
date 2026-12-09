@@ -38,6 +38,8 @@ import dev.forgesworn.kithmoot.storage.ConversationHistory
 import dev.forgesworn.kithmoot.storage.SavedConversation
 import dev.forgesworn.kithmoot.storage.keepsConversation
 import dev.forgesworn.kithmoot.session.MessageRef
+import dev.forgesworn.kithmoot.session.BroadcastGuestNotice
+import dev.forgesworn.kithmoot.session.RoomBroadcastGuest
 import dev.forgesworn.kithmoot.storage.NativeRoomCreation
 import dev.forgesworn.kithmoot.storage.RoomRekeyVault
 
@@ -809,6 +811,7 @@ data class RoomState(
     /** The room's authority has the call in meeting mode: only its speakers
      *  can talk or show video. See protocol/Meeting.kt. */
     val meetingOn: Boolean = false,
+    val broadcastNotice: BroadcastGuestNotice? = null,
     val meetingAudio: Boolean = false,
     /** This person may use a microphone, camera or screen share: always,
      *  outside meeting mode. */
@@ -2440,6 +2443,7 @@ class RoomViewModel @JvmOverloads constructor(
     private var sharingOwner: RoomChatForwarder? = null
     private var sharingWatch: Job? = null
     private var roomWork: RoomWork? = null
+    @Volatile private var broadcastGuest: RoomBroadcastGuest? = null
     /** The open room's own board, kept while the room is open, shown or not (board/RoomBoard.kt). */
     private val _roomBoard = MutableStateFlow<dev.forgesworn.kithmoot.board.RoomBoard?>(null)
     val roomBoard: StateFlow<dev.forgesworn.kithmoot.board.RoomBoard?> = _roomBoard.asStateFlow()
@@ -8216,6 +8220,15 @@ class RoomViewModel @JvmOverloads constructor(
                     _room.update { if (roomWork === work) it.copy(recordingStopPending = pending != null) else it }
                 } }
                 scope.launch { work.meeting.state.collect { snapshot -> if (roomWork === work) adoptMeeting(snapshot) } }
+                if (!chatOnly && route.internet) live.broadcastGuest(work.meeting.state) {
+                    appVisible && session === live && !callHeld.value
+                }?.let { guest ->
+                    broadcastGuest = guest
+                    scope.launch(Dispatchers.IO) { guest.watch() }
+                    scope.launch { guest.notice.collect { notice ->
+                        _room.update { if (broadcastGuest === guest) it.copy(broadcastNotice = notice) else it }
+                    } }
+                }
                 // A notice that stops being reposted turns unconfirmed, then
                 // goes, with nothing arriving to say so: the clock does.
                 scope.launch { while (isActive) { delay(30_000); if (roomWork === work) showRecording() } }
@@ -9345,6 +9358,9 @@ class RoomViewModel @JvmOverloads constructor(
         stopGroupFiles()
         roomWork?.close()
         roomWork = null
+        broadcastGuest?.retire()
+        broadcastGuest = null
+        _room.update { it.copy(broadcastNotice = null) }
         stopRoomBoard()
         meetingState.value = MeetingSnapshot()
         consentedRecording = null
@@ -10320,6 +10336,16 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
+    fun answerBroadcast(offer: String, allow: Boolean) {
+        val guest = broadcastGuest ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!guest.answer(offer, allow) && broadcastGuest === guest) {
+                note(if (allow) "Broadcast permission could not be confirmed. Check the request and try again."
+                    else "Permission has stopped renewing. The host could not confirm your withdrawal.")
+            }
+        }
+    }
+
     /** Raise or lower this person's hand, for the room's authority to see. */
     fun raiseHand(up: Boolean) {
         val work = roomWork ?: return note("Wait for the room to finish connecting, then raise your hand.")
@@ -10599,6 +10625,7 @@ class RoomViewModel @JvmOverloads constructor(
         if (!_room.value.onCall || callHeld.value) return@act
         recordingHoldRevision.incrementAndGet()
         callHeld.value = true
+        broadcastGuest?.retire()
         engine?.revokeRecordingVideo(reason = "The call is on hold")
         val state = _room.value
         if (dev.forgesworn.kithmoot.telecom.holdMutesMic(state.micOn, state.micMuted)) {
@@ -10769,6 +10796,7 @@ class RoomViewModel @JvmOverloads constructor(
             if (appVisible != visible) recordingVisibilityRevision.incrementAndGet()
             appVisible = visible
         }
+        if (!visible) broadcastGuest?.retire()
         roomTrace?.record(RelayTraceEvent.VISIBILITY, if (visible) 1 else 0)
         // Back in front of the person, perhaps after a night: renew this
         // device's credential now if the wall clock says it is due.

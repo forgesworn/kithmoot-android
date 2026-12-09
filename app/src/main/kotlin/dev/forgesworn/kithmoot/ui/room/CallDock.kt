@@ -47,6 +47,7 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
     audioActivity: kotlinx.coroutines.flow.StateFlow<dev.forgesworn.kithmoot.media.CallAudioActivity>? = null,
     microphoneGate: dev.forgesworn.kithmoot.media.MicrophoneGateSettings? = null,
     onStopSharing: (() -> Unit)? = null,
+    onAnswerBroadcast: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     var galleryVisible by androidx.compose.runtime.saveable.rememberSaveable(call.roomId, call.meetingAudio) { mutableStateOf(!call.meetingAudio) }
     var micSetupOpen by remember(call.roomId, call.onCall) { mutableStateOf(false) }
@@ -78,6 +79,7 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
             }
             RecordingBanner(call.recording, description = recordingCaptureDescription(call))
             CallSharingStatus(call, onStopSharing)
+            if (call.onCall) BroadcastNotice(call.broadcastNotice, onAnswerBroadcast)
             if (call.onCall && !galleryVisible) AudioActivityPanel(audioActivity, call, microphoneGate)
             if (call.onCall && galleryVisible) CallView(
                 state = call, videos = videos, eglBase = eglBase, chrome = chrome,
