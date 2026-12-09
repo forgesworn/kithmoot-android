@@ -16,7 +16,7 @@ class PictureFitTest {
         assertFit(150f, 200f, fitPicture(400f, 200f, 0.75f))
 
     @Test fun `an upright gallery camera keeps three quarters of its source height`() =
-        assertFit(120f, 160f, frameCamera(240f, 160f, 9f / 16f, galleryCamera = true))
+        assertFit(120f, 160f, frameCamera(240f, 160f, 9f / 16f, compactCamera = true))
 
     @Test fun `a share of the tile's own shape fills it`() =
         assertFit(320f, 180f, fitPicture(320f, 180f, 16f / 9f))

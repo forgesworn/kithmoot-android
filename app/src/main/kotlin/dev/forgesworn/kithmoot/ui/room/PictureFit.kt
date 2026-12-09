@@ -16,10 +16,10 @@ fun fitPicture(maxWidth: Float, maxHeight: Float, aspect: Float): Pair<Float, Fl
     return width to width / ratio
 }
 
-/** Match the web call's crop limits, keeping more of an upright camera in Gallery. */
-internal fun frameCamera(maxWidth: Float, maxHeight: Float, aspect: Float, galleryCamera: Boolean = false): Pair<Float, Float> {
+/** Match the web call's crop limits, keeping more of the upright cameras beside other pictures. */
+internal fun frameCamera(maxWidth: Float, maxHeight: Float, aspect: Float, compactCamera: Boolean = false): Pair<Float, Float> {
     if (!aspect.isFinite() || aspect <= 0f || maxWidth <= 0f || maxHeight <= 0f) return maxWidth to maxHeight
-    val minimumVisible = if (galleryCamera && aspect < 1f) 0.75f else 0.6f
+    val minimumVisible = if (compactCamera && aspect < 1f) 0.75f else 0.6f
     val tileAspect = maxWidth / maxHeight
     val framedAspect = tileAspect.coerceIn(aspect * minimumVisible, aspect / minimumVisible)
     return fitPicture(maxWidth, maxHeight, framedAspect)

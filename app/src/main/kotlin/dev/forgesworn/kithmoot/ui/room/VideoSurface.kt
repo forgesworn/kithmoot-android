@@ -54,7 +54,7 @@ fun VideoSurface(
      *  rather than across the whole tile, so it lines up with the image
      *  however the tile's shape differs from the frame's. */
     pictureOverlay: (@Composable BoxScope.() -> Unit)? = null,
-    galleryCamera: Boolean = false,
+    compactCamera: Boolean = false,
     shape: Shape = RectangleShape,
     /** Keep featured and floating pictures in the same layer as the room layout. */
     useTexture: Boolean = false,
@@ -117,7 +117,7 @@ fun VideoSurface(
         // itself to the decoded frame. Keep a single AndroidView as the size
         // changes so orientation and framing updates keep the same renderer.
         val (width, height) = if (isScreenShare) fitPicture(maxWidth.value, maxHeight.value, aspect.floatValue)
-            else frameCamera(maxWidth.value, maxHeight.value, aspect.floatValue, galleryCamera)
+            else frameCamera(maxWidth.value, maxHeight.value, aspect.floatValue, compactCamera)
         Box(Modifier.size(width.dp, height.dp)) {
             AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize(), update = { view ->
                 // Clip the live surface at its own bounds, including when

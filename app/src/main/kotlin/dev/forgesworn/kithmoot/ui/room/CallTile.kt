@@ -210,22 +210,20 @@ internal fun CallTile(
     val cameraAspect = remember(tile.participant, pane?.device, pane?.role, hasSurface) { mutableFloatStateOf(0f) }
     val aspect = cameraAspect.floatValue
     val upright = aspect > 0f && aspect < 1f
+    val compactCamera = galleryCamera || cardSize != null
     val tileSize = cardSize?.let { size ->
-        val width = when {
-            !upright -> size.width
-            galleryCamera -> frameCamera(size.width.value, size.height.value, aspect, galleryCamera = true).first.dp
-            // Leave space for names and the microphone strip in thumbnails.
-            else -> (size.height * aspect).coerceAtLeast(80.dp).coerceAtMost(size.width)
-        }
+        val preferredWidth = if (galleryCamera) size.width else minOf(size.width, size.height * maxOf(.75f, aspect))
+        val width = if (upright) frameCamera(preferredWidth.value, size.height.value, aspect, compactCamera).first.dp
+            else size.width
         Modifier.size(width, size.height)
     } ?: Modifier
     val border = if (cue.solidLabel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.18f)
     val card = Modifier.background(Color(0xFF1B1B1F), shape).border(cue.borderWidth, border, shape)
     var tileBounds by remember { mutableStateOf(IntSize.Zero) }
     // Fixed boxes, including the featured stage, keep the label on the picture.
-    val sideInset = if (upright && !(galleryCamera && cardSize != null)) {
+    val sideInset = if (upright && cardSize == null) {
         val width = tileBounds.width.toFloat()
-        val framedWidth = frameCamera(width, tileBounds.height.toFloat(), aspect, galleryCamera).first
+        val framedWidth = frameCamera(width, tileBounds.height.toFloat(), aspect, compactCamera).first
         with(LocalDensity.current) { ((width - framedWidth) / 2).toDp() }
     } else 0.dp
     Box(
@@ -261,7 +259,7 @@ internal fun CallTile(
                     modifier = Modifier.fillMaxSize(),
                     mirror = mirroredPane(tile.isSelf, pane.role, context.mirrorSelf),
                     isScreenShare = item.isScreen,
-                    galleryCamera = galleryCamera,
+                    compactCamera = compactCamera,
                     shape = if (item.isScreen) RectangleShape else shape,
                     useTexture = large || item.isScreen || overlay,
                     onFirstFrame = { renderedTrack = track },
@@ -323,7 +321,7 @@ internal fun CallTile(
                             else Modifier.widthIn(max = 280.dp))
                         .padding(if (large) 12.dp else 6.dp),
                     audio = if (context.showAudio && !item.isScreen) {
-                        { TileMicrophone(tile, context, inlineMeter = galleryCamera && upright) }
+                        { TileMicrophone(tile, context, inlineMeter = compactCamera && upright) }
                     } else null,
                 )
             }

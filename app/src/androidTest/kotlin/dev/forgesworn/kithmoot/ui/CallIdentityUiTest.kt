@@ -294,6 +294,15 @@ class CallIdentityUiTest {
                 assertEquals(wide.height, thumbnail.fetchSemanticsNode().boundsInRoot.height)
                 assertEquals(stageLabel, ui.onNodeWithText("Rowan’s screen").fetchSemanticsNode().boundsInRoot)
                 ui.onNodeWithText("Ada").assertIsDisplayed()
+                // A taller phone still keeps 75% of its source height and reserves its visible width.
+                ui.waitUntil(8_000) {
+                    pushCameraFrame(source, rotation = 90, shortSide = 144)
+                    val card = thumbnail.fetchSemanticsNode().boundsInRoot
+                    abs(card.width / card.height - .60f) < .02f
+                }
+                assertEquals(wide.height, thumbnail.fetchSemanticsNode().boundsInRoot.height)
+                assertEquals(stageLabel, ui.onNodeWithText("Rowan’s screen").fetchSemanticsNode().boundsInRoot)
+                ui.onNodeWithText("Ada").assertIsDisplayed()
                 ui.waitUntil(8_000) {
                     pushCameraFrame(source, rotation = 0)
                     thumbnail.fetchSemanticsNode().boundsInRoot.size == wide
@@ -454,8 +463,8 @@ class CallIdentityUiTest {
         else -> emptyList()
     }
 
-    private fun pushCameraFrame(source: VideoSource, rotation: Int) {
-        val buffer = JavaI420Buffer.allocate(320, 180)
+    private fun pushCameraFrame(source: VideoSource, rotation: Int, shortSide: Int = 180) {
+        val buffer = JavaI420Buffer.allocate(320, shortSide)
         for (i in 0 until buffer.dataY.capacity()) buffer.dataY.put(i, 220.toByte())
         for (plane in listOf(buffer.dataU, buffer.dataV)) {
             for (i in 0 until plane.capacity()) plane.put(i, 128.toByte())
