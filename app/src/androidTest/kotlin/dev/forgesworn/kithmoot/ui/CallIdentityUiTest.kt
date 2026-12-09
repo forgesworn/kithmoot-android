@@ -668,7 +668,7 @@ class CallIdentityUiTest {
         }
     }
 
-    @Test fun twoPortraitCamerasUseTheSpaceBesideEachOtherInAWideCall() {
+    @Test fun twoCamerasUseTheSpaceBesideEachOtherWhenTheSelfViewRotates() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
@@ -694,9 +694,9 @@ class CallIdentityUiTest {
                     }
                 } } }
                 val preview = ui.onNodeWithTag("call-floating-picture").assertIsDisplayed()
-                fun emit() {
+                fun emit(selfRotation: Int = 90) {
                     pushCameraFrame(sources[0], rotation = 90, shortSide = 144)
-                    pushCameraFrame(sources[1], rotation = 90)
+                    pushCameraFrame(sources[1], rotation = selfRotation)
                 }
                 fun pictureBounds(): List<Rect> {
                     var result = emptyList<Rect>()
@@ -754,6 +754,31 @@ class CallIdentityUiTest {
                 }
                 checkSide(false, "paired-portrait-right.png")
                 checkSide(true, "paired-portrait-left.png")
+                ui.waitUntil(8_000) {
+                    emit(0)
+                    val (ada, mine) = pictureBounds()
+                    val gap = ada.left - mine.right
+                    val centre = (mine.left + ada.right) / 2
+                    val centreOffset = mine.center.y - ada.center.y
+                    abs(mine.width / mine.height - 16f / 9f) < .02f &&
+                        mine.width >= stage.width * .39f && ada.height >= stage.height * .85f &&
+                        gap in (stage.width / 110f)..(stage.width / 45f) && abs(centre - stage.center.x) <= 2f &&
+                        centreOffset > 0f && centreOffset < (ada.height - mine.height) / 4f
+                }
+                val (ada, mine) = pictureBounds()
+                ui.waitUntil(8_000) {
+                    emit(0)
+                    val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                    try {
+                        val filled = listOf(ada, mine).all { picture ->
+                            Color.red(screenshot.getPixel(picture.center.x.roundToInt(), picture.center.y.roundToInt())) > 175
+                        }
+                        if (filled) File(context.getExternalFilesDir("ui-proof"), "paired-mixed-left.png").outputStream().use {
+                            screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
+                        }
+                        filled
+                    } finally { screenshot.recycle() }
+                }
                 scenario.onActivity { assertEquals(renderers, videoTextures(it.window.decorView)) }
             }
         } finally {

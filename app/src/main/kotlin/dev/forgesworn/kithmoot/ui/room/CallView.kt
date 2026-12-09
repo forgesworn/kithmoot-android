@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.ui.RoomState
+import kotlin.math.sqrt
 import kotlinx.coroutines.delay
 import org.webrtc.EglBase
 import org.webrtc.VideoTrack
@@ -260,8 +261,15 @@ internal fun CallView(
         val spareWidth = safeWidth - (pairHeight ?: maxHeight) * stageAspect
         val pairedPreview = if (pairHeight != null) DpSize(pairHeight * previewAspect, pairHeight)
         else if (canPair && spareWidth >= insetPreview.width + CALL_PREVIEW_MARGIN * 3) {
-            val widthLimit = minOf(preferredPreview.width, spareWidth - CALL_PREVIEW_MARGIN * 3)
-            val heightLimit = minOf(250.dp, maxHeight * .56f)
+            val availableWidth = spareWidth - CALL_PREVIEW_MARGIN * 3
+            // Use the space beside the portrait caller for a landscape
+            // self-view, keeping the caller's picture larger by area.
+            val widthLimit = if (previewAspect >= 1f) {
+                val widthByArea = maxHeight * sqrt(stageAspect * previewAspect * .8f)
+                minOf(availableWidth, maxOf(insetPreview.width, widthByArea))
+            } else minOf(preferredPreview.width, availableWidth)
+            val heightLimit = if (previewAspect >= 1f) maxHeight * (2f / 3f)
+                else minOf(250.dp, maxHeight * .56f)
             val (width, height) = fitPicture(widthLimit.value, heightLimit.value, previewAspect)
             DpSize(width.dp, height.dp)
         }
@@ -269,6 +277,10 @@ internal fun CallView(
         val previewSize = pairedPreview ?: insetPreview
         val previewReserve = previewSize.width + CALL_PREVIEW_MARGIN
         val pairMargin = pairedPreview?.let { (spareWidth - previewReserve) / 2f }
+        val previewVerticalMargin = pairVerticalMargin ?: pairedPreview?.takeIf { previewAspect >= 1f }?.let {
+            // Keep the saved top or bottom position on its side of centre.
+            ((safeHeight - it.height) / 3f).coerceAtLeast(CALL_PREVIEW_MARGIN)
+        }
         val previewBottomPadding = 4.dp
         // Keep the avatar and its message in the part of the stage beside the
         // preview in landscape, or above or below it on an upright phone.
@@ -364,7 +376,7 @@ internal fun CallView(
                 },
                 modifier = Modifier.windowInsetsPadding(insets)
                     .padding(horizontal = pairMargin?.minus(CALL_PREVIEW_MARGIN) ?: 0.dp)
-                    .then(if (pairVerticalMargin != null) Modifier.padding(vertical = pairVerticalMargin - CALL_PREVIEW_MARGIN)
+                    .then(if (previewVerticalMargin != null) Modifier.padding(vertical = previewVerticalMargin - CALL_PREVIEW_MARGIN)
                         else Modifier.padding(bottom = previewBottomPadding)),
             ) { placed ->
                 CallTile(
