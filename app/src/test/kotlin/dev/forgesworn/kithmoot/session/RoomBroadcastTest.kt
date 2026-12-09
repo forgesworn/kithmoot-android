@@ -66,6 +66,39 @@ class RoomBroadcastTest {
     }
 
     @Test
+    fun `YouTube permission names the channel and cannot follow a destination change`() = runTest {
+        val test = Fixture(this)
+        test.join()
+        test.roles()
+        test.offer(destination = YOUTUBE_CHANNEL, destinationField = "youtubeChannel")
+        runCurrent()
+
+        val guest = test.guest
+        val notice = checkNotNull(guest.notice.value)
+        assertEquals("https://www.youtube.com/channel/$YOUTUBE_CHANNEL", notice.url)
+        assertFalse(notice.audioOnly)
+        assertEquals(BroadcastGuestNotice.Choice.ASK, notice.choice)
+        assertEquals(emptyList(), test.writes(BroadcastChannel.PREPARATION))
+
+        assertTrue(guest.answer(OFFER, allow = true))
+        test.live(destination = YOUTUBE_CHANNEL, destinationField = "youtubeChannel")
+        runCurrent()
+        assertEquals(BroadcastGuestNotice.Choice.ALLOWED, guest.notice.value?.choice)
+        assertEquals(listOf("renew"), test.liveWrites())
+
+        val secondChannel = "UC" + "b".repeat(22)
+        advanceTimeBy(1_000)
+        test.live(destination = secondChannel, destinationField = "youtubeChannel")
+        runCurrent()
+        val changedNotice = checkNotNull(guest.notice.value)
+        assertEquals("https://www.youtube.com/channel/$secondChannel", changedNotice.url)
+        assertEquals(BroadcastGuestNotice.Choice.PRIVATE, changedNotice.choice)
+        advanceTimeBy(5_001)
+        runCurrent()
+        assertEquals(listOf("renew"), test.liveWrites())
+    }
+
+    @Test
     fun `a foreign destination or attendance stays private and expired runs cannot restart`() = runTest {
         val test = Fixture(this)
         test.join()
@@ -200,18 +233,22 @@ class RoomBroadcastTest {
             send(BroadcastChannel.STUDIO, body)
         }
 
-        fun offer(id: String = OFFER, join: String = checkNotNull(roster(host).callJoin), revision: Long = 2_000) =
-            send(BroadcastChannel.PREPARATION, payload("offer", join, null, "https://x.com/i/spaces/Example", revision), id)
+        fun offer(
+            id: String = OFFER, join: String = checkNotNull(roster(host).callJoin), revision: Long = 2_000,
+            destination: String = X_SPACE, destinationField: String = "xSpace",
+        ) = send(BroadcastChannel.PREPARATION, payload("offer", join, null, destination, destinationField, revision), id)
 
-        fun live(offer: String = OFFER, destination: String = "https://x.com/i/spaces/Example") =
-            send(BroadcastChannel.LIVE, payload("live", checkNotNull(roster(host).callJoin), offer, destination, 2_000))
+        fun live(offer: String = OFFER, destination: String = X_SPACE, destinationField: String = "xSpace") =
+            send(BroadcastChannel.LIVE, payload("live", checkNotNull(roster(host).callJoin), offer, destination, destinationField, 2_000))
 
-        private fun payload(op: String, join: String, offer: String?, destination: String, revision: Long) = buildJsonObject {
+        private fun payload(
+            op: String, join: String, offer: String?, destination: String, destinationField: String, revision: Long,
+        ) = buildJsonObject {
             put("call", call.id)
             put("epoch", 0)
             put("join", join)
             put("op", op)
-            put("xSpace", destination)
+            put(destinationField, destination)
             put("roleRevision", revision)
             put("meetingVersion", meeting.version)
             if (offer != null) {
@@ -236,6 +273,8 @@ class RoomBroadcastTest {
     }
 
     private companion object {
+        const val X_SPACE = "https://x.com/i/spaces/Example"
+        const val YOUTUBE_CHANNEL = "UCAAAAAAAAAAAAAAAAAAAAAA"
         val OFFER = "ac".repeat(16)
         val SECOND_OFFER = "ad".repeat(16)
         val RUN = "dd".repeat(16)
