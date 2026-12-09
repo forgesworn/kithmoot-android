@@ -1,10 +1,15 @@
 package dev.forgesworn.kithmoot.ui
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
@@ -23,6 +28,8 @@ import org.webrtc.JavaI420Buffer
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.VideoFrame
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class CallIdentityUiTest {
     @get:Rule val ui = createEmptyComposeRule()
@@ -66,6 +73,73 @@ class CallIdentityUiTest {
             replacement.dispose()
             source.dispose()
             spare.dispose()
+            factory.dispose()
+            egl.release()
+        }
+    }
+
+    @Test fun cameraTileKeepsWideContextAndFillsAfterAQuarterTurn() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(instrumentation.targetContext).createInitializationOptions())
+        val egl = EglBase.create()
+        val factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
+        val source = factory.createVideoSource(false)
+        val track = factory.createVideoTrack("synthetic-frame", source)
+        val participant = "22".repeat(32)
+        val device = "33".repeat(32)
+        val pane = TileTrack(device, track.id(), Roles.CAMERA)
+        val tile = ParticipantTile(participant, false, 1, listOf(pane), null, false)
+        source.capturerObserver.onCapturerStarted(true)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CallTile(tile, CallItem(participant), CallTileContext(
+                            mapOf("$device|${Roles.CAMERA}" to track), egl, emptyMap(), emptyMap(),
+                            false, "self", emptySet(), emptyMap(),
+                        ), Modifier.size(160.dp, 240.dp).testTag("framing-tile"), showLabel = false, showExpand = false)
+                    }
+                } } }
+                val tile = ui.onNodeWithTag("framing-tile").fetchSemanticsNode().boundsInWindow
+                val left = tile.left.roundToInt()
+                val top = tile.top.roundToInt()
+                val width = tile.width.roundToInt()
+                val height = tile.height.roundToInt()
+
+                fun checkPicture(rotation: Int, expectedHeight: Float, proof: String) {
+                    ui.waitUntil(8_000) {
+                        val buffer = JavaI420Buffer.allocate(320, 180)
+                        for (i in 0 until buffer.dataY.capacity()) buffer.dataY.put(i, 220.toByte())
+                        for (plane in listOf(buffer.dataU, buffer.dataV)) {
+                            for (i in 0 until plane.capacity()) plane.put(i, 128.toByte())
+                        }
+                        val frame = VideoFrame(buffer, rotation, System.nanoTime())
+                        try { source.capturerObserver.onFrameCaptured(frame) } finally { frame.release() }
+                        val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                        try {
+                            val lit = (0 until height).count { row ->
+                                Color.red(screenshot.getPixel(left + width / 2, top + row)) > 175
+                            }
+                            val matched = abs(lit.toFloat() / height - expectedHeight) < 0.04f
+                            if (matched) {
+                                File(instrumentation.targetContext.getExternalFilesDir("ui-proof"), proof)
+                                    .outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                            }
+                            matched
+                        } finally { screenshot.recycle() }
+                    }
+                }
+
+                // These are composed pixels from a native video surface. The
+                // wide camera keeps 60% of its width and the upright camera
+                // fills the card immediately after the same source turns.
+                checkPicture(rotation = 0, expectedHeight = 0.625f, proof = "wide-camera-framing.png")
+                checkPicture(rotation = 90, expectedHeight = 1f, proof = "upright-camera-framing.png")
+            }
+        } finally {
+            source.capturerObserver.onCapturerStopped()
+            track.dispose()
+            source.dispose()
             factory.dispose()
             egl.release()
         }

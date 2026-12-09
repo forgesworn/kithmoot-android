@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -17,6 +18,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.account.AccountRoom
+import dev.forgesworn.kithmoot.account.ChatGroup
+import dev.forgesworn.kithmoot.account.ChatGroupEdit
+import dev.forgesworn.kithmoot.account.ChatLayout
 import dev.forgesworn.kithmoot.account.RoomBookmarkSnapshot
 import dev.forgesworn.kithmoot.account.shortNpub
 import dev.forgesworn.kithmoot.storage.SavedRoomSummary
@@ -74,6 +78,7 @@ class HomeScreenUiTest {
         callRoomId: String? = null, onReopen: (String) -> Unit = {}, onAnonymousModeChanged: (Boolean) -> Unit = {},
         onJoin: () -> Unit = {}, onForget: (String) -> Unit = {}, onOpenProjects: () -> Unit = {},
         onPin: (String, Boolean) -> Unit = { _, _ -> }, onSignIn: () -> Unit = {},
+        onChatGroupEdit: (ChatGroupEdit) -> Unit = {},
         accountRooms: dev.forgesworn.kithmoot.ui.start.AccountRoomActions = dev.forgesworn.kithmoot.ui.start.AccountRoomActions(),
     ) {
         compose.setContent {
@@ -87,11 +92,61 @@ class HomeScreenUiTest {
                             onStartRoom = {}, onJoin = onJoin, onReopen = onReopen, onForget = onForget,
                             onProject = { _, _ -> }, onRetryStorage = {}, onResetStorage = {},
                             onPin = onPin, onSignIn = onSignIn,
+                            onChatGroupEdit = onChatGroupEdit,
                             callRoomId = callRoomId, onOpenProjects = onOpenProjects, accountRooms = accountRooms,
                         )
                     }
                 }
             }
+        }
+    }
+
+    @Test fun drag_chat_to_group_then_drag_onto_another_chat() {
+        val river = "a".repeat(64)
+        val garden = "b".repeat(64)
+        val work = "1".repeat(32)
+        val edits = mutableListOf<ChatGroupEdit>()
+        val owner = accountView("me")
+        var opened: String? = null
+        setHome(StartState(loadingRooms = false, account = owner, chatLayout = ChatLayout(ready = true,
+            groups = listOf(ChatGroup(work, "Work"))),
+            savedRooms = listOf(room(river, "River", account = owner.pubkey, pinned = true),
+                room(garden, "Garden", account = owner.pubkey))),
+            onReopen = { opened = it }, onChatGroupEdit = { edits += it })
+
+        fun drag(from: SemanticsNodeInteraction, to: SemanticsNodeInteraction) {
+            val start = from.fetchSemanticsNode().boundsInRoot.center
+            val end = to.fetchSemanticsNode().boundsInRoot.center
+            val root = compose.onRoot()
+            val origin = root.fetchSemanticsNode().boundsInRoot.topLeft
+            root.performTouchInput {
+                down(start - origin)
+                moveTo(Offset(start.x, (start.y + end.y) / 2) - origin, delayMillis = 60)
+                moveTo(end - origin, delayMillis = 120)
+                up()
+            }
+        }
+
+        val grip = compose.onNodeWithContentDescription("Move River to a chat group")
+        val header = compose.onNodeWithText("Work")
+        header.performClick()
+        drag(grip, header)
+        compose.runOnIdle {
+            assertEquals(listOf<ChatGroupEdit>(ChatGroupEdit.Move(river, work)), edits)
+            assertEquals(null, opened)
+        }
+
+        drag(grip, compose.onNodeWithText("Garden"))
+        compose.onNodeWithText("New chat group").assertIsDisplayed()
+        compose.onNodeWithText("River · Garden").assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle { assertEquals(1, edits.size) }
+        drag(grip, compose.onNodeWithText("Garden"))
+        compose.onNodeWithText("Group name").performTextInput("Weekend")
+        compose.onNodeWithText("Create group").performClick()
+        compose.runOnIdle {
+            assertEquals(ChatGroupEdit.Save(null, "Weekend", chats = setOf(river, garden)), edits.last())
+            assertEquals(null, opened)
         }
     }
 

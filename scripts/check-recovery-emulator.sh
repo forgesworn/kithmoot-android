@@ -88,6 +88,8 @@ run_tests storage-and-ui 9 -e class \
 run_tests face-privacy 4 -e class dev.forgesworn.kithmoot.media.FacePrivacyDeviceTest
 run_tests call-audio-routing 3 -e class dev.forgesworn.kithmoot.media.CallAudioRoutingDeviceTest
 run_tests call-loudspeaker-ui 1 -e class dev.forgesworn.kithmoot.ui.CallScreenUiTest#loudspeaker_switch_changes_the_call_route_choice
+run_tests portrait-camera-framing 1 -e class dev.forgesworn.kithmoot.ui.CallIdentityUiTest#cameraTileKeepsWideContextAndFillsAfterAQuarterTurn
+run_tests screen-share-framing 1 -e class dev.forgesworn.kithmoot.ui.SharedScreenFitUiTest
 run_tests account-menu-ui 1 -e class dev.forgesworn.kithmoot.ui.ShellAccountUiTest#accountActionsStayReadableAndReachableAtLargeText
 run_tests account-menu-keys-ui 1 -e class dev.forgesworn.kithmoot.ui.ShellAccountUiTest#samePersonaNamesShowBothEndsOfTheKey
 run_tests relay-account-auth-ui 3 -e class dev.forgesworn.kithmoot.ui.RelayAuthenticationUiTest
@@ -107,7 +109,7 @@ run_tests relay-server-page 1 -e class dev.forgesworn.kithmoot.ui.settings.Relay
 run_tests calls-page 3 -e class dev.forgesworn.kithmoot.ui.settings.CallsPageUiTest
 run_tests nostr-inbox-setup 6 -e class dev.forgesworn.kithmoot.ui.NostrInboxSetupUiTest
 run_tests people-thread-ui 5 -e class dev.forgesworn.kithmoot.ui.PeopleThreadUiTest
-run_tests home-screen 27 -e class dev.forgesworn.kithmoot.ui.HomeScreenUiTest
+run_tests home-screen 28 -e class dev.forgesworn.kithmoot.ui.HomeScreenUiTest
 run_tests invitation-admission-ui 6 -e class dev.forgesworn.kithmoot.ui.InvitationAdmissionUiTest
 run_tests guest-admission-ui 12 -e class dev.forgesworn.kithmoot.ui.GuestAdmissionUiTest
 run_tests guest-admission-entry 7 -e class dev.forgesworn.kithmoot.ui.GuestAdmissionEntryTest

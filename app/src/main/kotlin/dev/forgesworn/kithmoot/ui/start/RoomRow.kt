@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AlternateEmail
+import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material3.*
@@ -38,7 +39,7 @@ internal data class ConversationAction(val label: String, val destructive: Boole
  * and time, then the preview and the unread count. No card, no border, no
  * visible menu button: a long press opens the row's menu, and TalkBack offers
  * the same items as custom actions. The whole row is one merged node, so
- * TalkBack reads the name, the status line and the time, then the state
+ * TalkBack reads the name, any distinguishing npub, the status line and the time, then the state
  * (pinned, unread, mentions you).
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -54,7 +55,12 @@ internal fun RoomRow(roomId: String, name: String, status: String?, time: String
     /** An unread message here mentions this person. */
     mentioned: Boolean = false,
     /** Muted on this phone: a bell-off glyph, and the count in grey. */
-    muted: Boolean = false) {
+    muted: Boolean = false,
+    peerNpub: String? = null,
+    dropTarget: Boolean = false,
+    dragging: Boolean = false,
+    groupGrip: Modifier = Modifier,
+    onMoveToGroup: (() -> Unit)? = null) {
     var menu by remember { mutableStateOf(false) }
     val stacked = LocalDensity.current.fontScale >= 1.5f
     // "No messages yet" says nothing the row does not already show, so the
@@ -70,7 +76,8 @@ internal fun RoomRow(roomId: String, name: String, status: String?, time: String
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .then(if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
+                .then(if (selected || dropTarget) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
+                .then(chatDropOutline(dropTarget, dragging))
                 .combinedClickable(
                     enabled = enabled,
                     onClick = open, onClickLabel = "Open",
@@ -94,6 +101,7 @@ internal fun RoomRow(roomId: String, name: String, status: String?, time: String
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
                 if (stacked) {
                     Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = weight, color = MaterialTheme.colorScheme.onSurface)
+                    PeerNpub(peerNpub)
                     preview?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2) }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (pinned) PinGlyph()
@@ -111,6 +119,7 @@ internal fun RoomRow(roomId: String, name: String, status: String?, time: String
                         if (muted) MutedGlyph()
                         RowTime(time, timeSpoken, weight)
                     }
+                    PeerNpub(peerNpub)
                     if (preview != null || unread > 0 || mentioned) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(preview.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -119,6 +128,9 @@ internal fun RoomRow(roomId: String, name: String, status: String?, time: String
                     }
                     countdown?.invoke()
                 }
+            }
+            if (onMoveToGroup != null) IconButton(onMoveToGroup, groupGrip.size(48.dp), enabled = enabled) {
+                Icon(Icons.Filled.DragIndicator, "Move $name to a chat group", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         DropdownMenu(menu, { menu = false }) {
@@ -130,6 +142,11 @@ internal fun RoomRow(roomId: String, name: String, status: String?, time: String
             }
         }
     }
+}
+
+@Composable
+private fun PeerNpub(npub: String?) {
+    if (npub != null) Text(npub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** The bell-off glyph beside a muted room's count (spoken through the row's state). */

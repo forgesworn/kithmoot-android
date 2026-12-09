@@ -2,12 +2,19 @@ package dev.forgesworn.kithmoot.ui.start
 
 import dev.forgesworn.kithmoot.account.AccountRoom
 import dev.forgesworn.kithmoot.account.ProjectAccountSnapshot
+import dev.forgesworn.kithmoot.account.npubOf
 import dev.forgesworn.kithmoot.account.soleProjectRoomBrands
 import dev.forgesworn.kithmoot.account.shortNpub
-import dev.forgesworn.kithmoot.storage.SavedRoomSummary
+import dev.forgesworn.kithmoot.protocol.NodeRooms
+import dev.forgesworn.kithmoot.protocol.RoomPolicy
 import dev.forgesworn.kithmoot.protocol.conferenceEnded
+import dev.forgesworn.kithmoot.protocol.decodeInvitationUrl
+import dev.forgesworn.kithmoot.protocol.decodeJoinUrl
 import dev.forgesworn.kithmoot.session.conferenceEndedMessage
 import dev.forgesworn.kithmoot.session.conferenceEndsLine
+import dev.forgesworn.kithmoot.session.dmPeer
+import dev.forgesworn.kithmoot.storage.SavedRoomSummary
+import dev.forgesworn.kithmoot.ui.directChatName
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -75,6 +82,22 @@ internal fun privateChatLabel(label: String): String {
 
 private val SHORT_NPUB = Regex("^npub1[02-9ac-hj-np-z]{8}…[02-9ac-hj-np-z]{6}$")
 
+internal data class PrivateChatRowName(val title: String, val shortNpub: String?)
+
+/** Compare all listed chats so identity stays visible when search or a filter hides the other person. */
+internal fun privateChatRowNames(rooms: List<HomeRoom>, selfName: String?, peerName: (String) -> String?): Map<String, PrivateChatRowName> {
+    val titles = rooms.mapNotNull { room ->
+        val peer = room.privatePeer ?: return@mapNotNull null
+        val name = directChatName(chatLabel = room.chatLabel, peerName = peerName(peer), rememberedName = room.label, selfName = selfName)
+        Triple(room.id, peer, name)
+    }
+    val sharedNames = titles.groupBy({ it.third.lowercase() }, { it.second })
+        .filterValues { peers -> peers.toSet().size > 1 }.keys
+    return titles.associate { (id, peer, name) ->
+        id to PrivateChatRowName(name, if (name.lowercase() in sharedNames) shortNpub(peer) else null)
+    }
+}
+
 /** Whether [name] is a room's own name, not blank and not the stored fallback ("Room d0559f3c"). */
 internal fun hasOwnName(name: String?, id: String): Boolean = !name.isNullOrBlank() && name != "Room ${id.take(8)}"
 
@@ -112,10 +135,23 @@ internal fun mergeRooms(saved: List<SavedRoomSummary>, bookmarks: List<AccountRo
     }
     if (!signedIn) return fromSaved
     val fromBookmarks = bookmarks.filter { it.roomId !in savedIds }.map { bookmark ->
-        val decoded = runCatching { dev.forgesworn.kithmoot.protocol.decodeInvitationUrl(bookmark.link)?.let { true to it.policy }
-            ?: (true to dev.forgesworn.kithmoot.protocol.decodeJoinUrl(bookmark.link).policy) }.getOrNull()
-        val policy = decoded?.second
-        val peer = runCatching { account?.let { self -> dev.forgesworn.kithmoot.session.dmPeer(policy, self) } }.getOrNull()
+        val decoded = runCatching {
+            val node = NodeRooms.parseLink(bookmark.link, bookmark.openedAt)
+            val invitation = if (node == null) decodeInvitationUrl(bookmark.link) else null
+            when {
+                node != null -> {
+                    require(node.room == bookmark.roomId)
+                    node.existing?.policy?.let(RoomPolicy::fromJson)
+                }
+                invitation != null -> invitation.policy
+                else -> decodeJoinUrl(bookmark.link).let { legacy ->
+                    legacy.secret.fill(0)
+                    legacy.policy
+                }
+            }
+        }
+        val policy = decoded.getOrNull()
+        val peer = account?.let { dmPeer(policy, it) }
         HomeRoom(
             id = bookmark.roomId, label = roomLabel(bookmark.name, bookmark.roomId), source = RoomSource.ACCOUNT,
             openedAt = bookmark.openedAt, project = null, account = null, anonymous = false,
@@ -123,7 +159,7 @@ internal fun mergeRooms(saved: List<SavedRoomSummary>, bookmarks: List<AccountRo
             endsAt = bookmark.endsAt, destruct = bookmark.destruct, startsAt = bookmark.startsAt,
             privatePeer = peer, chatLabel = bookmark.chatLabel.takeIf { peer != null },
             quiet = policy?.quiet == true,
-            logo = inherited[bookmark.roomId]?.image.takeIf { decoded != null && peer == null && policy?.quiet != true },
+            logo = inherited[bookmark.roomId]?.image.takeIf { decoded.isSuccess && peer == null && policy?.quiet != true },
         )
     }
     return fromSaved + fromBookmarks
@@ -161,7 +197,8 @@ internal enum class HomeSection(val label: String, val foldable: Boolean) {
 }
 
 /** A run of rooms under one heading; a null [section] is the flat list, with no heading. */
-internal data class RoomSectionGroup(val section: HomeSection?, val rooms: List<HomeRoom>)
+internal data class RoomSectionGroup(val section: HomeSection?, val rooms: List<HomeRoom>,
+    val personal: dev.forgesworn.kithmoot.account.ChatGroup? = null)
 
 /** The one section a room belongs to: pinned beats everything, then ended
  *  (including a conference past its end), and everything else is a chat. */
@@ -176,8 +213,13 @@ internal fun sectionOf(room: HomeRoom, now: Long): HomeSection = when {
 internal fun holdSections(previous: Map<String, HomeSection>?, current: Map<String, HomeSection>, held: Boolean): Map<String, HomeSection> =
     if (previous == null || !held) current else current.mapValues { (id, section) -> previous[id] ?: section }
 
-internal fun matchesQuery(room: HomeRoom, query: String): Boolean =
-    query.isBlank() || room.label.contains(query.trim(), true) || room.chatLabel?.contains(query.trim(), true) == true || room.id.contains(query.trim(), true)
+private fun matchesQuery(room: HomeRoom, query: String, displayedTitle: String?): Boolean {
+    if (room.label.contains(query, ignoreCase = true) || room.chatLabel?.contains(query, ignoreCase = true) == true ||
+        displayedTitle?.contains(query, ignoreCase = true) == true || room.id.contains(query, ignoreCase = true)) return true
+    val peer = room.privatePeer ?: return false
+    if (!query.startsWith("npub1", ignoreCase = true)) return false
+    return npubOf(peer).startsWith(query, ignoreCase = true) || shortNpub(peer).startsWith(query, ignoreCase = true)
+}
 
 /** Up to this many rooms, nothing folds: ended rooms sit at the end of Chats. */
 internal const val SECTIONING_MAX_FLAT_ROOMS = 8
@@ -187,13 +229,19 @@ internal const val SECTIONING_MAX_FLAT_ROOMS = 8
  *  hidden in a closed fold. Otherwise Pinned, Chats and Ended, empty ones
  *  dropped; Ended folds only past [SECTIONING_MAX_FLAT_ROOMS] rooms, and with
  *  nothing pinned or folded the list needs no heading at all. */
-internal fun groupRooms(rooms: List<HomeRoom>, query: String, sections: Map<String, HomeSection>): List<RoomSectionGroup> {
+internal fun groupRooms(rooms: List<HomeRoom>, query: String, sections: Map<String, HomeSection>,
+    privateNames: Map<String, PrivateChatRowName> = emptyMap()): List<RoomSectionGroup> {
     if (query.isNotBlank()) {
-        val (pinned, rest) = rooms.filter { matchesQuery(it, query) }.partition { it.pinned }
+        val term = query.trim()
+        val (pinned, rest) = rooms.filter { matchesQuery(it, term, privateNames[it.id]?.title) }.partition { it.pinned }
         return listOf(RoomSectionGroup(null, pinned + rest))
     }
     val fold = rooms.size > SECTIONING_MAX_FLAT_ROOMS
-    fun sectionOf(room: HomeRoom) = (sections[room.id] ?: HomeSection.CHATS).let { if (it == HomeSection.ENDED && !fold) HomeSection.CHATS else it }
+    fun sectionOf(room: HomeRoom): HomeSection {
+        if (room.pinned) return HomeSection.PINNED
+        val saved = sections[room.id] ?: HomeSection.CHATS
+        return if (saved == HomeSection.PINNED || saved == HomeSection.ENDED && !fold) HomeSection.CHATS else saved
+    }
     val ordered = if (fold) rooms else rooms.sortedBy { sections[it.id] == HomeSection.ENDED }
     val groups = HomeSection.entries.mapNotNull { section ->
         ordered.filter { sectionOf(it) == section }.takeIf { it.isNotEmpty() }?.let { RoomSectionGroup(section, it) }
