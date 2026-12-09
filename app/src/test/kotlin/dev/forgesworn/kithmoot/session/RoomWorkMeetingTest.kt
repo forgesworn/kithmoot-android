@@ -1,6 +1,12 @@
 package dev.forgesworn.kithmoot.session
 
+import dev.forgesworn.kithmoot.crypto.Digests
 import dev.forgesworn.kithmoot.crypto.Schnorr
+import dev.forgesworn.kithmoot.crypto.toHex
+import dev.forgesworn.kithmoot.protocol.CALL_STUDIO_CHANNEL
+import dev.forgesworn.kithmoot.protocol.CallMembership
+import dev.forgesworn.kithmoot.protocol.RosterEntry
+import dev.forgesworn.kithmoot.protocol.decodeCallStudioStageRequest
 import dev.forgesworn.kithmoot.protocol.MEETING_REPOST_SECONDS
 import dev.forgesworn.kithmoot.protocol.MeetingPolicy
 import dev.forgesworn.kithmoot.protocol.NostrEvent
@@ -15,6 +21,10 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.*
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.test.*
 
 /** The host's side of meeting mode: what `RoomWork` signs and posts on the
@@ -41,6 +51,12 @@ class RoomWorkMeetingTest {
             override suspend fun queryStored(filters: List<Filter>, timeoutMs: Long) = stored()
             override suspend fun queryAvailable(filters: List<Filter>, timeoutMs: Long) = available()
             override suspend fun publishConfirmed(event: NostrEvent, timeoutMs: Long): Boolean { sent.add(event); return true }
+            override suspend fun publishConfirmedGuarded(
+                event: NostrEvent, generation: Long, stillAllowed: () -> Boolean, timeoutMs: Long,
+            ): Boolean = if (generation == publicationGeneration() && stillAllowed()) {
+                sent.add(event)
+                true
+            } else false
         })
     }
     private val storage = object : AssignmentStorage { var value: String? = null; override suspend fun load() = value; override suspend fun save(encrypted: String) { value = encrypted } }
@@ -91,6 +107,125 @@ class RoomWorkMeetingTest {
         work.setMeetingMode(false)
         assertEquals(MeetingPolicy(false, listOf(host.participant), 200_004), work.meeting.state.value.meeting)
         work.close()
+    }
+
+    private fun roleRoster(member: RoomIdentity, role: String?, revision: Long): NostrEvent {
+        val roomScope = "0".repeat(32)
+        val roles = JsonArray(if (role == null) emptyList() else listOf(
+            JsonArray(listOf(JsonPrimitive(member.participant), JsonPrimitive(role))),
+        ))
+        val signedFields = JsonArray(listOf(
+            JsonPrimitive("kithmoot/v1/call-studio-roles"),
+            JsonPrimitive(room), JsonPrimitive(roomScope), JsonPrimitive(0),
+            JsonPrimitive(host.participant), JsonPrimitive(revision), roles,
+        ))
+        val signature = Schnorr.sign(Digests.sha256(signedFields.toString().toByteArray()), authoritySk, ByteArray(32)).toHex()
+        val body = buildJsonObject {
+            put("op", "studio-roles")
+            put("call", roomScope)
+            put("epoch", 0)
+            put("owner", host.participant)
+            put("revision", revision)
+            put("roles", roles)
+            put("sig", signature)
+        }.toString()
+        return encodeChatEvent(body, host.participant, host.credential, room, key, host.deviceSecretKey, 200, channel = CALL_STUDIO_CHANNEL)
+    }
+
+    @Test fun delegates_request_stage_changes_and_only_the_owner_signs_them() = runTest {
+        val member = PrimaryIdentity.create(room, 1000, 100, ByteArray(32) { 7 }, ByteArray(32) { 8 })
+        var call = "9".repeat(32)
+        var activeDevices = true
+        fun participants() = listOf(host, member, guest).map { person ->
+            val roster = RosterEntry(person.participant, person.devicePubkey, person.credential, updatedAt = 200,
+                call = CallMembership(if (person == member && !activeDevices) "8".repeat(32) else call, 199))
+            Participant(person.participant, listOf(roster), null, null)
+        }
+        val ownerRelay = fixture()
+        val memberRelay = fixture()
+        val owner = RoomWork(room, key, host, ownerRelay.transport, storage, backgroundScope,
+            now = { 200 }, nowMs = { 200_000 }, authority = authority, authoritySecretKey = authoritySk,
+            stageCall = { call }, stageParticipants = ::participants)
+        val delegate = RoomWork(room, key, member, memberRelay.transport, storage, backgroundScope,
+            now = { 200 }, authority = authority, stageCall = { call }, stageParticipants = ::participants)
+        try {
+            owner.open()
+            delegate.open()
+            runCurrent()
+            owner.setMeetingMode(true, audio = true)
+            memberRelay.incoming.emit(ownerRelay.sent.last())
+            runCurrent()
+            assertTrue(delegate.meeting.state.value.liveAudio)
+
+            suspend fun setRole(role: String?, revision: Long) {
+                val roster = roleRoster(member, role, revision)
+                ownerRelay.incoming.emit(roster)
+                memberRelay.incoming.emit(roster)
+                runCurrent()
+            }
+
+            setRole("host", 200_001)
+            assertFalse(delegate.canManageStage)
+            assertFailsWith<IllegalStateException> { delegate.setSpeaker(guest.participant, true) }
+
+            setRole("moderator", 200_002)
+            assertTrue(delegate.canManageStage)
+            assertFailsWith<IllegalStateException> { delegate.setMeetingMode(false) }
+            delegate.setSpeaker(guest.participant, true)
+            val requested = memberRelay.sent.last()
+            val request = assertNotNull(decodeChatEvent(requested, room, key, 200, channel = CALL_STUDIO_CHANNEL))
+            assertTrue(assertNotNull(decodeCallStudioStageRequest(request.body)).speaking)
+            assertFalse(guest.participant in delegate.meeting.state.value.meeting!!.speakers)
+
+            // An otherwise legitimate signed request cannot travel from a member's off-call device.
+            activeDevices = false
+            ownerRelay.incoming.emit(requested)
+            runCurrent()
+            assertFalse(guest.participant in owner.meeting.state.value.meeting!!.speakers)
+
+            activeDevices = true
+            ownerRelay.incoming.emit(requested)
+            runCurrent()
+            assertFalse(guest.participant in owner.meeting.state.value.meeting!!.speakers)
+            delegate.setSpeaker(guest.participant, true)
+            ownerRelay.incoming.emit(memberRelay.sent.last())
+            runCurrent()
+            assertTrue(guest.participant in posted(ownerRelay.sent.last()).speakers)
+            memberRelay.incoming.emit(ownerRelay.sent.last())
+            runCurrent()
+            assertTrue(guest.participant in delegate.meeting.state.value.meeting!!.speakers)
+            assertTrue(delegate.meeting.state.value.liveAudio)
+
+            setRole("admin", 200_003)
+            delegate.setSpeaker(guest.participant, false)
+            val removal = memberRelay.sent.last()
+
+            val firstCall = call
+            call = "a".repeat(32)
+            ownerRelay.incoming.emit(removal)
+            runCurrent()
+            assertTrue(guest.participant in owner.meeting.state.value.meeting!!.speakers)
+            call = firstCall
+
+            delegate.setSpeaker(guest.participant, false)
+            ownerRelay.incoming.emit(memberRelay.sent.last())
+            runCurrent()
+            assertFalse(guest.participant in owner.meeting.state.value.meeting!!.speakers)
+            memberRelay.incoming.emit(ownerRelay.sent.last())
+            runCurrent()
+            assertTrue(delegate.meeting.state.value.liveAudio)
+            delegate.setSpeaker(guest.participant, true)
+            val requestBeforeRevocation = memberRelay.sent.last()
+
+            setRole(null, 200_004)
+            ownerRelay.incoming.emit(requestBeforeRevocation)
+            runCurrent()
+            assertFalse(guest.participant in owner.meeting.state.value.meeting!!.speakers)
+            assertFalse(delegate.canManageStage)
+        } finally {
+            owner.close()
+            delegate.close()
+        }
     }
 
     @Test fun meeting_controls_load_while_assignment_history_is_unavailable() = runTest {

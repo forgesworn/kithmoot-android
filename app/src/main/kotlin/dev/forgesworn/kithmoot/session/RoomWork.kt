@@ -50,6 +50,14 @@ import dev.forgesworn.kithmoot.protocol.withSpeaker
 import dev.forgesworn.kithmoot.protocol.verifyRoomRelays
 import dev.forgesworn.kithmoot.protocol.verifyDeviceCredential
 import dev.forgesworn.kithmoot.protocol.CredentialCheck
+import dev.forgesworn.kithmoot.protocol.CALL_STUDIO_CHANNEL
+import dev.forgesworn.kithmoot.protocol.CallStudioRolePolicy
+import dev.forgesworn.kithmoot.protocol.CallStudioStageRequest
+import dev.forgesworn.kithmoot.protocol.decodeCallStudioRolePolicy
+import dev.forgesworn.kithmoot.protocol.decodeCallStudioStageRequest
+import dev.forgesworn.kithmoot.protocol.encodeCallStudioStageRequest
+import dev.forgesworn.kithmoot.protocol.signAudioMeeting
+import dev.forgesworn.kithmoot.protocol.verifyCallStudioRolePolicy
 import dev.forgesworn.kithmoot.relay.Filter
 import dev.forgesworn.kithmoot.relay.RoomTransport
 import dev.forgesworn.kithmoot.relay.StoredHistoryUnavailableException
@@ -143,6 +151,8 @@ class RoomWork(
     private val nodeRoom:dev.forgesworn.kithmoot.protocol.NodeRoomRecord?=null,
     private val onNodeDestination:(JsonObject)->Unit={},
     private val onNodeGrant:(JsonObject)->Unit={},
+    private val stageCall: () -> String? = { null },
+    private val stageParticipants: (() -> List<Participant>)? = null,
 ) {
     init {
         nodeRoom?.let { require(it.room==roomId&&it.authority==authority&&it.endsAt==ends)
@@ -187,6 +197,11 @@ class RoomWork(
     val error=mutableError.asStateFlow()
     private val catalogues=linkedMapOf<String,Pair<Long,List<AvailableAssignmentAction>>>()
     private var collector:Job?=null
+    private var studioCollector: Job? = null
+    private val mutableStudioRoles = MutableStateFlow<CallStudioRolePolicy?>(null)
+    val studioRoles = mutableStudioRoles.asStateFlow()
+    private val stageMutex = Mutex()
+    private val seenStageRequests = linkedSetOf<String>()
     private var liveRecordingCollector:Job?=null
     private var participantRecordingCollector:Job?=null
     fun followParticipantRecordings(source:StateFlow<Map<String,ReceivedLiveRecording>>) {
@@ -786,33 +801,151 @@ class RoomWork(
         },timeout)) {"No relay confirmed the recording notice"}
         receiveMeeting(body,identity.participant,sentAt)
     }
-    /** The policy a change starts from: the room's own, or none at all. */
-    private fun stagePolicy():MeetingPolicy=meeting.state.value.meeting?:MeetingPolicy(false,emptyList(),0)
-    /**
-     * Turn meeting mode on or off for everybody in the room. Whoever runs
-     * the meeting is on its stage. Mirrors `setMeetingMode` in the web
-     * client's `app/src/main.ts`.
-     */
-    suspend fun setMeetingMode(on:Boolean) {
-        var next=withMeetingMode(stagePolicy(),on,nowMs())
-        if(on&&identity.participant.lowercase() !in next.speakers)next=withSpeaker(next,identity.participant,true,next.version)
-        publishMeeting(next)
+    private fun stagePolicy(): MeetingPolicy = meeting.state.value.meeting ?: MeetingPolicy(false, emptyList(), 0)
+
+    private fun hasStageRole(participant: String): Boolean = studioRoles.value?.let {
+        it.epoch == trafficEpoch.toLong() && it.roles[participant]?.canManageStage == true
+    } == true
+
+    val canManageStage: Boolean get() = !closed && (moderator ||
+        (stageCall() != null && stagePolicy().on && hasStageRole(identity.participant)))
+
+    private fun followCallStudio() {
+        val pinnedAuthority = authority ?: return
+        if (stageParticipants == null || closed || studioCollector?.isActive == true) return
+        val (id, key, epoch) = synchronized(recordingTrafficLock) { Triple(trafficRoomId, trafficRoomKey, trafficEpoch) }
+        val address = deriveChatChannel(id, key, CALL_STUDIO_CHANNEL)
+        val filter = Filter(kinds = listOf(KIND_CHAT), tags = mapOf("#d" to listOf(address.id)))
+        studioCollector = scope.launch {
+            try {
+                transport.subscribe(listOf(filter)).collect { event ->
+                    if (closed || trafficRoomId != id || trafficEpoch != epoch) return@collect
+                    val message = decodeChatEvent(event, id, key, now(), policy, CALL_STUDIO_CHANNEL, credentialRoomId = roomId)
+                        ?: return@collect
+                    val observedAt = now()
+                    if (message.sentAt > observedAt + 5) return@collect
+                    val roles = decodeCallStudioRolePolicy(message.body)
+                    if (roles != null) {
+                        if (roles.epoch != epoch.toLong() || roles.revision > (message.sentAt + 6) * 1_000 ||
+                            !verifyCallStudioRolePolicy(roomId, roles, pinnedAuthority)) return@collect
+                        mutableStudioRoles.update { current ->
+                            when {
+                                closed || trafficEpoch != epoch -> current
+                                current == null || current.epoch != roles.epoch -> roles
+                                roles.revision > current.revision -> roles
+                                roles.revision == current.revision && roles.signature > current.signature -> roles
+                                else -> current
+                            }
+                        }
+                    } else if (moderator) {
+                        val request = decodeCallStudioStageRequest(message.body) ?: return@collect
+                        if (request.epoch == epoch.toLong() && request.call == stageCall() && message.sentAt >= observedAt - 15) {
+                            scope.launch { answerStageRequest(message, request) }
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                mutableError.value = "Moderation disconnected. Refresh when the room reconnects."
+            }
+        }
     }
-    /** Put [participant] on the stage, or take them off it. A raised hand
-     *  comes down with it, as every device reads the new policy. */
-    suspend fun setSpeaker(participant:String,speaking:Boolean)=publishMeeting(withSpeaker(stagePolicy(),participant,speaking,nowMs()))
-    /** Sign [next] with the authority key, post it on the control channel,
-     *  and adopt it here through the same check every other device makes. */
-    private suspend fun publishMeeting(next:MeetingPolicy) {
-        check(!closed) {"This room has closed"}
-        val sk=authoritySecretKey
-        check(moderator&&sk!=null) {"Only the person who made this room can run it as a meeting."}
-        val body=encodeMeetingOp(SignedMeetingPolicy(next,signMeetingPolicy(roomId,next,sk)))
-        val sentAt=now()
-        val event=encodeChatEvent(body,identity.participant,identity.credential,trafficRoomId,trafficRoomKey,identity.deviceSecretKey,sentAt,
-            channel="control",credentialRoomId=roomId,roomEnds=signingEnd())
-        check(transport.publishConfirmed(event)) {"No relay confirmed the meeting change"}
-        receiveMeeting(body,identity.participant,sentAt)
+
+    private suspend fun answerStageRequest(message: ChatMessage, request: CallStudioStageRequest) {
+        val participants = stageParticipants ?: return
+        fun allowed(): Boolean {
+            if (closed || !moderator || request.epoch != trafficEpoch.toLong() || stageCall() != request.call ||
+                message.sentAt !in (now() - 15)..(now() + 5) || !hasStageRole(message.participant) ||
+                request.participant == identity.participant) return false
+            val stage = stagePolicy()
+            if (!stage.on || stage.version != request.meetingVersion) return false
+            val roster = participants()
+            return roster.any { it.participant == request.participant } &&
+                roster.any { it.participant == message.participant && it.call?.id == request.call && message.device in it.callDevices }
+        }
+        stageMutex.withLock {
+            if (!seenStageRequests.add(message.id)) return
+            if (seenStageRequests.size > 500) seenStageRequests.remove(seenStageRequests.first())
+            if (!allowed()) return
+            try {
+                publishMeeting(withSpeaker(stagePolicy(), request.participant, request.speaking, nowMs()), ::allowed)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (allowed()) mutableError.value = "The stage change could not be confirmed."
+            }
+        }
+    }
+
+    /** The owner controls whether the room is moderated and belongs on its stage when enabling it. */
+    suspend fun setMeetingMode(on: Boolean, audio: Boolean = false) = stageMutex.withLock {
+        var next = withMeetingMode(stagePolicy(), on, nowMs())
+        if (on && identity.participant !in next.speakers) next = withSpeaker(next, identity.participant, true, next.version)
+        publishMeeting(next, audio = audio)
+    }
+
+    /** The owner writes the signed policy. Delegated moderators ask the owner's current call to write it. */
+    suspend fun setSpeaker(participant: String, speaking: Boolean) = stageMutex.withLock {
+        if (moderator) {
+            publishMeeting(withSpeaker(stagePolicy(), participant, speaking, nowMs()))
+            return@withLock
+        }
+        val call = stageCall() ?: error("Join the call before changing the stage.")
+        val previous = stagePolicy()
+        val epoch = trafficEpoch.toLong()
+        fun allowed() = canManageStage && stageCall() == call && trafficEpoch.toLong() == epoch &&
+            stagePolicy().version == previous.version && studioRoles.value?.owner?.let { it != participant } == true &&
+            stageParticipants?.invoke()?.any { it.participant == participant } == true
+        check(allowed()) { "The room does not allow this stage change." }
+        val request = CallStudioStageRequest(call, epoch, previous.version, participant, speaking)
+        publishStudioChange(encodeCallStudioStageRequest(request), CALL_STUDIO_CHANNEL, ::allowed)
+    }
+
+    private suspend fun publishStudioChange(body: String, channel: String, stillAllowed: () -> Boolean) {
+        val generation = transport.publicationGeneration()
+        val (id, key) = synchronized(recordingTrafficLock) { trafficRoomId to trafficRoomKey }
+        val sentAt = now()
+        val expiration = signingEnd()
+        check(stillAllowed() && !closed && (expiration == null || sentAt < expiration) &&
+            verifyDeviceCredential(identity.credential, roomId, sentAt) is CredentialCheck.Valid) {
+            "The call, room or device credential has changed."
+        }
+        val credentialDeadline = identity.credential.tagValue("expiration")?.toLongOrNull() ?: 0
+        val event = encodeChatEvent(body, identity.participant, identity.credential, id, key,
+            identity.deviceSecretKey, sentAt, channel = channel, credentialRoomId = roomId, roomEnds = expiration)
+        val valid = {
+            val currentTime = now()
+            !closed && trafficRoomId == id && currentTime <= sentAt + 15 && currentTime < credentialDeadline &&
+                (expiration == null || currentTime < expiration) && stillAllowed()
+        }
+        check(transport.publishConfirmedGuarded(event, generation, valid, minOf(15_000, transport.guardedConfirmationTimeoutMs(event.kind)))) {
+            "No relay confirmed the moderation request"
+        }
+    }
+
+    private suspend fun publishMeeting(
+        next: MeetingPolicy,
+        stillAllowed: (() -> Boolean)? = null,
+        audio: Boolean = meeting.state.value.liveAudio,
+    ) {
+        check(!closed) { "This room has closed" }
+        val sk = authoritySecretKey
+        check(moderator && sk != null) { "Only the person who made this room can run it as a meeting." }
+        val body = encodeMeetingOp(SignedMeetingPolicy(
+            next,
+            signMeetingPolicy(roomId, next, sk),
+            if (next.on && audio) signAudioMeeting(roomId, next.version, sk) else null,
+        ))
+        val sentAt = now()
+        if (stillAllowed != null) {
+            publishStudioChange(body, "control", stillAllowed)
+        } else {
+            val event = encodeChatEvent(body, identity.participant, identity.credential, trafficRoomId, trafficRoomKey,
+                identity.deviceSecretKey, sentAt, channel = "control", credentialRoomId = roomId, roomEnds = signingEnd())
+            check(transport.publishConfirmed(event)) { "No relay confirmed the meeting change" }
+        }
+        receiveMeeting(body, identity.participant, sentAt)
     }
     /** On the authority's device, post a policy that is on again every
      *  [MEETING_REPOST_SECONDS], so somebody who arrives hours in still reads
@@ -836,6 +969,7 @@ class RoomWork(
         }
     }
     suspend fun open() = supervisorScope {
+        followCallStudio()
         // Moderation and other signed room controls must keep working even
         // when the assignment journal cannot verify complete relay history.
         val controls = async {
@@ -885,7 +1019,11 @@ class RoomWork(
         require(id.matches(Regex("[0-9a-f]{64}"))&&key.size==32)
         check(!closed) {"This room has closed"}
         collector?.cancelAndJoin();collector=null
+        studioCollector?.cancelAndJoin()
+        studioCollector = null
         synchronized(recordingTrafficLock) {trafficRoomId=id;trafficRoomKey=key.copyOf();trafficEpoch=epoch}
+        mutableStudioRoles.value = null
+        followCallStudio()
         settleName()
         settleLogo()
         scheduleNameCarry(3_000L,12_000L)
@@ -907,5 +1045,5 @@ class RoomWork(
             catch(_:Exception){mutableError.value="Agent discovery disconnected. Refresh when the room reconnects."}
         }
     }
-    fun close() {closed=true;journal.close();collector?.cancel();liveRecordingCollector?.cancel();participantRecordingCollector?.cancel();recordingRepost?.cancel();synchronized(names){nameCarry?.cancel()};synchronized(logos){logoCarry?.cancel()};synchronized(this){meetingRepost?.cancel()};mutableActions.value=emptyList()}
+    fun close() {closed=true;journal.close();collector?.cancel();studioCollector?.cancel();liveRecordingCollector?.cancel();participantRecordingCollector?.cancel();recordingRepost?.cancel();synchronized(names){nameCarry?.cancel()};synchronized(logos){logoCarry?.cancel()};synchronized(this){meetingRepost?.cancel()};mutableActions.value=emptyList()}
 }
