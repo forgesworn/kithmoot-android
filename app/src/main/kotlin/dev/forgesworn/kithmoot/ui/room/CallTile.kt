@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -192,6 +193,7 @@ internal fun CallTile(
     placeholderPadding: PaddingValues = PaddingValues(0.dp),
     cardSize: DpSize? = null,
     galleryCamera: Boolean = false,
+    onCameraAspectChanged: ((Float) -> Unit)? = null,
 ) {
     val name = context.nameOf(tile)
     val speaking = tile.participant in context.speaking && !item.isScreen
@@ -209,6 +211,7 @@ internal fun CallTile(
     val hasSurface = track != null && eglBase != null
     val cameraAspect = remember(tile.participant, pane?.device, pane?.role, hasSurface) { mutableFloatStateOf(0f) }
     val aspect = cameraAspect.floatValue
+    if (onCameraAspectChanged != null) SideEffect { onCameraAspectChanged(aspect) }
     val upright = aspect > 0f && aspect < 1f
     val compactCamera = galleryCamera || cardSize != null
     val tileSize = cardSize?.let { size ->
@@ -323,7 +326,7 @@ internal fun CallTile(
                             else Modifier.widthIn(max = 280.dp))
                         .padding(if (large) 12.dp else 6.dp),
                     audio = if (context.showAudio && !item.isScreen) {
-                        { TileMicrophone(tile, context, inlineMeter = compactCamera && upright) }
+                        { TileMicrophone(tile, context, inlineMeter = overlay || (compactCamera && upright)) }
                     } else null,
                 )
             }

@@ -287,6 +287,77 @@ class CallIdentityUiTest {
         }
     }
 
+    @Test fun floatingCameraFillsItsCardWhenTheSourceTurns() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
+        val egl = EglBase.create()
+        val factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
+        val source = factory.createVideoSource(false)
+        val track = factory.createVideoTrack("self-camera", source)
+        val self = "11".repeat(32)
+        val other = "22".repeat(32)
+        val pane = TileTrack("phone", track.id(), Roles.CAMERA)
+        val state = RoomState(roomId = "call", onCall = true, selfParticipant = self, selfDevice = pane.device,
+            tiles = listOf(ParticipantTile(self, true, 1, listOf(pane), null, false, name = "Alex"),
+                ParticipantTile(other, false, 1, emptyList(), null, false, name = "Ada")))
+        source.capturerObserver.onCapturerStarted(true)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val videos = mapOf("${pane.device}|${pane.role}" to track)
+                scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CallView(state, videos, egl, remember { CallChrome() }, CallLayoutChoice.AUTOMATIC,
+                            swapped = false, onSwap = {}, hideSelf = false, onExpandScreen = {}, onSetVolume = { _, _ -> },
+                            alone = {}, modifier = Modifier.size(360.dp, 560.dp))
+                    }
+                } } }
+                val preview = ui.onNodeWithTag("call-floating-picture").assertIsDisplayed()
+                fun check(rotation: Int, aspect: Float, proof: String) {
+                    ui.waitUntil(8_000) {
+                        pushCameraFrame(source, rotation)
+                        val card = preview.fetchSemanticsNode().boundsInWindow
+                        abs(card.width / card.height - aspect) <= .02f
+                    }
+                    val card = preview.fetchSemanticsNode().boundsInWindow
+                    scenario.onActivity { activity ->
+                        val picture = videoTextures(activity.window.decorView).single()
+                        assertEquals(card.width, picture.width.toFloat(), 2f)
+                        assertEquals(card.height, picture.height.toFloat(), 2f)
+                    }
+                    ui.waitUntil(8_000) {
+                        pushCameraFrame(source, rotation)
+                        val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                        try {
+                            // The bottom contains the name and mic status.
+                            val y = (card.top + card.height * .12f).roundToInt()
+                            val filled = listOf(.25f, .5f, .75f).all { fraction ->
+                                Color.red(screenshot.getPixel((card.left + card.width * fraction).roundToInt(), y)) > 175
+                            }
+                            if (filled) File(context.getExternalFilesDir("ui-proof"), proof).outputStream().use {
+                                screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
+                            }
+                            filled
+                        } finally { screenshot.recycle() }
+                    }
+                }
+                check(0, 16f / 9f, "self-preview-wide.png")
+                var renderer: TextureView? = null
+                scenario.onActivity { renderer = videoTextures(it.window.decorView).single() }
+                check(90, 9f / 16f, "self-preview-upright.png")
+                scenario.onActivity { assertSame(renderer, videoTextures(it.window.decorView).single()) }
+                ui.onNodeWithText("Ada").assertIsDisplayed()
+                check(0, 16f / 9f, "self-preview-wide-again.png")
+            }
+        } finally {
+            source.capturerObserver.onCapturerStopped()
+            track.dispose()
+            source.dispose()
+            factory.dispose()
+            egl.release()
+        }
+    }
+
     @Test fun portraitThumbnailGivesTheScreenShareTheSameStage() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())

@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -221,8 +222,16 @@ internal fun CallView(
     BoxWithConstraints(modifier.fillMaxSize().background(Color.Black)) {
         val landscape = maxWidth > maxHeight
         val preferredPreview = if (landscape) DpSize(212.dp, 140.dp) else DpSize(168.dp, 190.dp)
-        val previewScale = minOf(1f, maxWidth * .42f / preferredPreview.width, maxHeight * .46f / preferredPreview.height)
-        val previewSize = DpSize(preferredPreview.width * previewScale, preferredPreview.height * previewScale)
+        var previewAspect by remember(arrangement.floating?.participant) { mutableFloatStateOf(0f) }
+        val previewSize = if (previewAspect > 0f) {
+            val widthLimit = minOf(preferredPreview.width, maxWidth * .42f)
+            val heightLimit = minOf(if (landscape) 166.dp else 250.dp, maxHeight * .46f)
+            val (width, height) = fitPicture(widthLimit.value, heightLimit.value, previewAspect)
+            DpSize(width.dp, height.dp)
+        } else {
+            val scale = minOf(1f, maxWidth * .42f / preferredPreview.width, maxHeight * .46f / preferredPreview.height)
+            DpSize(preferredPreview.width * scale, preferredPreview.height * scale)
+        }
         val previewBottomPadding = 4.dp
         // Keep the avatar and its message in the part of the stage beside the
         // preview in landscape, or above or below it on an upright phone.
@@ -319,6 +328,7 @@ internal fun CallView(
                     onTap = if (arrangement.mode == CallLayoutMode.ONE_TO_ONE) onSwap else chrome::toggle,
                     onTapLabel = if (arrangement.mode == CallLayoutMode.ONE_TO_ONE) "Swap pictures" else "Show or hide call controls",
                     onSetVolume = onSetVolume,
+                    onCameraAspectChanged = { previewAspect = it },
                 )
             }
         }
