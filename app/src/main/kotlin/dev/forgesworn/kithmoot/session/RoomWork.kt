@@ -845,7 +845,15 @@ class RoomWork(
             }
         }
     }
-    suspend fun open() { journal.open();settleLogo();refreshActions() }
+    suspend fun open() = supervisorScope {
+        settleLogo()
+        // Meeting policies and recording notices must arrive even when assignment history is unavailable.
+        val controls = async { refreshActions() }
+        val assignments = async { journal.open() }
+        joinAll(controls, assignments)
+        assignments.await()
+        controls.await()
+    }
     suspend fun refreshActions() = discoveryMutex.withLock {
         check(!closed) {"This room has closed"}
         val id=trafficRoomId;val key=trafficRoomKey;val epoch=trafficEpoch

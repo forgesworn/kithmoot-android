@@ -4,12 +4,18 @@ import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.protocol.MEETING_REPOST_SECONDS
 import dev.forgesworn.kithmoot.protocol.MeetingPolicy
 import dev.forgesworn.kithmoot.protocol.NostrEvent
+import dev.forgesworn.kithmoot.protocol.SignedMeetingPolicy
 import dev.forgesworn.kithmoot.protocol.decodeMeetingOp
 import dev.forgesworn.kithmoot.protocol.encodeHandOp
+import dev.forgesworn.kithmoot.protocol.encodeMeetingOp
+import dev.forgesworn.kithmoot.protocol.signAudioMeeting
+import dev.forgesworn.kithmoot.protocol.signMeetingPolicy
 import dev.forgesworn.kithmoot.protocol.verifyMeetingPolicy
 import dev.forgesworn.kithmoot.relay.Filter
 import dev.forgesworn.kithmoot.relay.RoomTransport
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.*
 import kotlin.test.*
@@ -26,13 +32,14 @@ class RoomWorkMeetingTest {
     private val guest = PrimaryIdentity.create(room, 1000, 100, ByteArray(32) { 2 }, ByteArray(32) { 5 })
 
     private class Fixture(val incoming: MutableSharedFlow<NostrEvent>, val sent: MutableList<NostrEvent>, val transport: RoomTransport)
-    private fun fixture(): Fixture {
+    private fun fixture(assignmentHistory: suspend () -> List<NostrEvent> = { emptyList() }): Fixture {
         val incoming = MutableSharedFlow<NostrEvent>(extraBufferCapacity = 32)
         val sent = mutableListOf<NostrEvent>()
         return Fixture(incoming, sent, object : RoomTransport {
             override fun publish(event: NostrEvent) { sent.add(event) }
             override fun subscribe(filters: List<Filter>) = incoming
-            override suspend fun queryStored(filters: List<Filter>, timeoutMs: Long) = emptyList<NostrEvent>()
+            override suspend fun queryStored(filters: List<Filter>, timeoutMs: Long) = assignmentHistory()
+            override suspend fun queryAvailable(filters: List<Filter>, timeoutMs: Long) = emptyList<NostrEvent>()
             override suspend fun publishConfirmed(event: NostrEvent, timeoutMs: Long): Boolean { sent.add(event); return true }
         })
     }
@@ -47,6 +54,35 @@ class RoomWorkMeetingTest {
         val signed = assertNotNull(decodeMeetingOp(message.body))
         assertTrue(verifyMeetingPolicy(room, signed.policy, signed.sig, authority))
         return signed.policy
+    }
+
+    @Test fun live_audio_controls_arrive_while_assignment_history_is_pending_and_after_it_fails() = runTest {
+        val history = CompletableDeferred<List<NostrEvent>>()
+        val f = fixture { history.await() }
+        val work = RoomWork(room, key, guest, f.transport, storage, backgroundScope, now = { 200 }, authority = authority)
+        val opening = async { assertFailsWith<IllegalStateException> { work.open() } }
+        runCurrent()
+
+        suspend fun broadcast(policy: MeetingPolicy): SignedMeetingPolicy {
+            val audio = signAudioMeeting(room, policy.version, authoritySk)
+            val signed = SignedMeetingPolicy(policy, signMeetingPolicy(room, policy, authoritySk), audio)
+            f.incoming.emit(encodeChatEvent(encodeMeetingOp(signed), host.participant, host.credential, room, key,
+                host.deviceSecretKey, 200, channel = "control", credentialRoomId = room))
+            runCurrent()
+            return signed
+        }
+
+        val audience = MeetingPolicy(true, listOf(host.participant), 200_000)
+        assertEquals(broadcast(audience), work.meeting.state.value.policy)
+        assertFalse(opening.isCompleted)
+
+        history.completeExceptionally(IllegalStateException("Assignment replay unavailable"))
+        assertEquals("Assignment replay unavailable", opening.await().message)
+        assertFalse(work.journal.state.value.ready)
+
+        val stage = MeetingPolicy(true, listOf(host.participant, guest.participant).sorted(), 200_001)
+        assertEquals(broadcast(stage), work.meeting.state.value.policy)
+        work.close()
     }
 
     @Test fun only_the_device_holding_the_authority_key_can_run_a_meeting() = runTest {
