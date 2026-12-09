@@ -42,6 +42,29 @@ class NodeClientTest {
         val grant = (parseGroupEvent(grant(), now) as GroupEventVerdict.Ok).parsed as ParsedGrant
         return NodeAccess.Active(grant, "a".repeat(43), now + 3600)
     }
+    @Test fun `Veil preflight resumes only this room device and preserves ordinary and older nodes`(): Unit = runBlocking {
+        val ends = now + 3600
+        val room = requireNotNull(NodeRooms.read(NodeRooms.sign(root.secretKeyForStorage(), node.room, node.origin,
+            node.serviceKey, now, endsAt = ends).toJson(), now))
+        val api = client()
+        assertNull(api.veilChallenge(node, device))
+        assertTrue(requests.isEmpty())
+        status = 404; text = ""; contentType = "text/plain"
+        assertNull(api.veilChallenge(room, device))
+        text = null; contentType = "application/json"
+        answer = buildJsonObject { put("error", "veil-not-enabled") }
+        assertNull(api.veilChallenge(room, device))
+        status = 409; answer = buildJsonObject { put("error", "veil-admission-unavailable") }
+        assertEquals(409, assertFailsWith<NodeRequestException> { api.veilChallenge(room, device) }.status)
+        status = 200
+        answer = buildJsonObject { put("sessionPubkey", owner.pubkey); put("expiresAt", ends) }
+        assertFailsWith<IllegalArgumentException> { api.veilChallenge(room, device) }
+        answer = buildJsonObject { put("sessionPubkey", device.pubkey); put("expiresAt", ends) }
+        assertNull(api.veilChallenge(room, device))
+        assertEquals("/node/v1/veil/challenge", requests.last().url.encodedPath)
+        val sent = Buffer().also { requests.last().body!!.writeTo(it) }.readUtf8()
+        assertEquals(buildJsonObject { put("room", room.room); put("resume", true) }, Json.parseToJsonElement(sent))
+    }
     @Test fun `bounded read retries sign new proofs and stop on explicit refusal or malformed data`(): Unit = runBlocking {
         answer = buildJsonObject { put("urls", JsonArray(node.turnUrls.map(::JsonPrimitive))); put("username", "${now + 300}:${"ab".repeat(12)}")
             put("credential", "a".repeat(27) + "="); put("expiresAt", now + 300); put("accessExpiresAt", now + 3600) }

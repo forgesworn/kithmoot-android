@@ -1,6 +1,10 @@
 package dev.forgesworn.kithmoot.ui
 
 import dev.forgesworn.kithmoot.protocol.DisplayName
+import dev.forgesworn.kithmoot.protocol.VeilDeviceRequest
+import dev.forgesworn.kithmoot.node.NodeVeilCancelled
+import dev.forgesworn.kithmoot.node.NodeVeilController
+import dev.forgesworn.kithmoot.node.authoriseRoomDevice
 import dev.forgesworn.kithmoot.session.dmPeer
 
 import dev.forgesworn.kithmoot.protocol.verifyDeviceCredential
@@ -1785,7 +1789,11 @@ class RoomViewModel @JvmOverloads constructor(
                     if(failure.status !in listOf(400,403))throw failure
                     null
                 }
-                val grant=carried ?: issued ?: dev.forgesworn.kithmoot.node.joinNodeAsGuest(node,live.identity,nodeStore,ordinaryRelaySockets(),::current,::epochSeconds,source.name).grant
+                val grant=carried ?: issued ?: run {
+                    val client = dev.forgesworn.kithmoot.node.NodeClient(now = ::epochSeconds, allowed = ::current)
+                    nodeVeilController.authoriseRoomDevice(node, live.identity, client, ::current, ::epochSeconds)
+                    dev.forgesworn.kithmoot.node.joinNodeAsGuest(node,live.identity,nodeStore,ordinaryRelaySockets(),::current,::epochSeconds,source.name).grant
+                }
                     ?: error("This device needs a node grant")
                 check(current())
                 val latest=requireNotNull(savedRooms.get(source.id))
@@ -1807,6 +1815,9 @@ class RoomViewModel @JvmOverloads constructor(
             } catch(timeout:TimeoutCancellationException) {
                 // No keeper answered in time, or the node did not connect: wait and ask again.
                 scheduleNodeFollow(source,live,raw,grants,backoff)
+            } catch(cancelled:NodeVeilCancelled) {
+                if (current()) _room.update { it.copy(nodeFollow = "Open the room's Node invitation to finish Veil membership.") }
+                throw cancelled
             } catch(cancelled:CancellationException) { throw cancelled }
             catch(_:Exception) { scheduleNodeFollow(source,live,raw,grants,backoff) }
         }
@@ -1906,13 +1917,23 @@ class RoomViewModel @JvmOverloads constructor(
     internal val nodeSettings get() = nodeSettingsController.state
     private val nodeJoinController = dev.forgesworn.kithmoot.node.NodeJoinController(viewModelScope)
     internal val nodeJoin get() = nodeJoinController.view
+    private val nodeVeilController = NodeVeilController()
+    internal val nodeVeil get() = nodeVeilController.view
+    internal fun submitNodeVeil(request: VeilDeviceRequest, text: String) = nodeVeilController.submit(request, text)
+    internal fun refreshNodeVeil(request: VeilDeviceRequest) = nodeVeilController.refresh(request)
+    internal fun cancelNodeVeil() {
+        if (nodeJoin.value?.busy == true) stopNodeJoin() else nodeVeilController.cancel()
+    }
     private val _nodeHostChoice = MutableStateFlow<dev.forgesworn.kithmoot.node.NodeHostChoice?>(null)
     internal val nodeHostChoice = _nodeHostChoice.asStateFlow()
     internal fun cancelNodeHostChoice() { _nodeHostChoice.value = null }
     internal fun chooseRelayRoom() { _nodeHostChoice.value = null; startRelayRoom() }
     /** Deciding whether a node link names the account's own room, before it is offered. */
     private var nodeOfferCheck: Job? = null
-    internal fun cancelNodeJoin() { nodeOfferCheck?.cancel(); nodeOfferCheck = null; nodeJoinController.cancel() }
+    internal fun cancelNodeJoin() {
+        nodeOfferCheck?.cancel(); nodeOfferCheck = null
+        nodeJoinController.cancel(); nodeVeilController.cancel()
+    }
     /** Rooms whose ask the person stopped: offered again, they wait for the
      *  Ask button instead of asking straight away, so tapping the room in
      *  Chats never drops the person back into the same wait. Memory only. */
@@ -2031,6 +2052,8 @@ class RoomViewModel @JvmOverloads constructor(
                 }
                 val who = original?.identity(epochSeconds(), actor)
                     ?: nodeJoinIdentities.identity(offer.node, actor, ::epochSeconds, current)
+                val client = dev.forgesworn.kithmoot.node.NodeClient(now = ::epochSeconds, allowed = current)
+                nodeVeilController.authoriseRoomDevice(offer.node, who, client, current, ::epochSeconds)
                 var ownFailure: String? = null
                 val held = (if (original == null) ownNodeAdmission(offer.node, who, actor, current) { ownFailure = it } else null)
                     ?: dev.forgesworn.kithmoot.node.joinNodeAsGuest(offer.node, who, nodeStore, ordinaryRelaySockets(),

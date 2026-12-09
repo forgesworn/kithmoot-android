@@ -116,6 +116,45 @@ without it the native resolver correctly refuses the reserved test names.
 This mapping is deleted with the AVD and changes no production resolver. Never reuse
 its one-use pairing code or install its CA on a personal device.
 
+### Veil membership for a finite room
+
+When the Node operator enables Veil for a finite room, **Ask to join** opens
+the membership prompt before sending the keeper request. The enrolment signer
+needs the room ID, approved roster and membership period from the operator.
+Use the same start and end times as the room's Veil policy. Prepare the signer
+before asking to join because the device request expires within two minutes.
+
+1. Tap **Copy signed request**. Pass the copied JSON privately to the member's
+   enrolment signer. It contains the challenge and a presentation signed by the
+   app's room device key.
+2. In a signer using Veil's [`createRequestFromPresentation` API](https://github.com/forgesworn/nostr-veil/pull/132),
+   read that JSON and complete the proof locally. `enrolmentPrivateKey` comes
+   from the member's signer. The variables describing the room come from the
+   operator's configuration.
+
+   ```ts
+   import { createAnonymousAdmissionGate } from 'nostr-veil/profiles'
+
+   const gate = createAnonymousAdmissionGate({
+     audience: `wok-room:${roomId}`,
+     members: enrolmentPubkeys,
+     startsAt,
+     endsAt,
+   })
+   const { challenge, presentation } = JSON.parse(copiedRequest)
+   const completedProof = JSON.stringify(
+     gate.createRequestFromPresentation(challenge, presentation, enrolmentPrivateKey),
+   )
+   ```
+
+3. Pass only `completedProof` back through the private channel. Paste it in
+   **Membership proof** and tap **Check proof**. After the Node admits this
+   device, the app continues the keeper request. Both private keys stay in
+   their respective signers.
+4. If the prompt expires, tap **Get a new request** and complete the new proof.
+   After a confirmed Veil admission, retrying with the same device in the same
+   room continues to the keeper. A withdrawn device is refused.
+
 ## Remaining acceptance
 
 The local native run does not prove public TURN TLS443, independent NATs,
