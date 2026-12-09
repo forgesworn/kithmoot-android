@@ -1397,6 +1397,7 @@ fun KithMootApp(
                     onRaiseHand = model::raiseHand,
                     onSetMeetingMode = model::setMeetingMode,
                     onSetSpeaker = model::setSpeaker,
+                    onEditRoomMix = model::editRoomMix,
                     onAnswerRecordingConsent = model::answerRecordingConsent,
                     onAnswerMemberRelay = model::answerMemberRelay,
                     onStartAudioRecording = model::startNativeAudioRecording,

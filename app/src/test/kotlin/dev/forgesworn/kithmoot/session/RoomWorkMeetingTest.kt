@@ -4,7 +4,11 @@ import dev.forgesworn.kithmoot.crypto.Digests
 import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.protocol.CALL_STUDIO_CHANNEL
+import dev.forgesworn.kithmoot.protocol.CALL_STUDIO_MASTER
 import dev.forgesworn.kithmoot.protocol.CallMembership
+import dev.forgesworn.kithmoot.protocol.CallStudioControl
+import dev.forgesworn.kithmoot.protocol.decodeCallStudioMixChange
+import dev.forgesworn.kithmoot.protocol.decodeCallStudioRolePolicy
 import dev.forgesworn.kithmoot.protocol.RosterEntry
 import dev.forgesworn.kithmoot.protocol.decodeCallStudioStageRequest
 import dev.forgesworn.kithmoot.protocol.MEETING_REPOST_SECONDS
@@ -13,6 +17,7 @@ import dev.forgesworn.kithmoot.protocol.NostrEvent
 import dev.forgesworn.kithmoot.protocol.decodeMeetingOp
 import dev.forgesworn.kithmoot.protocol.encodeHandOp
 import dev.forgesworn.kithmoot.protocol.verifyMeetingPolicy
+import dev.forgesworn.kithmoot.protocol.verifyCallStudioRolePolicy
 import dev.forgesworn.kithmoot.relay.Filter
 import dev.forgesworn.kithmoot.relay.RoomTransport
 import dev.forgesworn.kithmoot.relay.StoredHistoryUnavailableException
@@ -130,6 +135,86 @@ class RoomWorkMeetingTest {
             put("sig", signature)
         }.toString()
         return encodeChatEvent(body, host.participant, host.credential, room, key, host.deviceSecretKey, 200, channel = CALL_STUDIO_CHANNEL)
+    }
+
+    @Test fun ordinary_mix_syncs_and_only_current_moderated_roles_can_edit() = runTest {
+        val call = "9".repeat(32)
+        fun participants() = listOf(host, guest).map { identity ->
+            val roster = RosterEntry(identity.participant, identity.devicePubkey, identity.credential,
+                updatedAt = 200, call = CallMembership(call, 199))
+            Participant(identity.participant, listOf(roster), null, null)
+        }
+        val ownerRelay = fixture()
+        val guestRelay = fixture()
+        val owner = RoomWork(room, key, host, ownerRelay.transport, storage, backgroundScope,
+            now = { 200 }, nowMs = { 200_005 }, authority = authority, authoritySecretKey = authoritySk,
+            stageCall = { call }, stageParticipants = ::participants)
+        val listener = RoomWork(room, key, guest, guestRelay.transport, storage, backgroundScope,
+            now = { 200 }, nowMs = { 200_006 }, authority = authority, stageCall = { call }, stageParticipants = ::participants)
+        val gain = CallStudioControl.GAIN
+        val mute = CallStudioControl.MUTE
+        val source = "${host.participant}:mic"
+        fun inspect(event: NostrEvent) = assertNotNull(decodeChatEvent(event, room, key, 200, channel = CALL_STUDIO_CHANNEL))
+        try {
+            owner.open()
+            listener.open()
+            runCurrent()
+            listener.editStudioMix(assertNotNull(listener.currentMix()).scope, source, gain, -6)
+            val ordinaryEdit = guestRelay.sent.last()
+            assertEquals(200_006L, inspect(ordinaryEdit).sentAtMs)
+            assertEquals(-6, decodeCallStudioMixChange(inspect(ordinaryEdit).body)?.value)
+            ownerRelay.incoming.emit(ordinaryEdit)
+            runCurrent()
+            val ordinary = assertNotNull(owner.currentMix())
+            assertEquals(-6, ordinary.value(source, gain))
+            assertEquals(0.25, ordinary.playbackGain(source, 0.5), 0.002)
+
+            owner.setMeetingMode(true, audio = true)
+            guestRelay.incoming.emit(ownerRelay.sent.last())
+            runCurrent()
+            val oldScope = assertNotNull(listener.currentMix()).scope
+            assertEquals(emptySet(), assertNotNull(listener.currentMix()).editable)
+            assertFailsWith<IllegalStateException> { listener.editStudioMix(oldScope, source, mute, 1) }
+
+            val firstIndex = ownerRelay.sent.size
+            owner.editStudioMix(assertNotNull(owner.currentMix()).scope, CALL_STUDIO_MASTER, gain, 3)
+            val signed = assertNotNull(decodeCallStudioRolePolicy(inspect(ownerRelay.sent[firstIndex]).body))
+            assertTrue(verifyCallStudioRolePolicy(room, signed, authority))
+            for (event in ownerRelay.sent.drop(firstIndex)) guestRelay.incoming.emit(event)
+            runCurrent()
+            assertEquals(3, listener.currentMix()?.value(CALL_STUDIO_MASTER, gain))
+            assertEquals(0, listener.currentMix()?.value(source, gain))
+
+            val roster = roleRoster(guest, "moderator", 200_007)
+            ownerRelay.incoming.emit(roster)
+            guestRelay.incoming.emit(roster)
+            runCurrent()
+            val moderator = assertNotNull(listener.currentMix())
+            assertEquals(setOf(mute), moderator.editable)
+            assertEquals(0, moderator.value(CALL_STUDIO_MASTER, gain))
+            assertFailsWith<IllegalStateException> { listener.editStudioMix(moderator.scope, source, gain, 12) }
+            listener.editStudioMix(moderator.scope, source, mute, 1)
+            val delegatedMute = guestRelay.sent.last()
+            ownerRelay.incoming.emit(delegatedMute)
+            runCurrent()
+            assertEquals(0.0, owner.currentMix()?.playbackGain(source, 0.8))
+            assertEquals(0.8, owner.currentMix()?.playbackGain("${host.participant}:screen-audio", 0.8))
+
+            val revocation = roleRoster(guest, null, 200_008)
+            ownerRelay.incoming.emit(revocation)
+            guestRelay.incoming.emit(revocation)
+            ownerRelay.incoming.emit(delegatedMute)
+            runCurrent()
+            assertEquals(0.8, owner.currentMix()?.playbackGain(source, 0.8))
+            assertFailsWith<IllegalStateException> { listener.editStudioMix(moderator.scope, source, mute, 0) }
+
+            owner.setMeetingMode(false)
+            runCurrent()
+            assertEquals(-6, owner.currentMix()?.value(source, gain))
+        } finally {
+            owner.close()
+            listener.close()
+        }
     }
 
     @Test fun delegates_request_stage_changes_and_only_the_owner_signs_them() = runTest {

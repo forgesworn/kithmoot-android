@@ -51,12 +51,20 @@ import dev.forgesworn.kithmoot.protocol.verifyRoomRelays
 import dev.forgesworn.kithmoot.protocol.verifyDeviceCredential
 import dev.forgesworn.kithmoot.protocol.CredentialCheck
 import dev.forgesworn.kithmoot.protocol.CALL_STUDIO_CHANNEL
+import dev.forgesworn.kithmoot.protocol.CallStudioControl
+import dev.forgesworn.kithmoot.protocol.CallStudioMixChange
+import dev.forgesworn.kithmoot.protocol.CallStudioMixScope
 import dev.forgesworn.kithmoot.protocol.CallStudioRolePolicy
 import dev.forgesworn.kithmoot.protocol.CallStudioStageRequest
+import dev.forgesworn.kithmoot.protocol.decodeCallStudioMixChange
 import dev.forgesworn.kithmoot.protocol.decodeCallStudioRolePolicy
 import dev.forgesworn.kithmoot.protocol.decodeCallStudioStageRequest
+import dev.forgesworn.kithmoot.protocol.encodeCallStudioMixChange
+import dev.forgesworn.kithmoot.protocol.encodeCallStudioRolePolicy
 import dev.forgesworn.kithmoot.protocol.encodeCallStudioStageRequest
+import dev.forgesworn.kithmoot.protocol.permitsMix
 import dev.forgesworn.kithmoot.protocol.signAudioMeeting
+import dev.forgesworn.kithmoot.protocol.signInitialCallStudioRolePolicy
 import dev.forgesworn.kithmoot.protocol.verifyCallStudioRolePolicy
 import dev.forgesworn.kithmoot.relay.Filter
 import dev.forgesworn.kithmoot.relay.RoomTransport
@@ -200,7 +208,10 @@ class RoomWork(
     private var studioCollector: Job? = null
     private val mutableStudioRoles = MutableStateFlow<CallStudioRolePolicy?>(null)
     val studioRoles = mutableStudioRoles.asStateFlow()
+    private val mutableStudioEdits = MutableStateFlow<List<ReceivedMixEdit>>(emptyList())
+    internal val studioEdits = mutableStudioEdits.asStateFlow()
     private val stageMutex = Mutex()
+    private val mixMutex = Mutex()
     private val seenStageRequests = linkedSetOf<String>()
     private var liveRecordingCollector:Job?=null
     private var participantRecordingCollector:Job?=null
@@ -811,7 +822,6 @@ class RoomWork(
         (stageCall() != null && stagePolicy().on && hasStageRole(identity.participant)))
 
     private fun followCallStudio() {
-        val pinnedAuthority = authority ?: return
         if (stageParticipants == null || closed || studioCollector?.isActive == true) return
         val (id, key, epoch) = synchronized(recordingTrafficLock) { Triple(trafficRoomId, trafficRoomKey, trafficEpoch) }
         val address = deriveChatChannel(id, key, CALL_STUDIO_CHANNEL)
@@ -826,17 +836,15 @@ class RoomWork(
                     if (message.sentAt > observedAt + 5) return@collect
                     val roles = decodeCallStudioRolePolicy(message.body)
                     if (roles != null) {
+                        val pinnedAuthority = authority ?: return@collect
                         if (roles.epoch != epoch.toLong() || roles.revision > (message.sentAt + 6) * 1_000 ||
                             !verifyCallStudioRolePolicy(roomId, roles, pinnedAuthority)) return@collect
-                        mutableStudioRoles.update { current ->
-                            when {
-                                closed || trafficEpoch != epoch -> current
-                                current == null || current.epoch != roles.epoch -> roles
-                                roles.revision > current.revision -> roles
-                                roles.revision == current.revision && roles.signature > current.signature -> roles
-                                else -> current
-                            }
-                        }
+                        receiveStudioRoles(roles)
+                        return@collect
+                    }
+                    val mix = decodeCallStudioMixChange(message.body)
+                    if (mix != null) {
+                        receiveStudioMix(message, mix)
                     } else if (moderator) {
                         val request = decodeCallStudioStageRequest(message.body) ?: return@collect
                         if (request.epoch == epoch.toLong() && request.call == stageCall() && message.sentAt >= observedAt - 15) {
@@ -851,6 +859,69 @@ class RoomWork(
             }
         }
     }
+
+    private fun receiveStudioRoles(roles: CallStudioRolePolicy) {
+        mutableStudioRoles.update { current ->
+            when {
+                closed || trafficEpoch.toLong() != roles.epoch -> current
+                current == null || current.epoch != roles.epoch -> roles
+                roles.revision > current.revision -> roles
+                roles.revision == current.revision && roles.signature > current.signature -> roles
+                else -> current
+            }
+        }
+    }
+
+    private fun receiveStudioMix(message: ChatMessage, change: CallStudioMixChange) {
+        val edit = ReceivedMixEdit(change, message.participant, message.sentAtMs ?: message.sentAt * 1_000, message.id)
+        mutableStudioEdits.update { history ->
+            if (closed || trafficEpoch.toLong() != change.scope.epoch) return@update history
+            val index = history.binarySearch(edit, mixEditOrder)
+            if (index >= 0) return@update history
+            val insertion = -index - 1
+            buildList {
+                addAll(history.subList(0, insertion))
+                add(edit)
+                addAll(history.subList(insertion, history.size))
+            }.takeLast(1024)
+        }
+    }
+
+    private fun mixScope(): CallStudioMixScope? {
+        if (closed) return null
+        val call = stageCall() ?: return null
+        val epoch = trafficEpoch.toLong()
+        val revision = studioRoles.value?.takeIf { it.epoch == epoch }?.revision ?: 0
+        return CallStudioMixScope(call, epoch, stagePolicy().on, revision)
+    }
+
+    internal fun currentMix(): RoomMix? = mixScope()?.let {
+        roomMix(it, studioRoles.value, studioEdits.value, identity.participant, moderator)
+    }
+
+    suspend fun editStudioMix(expected: CallStudioMixScope, source: String, control: CallStudioControl, value: Int) =
+        mixMutex.withLock {
+            check(mixScope() == expected) { "The call or mix permissions changed." }
+            var active = expected
+            if (expected.moderated && expected.roleRevision == 0L) {
+                val key = authoritySecretKey
+                check(moderator && key != null) { "The room owner needs to initialise the shared mix." }
+                val roles = signInitialCallStudioRolePolicy(roomId, expected.epoch, identity.participant, nowMs(), key)
+                active = expected.copy(roleRevision = roles.revision)
+                publishStudioChange(encodeCallStudioRolePolicy(roles)) {
+                    val current = mixScope()
+                    current == expected || (current == active && studioRoles.value == roles)
+                }
+                receiveStudioRoles(roles)
+                check(studioRoles.value == roles) { "The mix permissions changed. Try again." }
+            }
+            fun allowed() = mixScope() == active && studioRoles.value.permitsMix(active.moderated, identity.participant, control)
+            check(allowed()) { "This role cannot change that mix control." }
+            val change = CallStudioMixChange(active, source, control, value)
+            val event = publishStudioChange(encodeCallStudioMixChange(change), stillAllowed = ::allowed)
+            check(allowed()) { "The mix permissions changed. Try again." }
+            receiveStudioMix(checkNotNull(event) { "The relay confirmed a mix change that this device could not read." }, change)
+        }
 
     private suspend fun answerStageRequest(message: ChatMessage, request: CallStudioStageRequest) {
         val participants = stageParticipants ?: return
@@ -886,7 +957,7 @@ class RoomWork(
     }
 
     /** The owner writes the signed policy. Delegated moderators ask the owner's current call to write it. */
-    suspend fun setSpeaker(participant: String, speaking: Boolean) = stageMutex.withLock {
+    suspend fun setSpeaker(participant: String, speaking: Boolean): Unit = stageMutex.withLock {
         if (moderator) {
             publishMeeting(withSpeaker(stagePolicy(), participant, speaking, nowMs()))
             return@withLock
@@ -899,10 +970,14 @@ class RoomWork(
             stageParticipants?.invoke()?.any { it.participant == participant } == true
         check(allowed()) { "The room does not allow this stage change." }
         val request = CallStudioStageRequest(call, epoch, previous.version, participant, speaking)
-        publishStudioChange(encodeCallStudioStageRequest(request), CALL_STUDIO_CHANNEL, ::allowed)
+        publishStudioChange(encodeCallStudioStageRequest(request), stillAllowed = ::allowed)
     }
 
-    private suspend fun publishStudioChange(body: String, channel: String, stillAllowed: () -> Boolean) {
+    private suspend fun publishStudioChange(
+        body: String,
+        channel: String = CALL_STUDIO_CHANNEL,
+        stillAllowed: () -> Boolean,
+    ): ChatMessage? {
         val generation = transport.publicationGeneration()
         val (id, key) = synchronized(recordingTrafficLock) { trafficRoomId to trafficRoomKey }
         val sentAt = now()
@@ -912,16 +987,18 @@ class RoomWork(
             "The call, room or device credential has changed."
         }
         val credentialDeadline = identity.credential.tagValue("expiration")?.toLongOrNull() ?: 0
+        val preciseTime = nowMs().takeIf { Math.floorDiv(it, 1_000L) == sentAt }
         val event = encodeChatEvent(body, identity.participant, identity.credential, id, key,
-            identity.deviceSecretKey, sentAt, channel = channel, credentialRoomId = roomId, roomEnds = expiration)
+            identity.deviceSecretKey, sentAt, channel = channel, credentialRoomId = roomId, roomEnds = expiration, sentAtMs = preciseTime)
         val valid = {
             val currentTime = now()
             !closed && trafficRoomId == id && currentTime <= sentAt + 15 && currentTime < credentialDeadline &&
                 (expiration == null || currentTime < expiration) && stillAllowed()
         }
         check(transport.publishConfirmedGuarded(event, generation, valid, minOf(15_000, transport.guardedConfirmationTimeoutMs(event.kind)))) {
-            "No relay confirmed the moderation request"
+            "No relay confirmed the call control change"
         }
+        return decodeChatEvent(event, id, key, now(), policy, channel, credentialRoomId = roomId)
     }
 
     private suspend fun publishMeeting(
@@ -1023,6 +1100,7 @@ class RoomWork(
         studioCollector = null
         synchronized(recordingTrafficLock) {trafficRoomId=id;trafficRoomKey=key.copyOf();trafficEpoch=epoch}
         mutableStudioRoles.value = null
+        mutableStudioEdits.value = emptyList()
         followCallStudio()
         settleName()
         settleLogo()

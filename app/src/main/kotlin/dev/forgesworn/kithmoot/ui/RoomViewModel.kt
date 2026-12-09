@@ -79,6 +79,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.currentCoroutineContext
 import dev.forgesworn.kithmoot.session.RoomWork
+import dev.forgesworn.kithmoot.session.RoomMix
+import dev.forgesworn.kithmoot.protocol.CallStudioControl
+import dev.forgesworn.kithmoot.protocol.CallStudioMixScope
 import dev.forgesworn.kithmoot.session.AssignmentSnapshot
 import dev.forgesworn.kithmoot.session.AvailableAssignmentAction
 import dev.forgesworn.kithmoot.storage.AssignmentVault
@@ -824,6 +827,9 @@ data class RoomState(
     val meetingModerator: Boolean = false,
     val delegatedStageRole: Boolean = false,
     val studioOwner: String? = null,
+    val roomMix: RoomMix? = null,
+    val mixSaving: Boolean = false,
+    val mixError: String? = null,
     val liveAudio: Boolean = false,
     /** The speakers the room's meeting policy names, on or off. */
     val meetingSpeakers: List<String> = emptyList(),
@@ -2764,6 +2770,7 @@ class RoomViewModel @JvmOverloads constructor(
     private val roomMembers: dev.forgesworn.kithmoot.epoch.RoomMembers = (application as KithMootApplication).roomMembers
     private val display = application.getSharedPreferences("kithmoot.display", android.content.Context.MODE_PRIVATE)
     private val callVolume = CallVolume(SharedPreferencesVolumeStore(display))
+    private val personalVolumeChanged = MutableStateFlow(0L)
     private val selectedWebApp: WebAppAddress get() = WebAppAddress.parse(_start.value.webAppAddress)
 
     /** Save only a valid explicit site choice; signing in holds its own snapshot. */
@@ -8219,6 +8226,23 @@ class RoomViewModel @JvmOverloads constructor(
                         ) else current
                     }
                 } }
+                scope.launch {
+                    val joined = _room.map { if (it.onCall) live.currentCall()?.id else null }.distinctUntilChanged()
+                    combine(work.studioEdits, work.studioRoles, work.meeting.state, live.epochState, joined) { _, _, _, epoch, call ->
+                        work.currentMix()?.takeIf {
+                            call == it.scope.call &&
+                                (epoch as? dev.forgesworn.kithmoot.session.RoomEpochState.Active)?.epoch?.toLong() == it.scope.epoch
+                        }
+                    }.collect { mix ->
+                        _room.update { current ->
+                            if (roomWork !== work) current
+                            else current.copy(
+                                roomMix = mix,
+                                mixError = current.mixError.takeIf { mix?.scope?.call == current.roomMix?.scope?.call },
+                            )
+                        }
+                    }
+                }
                 // A notice that stops being reposted turns unconfirmed, then
                 // goes, with nothing arriving to say so: the clock does.
                 scope.launch { while (isActive) { delay(30_000); if (roomWork === work) showRecording() } }
@@ -8718,7 +8742,11 @@ class RoomViewModel @JvmOverloads constructor(
             launch {
                 media.speakingGain = { device ->
                     live.participants.value.firstOrNull { p -> p.devices.any { it.device == device } }
-                        ?.let { callVolume.gainFor(it.participant).toDouble() } ?: 1.0
+                        ?.let { person ->
+                            val gain = callVolume.gainFor(person.participant).toDouble()
+                            val mix = _room.value.roomMix
+                            mix?.playbackGain("${person.participant}:${Roles.MIC}", gain) ?: gain
+                        } ?: 1.0
                 }
                 val micLive = _room.map { it.micOn && !it.micMuted }.distinctUntilChanged()
                 combine(media.speakingDevices, media.selfSpeaking, micLive, live.participants, meetingState) { devices, self, micOn, people, meeting ->
@@ -8801,35 +8829,31 @@ class RoomViewModel @JvmOverloads constructor(
             }
             launch { dev.forgesworn.kithmoot.telecom.CallTelecom.audio.collect { media.audioRouting.handToTelecom(it) } }
             launch {
+                val mixAndVolume = combine(_room.map { it.roomMix }.distinctUntilChanged(), personalVolumeChanged, ::Pair)
                 combine(media.remoteTracks, live.participants, live.localRoles, callHeld, meetingState) { remote, people, roles, held, meeting ->
-                    val mine = people.firstOrNull { it.participant == who.participant }
-                        ?.devices?.map { it.device }?.toSet() ?: emptySet()
                     val listeningHere = media.callActive && (roles.monitorDevice == null || roles.holdsMonitor)
-                    // Every remote audio track is judged the same way here
-                    // regardless of its advertised role - a microphone and a
-                    // screen share's own sound are both just "incoming
-                    // sound" once negotiated. See shouldPlayRemoteAudio.
-                    // Which participant each device belongs to, so a track
-                    // handed over on renegotiation still gets that person's
-                    // remembered volume rather than the untouched default.
-                    val deviceParticipant = people.flatMap { p -> p.devices.map { it.device to p.participant } }.toMap()
-                    // A receiver whose transceiver is not actually receiving
-                    // is the stale-muted-receiver shape H5 describes: it must
-                    // not keep playing over the live one.
+                    val byDevice = people.flatMap { person -> person.devices.map { it.device to person } }.toMap()
+                    val mine = people.firstOrNull { it.participant == who.participant }?.devices?.map { it.device }?.toSet().orEmpty()
                     remote.filter { it.receiving }.mapNotNull { track ->
-                        (track.track as? AudioTrack)?.let { audio ->
-                            // In meeting mode, nobody off the stage is played,
-                            // and a device nobody can be placed is off it.
-                            val play = !held && shouldPlayRemoteAudio(track.device, mine, listeningHere) &&
-                                !meetingGated(meeting.meeting, deviceParticipant[track.device])
-                            val gain = deviceParticipant[track.device]?.let(callVolume::gainFor) ?: CallVolume.DEFAULT_GAIN
-                            Triple(audio, play, gain)
-                        }
+                        val audio = track.track as? AudioTrack ?: return@mapNotNull null
+                        val person = byDevice[track.device]
+                        val role = track.role ?: person?.tracks?.firstOrNull { it.device == track.device && it.trackId == track.trackId }?.role
+                        val play = !held && shouldPlayRemoteAudio(track.device, mine, listeningHere) &&
+                            !meetingGated(meeting.meeting, person?.participant)
+                        val participant = person?.participant
+                        val source = if (participant != null && (role == Roles.MIC || role == Roles.SCREEN_AUDIO)) "$participant:$role" else null
+                        PlaybackInput(audio, play, participant, source)
                     }
-                }.collect { decisions ->
-                    for ((track, play, gain) in decisions) runCatching {
-                        track.setEnabled(play)
-                        track.setVolume(gain.toDouble())
+                }.combine(mixAndVolume) { inputs, (mix, _) -> inputs to mix }.collect { (inputs, mix) ->
+                    val activeMix = mix?.takeIf { it.scope.call == live.currentCall()?.id }
+                    val decisions = inputs.map { input ->
+                        val personal = input.participant?.let(callVolume::gainFor)?.toDouble() ?: 1.0
+                        val playback = activeMix?.playbackGain(input.source, personal) ?: personal
+                        runCatching {
+                            input.track.setEnabled(input.play)
+                            input.track.setVolume(playback)
+                        }
+                        Triple(input.track, input.play, personal)
                     }
                     // The recording uses this original call's authorised
                     // playback sources, including hold/monitor/meeting gates.
@@ -8837,7 +8861,7 @@ class RoomViewModel @JvmOverloads constructor(
                     // WebRtcEngine before its recording callback.
                     val compatible = !live.requiresLiveRecordingWarnings || live.currentCall()?.id?.let(live::liveRecordingCompatible)==true
                     runCatching { media.setRecordingInputs(
-                        if(compatible)decisions.filter { it.second }.associate { it.first to it.third.toDouble() } else emptyMap(),
+                        if(compatible)decisions.filter { it.second }.associate { it.first to it.third } else emptyMap(),
                         localAllowed = compatible && media.callActive && !callHeld.value &&
                             meetingAllows(meetingState.value.meeting, who.participant),
                     ) }.onFailure { stopNativeRecording(); note("Recording stopped: ${it.message ?: "audio capture failed"}") }
@@ -9095,15 +9119,10 @@ class RoomViewModel @JvmOverloads constructor(
         _room.update { state ->
             state.copy(tiles = state.tiles.map { if (it.participant == participant) it.copy(callVolume = clamped) else it })
         }
-        val media = engine ?: return
-        val devices = session?.participants?.value
-            ?.firstOrNull { it.participant == participant }
-            ?.devices?.map { it.device }?.toSet()
-            ?: return
-        for (track in media.remoteTracks.value) {
-            if (track.device in devices) (track.track as? AudioTrack)?.let { runCatching { it.setVolume(clamped.toDouble()) } }
-        }
+        personalVolumeChanged.update { it + 1 }
     }
+
+    private data class PlaybackInput(val track: AudioTrack, val play: Boolean, val participant: String?, val source: String?)
 
     /** Reads saved consent only. No owner or export authority is restored. */
     private suspend fun loadRoomSharing(live: RoomSession, record: SavedRoom, scope: CoroutineScope) {
@@ -10351,6 +10370,35 @@ class RoomViewModel @JvmOverloads constructor(
                 throw cancelled
             } catch (error: Exception) {
                 if (roomWork === work) note(error.message ?: "The stage could not be changed. Try again.")
+            }
+        }
+    }
+
+    fun editRoomMix(expected: CallStudioMixScope, source: String, control: CallStudioControl, value: Int) {
+        val work = roomWork ?: return
+        val state = _room.value
+        val mix = state.roomMix ?: return
+        if (!state.onCall || state.mixSaving || mix.scope != expected || control !in mix.editable || mix.value(source, control) == value) return
+        _room.update { it.copy(mixSaving = true, mixError = null) }
+        viewModelScope.launch {
+            var failure: String? = null
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    work.editStudioMix(expected, source, control, value)
+                    work.currentMix()
+                }
+                if (roomWork === work) _room.update { current ->
+                    if (current.onCall && updated?.scope?.call == current.roomMix?.scope?.call) current.copy(roomMix = updated)
+                    else current
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failure = error.message ?: "The mix change could not be confirmed. Try again."
+            } finally {
+                if (roomWork === work) _room.update { current ->
+                    current.copy(mixSaving = false, mixError = failure.takeIf { expected.call == current.roomMix?.scope?.call })
+                }
             }
         }
     }
