@@ -1,0 +1,46 @@
+{
+  "room": "abababababababababababababababababababababababababababababababab",
+  "authority": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+  "admin": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "moderator": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "host": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "policy": {
+    "op": "studio-roles",
+    "call": "00000000000000000000000000000000",
+    "epoch": 3,
+    "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "revision": 1200,
+    "roles": [
+      [
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "admin"
+      ],
+      [
+        "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "moderator"
+      ],
+      [
+        "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "host"
+      ]
+    ],
+    "sig": "23c0d315d285c916579e6c5db50384ffe80b4cea898c368accdfd8c60d868a2a2b0066682ab2b285b4cf459c5551dd7a76d269075d437d7bac3d72300dc9e132"
+  },
+  "revoked": {
+    "op": "studio-roles",
+    "call": "00000000000000000000000000000000",
+    "epoch": 3,
+    "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "revision": 1900,
+    "roles": [],
+    "sig": "c7271d8e299e1f509aff3b0f76330e9701155389b6fcada8d4ce6b984117a1b1816081bd766b8dfef3372e61909baa74fb8a017ffc0984d240e5254e0e94df3f"
+  },
+  "stage": {
+    "op": "studio-stage",
+    "call": "77777777777777777777777777777777",
+    "epoch": 3,
+    "meetingVersion": 42,
+    "participant": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "speaking": true
+  }
+}

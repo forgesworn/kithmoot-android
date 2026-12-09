@@ -822,6 +822,9 @@ data class RoomState(
     /** This device holds the room's authority key, so it may turn meeting
      *  mode on and off and choose the speakers. */
     val meetingModerator: Boolean = false,
+    val delegatedStageRole: Boolean = false,
+    val studioOwner: String? = null,
+    val liveAudio: Boolean = false,
     /** The speakers the room's meeting policy names, on or off. */
     val meetingSpeakers: List<String> = emptyList(),
     /** Raised hands: participant -> unix seconds raised. */
@@ -8169,6 +8172,8 @@ class RoomViewModel @JvmOverloads constructor(
                     authoritySecretKey=epochAuthorityHost?.inviterSecretKey,
                     recordingStops=recordingApplication.recordingStops,
                     participantRecordingCall={live.currentCall()?.id},
+                    stageCall = { live.currentCall()?.id },
+                    stageParticipants = { live.participants.value },
                     participantRecordingCompatible={live.currentCall()?.id?.let(live::participantRecordingCompatible)==true},
                     participantRecordingPublisher={state,allowed -> live.publishLiveRecordingConfirmed(state,allowed)},
                     liveRecordingPublisher=if(quiet==null)null else { state,allowed ->
@@ -8206,6 +8211,14 @@ class RoomViewModel @JvmOverloads constructor(
                     _room.update { if (roomWork === work) it.copy(recordingStopPending = pending != null) else it }
                 } }
                 scope.launch { work.meeting.state.collect { snapshot -> if (roomWork === work) adoptMeeting(snapshot) } }
+                scope.launch { work.studioRoles.collect { roles ->
+                    _room.update { current ->
+                        if (roomWork === work) current.copy(
+                            delegatedStageRole = roles?.roles?.get(current.selfParticipant)?.canManageStage == true,
+                            studioOwner = roles?.owner,
+                        ) else current
+                    }
+                } }
                 // A notice that stops being reposted turns unconfirmed, then
                 // goes, with nothing arriving to say so: the clock does.
                 scope.launch { while (isActive) { delay(30_000); if (roomWork === work) showRecording() } }
@@ -10314,16 +10327,32 @@ class RoomViewModel @JvmOverloads constructor(
      * Turn meeting mode on or off: only on the device that made the room.
      * Whoever runs the meeting is on its stage.
      */
-    fun setMeetingMode(on: Boolean) = moderate { work ->
-        work.setMeetingMode(on)
+    fun setMeetingMode(on: Boolean, audio: Boolean) = moderate { work ->
+        work.setMeetingMode(on, audio)
         null
     }
 
-    /** Put [participant] on the meeting's stage, or take them off it. */
-    fun setSpeaker(participant: String, speaking: Boolean) = moderate { work ->
-        work.setSpeaker(participant, speaking)
-        val name = personName(participant)
-        if (speaking) "$name is a speaker now." else "$name is no longer a speaker."
+    /** Put [participant] on the stage, or request the owner's approval as a delegate. */
+    fun setSpeaker(participant: String, speaking: Boolean) {
+        val work = roomWork?.takeIf { it.canManageStage }
+            ?: return note("The room owner, Admins and Moderators can change the stage.")
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                work.setSpeaker(participant, speaking)
+                if (roomWork === work) {
+                    val name = personName(participant)
+                    note(when {
+                        !work.moderator -> "Stage change requested for $name."
+                        speaking -> "$name is a speaker now."
+                        else -> "$name is no longer a speaker."
+                    })
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (roomWork === work) note(error.message ?: "The stage could not be changed. Try again.")
+            }
+        }
     }
 
     private fun moderate(change: suspend (RoomWork) -> String?) {
@@ -10375,6 +10404,7 @@ class RoomViewModel @JvmOverloads constructor(
         _room.update { it.copy(
             meetingOn = policy?.on == true,
             meetingSpeaker = can,
+            liveAudio = snapshot.liveAudio,
             handUp = me in snapshot.hands,
             handsRaised = snapshot.hands.keys.count { p -> !meetingAllows(policy, p) },
             meetingModerator = roomWork?.moderator == true,
@@ -10387,7 +10417,7 @@ class RoomViewModel @JvmOverloads constructor(
             recordingAllowed = roomWork?.canRecord == true,
         ) }
         // The host hears about a hand as it goes up, not one found in the log.
-        if (roomWork?.moderator == true) snapshot.hands.filter { (p, at) -> p !in before.hands && p != me && at >= epochSeconds() - 30 }
+        if (roomWork?.canManageStage == true) snapshot.hands.filter { (p, at) -> p !in before.hands && p != me && at >= epochSeconds() - 30 }
             .keys.firstOrNull()?.let { note("${personName(it)} raised their hand.") }
         if (!can) act { stopSendingForMeeting() }
         // Put on the stage, not let off it by the mode ending: that says so itself.

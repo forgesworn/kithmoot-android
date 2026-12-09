@@ -1,5 +1,7 @@
 package dev.forgesworn.kithmoot.session
 
+import dev.forgesworn.kithmoot.protocol.verifyAudioMeeting
+
 import dev.forgesworn.kithmoot.protocol.HAND_TTL_SECONDS
 import dev.forgesworn.kithmoot.protocol.MeetingPolicy
 import dev.forgesworn.kithmoot.protocol.RecordingNotice
@@ -49,6 +51,7 @@ data class MeetingSnapshot(
     val hands: Map<String, Long> = emptyMap(),
 ) {
     val meeting: MeetingPolicy? get() = policy?.policy
+    val liveAudio: Boolean get() = policy?.audio != null
     /** What the room should be told about recording at [now]. */
     fun recordingView(now: Long, calls: Set<String>? = null): RecordingView {
         val views = listOf(recordingView(recording?.notice, recording?.since ?: 0, recording?.heardAt ?: 0, now)) +
@@ -204,13 +207,21 @@ class RoomMeeting(
     private fun ingestMeeting(signed: SignedMeetingPolicy, sentAt: Long) {
         val auth = authority ?: return
         if (!verifyMeetingPolicy(roomId, signed.policy, signed.sig, auth)) return
+        val audio = signed.audio?.takeIf {
+            signed.policy.on && verifyAudioMeeting(roomId, signed.policy.version, it, auth)
+        }
         var news: MeetingNews? = null
         synchronized(this) {
             val before = mutable.value.policy
-            if (before != null && before.policy.version >= signed.policy.version) return
+            if (before != null && before.policy.version >= signed.policy.version) {
+                if (before.policy == signed.policy && before.audio == null && audio != null) {
+                    mutable.update { it.copy(policy = before.copy(audio = audio)) }
+                }
+                return
+            }
             mutable.update { snapshot ->
                 // A speaker's own raised hand has been answered.
-                snapshot.copy(policy = signed, hands = snapshot.hands.filterKeys { !(signed.policy.on && it in signed.policy.speakers) })
+                snapshot.copy(policy = signed.copy(audio = audio), hands = snapshot.hands.filterKeys { !(signed.policy.on && it in signed.policy.speakers) })
             }
             if (fresh(sentAt) && (before?.policy?.on == true) != signed.policy.on) {
                 news = if (signed.policy.on) MeetingNews.MeetingOn else MeetingNews.MeetingOff
