@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items as listItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.verticalScroll
@@ -48,6 +50,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.ui.RoomState
@@ -107,6 +111,7 @@ internal fun CallView(
     modifier: Modifier = Modifier,
     audioActivity: kotlinx.coroutines.flow.StateFlow<dev.forgesworn.kithmoot.media.CallAudioActivity>? = null,
     voiceRoster: Boolean = true,
+    audioStage: Boolean = false,
     microphoneGate: dev.forgesworn.kithmoot.media.MicrophoneGateSettings? = null,
     notices: @Composable () -> Unit = {},
 ) {
@@ -124,6 +129,36 @@ internal fun CallView(
         audioActivity = audioActivity, showAudio = true, roomId = state.roomId, micOn = state.micOn, micMuted = state.micMuted,
         microphoneGate = microphoneGate,
     )
+    val callerIds = state.currentCall?.participants?.toSet()
+    val callers = state.tiles.filter { it.isSelf || (callerIds?.contains(it.participant) ?: true) }
+    if (audioStage) {
+        val people = callers.filter { !it.isSelf || !hideSelf }
+        val (speakers, audience) = people.partition { it.participant in state.meetingSpeakers }
+        LazyColumn(
+            modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { notices() } }
+            for ((onStage, group) in listOf(true to speakers, false to audience)) {
+                if (group.isEmpty()) continue
+                val label = if (onStage) "Speakers" else "Audience"
+                item(key = label) {
+                    Text(label, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                }
+                listItems(group, key = { it.participant }) { tile ->
+                    AudioStageParticipant(
+                        tile = tile,
+                        context = context,
+                        onStage = onStage,
+                        onSetVolume = onSetVolume,
+                    )
+                }
+            }
+        }
+        return
+    }
     val present = state.tiles.filter { !it.isSelf }.map { it.participant }
     val speaker = rememberActiveSpeaker(state.speaking, present)
     // A strip tile tapped in a large call stays on the stage until tapped
@@ -131,8 +166,6 @@ internal fun CallView(
     var pinned by rememberSaveable(state.roomId, state.onCall) { mutableStateOf<String?>(null) }
     var shareDevice by rememberSaveable(state.roomId, state.onCall) { mutableStateOf<String?>(null) }
     val pin = pinned?.takeIf { it in present }
-    val callerIds = state.currentCall?.participants?.toSet()
-    val callers = state.tiles.filter { it.isSelf || (callerIds?.contains(it.participant) ?: true) }
     val voiceOnly = voiceRoster && state.onCall && callers.size >= 2 &&
         !state.cameraOn && !state.screenOn && state.tiles.none { it.hasVideo }
     val arrangement = if (voiceOnly) CallArrangement(

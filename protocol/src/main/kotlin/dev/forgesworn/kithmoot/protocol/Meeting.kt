@@ -66,7 +66,7 @@ private val SIG = Regex("[0-9a-f]{128}", RegexOption.IGNORE_CASE)
 data class MeetingPolicy(val on: Boolean, val speakers: List<String>, val version: Long)
 
 /** A verified policy and the signature it carried, so it can be reposted. */
-data class SignedMeetingPolicy(val policy: MeetingPolicy, val sig: String)
+data class SignedMeetingPolicy(val policy: MeetingPolicy, val sig: String, val audio: String? = null)
 
 /** Whether recording `id` (16 random bytes, lower-case hex) is running. */
 data class RecordingNotice(val on: Boolean, val id: String, val version: Long)
@@ -158,6 +158,16 @@ fun verifyMeetingPolicy(roomId: String, policy: MeetingPolicy, sig: String, auth
     return verifyDigest({ meetingMessage(roomId, policy) }, sig, authority)
 }
 
+/** Older clients still verify the speakers when they do not read the audio-first annotation. */
+private fun audioMeetingMessage(roomId: String, version: Long): ByteArray =
+    Digests.sha256("kithmoot/v1/audio-meeting:${requireRoomId(roomId)}:${requireVersion(version)}".toByteArray(Charsets.UTF_8))
+
+fun signAudioMeeting(roomId: String, version: Long, authoritySecretKey: ByteArray, auxRand: ByteArray = Entropy.bytes(32)): String =
+    Schnorr.sign(audioMeetingMessage(roomId, version), authoritySecretKey, auxRand).toHex()
+
+fun verifyAudioMeeting(roomId: String, version: Long, sig: String, authority: String): Boolean =
+    verifyDigest({ audioMeetingMessage(roomId, version) }, sig, authority)
+
 fun signRecordingNotice(roomId: String, notice: RecordingNotice, authoritySecretKey: ByteArray, auxRand: ByteArray = Entropy.bytes(32)): String {
     require(authoritySecretKey.size == 32) { "authority secret key must be 32 bytes" }
     return Schnorr.sign(recordingMessage(roomId, notice), authoritySecretKey, auxRand).toHex()
@@ -224,7 +234,8 @@ fun recordingView(notice: RecordingNotice?, since: Long, lastHeard: Long, now: L
 
 /** The chat body carrying a `meeting` control op. */
 fun encodeMeetingOp(signed: SignedMeetingPolicy): String = signed.policy.let {
-    "{\"op\":\"meeting\",\"on\":${it.on},\"speakers\":${speakersJson(it.speakers)},\"version\":${it.version},\"sig\":\"${signed.sig}\"}"
+    val audio = signed.audio?.takeIf(SIG::matches)?.let { signature -> ",\"audio\":\"$signature\"" }.orEmpty()
+    "{\"op\":\"meeting\",\"on\":${it.on},\"speakers\":${speakersJson(it.speakers)},\"version\":${it.version},\"sig\":\"${signed.sig}\"$audio}"
 }
 
 /** The chat body carrying a `recording` control op. */
@@ -246,8 +257,8 @@ private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitiv
 private fun JsonObject.version(): Long? =
     (this["version"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull?.takeIf { it in 0..MAX_SAFE_VERSION }
 
-private fun JsonObject.sig(): String? =
-    (this["sig"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { SIG.matches(it) }?.lowercase()
+private fun JsonObject.sig(key: String = "sig"): String? =
+    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf(SIG::matches)?.lowercase()
 
 /**
  * Decodes a `meeting` control op, or null when the text is not one, or is
@@ -262,7 +273,7 @@ fun decodeMeetingOp(body: String): SignedMeetingPolicy? = runCatching {
     canonicalSpeakers(speakers)
     val version = obj.version() ?: return null
     val sig = obj.sig() ?: return null
-    SignedMeetingPolicy(MeetingPolicy(on, speakers, version), sig)
+    SignedMeetingPolicy(MeetingPolicy(on, speakers, version), sig, obj.sig("audio"))
 }.getOrNull()
 
 /** Decodes a `recording` control op, or null. The id must already be lower case. */
