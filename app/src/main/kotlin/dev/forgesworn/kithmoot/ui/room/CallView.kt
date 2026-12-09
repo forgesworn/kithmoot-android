@@ -30,10 +30,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +56,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpSize
@@ -241,7 +246,7 @@ internal fun CallView(
                         placeholderPadding = placeholderPadding)
                 }
             CallLayoutMode.GRID -> Gallery(
-                arrangement.grid, galleryPages, galleryPage, { galleryPage = it }, gallerySpeakers,
+                state, arrangement.grid, galleryPages, galleryPage, { galleryPage = it }, gallerySpeakers,
                 Modifier.fillMaxSize().windowInsetsPadding(insets).padding(8.dp),
             ) { item, tileModifier, size -> Tile(item, tileModifier, cardSize = size) }
             CallLayoutMode.SPEAKER, CallLayoutMode.SHARE -> {
@@ -345,6 +350,7 @@ internal fun CallView(
 /** Larger galleries keep pictures readable by showing a bounded set at a time. */
 @Composable
 private fun Gallery(
+    state: RoomState,
     items: List<CallItem>,
     pages: CallGalleryPages,
     selection: Int,
@@ -354,8 +360,14 @@ private fun Gallery(
     tile: @Composable (CallItem, Modifier, DpSize) -> Unit,
 ) {
     if (items.isEmpty()) return
+    val pageStyle = MaterialTheme.typography.labelMedium
+    val speakerStyle = MaterialTheme.typography.bodySmall
+    // Reserve both lines once, so a speaker appearing never resizes the pictures.
+    val pagerHeight = with(LocalDensity.current) {
+        maxOf(CALL_GALLERY_PAGER_HEIGHT.dp, pageStyle.lineHeight.toDp() + speakerStyle.lineHeight.toDp() + 8.dp)
+    }
     BoxWithConstraints(modifier) {
-        val grid = callGalleryGrid(maxWidth.value, maxHeight.value, items.size)
+        val grid = callGalleryGrid(maxWidth.value, maxHeight.value, items.size, pagerHeight.value)
         val page = remember(items, grid.capacity, selection, speakers) {
             pages.update(items.map { it.participant }, grid.capacity, selection, speakers)
         }
@@ -364,18 +376,25 @@ private fun Gallery(
         Column(Modifier.fillMaxSize()) {
             GalleryRows(page.visible.mapNotNull(byId::get), grid, Modifier.weight(1f).fillMaxWidth(), tile)
             if (page.count > 1) {
-                val pagerColors = ButtonDefaults.textButtonColors(
+                val pagerColors = IconButtonDefaults.iconButtonColors(
                     contentColor = Color.White,
                     disabledContentColor = Color.LightGray.copy(alpha = 0.65f),
                 )
                 Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().height(pagerHeight),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = { onSelect(page.index - 1) }, enabled = page.index > 0, colors = pagerColors) { Text("Previous") }
-                    Text("Page ${page.index + 1} of ${page.count}", color = Color.White)
-                    TextButton(onClick = { onSelect(page.index + 1) }, enabled = page.index + 1 < page.count, colors = pagerColors) { Text("Next") }
+                    IconButton(onClick = { onSelect(page.index - 1) }, enabled = page.index > 0, colors = pagerColors) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Previous page")
+                    }
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Page ${page.index + 1} of ${page.count}", color = Color.White, style = pageStyle, maxLines = 1)
+                        SpeakingLine(state, offPage = byId.keys - page.visible)
+                    }
+                    IconButton(onClick = { onSelect(page.index + 1) }, enabled = page.index + 1 < page.count, colors = pagerColors) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Next page")
+                    }
                 }
             }
         }

@@ -195,7 +195,7 @@ class CallTileAudioUiTest {
             }
             val firstSize = ui.onNodeWithTag("gallery-$self").fetchSemanticsNode().boundsInRoot.size
 
-            ui.onNodeWithText("Next").performClick()
+            ui.onNodeWithContentDescription("Next page").performClick()
             ui.onNodeWithText("Page 2 of", substring = true).assertIsDisplayed()
             val pageTwo = ui.onAllNodes(SemanticsMatcher("gallery cards") {
                 it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("gallery-") == true
@@ -204,22 +204,65 @@ class CallTileAudioUiTest {
             ui.runOnIdle { state = state.copy(speaking = state.speaking + guests[29].participant) }
             ui.onNodeWithText("Page 2 of", substring = true).assertIsDisplayed()
             assertEquals(pageTwoTags, pageTwo.fetchSemanticsNodes().map { it.config[SemanticsProperties.TestTag] })
-            ui.onNodeWithText("Previous").performClick()
+            ui.onNodeWithContentDescription("Previous page").performClick()
             ui.waitUntil(timeoutMillis = 5_000) {
                 ui.onAllNodesWithTag("gallery-${guests[29].participant}").fetchSemanticsNodes().isNotEmpty()
             }
             ui.onNodeWithText("Guest 30").assertIsDisplayed()
             ui.onNodeWithText("Guest 31").assertIsDisplayed()
             screenshot("crowded-gallery-page-one.png")
-            while (ui.onAllNodesWithText("Next").fetchSemanticsNodes().single()
+            while (ui.onAllNodesWithContentDescription("Next page").fetchSemanticsNodes().single()
                     .config.getOrNull(SemanticsProperties.Disabled) == null) {
-                ui.onNodeWithText("Next").performClick()
+                ui.onNodeWithContentDescription("Next page").performClick()
             }
             val cards = ui.onAllNodes(SemanticsMatcher("gallery cards") {
                 it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("gallery-") == true
             }).fetchSemanticsNodes()
             assertEquals(listOf(firstSize), cards.map { it.boundsInRoot.size }.distinct())
             screenshot("crowded-gallery-final-page.png")
+        }
+    }
+
+    @Test fun large_text_gallery_names_an_off_page_speaker_without_moving_the_tiles() {
+        val guests = (1..20).map { index ->
+            peer.copy(participant = index.toString(16).padStart(64, '0'), micDevice = "guest-$index", name = "Guest $index")
+        }
+        var state by mutableStateOf(RoomState(roomId = "call", selfParticipant = self, selfDevice = "phone",
+            onCall = true, tiles = listOf(me) + guests))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 1.8f)) {
+                    androidx.compose.foundation.layout.Box(Modifier.width(320.dp)) {
+                        RoomScreen(state, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {}, {},
+                            modifier = Modifier.fillMaxSize(), chat = { Text("Chat here") })
+                    }
+                }
+            } } }
+            ui.onNodeWithText("Return").performClick()
+            ui.onNode(hasText("Next") or hasContentDescription("Next page")).performClick()
+            val page = ui.onNodeWithText("Page 2 of", substring = true)
+            val cards = ui.onAllNodes(SemanticsMatcher("gallery cards") {
+                it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("gallery-") == true
+            })
+            val before = cards.fetchSemanticsNodes().map { it.boundsInRoot }
+            val speaker = guests.last()
+            ui.onNodeWithTag("gallery-${speaker.participant}").assertDoesNotExist()
+            val hiddenSpeaker = ui.onNodeWithText("Speaking: ${speaker.name}")
+            hiddenSpeaker.assertDoesNotExist()
+
+            ui.runOnIdle { state = state.copy(speaking = setOf(speaker.participant)) }
+            hiddenSpeaker.assertIsDisplayed()
+            page.assertIsDisplayed()
+            assertEquals(before, cards.fetchSemanticsNodes().map { it.boundsInRoot })
+            screenshot("crowded-gallery-off-page-speaker.png")
+
+            ui.runOnIdle { state = state.copy(speaking = emptySet()) }
+            ui.waitUntil(timeoutMillis = 4_000) {
+                ui.onAllNodesWithText("Speaking: ${speaker.name}").fetchSemanticsNodes().isEmpty()
+            }
+            page.assertIsDisplayed()
+            assertEquals(before, cards.fetchSemanticsNodes().map { it.boundsInRoot })
         }
     }
 

@@ -186,7 +186,9 @@ internal data class CallGalleryGrid(val capacity: Int, val columns: Int, val wid
 
 /** Fit equal, named tiles in the view. A partial final page uses the same
  *  dimensions as the full page, with its shorter rows centred. */
-internal fun callGalleryGrid(width: Float, height: Float, count: Int): CallGalleryGrid {
+internal fun callGalleryGrid(
+    width: Float, height: Float, count: Int, pagerHeight: Float = CALL_GALLERY_PAGER_HEIGHT.toFloat(),
+): CallGalleryGrid {
     val landscape = width > height
     val aspect = if (landscape) 1.5f else .8f
     val floor = if (landscape) 128f else maxOf(118f, width * .39f)
@@ -204,7 +206,7 @@ internal fun callGalleryGrid(width: Float, height: Float, count: Int): CallGalle
 
     val whole = fit(height, count.coerceIn(1, 9))
     if (count <= 9 && (whole.width >= floor || count == 1)) return whole
-    val pageHeight = (height - CALL_GALLERY_PAGER_HEIGHT).coerceAtLeast(0f)
+    val pageHeight = (height - pagerHeight).coerceAtLeast(0f)
     return (minOf(9, count - 1) downTo 2).asSequence()
         .map { fit(pageHeight, it) }
         .firstOrNull { it.width >= floor }

@@ -159,6 +159,9 @@ class CallLayoutTest {
         val crowdedPhone = callGalleryGrid(390f, 650f, 32)
         assertEquals(6, crowdedPhone.capacity)
         assertTrue(crowdedPhone.width >= 152f)
+        val largeText = callGalleryGrid(390f, 650f, 32, pagerHeight = 72f)
+        assertEquals(4, largeText.capacity)
+        assertTrue(largeText.width >= crowdedPhone.width)
     }
 
     @Test
