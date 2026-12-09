@@ -1,3 +1,10 @@
+## 0.6.223 (246) — New donkey GIFs and emoji collections
+
+Chat adds Donkey Side-eye and Belly Laugh alongside the three original GIFs.
+The Rabbit hole and Room Signals emoji collections work in chat and reactions.
+Room Signals includes 39 manually chosen icons for availability, access needs
+and self-expression. Its artwork is by TheCryptoDonkey, under the MIT licence.
+
 ## 0.6.195 (218) — Saved conversations
 
 Persistent ordinary rooms keep up to 2,000 conversation records within 4 MiB in a device-encrypted, no-backup file scoped to the room, participant and device. This starts when this version receives verified messages. Edits and retractions apply in search and in the timeline. Forgetting the room removes its saved history. Quiet, anonymous, time-limited and self-destructing rooms do not keep this archive.

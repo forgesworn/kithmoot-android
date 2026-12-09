@@ -28,6 +28,8 @@ fun originalArtworkDrawable(slug: String): Int = when (slug) {
     "coffee" -> R.drawable.km_coffee
     "handshake" -> R.drawable.km_handshake
     "donkey-laugh" -> R.drawable.km_donkey_laugh
+    "donkey-belly-laugh" -> R.drawable.km_donkey_belly_laugh
+    "donkey-sideeye" -> R.drawable.km_donkey_sideeye
     "donkey-facepalm" -> R.drawable.km_donkey_facepalm
     "donkey-bitcoin" -> R.drawable.km_donkey_bitcoin
     else -> error("Unknown original artwork")

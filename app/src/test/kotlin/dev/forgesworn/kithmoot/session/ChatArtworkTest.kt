@@ -121,7 +121,7 @@ class ChatArtworkTest {
 
     @Test fun `all known hashes resolve only the reviewed local PNGs and acted GIFs`() {
         val images = searchMediaCatalogue("", true) + searchMediaCatalogue("", false)
-        assertEquals(31, images.size)
+        assertEquals(35, images.size)
         images.forEach { image ->
             val reference = catalogueArtwork(image)
             assertEquals(image, resolveCatalogueArtwork(reference))
