@@ -48,6 +48,7 @@ fun VideoSurface(
     modifier: Modifier = Modifier,
     mirror: Boolean = false,
     isScreenShare: Boolean = false,
+    fitCamera: Boolean = false,
     onFirstFrame: () -> Unit = {},
     onAspectChanged: ((Float) -> Unit)? = null,
     /** Drawn over the picture itself, in the box the frame is fitted to
@@ -116,7 +117,7 @@ fun VideoSurface(
         // cannot letterbox a view forced to fill a square tile. Fit the view
         // itself to the decoded frame. Keep a single AndroidView as the size
         // changes so orientation and framing updates keep the same renderer.
-        val (width, height) = if (isScreenShare) fitPicture(maxWidth.value, maxHeight.value, aspect.floatValue)
+        val (width, height) = if (isScreenShare || fitCamera) fitPicture(maxWidth.value, maxHeight.value, aspect.floatValue)
             else frameCamera(maxWidth.value, maxHeight.value, aspect.floatValue, compactCamera)
         Box(Modifier.size(width.dp, height.dp)) {
             AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize(), update = { view ->

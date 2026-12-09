@@ -194,6 +194,7 @@ internal fun CallTile(
     cardSize: DpSize? = null,
     galleryCamera: Boolean = false,
     onCameraAspectChanged: ((Float?) -> Unit)? = null,
+    fitCamera: Boolean = false,
 ) {
     val name = context.nameOf(tile)
     val speaking = tile.participant in context.speaking && !item.isScreen
@@ -228,7 +229,9 @@ internal fun CallTile(
     // Fixed boxes, including the featured stage, keep the label on the picture.
     val sideInset = if (upright && cardSize == null) {
         val width = tileBounds.width.toFloat()
-        val framedWidth = frameCamera(width, tileBounds.height.toFloat(), aspect, compactCamera).first
+        val height = tileBounds.height.toFloat()
+        val framedWidth = if (fitCamera) fitPicture(width, height, aspect).first
+            else frameCamera(width, height, aspect, compactCamera).first
         with(LocalDensity.current) { ((width - framedWidth) / 2).toDp() }
     } else 0.dp
     Box(
@@ -264,6 +267,7 @@ internal fun CallTile(
                     modifier = Modifier.fillMaxSize(),
                     mirror = mirroredPane(tile.isSelf, pane.role, context.mirrorSelf),
                     isScreenShare = item.isScreen,
+                    fitCamera = fitCamera,
                     compactCamera = compactCamera,
                     shape = if (item.isScreen) RectangleShape else shape,
                     // Aspect-aware galleries can enlarge a live card between frames.

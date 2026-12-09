@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -59,6 +60,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpSize
@@ -199,6 +201,7 @@ internal fun CallView(
         placeholderPadding: PaddingValues = PaddingValues(0.dp),
         cardSize: DpSize? = null,
         onCameraAspectChanged: ((Float?) -> Unit)? = null,
+        fitCamera: Boolean = false,
     ) {
         val tile = byId[item.participant] ?: return
         CallTile(
@@ -219,6 +222,7 @@ internal fun CallView(
             cardSize = cardSize,
             galleryCamera = arrangement.mode == CallLayoutMode.GRID,
             onCameraAspectChanged = onCameraAspectChanged,
+            fitCamera = fitCamera,
         )
     }
 
@@ -226,7 +230,8 @@ internal fun CallView(
         val landscape = maxWidth > maxHeight
         val preferredPreview = if (landscape) DpSize(212.dp, 140.dp) else DpSize(168.dp, 190.dp)
         var previewAspect by remember(arrangement.floating?.participant) { mutableFloatStateOf(0f) }
-        val previewSize = if (previewAspect > 0f) {
+        var stageAspect by remember(arrangement.stage?.participant) { mutableFloatStateOf(0f) }
+        val insetPreview = if (previewAspect > 0f) {
             val widthLimit = minOf(preferredPreview.width, maxWidth * .42f)
             val heightLimit = minOf(if (landscape) 166.dp else 250.dp, maxHeight * .46f)
             val (width, height) = fitPicture(widthLimit.value, heightLimit.value, previewAspect)
@@ -235,6 +240,27 @@ internal fun CallView(
             val scale = minOf(1f, maxWidth * .42f / preferredPreview.width, maxHeight * .46f / preferredPreview.height)
             DpSize(preferredPreview.width * scale, preferredPreview.height * scale)
         }
+        val horizontalInsets = insets.only(WindowInsetsSides.Horizontal)
+        val direction = LocalLayoutDirection.current
+        val density = LocalDensity.current
+        val safeWidth = maxWidth - with(density) {
+            (horizontalInsets.getLeft(this, direction) + horizontalInsets.getRight(this, direction)).toDp()
+        }
+        // Centre the two pictures when the portrait caller can use the full stage height.
+        val spareWidth = safeWidth - maxHeight * stageAspect
+        val pairedPreview = if (arrangement.mode == CallLayoutMode.ONE_TO_ONE && arrangement.floating != null &&
+            previewAspect > 0f && stageAspect > 0f && stageAspect < 1f &&
+            spareWidth >= insetPreview.width + CALL_PREVIEW_MARGIN * 3
+        ) {
+            val widthLimit = minOf(preferredPreview.width, spareWidth - CALL_PREVIEW_MARGIN * 3)
+            val heightLimit = minOf(250.dp, maxHeight * .56f)
+            val (width, height) = fitPicture(widthLimit.value, heightLimit.value, previewAspect)
+            DpSize(width.dp, height.dp)
+        }
+        else null
+        val previewSize = pairedPreview ?: insetPreview
+        val previewReserve = previewSize.width + CALL_PREVIEW_MARGIN
+        val pairMargin = pairedPreview?.let { (spareWidth - previewReserve) / 2f }
         val previewBottomPadding = 4.dp
         // Keep the avatar and its message in the part of the stage beside the
         // preview in landscape, or above or below it on an upright phone.
@@ -254,8 +280,14 @@ internal fun CallView(
             }
             CallLayoutMode.ONE_TO_ONE ->
                 arrangement.stage?.let {
-                    Tile(it, Modifier.fillMaxSize(), large = true, fullBleed = true,
-                        placeholderPadding = placeholderPadding)
+                    val stage = if (pairMargin != null) Modifier.windowInsetsPadding(horizontalInsets)
+                        .absolutePadding(
+                            left = if (previewCorner.left) previewReserve else 0.dp,
+                            right = if (previewCorner.left) 0.dp else previewReserve,
+                        ) else Modifier
+                    Tile(it, stage.fillMaxSize(), large = true, fullBleed = true,
+                        placeholderPadding = placeholderPadding,
+                        onCameraAspectChanged = { stageAspect = it ?: 0f }, fitCamera = pairMargin != null)
                 }
             CallLayoutMode.GRID -> Gallery(
                 state, arrangement.grid, galleryPages, galleryPage, { galleryPage = it }, gallerySpeakers,
@@ -320,7 +352,9 @@ internal fun CallView(
                     previewCorner = it
                     displayPreferences.edit().putString(PREVIEW_CORNER_KEY, it.name).apply()
                 },
-                modifier = Modifier.windowInsetsPadding(insets).padding(bottom = previewBottomPadding),
+                modifier = Modifier.windowInsetsPadding(insets)
+                    .padding(horizontal = pairMargin?.minus(CALL_PREVIEW_MARGIN) ?: 0.dp)
+                    .padding(bottom = previewBottomPadding),
             ) { placed ->
                 CallTile(
                     tile = tile,

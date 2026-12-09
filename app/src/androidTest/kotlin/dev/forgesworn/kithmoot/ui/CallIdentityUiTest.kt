@@ -13,7 +13,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
@@ -518,6 +520,104 @@ class CallIdentityUiTest {
             source.capturerObserver.onCapturerStopped()
             track.dispose()
             source.dispose()
+            factory.dispose()
+            egl.release()
+        }
+    }
+
+    @Test fun twoPortraitCamerasUseTheSpaceBesideEachOtherInAWideCall() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
+        val egl = EglBase.create()
+        val factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
+        val sources = List(2) { factory.createVideoSource(false) }
+        val tracks = sources.mapIndexed { index, source -> factory.createVideoTrack("paired-camera-$index", source) }
+        val panes = tracks.mapIndexed { index, track -> TileTrack("camera-$index", track.id(), Roles.CAMERA) }
+        val self = "11".repeat(32)
+        val other = "22".repeat(32)
+        val state = RoomState(roomId = "call", onCall = true, selfParticipant = self, selfDevice = panes[1].device,
+            tiles = listOf(ParticipantTile(other, false, 1, listOf(panes[0]), null, false, name = "Ada"),
+                ParticipantTile(self, true, 1, listOf(panes[1]), null, false, name = "Alex")))
+        val videos = panes.zip(tracks).associate { (pane, track) -> "${pane.device}|${pane.role}" to track }
+        sources.forEach { it.capturerObserver.onCapturerStarted(true) }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CallView(state, videos, egl, remember { CallChrome() }, CallLayoutChoice.AUTOMATIC,
+                            swapped = false, onSwap = {}, hideSelf = false, onExpandScreen = {}, onSetVolume = { _, _ -> },
+                            alone = {}, modifier = Modifier.size(740.dp, 420.dp).testTag("wide-call"))
+                    }
+                } } }
+                val preview = ui.onNodeWithTag("call-floating-picture").assertIsDisplayed()
+                fun emit() {
+                    pushCameraFrame(sources[0], rotation = 90, shortSide = 144)
+                    pushCameraFrame(sources[1], rotation = 90)
+                }
+                fun pictureBounds(): List<Rect> {
+                    var result = emptyList<Rect>()
+                    scenario.onActivity { activity ->
+                        result = videoTextures(activity.window.decorView).map { picture ->
+                            val origin = IntArray(2)
+                            picture.getLocationInWindow(origin)
+                            Rect(origin[0].toFloat(), origin[1].toFloat(),
+                                (origin[0] + picture.width).toFloat(), (origin[1] + picture.height).toFloat())
+                        }
+                    }
+                    return result
+                }
+                ui.waitUntil(8_000) {
+                    emit()
+                    val boxes = pictureBounds()
+                    boxes.size == 2 && abs(boxes[1].width / boxes[1].height - 9f / 16f) < .025f
+                }
+                var renderers = emptyList<TextureView>()
+                scenario.onActivity { renderers = videoTextures(it.window.decorView) }
+                val stage = ui.onNodeWithTag("wide-call").fetchSemanticsNode().boundsInWindow
+                fun checkSide(left: Boolean, file: String) {
+                    val moves = preview.fetchSemanticsNode().config[SemanticsActions.CustomActions]
+                    val corner = if (left) "bottom left" else "bottom right"
+                    ui.runOnIdle { moves.single { it.label.endsWith(corner) }.action() }
+                    ui.waitUntil(8_000) {
+                        emit()
+                        val (ada, mine) = pictureBounds()
+                        val gap = if (left) ada.left - mine.right else mine.left - ada.right
+                        val centre = (minOf(ada.left, mine.left) + maxOf(ada.right, mine.right)) / 2
+                        abs(ada.width / ada.height - 9f / 20f) < .01f && gap in (stage.width / 110f)..(stage.width / 45f) &&
+                            abs(centre - stage.center.x) <= 2f
+                    }
+                    val (ada, mine) = pictureBounds()
+                    assertTrue("Full portrait stage: $ada in $stage", ada.height >= stage.height - 2)
+                    assertTrue("Readable portrait preview: $mine", mine.height > stage.height * .40f)
+                    assertEquals(stage.center.x, (minOf(ada.left, mine.left) + maxOf(ada.right, mine.right)) / 2, 2f)
+                    val name = ui.onNodeWithText("Ada").fetchSemanticsNode().boundsInWindow
+                    assertTrue("Ada's label sits on the portrait picture: $name / $ada", name.left >= ada.left && name.right <= ada.right)
+                    ui.waitUntil(8_000) {
+                        emit()
+                        val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                        try {
+                            val filled = listOf(ada, mine).all { picture ->
+                                listOf(.1f, .5f, .9f).all { x ->
+                                    Color.red(screenshot.getPixel((picture.left + picture.width * x).roundToInt(),
+                                        (picture.top + picture.height * .21f).roundToInt())) > 175
+                                }
+                            }
+                            if (filled) File(context.getExternalFilesDir("ui-proof"), file).outputStream().use {
+                                screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
+                            }
+                            filled
+                        } finally { screenshot.recycle() }
+                    }
+                }
+                checkSide(false, "paired-portrait-right.png")
+                checkSide(true, "paired-portrait-left.png")
+                scenario.onActivity { assertEquals(renderers, videoTextures(it.window.decorView)) }
+            }
+        } finally {
+            sources.forEach { it.capturerObserver.onCapturerStopped() }
+            tracks.forEach { it.dispose() }
+            sources.forEach { it.dispose() }
             factory.dispose()
             egl.release()
         }
