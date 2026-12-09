@@ -76,41 +76,81 @@ class CallIdentityUiTest {
         }
     }
 
-    @Test fun replacingACameraTrackKeepsThePictureWithoutShowingConnectingAgain() {
+    @Test fun cameraPlaceholderWaitsForTheTextureAndTrackReplacementKeepsThePicture() {
+        checkTrackPresentation(Roles.CAMERA)
+    }
+
+    @Test fun screenPlaceholderWaitsForTheTextureAndTrackReplacementKeepsThePicture() {
+        checkTrackPresentation(Roles.SCREEN)
+    }
+
+    private fun checkTrackPresentation(role: String) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(instrumentation.targetContext).createInitializationOptions())
         val egl = EglBase.create()
         val factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
         val source = factory.createVideoSource(false)
         val spare = factory.createVideoSource(false)
-        val original = factory.createVideoTrack("original-camera", source)
-        val replacement = factory.createVideoTrack("reconnected-camera", spare)
+        val original = factory.createVideoTrack("original-picture", source)
+        val replacement = factory.createVideoTrack("reconnected-picture", spare)
         val participant = "22".repeat(32)
         val device = "33".repeat(32)
         var active by mutableStateOf(original)
-        val pane = TileTrack(device, original.id(), Roles.CAMERA)
-        val tile = ParticipantTile(participant, false, 1, listOf(pane), null, false)
+        val pane = TileTrack(device, original.id(), role)
+        val tile = ParticipantTile(participant, false, 1, listOf(pane), null, false, name = "Ada")
+        val item = CallItem(participant, screen = pane.takeIf { role == Roles.SCREEN })
         source.capturerObserver.onCapturerStarted(true)
+        spare.capturerObserver.onCapturerStarted(true)
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent { KithMootTheme {
-                    CallTile(tile, CallItem(participant), CallTileContext(
-                        mapOf("$device|${Roles.CAMERA}" to active), egl, emptyMap(), emptyMap(),
+                    CallTile(tile, item, CallTileContext(
+                        mapOf("$device|$role" to active), egl, emptyMap(), emptyMap(),
                         false, "self", emptySet(), emptyMap(),
-                    ), Modifier.fillMaxSize(), large = true)
+                    ), Modifier.fillMaxSize().testTag("presentation-tile"), large = true)
                 } } }
-                ui.onNodeWithText("Connecting video…").assertIsDisplayed()
-                val frame = VideoFrame(JavaI420Buffer.allocate(320, 240), 0, System.nanoTime())
-                try { source.capturerObserver.onFrameCaptured(frame) } finally { frame.release() }
-                ui.waitUntil(5_000) { ui.onAllNodesWithText("Connecting video…").fetchSemanticsNodes().isEmpty() }
+                val connecting = ui.onNodeWithText("Connecting video…").assertIsDisplayed()
+                lateinit var renderer: TextureView
+                lateinit var texture: SurfaceTexture
+                scenario.onActivity { activity ->
+                    renderer = videoTextures(activity.window.decorView).single()
+                    texture = checkNotNull(renderer.surfaceTexture)
+                    // Stop only EGL delivery. Decoded frames can still reach
+                    // the tile while its texture holds no rendered picture.
+                    renderer.surfaceTextureListener!!.onSurfaceTextureDestroyed(texture)
+                }
+                pushCameraFrame(source, rotation = 0)
+                ui.waitForIdle()
+                connecting.assertIsDisplayed()
 
-                // The replacement has no frames yet. The existing camera
-                // tile has a picture and must not flash its startup avatar.
+                scenario.onActivity {
+                    renderer.surfaceTextureListener!!.onSurfaceTextureAvailable(texture, renderer.width, renderer.height)
+                }
+                val bounds = ui.onNodeWithTag("presentation-tile").fetchSemanticsNode().boundsInWindow
+                // Sample inside the picture and clear of the centred avatar.
+                val sampleX = (bounds.left + bounds.width * .28f).roundToInt()
+                val sampleY = bounds.center.y.roundToInt()
+                fun pictureLuma(): Int {
+                    val image = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                    return try { Color.red(image.getPixel(sampleX, sampleY)) }
+                    finally { image.recycle() }
+                }
+                ui.waitUntil(5_000) {
+                    pushCameraFrame(source, rotation = 0)
+                    pictureLuma() > 175 && ui.onAllNodesWithText("Connecting video…").fetchSemanticsNodes().isEmpty()
+                }
                 ui.runOnIdle { active = replacement }
-                ui.onNodeWithText("Connecting video…").assertDoesNotExist()
+                connecting.assertDoesNotExist()
+                assertTrue("The previous picture is still drawn while the replacement has no frame", pictureLuma() > 175)
+                ui.waitUntil(5_000) {
+                    pushCameraFrame(spare, rotation = 0, luminance = 120)
+                    pictureLuma() in 95..155 && ui.onAllNodesWithText("Connecting video…").fetchSemanticsNodes().isEmpty()
+                }
+                scenario.onActivity { assertSame(renderer, videoTextures(it.window.decorView).single()) }
             }
         } finally {
             source.capturerObserver.onCapturerStopped()
+            spare.capturerObserver.onCapturerStopped()
             original.dispose()
             replacement.dispose()
             source.dispose()
@@ -995,9 +1035,9 @@ class CallIdentityUiTest {
         else -> emptyList()
     }
 
-    private fun pushCameraFrame(source: VideoSource, rotation: Int, shortSide: Int = 180) {
+    private fun pushCameraFrame(source: VideoSource, rotation: Int, shortSide: Int = 180, luminance: Int = 220) {
         val buffer = JavaI420Buffer.allocate(320, shortSide)
-        for (i in 0 until buffer.dataY.capacity()) buffer.dataY.put(i, 220.toByte())
+        for (i in 0 until buffer.dataY.capacity()) buffer.dataY.put(i, luminance.toByte())
         for (plane in listOf(buffer.dataU, buffer.dataV)) {
             for (i in 0 until plane.capacity()) plane.put(i, 128.toByte())
         }

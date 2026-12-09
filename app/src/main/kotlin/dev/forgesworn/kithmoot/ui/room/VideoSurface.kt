@@ -32,6 +32,7 @@ import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * One video track on screen.
@@ -62,7 +63,7 @@ fun VideoSurface(
 ) {
     val renderer: View = if (useTexture) {
         val context = LocalContext.current
-        val texture = remember(eglBase) { RoomVideoTexture(context, eglBase) }
+        val texture = remember(eglBase) { RoomVideoTexture(context, eglBase, usePresentationTimestamp = true) }
         SideEffect { texture.setMirror(mirror) }
         DisposableEffect(texture) { onDispose { texture.release() } }
         texture
@@ -86,12 +87,28 @@ fun VideoSurface(
     val aspectChanged = rememberUpdatedState(onAspectChanged)
     DisposableEffect(track, renderer) {
         val active = AtomicBoolean(true)
+        val texture = renderer as? RoomVideoTexture
+        val firstSubmitted = AtomicLong(Long.MAX_VALUE)
+        texture?.onPicturePresented = { time ->
+            if (active.get() && time >= firstSubmitted.get()) {
+                texture.onPicturePresented = null
+                firstFrame.value()
+            }
+        }
         var reported = false
         var lastAspect = 0f
         val sink = VideoSink { frame ->
-            renderVideo.onFrame(frame)
+            val presentationTimeNs = if (texture != null) System.nanoTime() else 0L
+            if (!active.get()) return@VideoSink
             val ratio = frame.rotatedWidth.toFloat() / frame.rotatedHeight.coerceAtLeast(1)
             val first = !reported
+            if (texture != null) {
+                // Compare local presentation times across track changes.
+                // A pending buffer from the old source must not clear the
+                // replacement's placeholder or its recovery timer.
+                if (first) firstSubmitted.set(presentationTimeNs)
+                texture.present(frame, presentationTimeNs)
+            } else renderVideo.onFrame(frame)
             if (ratio != lastAspect || first) {
                 lastAspect = ratio
                 reported = true
@@ -99,7 +116,7 @@ fun VideoSurface(
                     if (active.get()) {
                         aspect.floatValue = ratio
                         aspectChanged.value?.invoke(ratio)
-                        if (first) firstFrame.value()
+                        if (first && texture == null) firstFrame.value()
                     }
                 }
             }
@@ -107,6 +124,7 @@ fun VideoSurface(
         runCatching { track.addSink(sink) }
         onDispose {
             active.set(false)
+            texture?.onPicturePresented = null
             runCatching { track.removeSink(sink) }
         }
     }
