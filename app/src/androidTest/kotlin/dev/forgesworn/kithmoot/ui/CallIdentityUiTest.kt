@@ -146,6 +146,8 @@ class CallIdentityUiTest {
                     pushCameraFrame(spare, rotation = 0, luminance = 120)
                     pictureLuma() in 95..155 && ui.onAllNodesWithText("Connecting video…").fetchSemanticsNodes().isEmpty()
                 }
+                ui.mainClock.advanceTimeBy(1_500)
+                connecting.assertDoesNotExist()
                 scenario.onActivity { assertSame(renderer, videoTextures(it.window.decorView).single()) }
             }
         } finally {

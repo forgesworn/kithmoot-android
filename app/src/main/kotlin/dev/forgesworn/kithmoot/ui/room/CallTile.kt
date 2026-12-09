@@ -262,7 +262,9 @@ internal fun CallTile(
         LaunchedEffect(track, renderedTrack) {
             if (renderedTrack != null && renderedTrack !== track) {
                 delay(PICTURE_GRACE_MS)
-                renderedTrack = null
+                // The renderer may have presented the replacement just
+                // before this delay ended, before Compose restarts the effect.
+                if (renderedTrack !== track) renderedTrack = null
             }
         }
         if (pane != null && track != null && eglBase != null) {
