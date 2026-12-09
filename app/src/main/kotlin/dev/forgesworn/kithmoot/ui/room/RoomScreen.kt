@@ -248,6 +248,7 @@ fun RoomScreen(
     onSetMeetingMode: (Boolean, Boolean) -> Unit = { _, _ -> },
     /** The host puts somebody on the meeting's stage, or takes them off it. */
     onSetSpeaker: (String, Boolean) -> Unit = { _, _ -> },
+    onEditRoomMix: (dev.forgesworn.kithmoot.protocol.CallStudioMixScope, String, dev.forgesworn.kithmoot.protocol.CallStudioControl, Int) -> Unit = { _, _, _, _ -> },
     onSelectSharingParticipant: (String, Boolean) -> Unit = { _, _ -> },
     onStartRoomSharing: () -> Unit = {},
     onStopRoomSharing: () -> Unit = {},
@@ -345,6 +346,7 @@ fun RoomScreen(
         onRetryRecordingStop = onRetryRecordingStop,
         onSetMeetingMode = onSetMeetingMode,
         onSetSpeaker = onSetSpeaker,
+        onEditRoomMix = onEditRoomMix,
         onSelectSharingParticipant = onSelectSharingParticipant,
         onStartRoomSharing = onStartRoomSharing,
         onStopRoomSharing = onStopRoomSharing,
@@ -430,6 +432,7 @@ private class RoomScreenActions(
     val onRetryRecordingStop: () -> Unit,
     val onSetMeetingMode: (Boolean, Boolean) -> Unit,
     val onSetSpeaker: (String, Boolean) -> Unit,
+    val onEditRoomMix: (dev.forgesworn.kithmoot.protocol.CallStudioMixScope, String, dev.forgesworn.kithmoot.protocol.CallStudioControl, Int) -> Unit,
     val onSelectSharingParticipant: (String, Boolean) -> Unit,
     val onStartRoomSharing: () -> Unit,
     val onStopRoomSharing: () -> Unit,
@@ -541,6 +544,11 @@ private fun RoomScreenContent(
     var meetingOpen by rememberSaveable(state.roomId, state.selfParticipant, state.canManageMeetingStage) { mutableStateOf(false) }
     if (meetingOpen && state.canManageMeetingStage && !actions.lockedCallOnly && !actions.inPictureInPicture) {
         MeetingSheet(state, { meetingOpen = false }, actions.onSetMeetingMode, actions.onSetSpeaker)
+    }
+    val mix = state.roomMix.takeIf { state.onCall && !actions.lockedCallOnly && !actions.inPictureInPicture }
+    var mixerOpen by remember(state.roomId, state.selfParticipant, mix?.scope?.call) { mutableStateOf(false) }
+    if (mix != null && mixerOpen) {
+        RoomMixerSheet(state, mix, { mixerOpen = false }, actions.onEditRoomMix)
     }
     val chatState = rememberSaveableStateHolder()
     val chatVisit = remember(state.roomId, state.selfParticipant, state.selfDevice) { ChatVisitState() }
@@ -987,7 +995,7 @@ private fun RoomScreenContent(
             }
         }
         val showModeration = state.onCall && state.canManageMeetingStage && !actions.lockedCallOnly && !actions.inPictureInPicture
-        if (state.recording != dev.forgesworn.kithmoot.protocol.RecordingView.Off || state.recordingStopPending || state.meetingOn || showModeration ||
+        if (state.recording != dev.forgesworn.kithmoot.protocol.RecordingView.Off || state.recordingStopPending || state.meetingOn || showModeration || mix != null ||
             (state.onCall && state.recordingAllowed && !actions.lockedCallOnly && !actions.inPictureInPicture &&
                 (state.nativeRecording || state.nativeRecordingPreparing || state.nativeRecordingBusy))) {
             // With the header hidden on a call, nothing else keeps these
@@ -1025,7 +1033,8 @@ private fun RoomScreenContent(
                     }
                 }
                 MeetingNotice(state, actions.onRaiseHand, onOpenMeeting =
-                    if (!actions.lockedCallOnly && !actions.inPictureInPicture) ({ meetingOpen = true }) else null)
+                    if (!actions.lockedCallOnly && !actions.inPictureInPicture) ({ meetingOpen = true }) else null,
+                    onOpenMixer = mix?.let { { mixerOpen = true } })
             }
         }
 

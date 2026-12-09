@@ -214,10 +214,11 @@ internal fun MeetingNotice(
     onRaiseHand: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     onOpenMeeting: (() -> Unit)? = null,
+    onOpenMixer: (() -> Unit)? = null,
 ) {
     val showModeration = state.canManageMeetingStage && onOpenMeeting != null
     val line = meetingLine(state)
-    if (line == null && (!showModeration || !state.onCall)) return
+    if (line == null && (!showModeration || !state.onCall) && onOpenMixer == null) return
     val showHand = state.meetingOn && !state.meetingSpeaker
     Surface(
         modifier.fillMaxWidth(),
@@ -231,6 +232,7 @@ internal fun MeetingNotice(
                     Text(line, Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.bodySmall)
                 }
                 if (showModeration) TextButton(onClick = onOpenMeeting) { Text("Moderation") }
+                if (onOpenMixer != null && !showHand) TextButton(onClick = onOpenMixer) { Text("Mixer") }
                 if (showHand && !showModeration) {
                     TextButton(onClick = { onRaiseHand(!state.handUp) }) { Text(if (state.handUp) "Lower your hand" else "Raise your hand") }
                 }
@@ -239,6 +241,9 @@ internal fun MeetingNotice(
                 TextButton(onClick = { onRaiseHand(!state.handUp) }, modifier = Modifier.align(Alignment.End)) {
                     Text(if (state.handUp) "Lower your hand" else "Raise your hand")
                 }
+            }
+            if (showHand && onOpenMixer != null) {
+                TextButton(onClick = onOpenMixer, modifier = Modifier.align(Alignment.End)) { Text("Mixer") }
             }
         }
     }

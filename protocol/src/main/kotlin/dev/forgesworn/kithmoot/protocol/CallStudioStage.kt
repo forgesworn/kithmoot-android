@@ -3,6 +3,7 @@ package dev.forgesworn.kithmoot.protocol
 import dev.forgesworn.kithmoot.crypto.Digests
 import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.crypto.hexToBytes
+import dev.forgesworn.kithmoot.crypto.toHex
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -15,9 +16,9 @@ import kotlinx.serialization.json.put
 const val CALL_STUDIO_CHANNEL = "call-studio"
 
 private const val ROLE_LABEL = "kithmoot/v1/call-studio-roles"
-private const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
+internal const val STUDIO_MAX_SAFE_INTEGER = 9_007_199_254_740_991L
 private val ROOM_ROLE_SCOPE = "0".repeat(32)
-private val CALL_ID = Regex("[a-f0-9]{32}")
+internal val STUDIO_CALL_ID = Regex("[a-f0-9]{32}")
 private val PUBLIC_KEY = Regex("[a-f0-9]{64}")
 private val SIGNATURE = Regex("[a-f0-9]{128}")
 
@@ -49,11 +50,11 @@ data class CallStudioStageRequest(
 fun decodeCallStudioRolePolicy(body: String): CallStudioRolePolicy? {
     val fields = studioObject(body) ?: return null
     if (fields.keys != setOf("op", "call", "epoch", "owner", "revision", "roles", "sig")) return null
-    if (fields.text("op") != "studio-roles" || fields.text("call") != ROOM_ROLE_SCOPE) return null
-    val epoch = fields.integer("epoch") ?: return null
-    val owner = fields.text("owner")?.takeIf(PUBLIC_KEY::matches) ?: return null
-    val revision = fields.integer("revision") ?: return null
-    val signature = fields.text("sig")?.takeIf(SIGNATURE::matches) ?: return null
+    if (fields.studioText("op") != "studio-roles" || fields.studioText("call") != ROOM_ROLE_SCOPE) return null
+    val epoch = fields.studioInteger("epoch") ?: return null
+    val owner = fields.studioText("owner")?.takeIf(PUBLIC_KEY::matches) ?: return null
+    val revision = fields.studioInteger("revision") ?: return null
+    val signature = fields.studioText("sig")?.takeIf(SIGNATURE::matches) ?: return null
     val entries = (fields["roles"] as? JsonArray)?.takeIf { it.size <= 20 } ?: return null
     val roles = linkedMapOf<String, CallStudioRole>()
     var previous = ""
@@ -71,37 +72,57 @@ fun decodeCallStudioRolePolicy(body: String): CallStudioRolePolicy? {
 /** The pinned room authority signs the canonical room-wide roster. */
 fun verifyCallStudioRolePolicy(roomId: String, policy: CallStudioRolePolicy, authority: String): Boolean {
     if (!PUBLIC_KEY.matches(roomId) || !PUBLIC_KEY.matches(authority)) return false
-    val roles = JsonArray(policy.roles.entries.sortedBy { it.key }.map { (participant, role) ->
+    return runCatching {
+        Schnorr.verify(policy.signature.hexToBytes(), studioRoleDigest(roomId, policy), authority.hexToBytes())
+    }.getOrDefault(false)
+}
+
+fun signInitialCallStudioRolePolicy(roomId: String, epoch: Long, owner: String, revision: Long, authorityKey: ByteArray): CallStudioRolePolicy {
+    require(PUBLIC_KEY.matches(roomId) && PUBLIC_KEY.matches(owner))
+    require(epoch in 0..STUDIO_MAX_SAFE_INTEGER && revision in 0..STUDIO_MAX_SAFE_INTEGER)
+    val unsigned = CallStudioRolePolicy(epoch, owner, revision, emptyMap(), "")
+    return unsigned.copy(signature = Schnorr.sign(studioRoleDigest(roomId, unsigned), authorityKey).toHex())
+}
+
+fun encodeCallStudioRolePolicy(policy: CallStudioRolePolicy): String = buildJsonObject {
+    put("op", "studio-roles")
+    put("call", ROOM_ROLE_SCOPE)
+    put("epoch", policy.epoch)
+    put("owner", policy.owner)
+    put("revision", policy.revision)
+    put("roles", studioRoleEntries(policy))
+    put("sig", policy.signature)
+}.toString()
+
+private fun studioRoleEntries(policy: CallStudioRolePolicy) = JsonArray(
+    policy.roles.entries.sortedBy { it.key }.map { (participant, role) ->
         JsonArray(listOf(JsonPrimitive(participant), JsonPrimitive(role.wireName)))
-    })
+    },
+)
+
+private fun studioRoleDigest(roomId: String, policy: CallStudioRolePolicy): ByteArray {
     val canonical = JsonArray(listOf(
         JsonPrimitive(ROLE_LABEL), JsonPrimitive(roomId), JsonPrimitive(ROOM_ROLE_SCOPE),
-        JsonPrimitive(policy.epoch), JsonPrimitive(policy.owner), JsonPrimitive(policy.revision), roles,
+        JsonPrimitive(policy.epoch), JsonPrimitive(policy.owner), JsonPrimitive(policy.revision), studioRoleEntries(policy),
     ))
-    return runCatching {
-        Schnorr.verify(
-            policy.signature.hexToBytes(),
-            Digests.sha256(canonical.toString().toByteArray(Charsets.UTF_8)),
-            authority.hexToBytes(),
-        )
-    }.getOrDefault(false)
+    return Digests.sha256(canonical.toString().toByteArray(Charsets.UTF_8))
 }
 
 fun decodeCallStudioStageRequest(body: String): CallStudioStageRequest? {
     val fields = studioObject(body) ?: return null
     if (fields.keys != setOf("op", "call", "epoch", "meetingVersion", "participant", "speaking")) return null
-    if (fields.text("op") != "studio-stage") return null
-    val call = fields.text("call")?.takeIf(CALL_ID::matches) ?: return null
-    val epoch = fields.integer("epoch") ?: return null
-    val meetingVersion = fields.integer("meetingVersion") ?: return null
-    val participant = fields.text("participant")?.takeIf(PUBLIC_KEY::matches) ?: return null
+    if (fields.studioText("op") != "studio-stage") return null
+    val call = fields.studioText("call")?.takeIf(STUDIO_CALL_ID::matches) ?: return null
+    val epoch = fields.studioInteger("epoch") ?: return null
+    val meetingVersion = fields.studioInteger("meetingVersion") ?: return null
+    val participant = fields.studioText("participant")?.takeIf(PUBLIC_KEY::matches) ?: return null
     val speaking = (fields["speaking"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: return null
     return CallStudioStageRequest(call, epoch, meetingVersion, participant, speaking)
 }
 
 fun encodeCallStudioStageRequest(request: CallStudioStageRequest): String {
-    require(CALL_ID.matches(request.call) && PUBLIC_KEY.matches(request.participant))
-    require(request.epoch in 0..MAX_SAFE_INTEGER && request.meetingVersion in 0..MAX_SAFE_INTEGER)
+    require(STUDIO_CALL_ID.matches(request.call) && PUBLIC_KEY.matches(request.participant))
+    require(request.epoch in 0..STUDIO_MAX_SAFE_INTEGER && request.meetingVersion in 0..STUDIO_MAX_SAFE_INTEGER)
     return buildJsonObject {
         put("op", "studio-stage")
         put("call", request.call)
@@ -112,13 +133,13 @@ fun encodeCallStudioStageRequest(request: CallStudioStageRequest): String {
     }.toString()
 }
 
-private fun studioObject(body: String): JsonObject? {
+internal fun studioObject(body: String): JsonObject? {
     if (body.length > 4096) return null
     return runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()
 }
 
-private fun JsonObject.text(key: String): String? =
+internal fun JsonObject.studioText(key: String): String? =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
-private fun JsonObject.integer(key: String): Long? =
-    (this[key] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it in 0..MAX_SAFE_INTEGER }
+internal fun JsonObject.studioInteger(key: String): Long? =
+    (this[key] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it in 0..STUDIO_MAX_SAFE_INTEGER }
