@@ -181,6 +181,8 @@ class CallIdentityUiTest {
                 // fills the card immediately after the same source turns.
                 checkPicture(rotation = 0, expectedHeight = 0.625f, proof = "wide-camera-framing.png")
                 checkPicture(rotation = 90, expectedHeight = 1f, proof = "upright-camera-framing.png")
+                lateinit var original: TextureView
+                scenario.onActivity { original = videoTextures(it.window.decorView).single() }
 
                 ui.runOnIdle { wideSlot.value = true }
                 val wideTile = ui.onNodeWithTag("framing-tile").fetchSemanticsNode().boundsInWindow
@@ -215,15 +217,19 @@ class CallIdentityUiTest {
                     try {
                         val x = tallTile.center.x.roundToInt()
                         val gutter = screenshot.getPixel(x, (tallTile.top + tallTile.height * .025f).roundToInt())
-                        val picture = screenshot.getPixel(x, (tallTile.top + tallTile.height * .09f).roundToInt())
+                        val pictureX = (tallTile.left + tallTile.width * .75f).roundToInt()
+                        val filled = listOf(.09f, .5f, .91f).all { fraction ->
+                            Color.red(screenshot.getPixel(pictureX, (tallTile.top + tallTile.height * fraction).roundToInt())) > 175
+                        }
                         val label = ui.onNodeWithText("Ada").fetchSemanticsNode().boundsInWindow
-                        val matched = Color.green(gutter) > 75 && Color.red(gutter) < 20 && Color.red(picture) > 175 &&
+                        val matched = Color.green(gutter) > 75 && Color.red(gutter) < 20 && filled &&
                             label.bottom < tallTile.bottom - tallTile.height * .045f
                         if (matched) File(instrumentation.targetContext.getExternalFilesDir("ui-proof"), "upright-camera-tall-slot.png")
                             .outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }
                         matched
                     } finally { screenshot.recycle() }
                 }
+                scenario.onActivity { assertSame(original, videoTextures(it.window.decorView).single()) }
             }
         } finally {
             source.capturerObserver.onCapturerStopped()

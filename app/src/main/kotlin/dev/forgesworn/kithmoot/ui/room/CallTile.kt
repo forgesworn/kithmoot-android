@@ -276,8 +276,9 @@ internal fun CallTile(
                     fitCamera = fitCamera,
                     compactCamera = compactCamera,
                     shape = if (item.isScreen) RectangleShape else shape,
-                    // Aspect-aware galleries can enlarge a live card between frames.
-                    useTexture = large || item.isScreen || overlay || (galleryCamera && onCameraAspectChanged != null),
+                    // Every call tile can resize between frames. A texture
+                    // carries the last complete buffer into the new bounds.
+                    useTexture = true,
                     onFirstFrame = { renderedTrack = track },
                     onAspectChanged = if (item.isScreen) null else { ratio -> cameraAspect.floatValue = ratio },
                     // Marks are zero to one in the shared image, so they sit
