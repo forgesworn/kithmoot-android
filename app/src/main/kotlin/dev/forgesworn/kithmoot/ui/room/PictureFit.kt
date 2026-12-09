@@ -15,3 +15,13 @@ fun fitPicture(maxWidth: Float, maxHeight: Float, aspect: Float): Pair<Float, Fl
     val width = minOf(maxWidth, maxHeight * ratio)
     return width to width / ratio
 }
+
+/** Match the web call's 40% crop limit. Close shapes fill the tile; a wide
+ * camera on an upright stage keeps enough of the frame to show its context. */
+internal fun frameCamera(maxWidth: Float, maxHeight: Float, aspect: Float): Pair<Float, Float> {
+    if (!aspect.isFinite() || aspect <= 0f || maxWidth <= 0f || maxHeight <= 0f) return maxWidth to maxHeight
+    val minimumVisible = 0.6f
+    val tileAspect = maxWidth / maxHeight
+    val framedAspect = tileAspect.coerceIn(aspect * minimumVisible, aspect / minimumVisible)
+    return fitPicture(maxWidth, maxHeight, framedAspect)
+}
