@@ -316,7 +316,7 @@ class CallIdentityUiTest {
                         CallView(state.copy(tiles = visible), videos, egl,
                             remember { CallChrome() }, CallLayoutChoice.GALLERY,
                             swapped = false, onSwap = {}, hideSelf = false, onExpandScreen = {}, onSetVolume = { _, _ -> }, alone = {},
-                            modifier = Modifier.size(if (wide) DpSize(720.dp, if (showEli) 360.dp else 320.dp) else DpSize(360.dp, 520.dp)))
+                            modifier = Modifier.size(if (wide) DpSize(720.dp, if (showEli) 440.dp else 320.dp) else DpSize(360.dp, 520.dp)))
                     }
                 } } }
                 fun cards() = tiles.map { ui.onNodeWithTag("gallery-${it.participant}").fetchSemanticsNode().boundsInWindow }
@@ -396,6 +396,21 @@ class CallIdentityUiTest {
                 framedPictures("mixed-gallery-five-people.png", pictureFractions)
                 scenario.onActivity {
                     assertEquals(renderers, videoRenderers(it.window.decorView))
+                }
+
+                // With every camera upright, the two extra-tall feeds should
+                // still use their actual aspect, even beside camera-off cards.
+                val portraitAspects = listOf(9f / 20f, 9f / 16f, 9f / 20f)
+                ui.waitUntil(8_000) {
+                    sources.forEachIndexed { index, source ->
+                        pushCameraFrame(source, rotation = 90, shortSide = if (index == 1) 180 else 144)
+                    }
+                    cards().zip(portraitAspects).all { (box, aspect) -> abs(box.width / box.height - aspect) < .01f }
+                }
+                framedPictures("portrait-gallery-five-people.png", pictureFractions)
+                scenario.onActivity {
+                    assertEquals(renderers, videoRenderers(it.window.decorView))
+                    renderers.forEachIndexed { index, view -> assertSame(surfaces[index], view.surfaceTexture) }
                 }
             }
         } finally {

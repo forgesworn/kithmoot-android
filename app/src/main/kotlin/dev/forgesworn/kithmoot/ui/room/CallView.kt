@@ -453,7 +453,7 @@ private fun GalleryRows(
             maxHeight = ((constraints.maxHeight - gap * (rowsPerPage - 1)) / rowsPerPage).coerceAtLeast(0),
         )
         val fitted = cameraAspects?.let { aspects ->
-            mixedGalleryRows(constraints.maxWidth, constraints.maxHeight, gap, MIXED_GALLERY_MIN_CARD_WIDTH.dp.roundToPx(),
+            fittedGalleryRows(constraints.maxWidth, constraints.maxHeight, gap, FITTED_GALLERY_MIN_CARD_WIDTH.dp.roundToPx(),
                 items.map { aspects.getOrDefault(it.participant, 0f) })
         }
         val rows = if (fitted != null) {

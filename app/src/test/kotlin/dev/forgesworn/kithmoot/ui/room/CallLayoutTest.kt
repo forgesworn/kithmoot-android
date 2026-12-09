@@ -9,6 +9,23 @@ import kotlin.test.assertTrue
 
 class CallLayoutTest {
 
+    @Test
+    fun `a gallery of portrait cameras fits the full pictures`() {
+        val aspects = listOf(null, 9f / 20f, 9f / 16f, 9f / 20f)
+        for ((width, height) in listOf(360 to 520, 720 to 360)) {
+            val rows = requireNotNull(fittedGalleryRows(width, height, 8, FITTED_GALLERY_MIN_CARD_WIDTH, aspects))
+            assertEquals(aspects.size, rows.sumOf { it.widths.size })
+            assertTrue(rows.sumOf { it.height } + (rows.size - 1) * 8 <= height)
+            assertTrue(rows.all { row -> row.widths.sum() + (row.widths.size - 1) * 8 <= width })
+            for ((aspect, tile) in aspects.zip(rows.flatMap { row -> row.widths.map { it to row.height } })) {
+                if (aspect != null) {
+                    assertTrue(tile.first >= 88)
+                    assertEquals(aspect, tile.first.toFloat() / tile.second, .01f)
+                }
+            }
+        }
+    }
+
     private fun person(id: String, self: Boolean = false, vararg roles: String) =
         ParticipantTile(id, self, 1, roles.map { TileTrack("$id-device", "$it-$id", it) }, null, false)
 

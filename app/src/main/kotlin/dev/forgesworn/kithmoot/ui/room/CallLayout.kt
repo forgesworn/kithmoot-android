@@ -181,24 +181,24 @@ internal class GallerySpeakerPriority(private val holdMs: Long = SPEAKER_HOLD_MS
 
 internal const val CALL_GALLERY_GAP = 8
 internal const val CALL_GALLERY_PAGER_HEIGHT = 48
-internal const val MIXED_GALLERY_MIN_CARD_WIDTH = 88
+internal const val FITTED_GALLERY_MIN_CARD_WIDTH = 88
 internal const val MAX_GALLERY_PAGE_SIZE = 9
 
 internal data class CallGalleryGrid(val capacity: Int, val columns: Int, val width: Float, val height: Float)
 
-internal data class MixedGalleryRow(val widths: List<Int>, val height: Int)
+internal data class FittedGalleryRow(val widths: List<Int>, val height: Int)
 
 /** Fit decoded camera shapes in up to three rows without changing their order.
  * A camera-off placeholder (null) gets a card suited to the stage. Zero means
  * the camera is still starting, so wait for its shape before fitting the row.
  * Prefer the tallest shortest row, then give any remaining height to the
  * other row, within its available width and without a lone tile dominating. */
-internal fun mixedGalleryRows(
+internal fun fittedGalleryRows(
     width: Int, height: Int, gap: Int, minCardWidth: Int, aspects: List<Float?>,
-): List<MixedGalleryRow>? {
+): List<FittedGalleryRow>? {
     val cameras = aspects.filterNotNull()
     if (aspects.size !in 3..MAX_GALLERY_PAGE_SIZE || cameras.any { !it.isFinite() || it <= 0f }) return null
-    if (cameras.none { it < 1f } || cameras.none { it >= 1f }) return null
+    if (cameras.size < 2 || cameras.none { it < 1f }) return null
     val placeholderAspect = if (width < height) .8f else 1f
     val ratios = aspects.map { it ?: placeholderAspect }
     var bestRows = emptyList<List<Float>>()
@@ -231,7 +231,7 @@ internal fun mixedGalleryRows(
         val extra = minOf(remaining, minOf(rowLimits[index], largerRowLimit) - commonHeight)
         remaining -= extra
         val rowHeight = commonHeight + extra
-        MixedGalleryRow(row.map { (rowHeight * it.toDouble()).toInt() }, rowHeight)
+        FittedGalleryRow(row.map { (rowHeight * it.toDouble()).toInt() }, rowHeight)
     }
 }
 
