@@ -13,12 +13,20 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.forgesworn.kithmoot.crypto.Digests
+import dev.forgesworn.kithmoot.crypto.Schnorr
+import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.protocol.NodeJoinRequest
+import dev.forgesworn.kithmoot.protocol.VeilDeviceRequest
 import dev.forgesworn.kithmoot.ui.room.NodeAdmissionPanel
 import dev.forgesworn.kithmoot.ui.room.NodeJoinDialog
 import dev.forgesworn.kithmoot.ui.room.NodeRoomPanel
+import dev.forgesworn.kithmoot.ui.room.NodeVeilDialog
 import dev.forgesworn.kithmoot.ui.settings.NodePage
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -41,6 +49,42 @@ class NodeScreensTest {
             File(directory, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
             bitmap.recycle()
         }
+    }
+    private fun veilRequest(at: Long): VeilDeviceRequest {
+        val room = "37".repeat(32); val key = ByteArray(32) { 0x11 }
+        val body = buildJsonObject {
+            put("applicantPubkey", Schnorr.publicKeyHex(key)); put("audience", "wok-room:$room"); put("expiresAt", at + 120)
+            put("issuedAt", at); put("nonce", "51".repeat(32)); put("type", "nostr-veil-admission-challenge"); put("version", 1)
+        }
+        val id = Digests.sha256("nostr-veil-admission-challenge:v1\n$body".encodeToByteArray()).toHex()
+        return VeilDeviceRequest.prepare(JsonObject(body + ("id" to JsonPrimitive(id))), room, at + 300, key, at)
+    }
+    @Test fun veil_dialog_requires_a_pasted_proof_before_checking() {
+        val view = NodeVeilView(veilRequest(System.currentTimeMillis() / 1000))
+        var submitted: String? = null
+        compose.setContent { MaterialTheme { NodeVeilDialog(view, { submitted = it }, { error("A current request refreshed") }, {}) } }
+        compose.onNodeWithText("Veil membership").assertIsDisplayed()
+        compose.onNodeWithText("Check proof").assertIsNotEnabled()
+        compose.onNodeWithText("Copy signed request").performClick()
+        compose.onNodeWithText("Request copied").assertIsDisplayed()
+        capture("android-node-veil-membership")
+        compose.onNodeWithText("Membership proof").performTextInput("synthetic proof")
+        compose.onNodeWithText("Check proof").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals("synthetic proof", submitted) }
+    }
+    @Test fun expired_veil_dialog_offers_refresh_and_cancel_at_large_text() {
+        val view = NodeVeilView(veilRequest(System.currentTimeMillis() / 1000 - 180))
+        var refreshed = false
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, 2f)) {
+                MaterialTheme { NodeVeilDialog(view, { error("An expired proof was sent") }, { refreshed = true }, {}) }
+            }
+        }
+        compose.onNodeWithText("Veil membership").assertIsDisplayed()
+        compose.onNodeWithText("Cancel").assertIsDisplayed()
+        compose.onNodeWithText("Get a new request").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertTrue(refreshed) }
     }
     @Test fun waiting_dialog_keeps_a_clear_title_and_cancel_action_with_large_text() {
         var stopped = false

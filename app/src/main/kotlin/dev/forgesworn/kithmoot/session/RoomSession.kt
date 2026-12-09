@@ -3,6 +3,7 @@ package dev.forgesworn.kithmoot.session
 import dev.forgesworn.kithmoot.account.LocalSigner
 import dev.forgesworn.kithmoot.crypto.Entropy
 import dev.forgesworn.kithmoot.crypto.toHex
+import dev.forgesworn.kithmoot.protocol.CALL_STUDIO_CHANNEL
 import dev.forgesworn.kithmoot.protocol.NodeRoomRecord
 import dev.forgesworn.kithmoot.protocol.NodeRooms
 import dev.forgesworn.kithmoot.protocol.NODE_HORIZON_SECONDS
@@ -2473,7 +2474,7 @@ class RoomSession(
         val result = linkedMapOf<String, NostrEvent>()
         var bytes = 0L
         try {
-            for (root in roots) for (channel in listOf(null, "control", "assignments", "agents", "transcript", "minutes", "boards")) {
+            for (root in roots) for (channel in listOf(null, "control", "assignments", "agents", "transcript", "minutes", "boards", CALL_STUDIO_CHANNEL)) {
                 val stream = if (channel == null) root.id else deriveChatChannel(root.id, root.key, channel).id
                 var until: Long? = null
                 while (true) {

@@ -420,7 +420,7 @@ internal fun MoreCallSheet(
             if (onRecord != null) SheetRow(Icons.Filled.FiberManualRecord, "Record call…", closing(onRecord))
             if (onOpenMeeting != null) SheetRow(
                 Icons.Filled.RecordVoiceOver,
-                if (state.meetingOn) "Meeting: speakers and hands" else "Run as a meeting…",
+                if (state.meetingOn) "Moderation: speakers and hands" else "Run as a meeting…",
                 closing(onOpenMeeting),
             )
             if (state.cameraOn) SheetSwitchRow(Icons.Filled.Flip, "Mirror my view", state.mirrorSelf) { onMirrorSelf(!state.mirrorSelf) }

@@ -32,11 +32,16 @@ internal fun tileMicrophoneReading(tile: ParticipantTile, levels: CallAudioActiv
 
 /** Collect only inside this strip: audio samples cannot rebuild the video surface. */
 @Composable
-internal fun TileMicrophone(tile: ParticipantTile, context: CallTileContext, inlineMeter: Boolean) {
+internal fun TileMicrophone(
+    tile: ParticipantTile,
+    context: CallTileContext,
+    inlineMeter: Boolean = false,
+    textColor: Color = if (tile.participant in context.speaking) MaterialTheme.colorScheme.onPrimary else Color.White,
+) {
     val levels = context.audioActivity?.collectAsStateWithLifecycle()?.value ?: CallAudioActivity()
     val signal = tileMicrophoneReading(tile, levels, context.roomId, context.selfDevice, context.micOn, context.micMuted)
     AudioSignal("${context.nameOf(tile)} microphone", signal.reading.level,
         signal.status, waveform = signal.reading.waveform, showLabel = false, inlineMeter = inlineMeter,
         describeLocalMic = tile.isSelf && (tile.micDevice == null || tile.micDevice == context.selfDevice),
-        textColor = if (tile.participant in context.speaking) MaterialTheme.colorScheme.onPrimary else Color.White)
+        textColor = textColor)
 }

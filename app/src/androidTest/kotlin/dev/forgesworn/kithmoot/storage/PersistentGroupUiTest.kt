@@ -98,7 +98,7 @@ class PersistentGroupUiTest {
         lateinit var model: RoomViewModel
         activity.scenario.onActivity { model = ViewModelProvider(it)[RoomViewModel::class.java] }
         ui.await("the host joined Live audio", timeoutMs = 45_000) {
-            model.room.value.onCall && model.room.value.meetingAudio && ui.hasText("Show gallery")
+            model.room.value.onCall && model.room.value.liveAudio && ui.hasText("Show video")
         }
         assertFalse(model.room.value.micOn)
         assertFalse(model.room.value.cameraOn)
@@ -112,10 +112,10 @@ class PersistentGroupUiTest {
         assertEquals(listOf(record.participant), signed.policy.speakers)
         assertTrue(verifyAudioMeeting(record.id, signed.policy.version, requireNotNull(signed.audio), requireNotNull(record.authority)))
         assertNull(record.pendingModerationAt)
-        ui.click("Show gallery")
-        ui.await("gallery is visible") { ui.hasText("Hide gallery") }
-        ui.click("Hide gallery")
-        ui.await("gallery is collapsed again") { ui.hasText("Show gallery") }
+        ui.click("Show video")
+        ui.await("gallery is visible") { ui.hasText("Show audio stage") }
+        ui.click("Show audio stage")
+        ui.await("gallery is collapsed again") { ui.hasText("Show video") }
     }
 
     @Test fun a_create_and_join_web_group() {

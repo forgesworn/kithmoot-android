@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -32,6 +33,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -469,6 +471,43 @@ private fun PersonDialog(
         },
         confirmButton = { TextButton(onDone) { Text("Done") } },
     )
+}
+
+@Composable
+internal fun AudioStageParticipant(
+    tile: ParticipantTile,
+    context: CallTileContext,
+    onStage: Boolean,
+    onSetVolume: (String, Float) -> Unit,
+) {
+    val name = context.nameOf(tile)
+    val speaking = onStage && tile.participant in context.speaking
+    val shape = RoundedCornerShape(14.dp)
+    var detailsOpen by remember { mutableStateOf(false) }
+    if (detailsOpen) PersonDialog(tile, name, context, onSetVolume) { detailsOpen = false }
+
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainer, shape)
+            .border(1.dp, if (speaking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, shape)
+            .clickable(onClickLabel = if (tile.isSelf) "My microphone settings" else "Details and volume for $name") { detailsOpen = true }
+            .semantics { if (speaking) stateDescription = "Speaking" }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ProfileAvatar(tile.participant, name, context.profiles[tile.participant], Modifier.size(38.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                if (tile.isSelf) "You" else name,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (onStage) TileMicrophone(tile, context, textColor = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 private fun micLine(tile: ParticipantTile): String = when {

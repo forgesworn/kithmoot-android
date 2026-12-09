@@ -245,10 +245,11 @@ fun RoomScreen(
     onToggleRecordingPause: () -> Unit = {},
     onRetryRecordingStop: () -> Unit = {},
     /** The host turns meeting mode on or off. */
-    onSetMeetingMode: (Boolean) -> Unit = {},
+    onSetMeetingMode: (Boolean, Boolean) -> Unit = { _, _ -> },
     onAnswerBroadcast: (String, Boolean) -> Unit = { _, _ -> },
     /** The host puts somebody on the meeting's stage, or takes them off it. */
     onSetSpeaker: (String, Boolean) -> Unit = { _, _ -> },
+    onEditRoomMix: (dev.forgesworn.kithmoot.protocol.CallStudioMixScope, String, dev.forgesworn.kithmoot.protocol.CallStudioControl, Int) -> Unit = { _, _, _, _ -> },
     onSelectSharingParticipant: (String, Boolean) -> Unit = { _, _ -> },
     onStartRoomSharing: () -> Unit = {},
     onStopRoomSharing: () -> Unit = {},
@@ -348,6 +349,7 @@ fun RoomScreen(
         onSetMeetingMode = onSetMeetingMode,
         onAnswerBroadcast = onAnswerBroadcast,
         onSetSpeaker = onSetSpeaker,
+        onEditRoomMix = onEditRoomMix,
         onSelectSharingParticipant = onSelectSharingParticipant,
         onStartRoomSharing = onStartRoomSharing,
         onStopRoomSharing = onStopRoomSharing,
@@ -431,9 +433,10 @@ private class RoomScreenActions(
     val onStopRecording: () -> Unit,
     val onToggleRecordingPause: () -> Unit,
     val onRetryRecordingStop: () -> Unit,
-    val onSetMeetingMode: (Boolean) -> Unit,
+    val onSetMeetingMode: (Boolean, Boolean) -> Unit,
     val onAnswerBroadcast: (String, Boolean) -> Unit,
     val onSetSpeaker: (String, Boolean) -> Unit,
+    val onEditRoomMix: (dev.forgesworn.kithmoot.protocol.CallStudioMixScope, String, dev.forgesworn.kithmoot.protocol.CallStudioControl, Int) -> Unit,
     val onSelectSharingParticipant: (String, Boolean) -> Unit,
     val onStartRoomSharing: () -> Unit,
     val onStopRoomSharing: () -> Unit,
@@ -494,8 +497,6 @@ private fun RoomScreenContent(
         onStartVideoRecording = actions.onStartVideoRecording,
     )
     var callOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
-    var liveAudioGallery by rememberSaveable(state.roomId, state.selfParticipant, state.meetingAudio) { mutableStateOf(false) }
-    val liveAudioCollapsed = state.meetingAudio && !liveAudioGallery
     var moreOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
     var connectionsOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
     var callLayout by rememberSaveable(state.roomId) { mutableStateOf(CallLayoutChoice.AUTOMATIC) }
@@ -545,8 +546,15 @@ private fun RoomScreenContent(
         RoomSharingSheet(it, actions.onSelectSharingParticipant, actions.onStartRoomSharing, actions.onStopRoomSharing, { sharingOpen = false })
     }
     var backgroundOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
-    var meetingOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
-    if (meetingOpen && state.meetingModerator) MeetingSheet(state, { meetingOpen = false }, actions.onSetMeetingMode, actions.onSetSpeaker)
+    var meetingOpen by rememberSaveable(state.roomId, state.selfParticipant, state.canManageMeetingStage) { mutableStateOf(false) }
+    if (meetingOpen && state.canManageMeetingStage && !actions.lockedCallOnly && !actions.inPictureInPicture) {
+        MeetingSheet(state, { meetingOpen = false }, actions.onSetMeetingMode, actions.onSetSpeaker)
+    }
+    val mix = state.roomMix.takeIf { state.onCall && !actions.lockedCallOnly && !actions.inPictureInPicture }
+    var mixerOpen by remember(state.roomId, state.selfParticipant, mix?.scope?.call) { mutableStateOf(false) }
+    if (mix != null && mixerOpen) {
+        RoomMixerSheet(state, mix, { mixerOpen = false }, actions.onEditRoomMix)
+    }
     val chatState = rememberSaveableStateHolder()
     val chatVisit = remember(state.roomId, state.selfParticipant, state.selfDevice) { ChatVisitState() }
     // Every member can share the room's link; a two-person conversation's
@@ -577,11 +585,13 @@ private fun RoomScreenContent(
         return
     }
     val callShowing = showCall && !state.route.nearby && !state.anonymous && !state.chatOnly && state.mediaRunning && state.movedOn == null && !state.conferenceEnded
+    var showLiveAudioGallery by rememberSaveable(state.roomId, state.onCall, state.liveAudio) { mutableStateOf(false) }
+    val audioStage = state.liveAudio && !showLiveAudioGallery && !actions.lockedCallOnly
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val landscapeCall = callShowing && configuration.screenWidthDp > configuration.screenHeightDp && configuration.screenHeightDp <= 540
     val chrome = rememberCallChrome(
         mayHide = callShowing && controlsMayAutoHide(
-            videoShowing = !liveAudioCollapsed && !landscapeCall && videoShowing(state, videos),
+            videoShowing = !audioStage && videoShowing(state, videos) && !landscapeCall,
             // A sheet or dialog takes the window's focus: the controls
             // stay put under it and are there when it closes.
             windowFocused = LocalWindowInfo.current.isWindowFocused,
@@ -610,7 +620,7 @@ private fun RoomScreenContent(
             onPopOut = actions.onPopOut,
             onRecord = if (state.onCall && state.recordingAllowed && !state.nativeRecording && !state.nativeRecordingPreparing &&
                 !state.nativeRecordingBusy && !state.recordingStopPending) ({ confirmRecording = true }) else null,
-            onOpenMeeting = if (state.meetingModerator) ({ meetingOpen = true }) else null,
+            onOpenMeeting = if (state.canManageMeetingStage) ({ meetingOpen = true }) else null,
             onInvite = if (canInvite && !state.privateConversation) ({ if (shareAllowed()) inviteOpen = true }) else null,
         )
     }
@@ -985,11 +995,23 @@ private fun RoomScreenContent(
             val shareInsets = if (showCall && !chromeVisible && !landscapeCall)
                 Modifier.windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout)) else Modifier
             CallSharingStatus(state, actions.onToggleScreenShare.takeUnless { actions.lockedCallOnly },
-                shareInsets, includeRemote = !showCall || liveAudioCollapsed)
+                shareInsets, includeRemote = !showCall || audioStage)
         }
         // Outside the controls that hide on a call: a recording, and why a
         // microphone is locked, are said for as long as they are true.
-        if (state.recording != dev.forgesworn.kithmoot.protocol.RecordingView.Off || state.recordingStopPending || state.meetingOn ||
+        if (callShowing && state.liveAudio && !actions.lockedCallOnly) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Live audio", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = { showLiveAudioGallery = !showLiveAudioGallery }) {
+                    Text(if (showLiveAudioGallery) "Show audio stage" else "Show video")
+                }
+            }
+        }
+        val showModeration = state.onCall && state.canManageMeetingStage && !actions.lockedCallOnly && !actions.inPictureInPicture
+        if (state.recording != dev.forgesworn.kithmoot.protocol.RecordingView.Off || state.recordingStopPending || state.meetingOn || showModeration || mix != null ||
             (state.onCall && state.recordingAllowed && !actions.lockedCallOnly && !actions.inPictureInPicture &&
                 (state.nativeRecording || state.nativeRecordingPreparing || state.nativeRecordingBusy))) {
             // With the header hidden on a call, nothing else keeps these
@@ -1026,7 +1048,11 @@ private fun RoomScreenContent(
                         Text(if (state.recordingStopRetrying) "Confirming stop…" else "Retry stop notice")
                     }
                 }
-                MeetingNotice(state, actions.onRaiseHand, onOpenMeeting = { meetingOpen = true })
+                MeetingNotice(
+                    state, actions.onRaiseHand,
+                    onOpenMeeting = if (!actions.lockedCallOnly && !actions.inPictureInPicture) ({ meetingOpen = true }) else null,
+                    onOpenMixer = mix?.let { { mixerOpen = true } },
+                )
                 if (state.onCall && !actions.lockedCallOnly && !actions.inPictureInPicture) {
                     BroadcastNotice(state.broadcastNotice, actions.onAnswerBroadcast)
                 }
@@ -1114,17 +1140,15 @@ private fun RoomScreenContent(
                     state = state,
                     onToggleMic = toggleMic,
                     onMicSetup = openMicSetup,
-                    onToggleCamera = actions.onToggleCamera,
+                    onToggleCamera = {
+                        if (state.liveAudio && !state.cameraOn) showLiveAudioGallery = true
+                        actions.onToggleCamera()
+                    },
                     onOpenChat = { if (actions.lockedCallOnly) actions.onUnlock() else callOpen = false },
                     onMore = { if (actions.lockedCallOnly) actions.onUnlock() else moreOpen = true },
                     onLeaveCall = { actions.onLeaveCall(); callOpen = false; workOpen = false },
                     vertical = landscapeCall,
                 )
-            }
-            if (state.onCall && state.meetingAudio && !actions.lockedCallOnly) {
-                TextButton(onClick = { liveAudioGallery = !liveAudioGallery }, modifier = Modifier.padding(horizontal = 12.dp)) {
-                    Text(if (liveAudioGallery) "Hide gallery" else "Show gallery")
-                }
             }
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 Box(Modifier.weight(1f).fillMaxHeight().testTag("call-video-stage")) {
@@ -1136,14 +1160,6 @@ private fun RoomScreenContent(
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics) }
-                    } else if (liveAudioCollapsed) {
-                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AudioActivityPanel(audioActivity, state, microphoneGate)
-                            CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics)
-                            if (state.currentCall?.participants.orEmpty().none { it != state.selfParticipant }) {
-                                AloneLine(state, ::shareAllowed)
-                            }
-                        }
                     } else CallView(
                         state = state,
                         videos = videos,
@@ -1157,6 +1173,7 @@ private fun RoomScreenContent(
                         onSetVolume = actions.onSetVolume,
                         alone = { AloneLine(state, ::shareAllowed) },
                         audioActivity = audioActivity,
+                        audioStage = audioStage,
                         microphoneGate = microphoneGate.takeIf { state.onCall },
                         notices = { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics) },
                     )

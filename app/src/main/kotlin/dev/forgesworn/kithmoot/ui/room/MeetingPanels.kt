@@ -73,18 +73,21 @@ private fun recordingCaptureDescription(state: RoomState, capture: dev.forgeswor
     return "$who is capturing $what."
 }
 
+internal val RoomState.canManageMeetingStage: Boolean
+    get() = meetingModerator || (onCall && meetingOn && delegatedStageRole)
+
 /** What meeting mode means for this person, or null when it is off. */
 internal fun meetingLine(state: RoomState): String? = when {
     !state.meetingOn -> null
-    state.meetingModerator -> meetingPeople(state).count { it.handRaisedAt != null }.let { hands ->
-        val mode = if (state.meetingAudio) "Live audio" else "Meeting mode"
-        "$mode is on. ${if (hands == 0) "No hands raised." else "$hands ${if (hands == 1) "hand" else "hands"} raised."}"
+    state.canManageMeetingStage -> meetingPeople(state).count { it.handRaisedAt != null }.let { hands ->
+        val status = if (hands == 0) "No hands raised." else "$hands ${if (hands == 1) "hand" else "hands"} raised."
+        if (state.liveAudio) status else "Meeting mode is on. $status"
     }
-    state.meetingAudio && state.meetingSpeaker -> "Live audio: you are a speaker."
-    state.meetingAudio && state.handUp -> "Live audio: your hand is up. The host can make you a speaker."
-    state.meetingAudio -> "Live audio: you are listening. Raise your hand to speak."
+    state.liveAudio && state.meetingSpeaker -> "You’re a speaker."
+    state.liveAudio && state.handUp -> "Your hand is raised."
+    state.liveAudio -> "You’re listening."
     state.meetingSpeaker -> "Meeting mode: you are a speaker."
-    state.handUp -> "Meeting mode: your hand is up. The host can make you a speaker."
+    state.handUp -> "Meeting mode: your hand is up. A moderator can invite you to speak."
     else -> "Meeting mode: only speakers can talk or show video."
 }
 
@@ -133,7 +136,7 @@ internal data class MeetingPerson(
  * Mirrors the host's list in the web client's `renderMeeting`.
  */
 internal fun meetingPeople(state: RoomState): List<MeetingPerson> = state.tiles
-    .filter { !it.isSelf }
+    .filter { !it.isSelf && (state.meetingModerator || it.participant != state.studioOwner) }
     .map { tile ->
         val speaker = tile.participant in state.meetingSpeakers
         MeetingPerson(
@@ -146,29 +149,38 @@ internal fun meetingPeople(state: RoomState): List<MeetingPerson> = state.tiles
     .sortedBy { it.handRaisedAt ?: Long.MAX_VALUE }
 
 /**
- * The host's meeting controls: meeting mode on or off, and who is on the
- * stage. Only on the device that made the room, which is the only one
- * holding the key the room believes.
+ * Stage controls for the owner, Admins and Moderators.
+ * The owner also decides when to turn meeting mode on or off.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MeetingSheet(
     state: RoomState,
     onDismiss: () -> Unit,
-    onSetMeetingMode: (Boolean) -> Unit,
+    onSetMeetingMode: (Boolean, Boolean) -> Unit,
     onSetSpeaker: (String, Boolean) -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 16.dp)) {
-            Text("Meeting", style = MaterialTheme.typography.titleLarge)
+            Text("Moderation", style = MaterialTheme.typography.titleLarge)
             Text(
-                if (state.meetingOn) "Only speakers can talk, show video or share a screen. Everybody else can raise their hand."
+                if (state.liveAudio) "Invite listeners to speak or move speakers back to the audience."
+                else if (state.meetingOn) "Only speakers can talk, show video or share a screen. Everybody else can raise their hand."
                 else "In meeting mode only the speakers you choose can talk, show video or share a screen. You are one of them.",
                 Modifier.padding(top = 4.dp, bottom = 12.dp),
                 style = MaterialTheme.typography.bodyMedium,
             )
-            Button(onClick = { onSetMeetingMode(!state.meetingOn) }) {
-                Text(if (state.meetingOn) "End meeting mode" else "Start meeting mode")
+            if (state.meetingModerator) {
+                if (!state.liveAudio) {
+                    Button(onClick = { onSetMeetingMode(true, true) }) { Text("Start live audio") }
+                }
+                TextButton(onClick = { onSetMeetingMode(!state.meetingOn, false) }) {
+                    Text(when {
+                        state.liveAudio -> "End live audio"
+                        state.meetingOn -> "End meeting mode"
+                        else -> "Start meeting mode"
+                    })
+                }
             }
             val people = meetingPeople(state)
             Text("People", Modifier.padding(top = 20.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium)
@@ -188,7 +200,7 @@ internal fun MeetingSheet(
                     if (status != null) Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
                 OutlinedButton(onClick = { onSetSpeaker(person.participant, !person.speaker) }) {
-                    Text(if (person.speaker) "Stop speaker" else "Make speaker")
+                    Text(if (person.speaker) "Move to audience" else "Invite to speak")
                 }
             }
         }
@@ -198,23 +210,41 @@ internal fun MeetingSheet(
 /** Meeting mode, as an attendee needs it: why their controls are locked,
  *  and the hand to raise. The host is offered the list of people instead. */
 @Composable
-internal fun MeetingNotice(state: RoomState, onRaiseHand: (Boolean) -> Unit, modifier: Modifier = Modifier, onOpenMeeting: () -> Unit = {}) {
-    val line = meetingLine(state) ?: return
+internal fun MeetingNotice(
+    state: RoomState,
+    onRaiseHand: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    onOpenMeeting: (() -> Unit)? = null,
+    onOpenMixer: (() -> Unit)? = null,
+) {
+    val showModeration = state.canManageMeetingStage && onOpenMeeting != null
+    val line = meetingLine(state)
+    if (line == null && (!showModeration || !state.onCall) && onOpenMixer == null) return
+    val showHand = state.meetingOn && !state.meetingSpeaker
     Surface(
         modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.secondaryContainer,
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(line, Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.bodySmall)
-            if (state.meetingModerator) TextButton(onClick = onOpenMeeting) { Text("People") }
-            else if (!state.meetingSpeaker) TextButton(onClick = { onRaiseHand(!state.handUp) }) {
-                Text(if (state.handUp) "Lower your hand" else "Raise your hand")
+        Column(Modifier.padding(start = 14.dp, end = 4.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
+                if (line != null) {
+                    Text(line, Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.bodySmall)
+                }
+                if (showModeration) TextButton(onClick = onOpenMeeting) { Text("Moderation") }
+                if (onOpenMixer != null && !showHand) TextButton(onClick = onOpenMixer) { Text("Mixer") }
+                if (showHand && !showModeration) {
+                    TextButton(onClick = { onRaiseHand(!state.handUp) }) { Text(if (state.handUp) "Lower your hand" else "Raise your hand") }
+                }
+            }
+            if (showHand && showModeration) {
+                TextButton(onClick = { onRaiseHand(!state.handUp) }, modifier = Modifier.align(Alignment.End)) {
+                    Text(if (state.handUp) "Lower your hand" else "Raise your hand")
+                }
+            }
+            if (showHand && onOpenMixer != null) {
+                TextButton(onClick = onOpenMixer, modifier = Modifier.align(Alignment.End)) { Text("Mixer") }
             }
         }
     }

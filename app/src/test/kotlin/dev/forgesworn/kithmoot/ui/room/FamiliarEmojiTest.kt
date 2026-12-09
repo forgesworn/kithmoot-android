@@ -50,6 +50,28 @@ class FamiliarEmojiTest {
             assertEquals(art.getValue("sha256").jsonPrimitive.content, digest, slug)
         }
     }
+    @Test fun `room artwork is selectable and renderable locally in both collections`() {
+        val manifest = Json.parseToJsonElement(File("src/main/assets/emoji/room-art.json").readText()).jsonObject
+        val icons = manifest.getValue("icons").jsonArray
+        assertEquals(ROOM_ART.map { it.emoji }, icons.map { it.jsonObject.getValue("emoji").jsonPrimitive.content })
+        for ((section, count) in listOf(EmojiSection.RABBIT_HOLE to 8, EmojiSection.ROOM_SIGNALS to 39)) {
+            val choices = emojiPickerEntries(section, "", 0, false)
+            assertEquals(count, choices.size)
+            assertTrue(choices.all { (code, _) -> EmojiCatalog.accepts(code) && familiarArtworkDrawable(code) != null })
+        }
+        val busy = ":fs_room_signals_busy:"
+        assertEquals("Busy", familiarEmojiTitle(busy))
+        assertEquals(listOf(busy), artworkMatches("I am $busy.").map { it.value })
+        assertTrue(emojiPickerEntries(EmojiSection.FAMILIAR, "happy stimming", 0, false).any { it.first == ":fs_room_signals_happy_stimming:" })
+        for (entry in icons) {
+            val art = entry.jsonObject
+            val name = art.getValue("file").jsonPrimitive.content
+            val bytes = File("src/main/res/drawable-nodpi/$name").readBytes()
+            assertEquals(art.getValue("bytes").jsonPrimitive.int, bytes.size, name)
+            val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            assertEquals(art.getValue("sha256").jsonPrimitive.content, hash, name)
+        }
+    }
     @Test fun `inline artwork preserves exact received Unicode and does not split unsupported clusters`() {
         val text = "hello 👍🏿 ❤️ and :km_facepalm:"
         val matches = artworkMatches(text)

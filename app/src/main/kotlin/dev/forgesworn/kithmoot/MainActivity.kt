@@ -18,6 +18,7 @@ import dev.forgesworn.kithmoot.ui.theme.LocalTextSizeSetting
 import dev.forgesworn.kithmoot.ui.theme.TextSize
 import dev.forgesworn.kithmoot.ui.theme.TextSizeSetting
 import dev.forgesworn.kithmoot.ui.room.NodeJoinDialog
+import dev.forgesworn.kithmoot.ui.room.NodeVeilDialog
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.fillMaxSize
@@ -250,8 +251,15 @@ class MainActivity : ComponentActivity() {
                 // A link opened beside a docked call belongs to the displayed chat instance.
                 val nodeJoinModel = if (visiting) visitor else model
                 val nodeJoin by nodeJoinModel.nodeJoin.collectAsState()
+                val nodeVeil by nodeJoinModel.nodeVeil.collectAsState()
                 val diagnostics by nodeJoinModel.diagnosticJourney.collectAsState()
-                nodeJoin?.takeIf { diagnostics == null }?.let { offer ->
+                nodeVeil?.takeIf { diagnostics == null }?.let { proof ->
+                    NodeVeilDialog(proof,
+                        onSubmit = { nodeJoinModel.submitNodeVeil(proof.request, it) },
+                        onRefresh = { nodeJoinModel.refreshNodeVeil(proof.request) },
+                        onCancel = nodeJoinModel::cancelNodeVeil)
+                }
+                nodeJoin?.takeIf { diagnostics == null && nodeVeil == null }?.let { offer ->
                     NodeJoinDialog(
                         waiting = offer.waitingUntil != null,
                         busy = offer.busy,

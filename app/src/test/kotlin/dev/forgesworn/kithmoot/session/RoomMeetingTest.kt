@@ -47,6 +47,24 @@ class RoomMeetingTest {
         return encodeRecordingOp(SignedRecordingNotice(notice, signRecordingNotice(roomId, notice, sk)))
     }
 
+    @Test fun `live audio needs its own authority signature for this policy version`() {
+        val meeting = RoomMeeting(roomId, authority, { clock })
+        val policy = MeetingPolicy(true, listOf(alice), 7)
+        val signature = signMeetingPolicy(roomId, policy, authoritySk)
+        fun receive(audio: String?) = meeting.receive(encodeMeetingOp(SignedMeetingPolicy(policy, signature, audio)), bob, clock)
+
+        receive(signAudioMeeting(roomId, 7, strangerSk))
+        assertEquals(policy, meeting.state.value.meeting)
+        assertFalse(meeting.state.value.liveAudio)
+        receive(signAudioMeeting(roomId, 6, authoritySk))
+        assertFalse(meeting.state.value.liveAudio)
+        receive(signAudioMeeting(roomId, 7, authoritySk))
+        receive(null)
+        assertTrue(meeting.state.value.liveAudio)
+        meeting.receive(meetingOp(false, listOf(alice), 8), alice, clock)
+        assertFalse(meeting.state.value.liveAudio)
+    }
+
     @Test fun `a known stop makes a same id restart a new consent episode`() {
         val meeting = RoomMeeting(roomId, authority, { clock })
         val id = "12".repeat(16)

@@ -49,7 +49,7 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
     onStopSharing: (() -> Unit)? = null,
     onAnswerBroadcast: (String, Boolean) -> Unit = { _, _ -> },
 ) {
-    var galleryVisible by androidx.compose.runtime.saveable.rememberSaveable(call.roomId, call.meetingAudio) { mutableStateOf(!call.meetingAudio) }
+    var galleryVisible by androidx.compose.runtime.saveable.rememberSaveable(call.roomId, call.liveAudio) { mutableStateOf(!call.liveAudio) }
     var micSetupOpen by remember(call.roomId, call.onCall) { mutableStateOf(false) }
     if (micSetupOpen && microphoneGate != null) {
         MicrophoneSetupDialog(call, microphoneGate, audioActivity,
