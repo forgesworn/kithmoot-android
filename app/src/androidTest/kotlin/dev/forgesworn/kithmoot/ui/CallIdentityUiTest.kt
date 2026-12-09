@@ -577,11 +577,15 @@ class CallIdentityUiTest {
                 } } }
                 fun cards() = tiles.map { ui.onNodeWithTag("gallery-${it.participant}").fetchSemanticsNode().boundsInWindow }
                 val naturalAspects = listOf(9f / 16f, 16f / 9f, 9f / 16f)
-                ui.waitUntil(8_000) {
+                fun feedFrames() {
                     sources.forEachIndexed { index, source -> pushCameraFrame(source, if (index == 1) 0 else 90) }
+                }
+                ui.waitUntil(8_000) {
+                    feedFrames()
                     cards().zip(naturalAspects).all { (box, aspect) -> abs(box.width / box.height - aspect) < .02f }
                 }
-                fun captureFilledCards(boxes: List<Rect>, proof: String) = ui.waitUntil(8_000) {
+                fun captureFilledCards(boxes: List<Rect>, proof: String, feed: Boolean = false) = ui.waitUntil(8_000) {
+                    if (feed) feedFrames()
                     val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
                     try {
                         val filled = boxes.all { box -> listOf(.15f, .5f, .85f).all { fraction ->
@@ -594,7 +598,7 @@ class CallIdentityUiTest {
                         filled
                     } finally { screenshot.recycle() }
                 }
-                captureFilledCards(cards(), "mixed-gallery-before-narrow-resize.png")
+                captureFilledCards(cards(), "mixed-gallery-before-narrow-resize.png", feed = true)
                 var surfaces = emptyMap<TextureView, SurfaceTexture>()
                 scenario.onActivity { activity ->
                     surfaces = videoTextures(activity.window.decorView).associateWith { checkNotNull(it.surfaceTexture) }
