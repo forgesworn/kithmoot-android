@@ -62,7 +62,7 @@ class RichMediaTest {
     }
     @Test fun `Donkey GIF search reduced motion and legacy emoji stay local`() {
         val donkey = searchMediaCatalogue("donkey", false)
-        assertEquals(listOf("donkey-laugh", "donkey-facepalm", "donkey-bitcoin"), donkey.map { it.slug })
+        assertEquals(listOf("donkey-laugh", "donkey-belly-laugh", "donkey-sideeye", "donkey-facepalm", "donkey-bitcoin"), donkey.map { it.slug })
         donkey.forEach { image ->
             assertTrue(image.name.startsWith("Donkey"))
             assertEquals("chat-art/${image.slug}.png", cataloguePreviewAsset(image, true))
@@ -85,7 +85,7 @@ class RichMediaTest {
 
     @Test fun `original catalogue searches local packaged reactions and never supplies external URLs`() {
         val gifs = searchMediaCatalogue("", false)
-        assertEquals(listOf("coffee", "donkey-laugh", "donkey-facepalm", "donkey-bitcoin"), gifs.map { it.slug }); assertEquals(27, searchMediaCatalogue("", true).size)
+        assertEquals(listOf("coffee", "donkey-laugh", "donkey-belly-laugh", "donkey-sideeye", "donkey-facepalm", "donkey-bitcoin"), gifs.map { it.slug }); assertEquals(29, searchMediaCatalogue("", true).size)
         assertEquals("chat-art/coffee-animation.png", cataloguePreviewAsset(gifs.first { it.slug == "coffee" }, true))
         assertEquals("chat-art/coffee.gif", cataloguePreviewAsset(gifs.first { it.slug == "coffee" }, false))
         assertEquals("donkey-facepalm", searchMediaCatalogue("facepalm", false).single().slug)
