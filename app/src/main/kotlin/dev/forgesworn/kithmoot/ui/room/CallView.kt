@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -240,22 +241,35 @@ internal fun CallView(
                     )
                 }
                 val stageTap: () -> Unit = if (pin != null) ({ pinned = null; chrome.show() }) else chrome::toggle
-                if (landscape) Row(Modifier.fillMaxSize().windowInsetsPadding(insets).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    stage?.let { Tile(it, Modifier.weight(1f).fillMaxHeight(), large = true, onTap = stageTap) }
-                    if (arrangement.strip.isNotEmpty()) LazyColumn(
-                        Modifier.width(STRIP_WIDTH).fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        items(arrangement.strip, key = { it.participant }) { Thumbnail(it) }
+                val hasStrip = arrangement.strip.isNotEmpty()
+                val gap = 8.dp
+                Box(Modifier.fillMaxSize().windowInsetsPadding(insets).padding(8.dp)) {
+                    // Keep the stage in the same composition slot when the
+                    // strip moves, so a turn doesn't release its live surface.
+                    stage?.let {
+                        Tile(
+                            it,
+                            Modifier.fillMaxSize().padding(
+                                end = if (hasStrip && landscape) STRIP_WIDTH + gap else 0.dp,
+                                bottom = if (hasStrip && !landscape) STRIP_HEIGHT + gap else 0.dp,
+                            ),
+                            large = true,
+                            onTap = stageTap,
+                        )
                     }
-                } else Column(Modifier.fillMaxSize().windowInsetsPadding(insets).padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    stage?.let { Tile(it, Modifier.weight(1f).fillMaxWidth(), large = true, onTap = stageTap) }
-                    if (arrangement.strip.isNotEmpty()) LazyRow(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    ) {
-                        items(arrangement.strip, key = { it.participant }) { Thumbnail(it) }
+                    if (hasStrip) {
+                        if (landscape) LazyColumn(
+                            Modifier.align(Alignment.CenterEnd).width(STRIP_WIDTH).fillMaxHeight(),
+                            verticalArrangement = Arrangement.spacedBy(gap),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            items(arrangement.strip, key = { it.participant }) { Thumbnail(it) }
+                        } else LazyRow(
+                            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(STRIP_HEIGHT),
+                            horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
+                        ) {
+                            items(arrangement.strip, key = { it.participant }) { Thumbnail(it) }
+                        }
                     }
                 }
             }

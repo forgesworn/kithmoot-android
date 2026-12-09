@@ -2,6 +2,9 @@ package dev.forgesworn.kithmoot.ui
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.view.SurfaceHolder
+import android.view.View
+import android.view.ViewGroup
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -25,9 +28,12 @@ import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
 import org.junit.Rule
 import org.junit.Test
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.webrtc.EglBase
 import org.webrtc.JavaI420Buffer
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSource
 import java.io.File
@@ -293,6 +299,77 @@ class CallIdentityUiTest {
             factory.dispose()
             egl.release()
         }
+    }
+
+    @Test fun turningTheCallKeepsTheScreenAndSpeakerStageSurfaces() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
+        val egl = EglBase.create()
+        val factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
+        try {
+            for (role in listOf(Roles.SCREEN, Roles.CAMERA)) {
+                val source = factory.createVideoSource(role == Roles.SCREEN)
+                val track = factory.createVideoTrack(role, source)
+                val pane = TileTrack("presenter-device", track.id(), role)
+                val state = RoomState(roomId = "call", onCall = true, tiles = listOf(
+                    ParticipantTile("22".repeat(32), false, 1, listOf(pane), null, false, name = "Rowan"),
+                    ParticipantTile("33".repeat(32), false, 1, emptyList(), null, false, name = "Ada"),
+                ))
+                source.capturerObserver.onCapturerStarted(true)
+                try {
+                    ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                        val upright = DpSize(320.dp, 470.dp)
+                        val wide = DpSize(400.dp, 270.dp)
+                        var size by mutableStateOf(upright)
+                        scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                            CallView(state, mapOf("${pane.device}|${pane.role}" to track), egl, remember { CallChrome() },
+                                CallLayoutChoice.SPEAKER, swapped = false, onSwap = {}, hideSelf = false,
+                                onExpandScreen = {}, onSetVolume = { _, _ -> }, alone = {},
+                                modifier = Modifier.size(size).testTag("resizable-call"))
+                        } } }
+                        ui.waitUntil(8_000) {
+                            pushCameraFrame(source, rotation = 0)
+                            !ui.onAllNodesWithText("Connecting video…").fetchSemanticsNodes().any() &&
+                                ui.onAllNodesWithTag("resizable-call").fetchSemanticsNodes().isNotEmpty()
+                        }
+
+                        lateinit var original: SurfaceViewRenderer
+                        var destroyed = 0
+                        scenario.onActivity { activity ->
+                            original = videoRenderers(activity.window.decorView).single()
+                            assertTrue("The $role surface has drawn before turning", original.holder.surface.isValid)
+                            original.holder.addCallback(object : SurfaceHolder.Callback {
+                                override fun surfaceCreated(holder: SurfaceHolder) = Unit
+                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                                override fun surfaceDestroyed(holder: SurfaceHolder) { destroyed++ }
+                            })
+                        }
+                        for (next in listOf(wide, upright)) {
+                            ui.runOnIdle { size = next }
+                            val bounds = ui.onNodeWithTag("resizable-call").fetchSemanticsNode().boundsInRoot
+                            assertEquals(next.width > next.height, bounds.width > bounds.height)
+                            scenario.onActivity { activity ->
+                                assertSame("$role keeps the same native renderer", original, videoRenderers(activity.window.decorView).single())
+                                assertEquals("$role keeps its live surface", 0, destroyed)
+                            }
+                        }
+                    }
+                } finally {
+                    source.capturerObserver.onCapturerStopped()
+                    track.dispose()
+                    source.dispose()
+                }
+            }
+        } finally {
+            factory.dispose()
+            egl.release()
+        }
+    }
+
+    private fun videoRenderers(view: View): List<SurfaceViewRenderer> = when (view) {
+        is SurfaceViewRenderer -> listOf(view)
+        is ViewGroup -> (0 until view.childCount).flatMap { videoRenderers(view.getChildAt(it)) }
+        else -> emptyList()
     }
 
     private fun pushCameraFrame(source: VideoSource, rotation: Int) {
