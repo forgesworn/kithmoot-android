@@ -111,26 +111,25 @@ fun arrangeCall(
 }
 
 /** The gallery keeps its tile slots until the caller opens the first page.
- * Then recent stage speakers can replace lower-priority first-page tiles. */
+ * Then sustained talkers can replace lower-priority first-page tiles. */
 internal class CallGalleryPages {
     private val order = mutableListOf<String>()
-    private val recent = mutableListOf<String>()
+    private var previous: Page? = null
 
     data class Page(val index: Int, val count: Int, val visible: List<String>)
 
-    fun update(ids: List<String>, capacity: Int, selection: Int, speaker: String?): Page {
+    fun update(ids: List<String>, capacity: Int, selection: Int, speakers: List<String>): Page {
         val present = ids.toSet()
         order.retainAll(present)
-        recent.retainAll(present)
         order.addAll(present - order.toSet())
-        if (speaker != null && speaker in present && speaker != recent.firstOrNull()) {
-            recent.remove(speaker)
-            recent.add(0, speaker)
-        }
         val count = ((order.size + capacity - 1) / capacity).coerceAtLeast(1)
-        val page = selection.coerceIn(0, count - 1)
+        // On a later page, preserve a visible tile when the gallery is resized
+        // or somebody leaves. An explicit page selection takes precedence.
+        val anchor = previous?.takeIf { it.index == selection && selection > 0 }
+            ?.visible?.firstOrNull { it in present }
+        val page = if (anchor == null) selection.coerceIn(0, count - 1) else order.indexOf(anchor) / capacity
         if (page == 0 && count > 1) {
-            val priority = recent.take(capacity).toSet()
+            val priority = speakers.asSequence().filter { it in present }.distinct().take(capacity).toSet()
             var slot = capacity - 1
             for (id in priority) {
                 val from = order.indexOf(id)
@@ -140,7 +139,43 @@ internal class CallGalleryPages {
                 order[slot--] = id
             }
         }
-        return Page(page, count, order.drop(page * capacity).take(capacity))
+        return Page(page, count, order.drop(page * capacity).take(capacity)).also { previous = it }
+    }
+}
+
+private const val SPEAKER_HOLD_MS = 1_500L
+
+/** Who earns space on the first gallery page. A continuous turn outranks
+ * past turns after the same hold used by the featured speaker. */
+internal class GallerySpeakerPriority(private val holdMs: Long = SPEAKER_HOLD_MS) {
+    private data class Turn(val since: Long, var sustained: Boolean = false)
+
+    private val turns = mutableMapOf<String, Turn>()
+    private var recent = emptyList<String>()
+
+    var recheckAt: Long? = null
+        private set
+
+    fun update(speaking: Set<String>, present: List<String>, now: Long): List<String> {
+        val participants = present.toSet()
+        val audible = speaking.intersect(participants)
+        turns.keys.retainAll(audible)
+        recheckAt = null
+        val promoted = linkedSetOf<String>()
+        for (id in audible) {
+            val turn = turns.getOrPut(id) { Turn(now) }
+            if (turn.sustained) continue
+            val deadline = turn.since + holdMs
+            if (now >= deadline) {
+                turn.sustained = true
+                promoted.add(id)
+            } else {
+                recheckAt = minOf(recheckAt ?: deadline, deadline)
+            }
+        }
+        recent = promoted.toList() + recent.filter { it !in promoted && it in participants }
+        val (active, resting) = recent.partition { turns[it]?.sustained == true }
+        return active + resting
     }
 }
 
@@ -184,7 +219,7 @@ internal fun callGalleryGrid(width: Float, height: Float, count: Int): CallGalle
  * [holdMs] without a break, while whoever holds it is quiet. Crosstalk
  * leaves it where it is. A person who leaves hands it on at once.
  */
-class ActiveSpeaker(private val holdMs: Long = 1_500) {
+class ActiveSpeaker(private val holdMs: Long = SPEAKER_HOLD_MS) {
     var current: String? = null
         private set
     private var candidate: String? = null

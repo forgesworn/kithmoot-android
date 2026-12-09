@@ -199,14 +199,51 @@ class CallLayoutTest {
         for ((width, height) in listOf(320f to 510f, 710f to 300f)) {
             val capacity = callGalleryGrid(width, height, roster.size).capacity
             val pages = CallGalleryPages()
-            val first = pages.update(roster, capacity, 0, null)
-            val last = pages.update(roster, capacity, first.count - 1, "p32")
+            val first = pages.update(roster, capacity, 0, emptyList())
+            val last = pages.update(roster, capacity, first.count - 1, listOf("p32"))
             assertTrue("p32" in last.visible)
-            assertTrue("p32" in pages.update(roster, capacity, 0, "p32").visible)
-            val shown = (0 until first.count).flatMap { pages.update(roster, capacity, it, "p32").visible }
+            assertTrue("p32" in pages.update(roster, capacity, 0, listOf("p32")).visible)
+            val shown = (0 until first.count).flatMap { pages.update(roster, capacity, it, listOf("p32")).visible }
             assertEquals(32, shown.size)
             assertEquals(roster.toSet(), shown.toSet())
         }
+    }
+
+    @Test
+    fun `the gallery promotes sustained overlapping speakers and remembers recent turns`() {
+        val roster = (1..32).map { "p$it" }
+        val talkers = GallerySpeakerPriority()
+        val pages = CallGalleryPages()
+        val first = pages.update(roster, 6, 0, emptyList())
+        val second = pages.update(roster, 6, 1, emptyList())
+        val speaking = setOf("p31", "p32")
+
+        assertEquals(emptyList<String>(), talkers.update(speaking, roster, 0))
+        assertEquals(1_500L, talkers.recheckAt)
+        assertEquals(emptyList<String>(), talkers.update(speaking + "p30", roster, 1_499))
+        val priority = talkers.update(speaking, roster, 1_500)
+        assertEquals(listOf("p31", "p32"), priority)
+        assertNull(talkers.recheckAt)
+        assertEquals(second, pages.update(roster, 6, 1, priority))
+        val promoted = pages.update(roster, 6, 0, priority)
+        assertEquals(first.visible.take(4), promoted.visible.take(4))
+        assertEquals(speaking, promoted.visible.takeLast(2).toSet())
+
+        assertEquals(listOf("p32", "p31"), talkers.update(setOf("p32"), roster, 2_000))
+        assertEquals(listOf("p32"), talkers.update(emptySet(), roster - "p31", 3_000))
+    }
+
+    @Test
+    fun `rotation and departures keep a visible tile on a deliberately selected page`() {
+        val roster = (1..32).map { "p$it" }
+        val pages = CallGalleryPages()
+        val upright = pages.update(roster, 6, 3, emptyList())
+        assertEquals("p19", upright.visible.first())
+        val wide = pages.update(roster - "p19", 4, upright.index, listOf("p32"))
+        assertTrue("p20" in wide.visible)
+        assertFalse("p32" in wide.visible)
+        val chosen = pages.update(roster - "p19", 4, 0, listOf("p32"))
+        assertTrue("p32" in chosen.visible)
     }
 
     // --- active speaker ------------------------------------------------------

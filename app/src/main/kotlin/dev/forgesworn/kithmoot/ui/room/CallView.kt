@@ -88,6 +88,21 @@ internal fun rememberActiveSpeaker(speaking: Set<String>, present: List<String>)
     return current?.takeIf { it in present }
 }
 
+@Composable
+private fun rememberGallerySpeakers(roomId: String, speaking: Set<String>, present: List<String>): List<String> {
+    val tracker = remember(roomId) { GallerySpeakerPriority() }
+    var priority by remember(tracker) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(tracker, speaking, present) {
+        do {
+            val now = android.os.SystemClock.elapsedRealtime()
+            priority = tracker.update(speaking, present, now)
+            val next = tracker.recheckAt ?: break
+            delay((next - now).coerceAtLeast(1L))
+        } while (true)
+    }
+    return priority
+}
+
 /**
  * Draws [arrangeCall]'s stage, strip or gallery, with a movable preview in
  * one-to-one calls.
@@ -130,6 +145,7 @@ internal fun CallView(
     )
     val present = state.tiles.filter { !it.isSelf }.map { it.participant }
     val speaker = rememberActiveSpeaker(state.speaking, present)
+    val gallerySpeakers = rememberGallerySpeakers(state.roomId, state.speaking, present)
     val galleryPages = remember(state.roomId) { CallGalleryPages() }
     var galleryPage by rememberSaveable(state.roomId) { mutableStateOf(0) }
 
@@ -223,7 +239,7 @@ internal fun CallView(
                         placeholderPadding = placeholderPadding)
                 }
             CallLayoutMode.GRID -> Gallery(
-                arrangement.grid, galleryPages, galleryPage, { galleryPage = it }, speaker,
+                arrangement.grid, galleryPages, galleryPage, { galleryPage = it }, gallerySpeakers,
                 Modifier.fillMaxSize().windowInsetsPadding(insets).padding(8.dp),
             ) { item, tileModifier, size -> Tile(item, tileModifier, cardSize = size) }
             CallLayoutMode.SPEAKER, CallLayoutMode.SHARE -> {
@@ -331,15 +347,15 @@ private fun Gallery(
     pages: CallGalleryPages,
     selection: Int,
     onSelect: (Int) -> Unit,
-    speaker: String?,
+    speakers: List<String>,
     modifier: Modifier,
     tile: @Composable (CallItem, Modifier, DpSize) -> Unit,
 ) {
     if (items.isEmpty()) return
     BoxWithConstraints(modifier) {
         val grid = callGalleryGrid(maxWidth.value, maxHeight.value, items.size)
-        val page = remember(items, grid.capacity, selection, speaker) {
-            pages.update(items.map { it.participant }, grid.capacity, selection, speaker)
+        val page = remember(items, grid.capacity, selection, speakers) {
+            pages.update(items.map { it.participant }, grid.capacity, selection, speakers)
         }
         SideEffect { if (page.index != selection) onSelect(page.index) }
         val byId = items.associateBy { it.participant }

@@ -190,20 +190,27 @@ class CallTileAudioUiTest {
             } } }
             ui.onNodeWithText("Return").performClick()
             ui.onNodeWithText("Page 1 of", substring = true).assertIsDisplayed()
-            ui.onNodeWithText("Guest 31").assertIsDisplayed()
+            ui.waitUntil(timeoutMillis = 5_000) {
+                ui.onAllNodesWithTag("gallery-${guests.last().participant}").fetchSemanticsNodes().isNotEmpty()
+            }
             val firstSize = ui.onNodeWithTag("gallery-$self").fetchSemanticsNode().boundsInRoot.size
-            screenshot("crowded-gallery-page-one.png")
 
             ui.onNodeWithText("Next").performClick()
             ui.onNodeWithText("Page 2 of", substring = true).assertIsDisplayed()
-            ui.runOnIdle { state = state.copy(speaking = setOf(guests[29].participant)) }
+            val pageTwo = ui.onAllNodes(SemanticsMatcher("gallery cards") {
+                it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("gallery-") == true
+            })
+            val pageTwoTags = pageTwo.fetchSemanticsNodes().map { it.config[SemanticsProperties.TestTag] }
+            ui.runOnIdle { state = state.copy(speaking = state.speaking + guests[29].participant) }
             ui.onNodeWithText("Page 2 of", substring = true).assertIsDisplayed()
+            assertEquals(pageTwoTags, pageTwo.fetchSemanticsNodes().map { it.config[SemanticsProperties.TestTag] })
             ui.onNodeWithText("Previous").performClick()
             ui.waitUntil(timeoutMillis = 5_000) {
-                ui.onAllNodesWithText("Guest 30").fetchSemanticsNodes().isNotEmpty()
+                ui.onAllNodesWithTag("gallery-${guests[29].participant}").fetchSemanticsNodes().isNotEmpty()
             }
             ui.onNodeWithText("Guest 30").assertIsDisplayed()
             ui.onNodeWithText("Guest 31").assertIsDisplayed()
+            screenshot("crowded-gallery-page-one.png")
             while (ui.onAllNodesWithText("Next").fetchSemanticsNodes().single()
                     .config.getOrNull(SemanticsProperties.Disabled) == null) {
                 ui.onNodeWithText("Next").performClick()
