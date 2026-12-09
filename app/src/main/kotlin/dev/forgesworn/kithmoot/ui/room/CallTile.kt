@@ -266,7 +266,8 @@ internal fun CallTile(
                     isScreenShare = item.isScreen,
                     compactCamera = compactCamera,
                     shape = if (item.isScreen) RectangleShape else shape,
-                    useTexture = large || item.isScreen || overlay,
+                    // Aspect-aware galleries can enlarge a live card between frames.
+                    useTexture = large || item.isScreen || overlay || (galleryCamera && onCameraAspectChanged != null),
                     onFirstFrame = { renderedTrack = track },
                     onAspectChanged = if (item.isScreen) null else { ratio -> cameraAspect.floatValue = ratio },
                     // Marks are zero to one in the shared image, so they sit

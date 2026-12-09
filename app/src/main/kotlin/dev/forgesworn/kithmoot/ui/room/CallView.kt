@@ -43,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -197,6 +198,7 @@ internal fun CallView(
         tapLabel: String? = "Show or hide call controls",
         placeholderPadding: PaddingValues = PaddingValues(0.dp),
         cardSize: DpSize? = null,
+        onCameraAspectChanged: ((Float) -> Unit)? = null,
     ) {
         val tile = byId[item.participant] ?: return
         CallTile(
@@ -216,6 +218,7 @@ internal fun CallView(
             placeholderPadding = placeholderPadding,
             cardSize = cardSize,
             galleryCamera = arrangement.mode == CallLayoutMode.GRID,
+            onCameraAspectChanged = onCameraAspectChanged,
         )
     }
 
@@ -257,7 +260,9 @@ internal fun CallView(
             CallLayoutMode.GRID -> Gallery(
                 state, arrangement.grid, galleryPages, galleryPage, { galleryPage = it }, gallerySpeakers,
                 Modifier.fillMaxSize().windowInsetsPadding(insets).padding(8.dp),
-            ) { item, tileModifier, size -> Tile(item, tileModifier, cardSize = size) }
+            ) { item, tileModifier, size, onAspectChanged ->
+                Tile(item, tileModifier, cardSize = size, onCameraAspectChanged = onAspectChanged)
+            }
             CallLayoutMode.SPEAKER, CallLayoutMode.SHARE -> {
                 val stage = arrangement.stage
                 // In a large call a strip tile is pinned to the stage by a
@@ -367,9 +372,12 @@ private fun Gallery(
     onSelect: (Int) -> Unit,
     speakers: List<String>,
     modifier: Modifier,
-    tile: @Composable (CallItem, Modifier, DpSize) -> Unit,
+    tile: @Composable (CallItem, Modifier, DpSize, ((Float) -> Unit)?) -> Unit,
 ) {
     if (items.isEmpty()) return
+    val cameraAspects = if (items.size in 3..4) {
+        remember(state.roomId, items.map { it.participant }) { mutableStateMapOf<String, Float>() }
+    } else null
     val pageStyle = MaterialTheme.typography.labelMedium
     val speakerStyle = MaterialTheme.typography.bodySmall
     // Reserve both lines once, so a speaker appearing never resizes the pictures.
@@ -384,7 +392,15 @@ private fun Gallery(
         SideEffect { if (page.index != selection) onSelect(page.index) }
         val byId = items.associateBy { it.participant }
         Column(Modifier.fillMaxSize()) {
-            GalleryRows(page.visible.mapNotNull(byId::get), grid, Modifier.weight(1f).fillMaxWidth(), tile)
+            GalleryRows(
+                page.visible.mapNotNull(byId::get), grid, cameraAspects.takeIf { page.count == 1 },
+                Modifier.weight(1f).fillMaxWidth(),
+            ) { item, modifier, size ->
+                val onAspectChanged = cameraAspects?.let { aspects ->
+                    { ratio: Float -> aspects[item.participant] = ratio }
+                }
+                tile(item, modifier, size, onAspectChanged)
+            }
             if (page.count > 1) {
                 val pagerColors = IconButtonDefaults.iconButtonColors(
                     contentColor = Color.White,
@@ -415,6 +431,7 @@ private fun Gallery(
 private fun GalleryRows(
     items: List<CallItem>,
     grid: CallGalleryGrid,
+    cameraAspects: Map<String, Float>?,
     modifier: Modifier,
     tile: @Composable (CallItem, Modifier, DpSize) -> Unit,
 ) {
@@ -435,12 +452,25 @@ private fun GalleryRows(
             maxWidth = ((constraints.maxWidth - gap * (columns - 1)) / columns).coerceAtLeast(0),
             maxHeight = ((constraints.maxHeight - gap * (rowsPerPage - 1)) / rowsPerPage).coerceAtLeast(0),
         )
-        val rows = measurables.map { it.measure(cardConstraints) }.chunked(columns)
-        val rowHeight = minOf(cardSize.height.roundToPx(), cardConstraints.maxHeight)
-        val galleryHeight = rows.size * rowHeight + gap * (rows.size - 1).coerceAtLeast(0)
+        val fitted = cameraAspects?.let { aspects ->
+            mixedGalleryRows(constraints.maxWidth, constraints.maxHeight, gap, MIXED_GALLERY_MIN_CARD_WIDTH.dp.roundToPx(),
+                items.map { aspects[it.participant] ?: 0f })
+        }
+        val rows = if (fitted != null) {
+            var index = 0
+            fitted.map { row ->
+                row.widths.map { width -> measurables[index++].measure(Constraints.fixed(width, row.height)) }
+            }
+        } else {
+            measurables.map { it.measure(cardConstraints) }.chunked(columns)
+        }
+        val rowHeights = fitted?.map { it.height }
+            ?: List(rows.size) { minOf(cardSize.height.roundToPx(), cardConstraints.maxHeight) }
+        val galleryHeight = rowHeights.sum() + gap * (rows.size - 1).coerceAtLeast(0)
         layout(constraints.maxWidth, constraints.maxHeight) {
             var top = (constraints.maxHeight - galleryHeight) / 2
-            for (row in rows) {
+            for ((index, row) in rows.withIndex()) {
+                val rowHeight = rowHeights[index]
                 val rowWidth = row.sumOf { it.width } + gap * (row.size - 1)
                 var start = (constraints.maxWidth - rowWidth) / 2
                 for (card in row) {

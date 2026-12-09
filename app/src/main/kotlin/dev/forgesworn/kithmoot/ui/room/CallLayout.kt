@@ -181,8 +181,46 @@ internal class GallerySpeakerPriority(private val holdMs: Long = SPEAKER_HOLD_MS
 
 internal const val CALL_GALLERY_GAP = 8
 internal const val CALL_GALLERY_PAGER_HEIGHT = 48
+internal const val MIXED_GALLERY_MIN_CARD_WIDTH = 88
 
 internal data class CallGalleryGrid(val capacity: Int, val columns: Int, val width: Float, val height: Float)
+
+internal data class MixedGalleryRow(val widths: List<Int>, val height: Int)
+
+/** Fit decoded camera shapes in one or two rows without changing their order.
+ * Prefer the tallest shortest row, then give any remaining height to the
+ * other row, within its available width and without a lone tile dominating. */
+internal fun mixedGalleryRows(
+    width: Int, height: Int, gap: Int, minCardWidth: Int, aspects: List<Float>,
+): List<MixedGalleryRow>? {
+    if (aspects.size !in 3..4 || aspects.any { !it.isFinite() || it <= 0f }) return null
+    if (aspects.none { it < 1f } || aspects.none { it >= 1f }) return null
+    var bestRows = emptyList<List<Float>>()
+    var rowLimits = emptyList<Int>()
+    var commonHeight = 0
+    for (split in aspects.size downTo 1) {
+        val rows = if (split == aspects.size) listOf(aspects)
+            else listOf(aspects.subList(0, split), aspects.subList(split, aspects.size))
+        val limits = rows.map { row ->
+            ((width - gap * (row.size - 1)) / row.sumOf { it.toDouble() }).toInt()
+        }
+        val candidate = minOf((height - gap * (rows.size - 1)) / rows.size, limits.min())
+        if (candidate <= commonHeight || aspects.any { (candidate * it.toDouble()).toInt() < minCardWidth }) continue
+        bestRows = rows
+        rowLimits = limits
+        commonHeight = candidate
+    }
+    if (bestRows.isEmpty()) return null
+
+    var remaining = height - gap * (bestRows.size - 1) - commonHeight * bestRows.size
+    val largerRowLimit = (commonHeight * 1.6f).toInt()
+    return bestRows.mapIndexed { index, row ->
+        val extra = minOf(remaining, minOf(rowLimits[index], largerRowLimit) - commonHeight)
+        remaining -= extra
+        val rowHeight = commonHeight + extra
+        MixedGalleryRow(row.map { (rowHeight * it.toDouble()).toInt() }, rowHeight)
+    }
+}
 
 /** Fit equal, named tiles in the view. A partial final page uses the same
  *  dimensions as the full page, with its shorter rows centred. */

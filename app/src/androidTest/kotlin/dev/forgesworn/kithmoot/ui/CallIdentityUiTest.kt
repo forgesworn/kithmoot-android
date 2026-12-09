@@ -287,6 +287,94 @@ class CallIdentityUiTest {
         }
     }
 
+    @Test fun mixedGalleryFitsTheWholeCameraPicturesAsTheStageWidens() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
+        val egl = EglBase.create()
+        val factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
+        val names = listOf("Ada", "Bob", "Cleo")
+        val sources = names.map { factory.createVideoSource(false) }
+        val tracks = names.zip(sources) { name, source -> factory.createVideoTrack(name, source) }
+        val panes = tracks.map { TileTrack("${it.id()}-device", it.id(), Roles.CAMERA) }
+        val tiles = names.mapIndexed { index, name ->
+            ParticipantTile("${index + 1}0".repeat(32), index == 0, 1, listOf(panes[index]), null, false, name = name)
+        }
+        val state = RoomState(roomId = "mixed-gallery", onCall = true, tiles = tiles)
+        val videos = panes.zip(tracks).associate { (pane, track) -> "${pane.device}|${pane.role}" to track }
+        var wide by mutableStateOf(false)
+        sources.forEach { it.capturerObserver.onCapturerStarted(true) }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black), contentAlignment = Alignment.Center) {
+                        CallView(state, videos, egl, remember { CallChrome() }, CallLayoutChoice.GALLERY,
+                            swapped = false, onSwap = {}, hideSelf = false, onExpandScreen = {}, onSetVolume = { _, _ -> }, alone = {},
+                            modifier = Modifier.size(if (wide) DpSize(720.dp, 320.dp) else DpSize(360.dp, 520.dp)))
+                    }
+                } } }
+                fun cards() = tiles.map { ui.onNodeWithTag("gallery-${it.participant}").fetchSemanticsNode().boundsInWindow }
+                val waitingCards = cards()
+                fun framedPictures(proof: String, fractions: List<Float>, feed: Boolean = false) = ui.waitUntil(8_000) {
+                    if (feed) sources.forEachIndexed { index, source ->
+                        pushCameraFrame(source, if (index == 0) 0 else 90)
+                    }
+                    val boxes = cards()
+                    if (feed && boxes.zip(waitingCards).any { (box, waiting) -> box.size == waiting.size }) return@waitUntil false
+                    val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                    try {
+                        val lit = Color.red(screenshot.getPixel(0, screenshot.height / 2)) < 20 && boxes.all { box ->
+                            fractions.all { fraction ->
+                                val x = (box.left + box.width * fraction).roundToInt()
+                                Color.red(screenshot.getPixel(x, box.center.y.roundToInt())) > 175
+                            }
+                        }
+                        if (lit) File(context.getExternalFilesDir("ui-proof"), proof).outputStream().use {
+                            screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
+                        }
+                        lit
+                    } finally { screenshot.recycle() }
+                }
+                // Produce frames without resizing, then withhold them during the reflow.
+                // Wait for each feed before checking its shape. The original layout
+                // can have dark gutters, so start by sampling the picture centres.
+                framedPictures("mixed-gallery-stacked.png", listOf(.5f), feed = true)
+                val (ada, bob, cleo) = cards()
+                assertEquals(16f / 9f, ada.width / ada.height, .02f)
+                assertEquals(9f / 16f, bob.width / bob.height, .02f)
+                assertEquals(bob.width, cleo.width, 1f)
+                assertEquals(bob.top, cleo.top, 1f)
+                assertTrue(bob.top > ada.bottom && bob.height > ada.height)
+                assertEquals(ada.center.x, (bob.left + cleo.right) / 2f, 1f)
+                val pictureFractions = listOf(.12f, .5f, .88f)
+                framedPictures("mixed-gallery-stacked.png", pictureFractions, feed = true)
+                var renderers = emptyList<TextureView>()
+                var surfaces = emptyList<SurfaceTexture>()
+                scenario.onActivity {
+                    renderers = videoTextures(it.window.decorView)
+                    assertEquals(3, renderers.size)
+                    surfaces = renderers.map { view -> checkNotNull(view.surfaceTexture) }
+                }
+                ui.runOnIdle { wide = true }
+                val spread = cards()
+                assertTrue(spread.all { abs(it.top - spread.first().top) <= 1f })
+                assertEquals(16f / 9f, spread.first().width / spread.first().height, .02f)
+                assertEquals(9f / 16f, spread.last().width / spread.last().height, .02f)
+                scenario.onActivity {
+                    assertEquals(renderers, videoRenderers(it.window.decorView))
+                    renderers.forEachIndexed { index, view -> assertSame(surfaces[index], view.surfaceTexture) }
+                }
+                framedPictures("mixed-gallery-side-by-side.png", pictureFractions)
+            }
+        } finally {
+            sources.forEach { it.capturerObserver.onCapturerStopped() }
+            tracks.forEach { it.dispose() }
+            sources.forEach { it.dispose() }
+            factory.dispose()
+            egl.release()
+        }
+    }
+
     @Test fun floatingCameraFillsItsCardWhenTheSourceTurns() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
