@@ -45,7 +45,10 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.DpSize
@@ -142,6 +145,7 @@ internal fun CallView(
         CallLayoutMode.GRID,
         grid = callers.filter { !hideSelf || !it.isSelf }.map { CallItem(it.participant) },
     ) else arrangeCall(state.tiles, pin ?: speaker, layout, swapped, hideSelf, state.selfDevice, shareDevice)
+    val previewBounds = remember(arrangement.floating?.participant) { mutableStateOf<Rect?>(null) }
     SideEffect { shareDevice = arrangement.stage?.screen?.device }
     val byId = state.tiles.associateBy { it.participant }
     // With the bars showing, the header and the controls already keep the
@@ -183,6 +187,7 @@ internal fun CallView(
             onSetVolume = onSetVolume,
             insets = if (fullBleed) insets else none,
             labelFraction = if (fullBleed && arrangement.floating != null) 0.5f else 1f,
+            previewBounds = previewBounds.takeIf { fullBleed && arrangement.floating != null },
             placeholderPadding = placeholderPadding,
             cardSize = cardSize,
             galleryCamera = arrangement.mode == CallLayoutMode.GRID,
@@ -270,7 +275,8 @@ internal fun CallView(
                     tile = tile,
                     item = item,
                     context = context,
-                    modifier = placed.testTag("call-floating-picture"),
+                    modifier = placed.onGloballyPositioned { previewBounds.value = it.boundsInRoot() }
+                        .testTag("call-floating-picture"),
                     overlay = true,
                     // Only a one-to-one call has two pictures to swap.
                     onTap = if (arrangement.mode == CallLayoutMode.ONE_TO_ONE) onSwap else chrome::toggle,

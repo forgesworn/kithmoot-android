@@ -7,6 +7,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
@@ -80,8 +81,8 @@ class CallTileAudioUiTest {
         }
     }
 
-    @Test fun two_people_have_a_larger_floating_preview() {
-        val withCamera = peer.copy(videos = listOf(TileTrack("laptop", "camera", Roles.CAMERA)))
+    @Test fun two_people_have_a_larger_floating_preview_that_clears_the_other_callers_label() {
+        val withCamera = peer.copy(micMuted = true, videos = listOf(TileTrack("laptop", "camera", Roles.CAMERA)))
         val state = RoomState(roomId = "call", selfParticipant = self, selfDevice = "phone", onCall = true,
             tiles = listOf(me, withCamera))
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -91,9 +92,45 @@ class CallTileAudioUiTest {
             } } }
             ui.onNodeWithText("Return").performClick()
             val stage = ui.onNodeWithTag("call-video-stage").fetchSemanticsNode().boundsInRoot
-            val preview = ui.onNodeWithTag("call-floating-picture").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            assertTrue(preview.width >= stage.width * .38f)
-            assertTrue(preview.left >= stage.left && preview.right <= stage.right && preview.bottom <= stage.bottom)
+            val preview = ui.onNodeWithTag("call-floating-picture").assertIsDisplayed()
+            val participantLabel = ui.onNode(hasText("Rowan") and hasClickAction())
+            val muteBadge = ui.onNodeWithContentDescription("Muted", useUnmergedTree = true)
+            fun assertClear(position: String) {
+                val picture = preview.fetchSemanticsNode().boundsInRoot
+                assertTrue(picture.width >= stage.width * .38f)
+                assertTrue(picture.left >= stage.left && picture.right <= stage.right && picture.bottom <= stage.bottom)
+                val label = participantLabel.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                val muted = muteBadge.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                assertFalse("The preview $position covers the other caller's label", picture.overlaps(label))
+                assertFalse("The preview $position covers the other caller's mute badge", picture.overlaps(muted))
+            }
+            for (corner in listOf("bottom right", "bottom left", "top left", "top right")) {
+                val moves = preview.fetchSemanticsNode().config[SemanticsActions.CustomActions]
+                val move = moves.single { it.label == "Move my picture to the $corner" }
+                ui.runOnIdle { assertTrue(move.action()) }
+                if (corner == "bottom left") screenshot("two-person-lower-left-preview.png")
+                assertClear("in the $corner")
+            }
+            val topRight = preview.fetchSemanticsNode().boundsInRoot
+            val towardLowerCentre = Offset(
+                stage.center.x - topRight.center.x,
+                stage.bottom - topRight.bottom - stage.height * .04f,
+            )
+            preview.performTouchInput {
+                down(center)
+                moveBy(towardLowerCentre * .25f)
+                moveBy(towardLowerCentre * .75f)
+            }
+            val lowerCentre = preview.fetchSemanticsNode().boundsInRoot
+            assertTrue(lowerCentre.left < stage.center.x && lowerCentre.right > stage.center.x &&
+                lowerCentre.center.y > stage.center.y)
+            assertClear("while dragging across the lower centre")
+            preview.performTouchInput { moveBy(Offset(stage.left - lowerCentre.left + stage.width * .03f, 0f)) }
+            val lowerLeft = preview.fetchSemanticsNode().boundsInRoot
+            assertTrue(lowerLeft.center.x < lowerCentre.center.x && lowerLeft.center.y > stage.center.y)
+            assertClear("while dragging to the lower left")
+            preview.performTouchInput { up() }
+            assertClear("after dragging")
             screenshot("two-person-larger-self-view.png")
         }
     }
