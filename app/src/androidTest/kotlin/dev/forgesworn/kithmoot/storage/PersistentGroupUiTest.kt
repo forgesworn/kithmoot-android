@@ -73,7 +73,9 @@ class PersistentGroupUiTest {
         ui.replace("Room name (optional)", "Moderated from creation")
         ui.click("Moderated call")
         ui.click("Start a room")
-        ui.room()
+        ui.await("the new moderated room and its stage controls") {
+            ui.hasText("Moderation") && ui.hasText("Meeting mode is on. No hands raised.")
+        }
         val record = requireNotNull(app.savedRooms.get(app.savedRooms.list().single().id))
         val now = System.currentTimeMillis() / 1000
         val epoch = requireNotNull(activeEpochFor(record, app.roomEpochs.get(record.id)))
