@@ -48,7 +48,7 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
     microphoneGate: dev.forgesworn.kithmoot.media.MicrophoneGateSettings? = null,
     onStopSharing: (() -> Unit)? = null,
 ) {
-    var galleryVisible by androidx.compose.runtime.saveable.rememberSaveable(call.roomId) { mutableStateOf(true) }
+    var galleryVisible by androidx.compose.runtime.saveable.rememberSaveable(call.roomId, call.meetingAudio) { mutableStateOf(!call.meetingAudio) }
     var micSetupOpen by remember(call.roomId, call.onCall) { mutableStateOf(false) }
     if (micSetupOpen && microphoneGate != null) {
         MicrophoneSetupDialog(call, microphoneGate, audioActivity,

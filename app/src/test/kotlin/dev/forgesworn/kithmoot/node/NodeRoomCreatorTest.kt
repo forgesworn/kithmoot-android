@@ -38,26 +38,32 @@ class NodeRoomCreatorTest {
         assertEquals("admitted", made.custody.phase); assertEquals(1, enrolments); assertEquals(1, grants.size)
         val saved = made.saved("https://app.example/j/", "Room", now)
         assertNull(saved.pendingModerationAt)
+        assertFalse(saved.pendingLiveAudio)
         assertTrue(saved.viaAccount); assertFalse(saved.json.getValue("identity").jsonObject.containsKey("participantKey"))
         assertEquals(custody.device, saved.devicePubkey); assertEquals(custody.node.event.id, saved.nodeRoom!!.event.id)
         assertEquals(custody.node.event.id, NodeRooms.parseLink(saved.joinUrl, now)!!.event.id)
     }
-    @Test fun `lost grant ACK retains the descriptor signed grant and original moderation choice`(): Unit = runBlocking {
+    @Test fun `lost grant ACK retains the descriptor signed grant and live audio choice`(): Unit = runBlocking {
         val custom = pair.copy(turnPorts = NodeTurnPorts(34790, 53499))
         val pendingModerationAt = now * 1000
-        val custody = creator().prepare(custom, owner, pendingModerationAt = pendingModerationAt); fail = true
+        val custody = creator().prepare(custom, owner, pendingModerationAt = pendingModerationAt, pendingLiveAudio = true)
+        fail = true
         assertEquals(custom.turnPorts, custody.node.turnPorts)
         assertFailsWith<NodeRequestException> { creator().complete(custody.node.room, owner) }
         val pending = store.recoverableCreations(owner.pubkey).single()
         assertEquals("creating", pending.phase)
         assertEquals(pendingModerationAt, pending.pendingModerationAt)
+        assertTrue(pending.pendingLiveAudio)
         val original = grants.single(); fail = false
         val made = creator().complete(custody.node.room, owner)
         assertEquals(custom.turnPorts, made.custody.node.turnPorts)
         assertEquals(custody.node.event, made.custody.node.event); assertEquals(custody.device, made.identity.devicePubkey)
         assertEquals(listOf(original, original), grants)
         val reopened = creator().complete(custody.node.room, owner)
-        assertEquals(pendingModerationAt, reopened.saved("https://app.example/j/", "Room", now).pendingModerationAt)
+        val saved = reopened.saved("https://app.example/j/", "Room", now)
+        assertEquals(pendingModerationAt, saved.pendingModerationAt)
+        assertTrue(saved.pendingLiveAudio)
+        assertFalse(saved.withPendingModeration(null).pendingLiveAudio)
         assertEquals(2, enrolments)
     }
 

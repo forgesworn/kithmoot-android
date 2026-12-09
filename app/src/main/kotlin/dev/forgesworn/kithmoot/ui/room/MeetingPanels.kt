@@ -76,8 +76,12 @@ private fun recordingCaptureDescription(state: RoomState, capture: dev.forgeswor
 internal fun meetingLine(state: RoomState): String? = when {
     !state.meetingOn -> null
     state.meetingModerator -> meetingPeople(state).count { it.handRaisedAt != null }.let { hands ->
-        "Meeting mode is on. ${if (hands == 0) "No hands raised." else "$hands ${if (hands == 1) "hand" else "hands"} raised."}"
+        val mode = if (state.meetingAudio) "Live audio" else "Meeting mode"
+        "$mode is on. ${if (hands == 0) "No hands raised." else "$hands ${if (hands == 1) "hand" else "hands"} raised."}"
     }
+    state.meetingAudio && state.meetingSpeaker -> "Live audio: you are a speaker."
+    state.meetingAudio && state.handUp -> "Live audio: your hand is up. The host can make you a speaker."
+    state.meetingAudio -> "Live audio: you are listening. Raise your hand to speak."
     state.meetingSpeaker -> "Meeting mode: you are a speaker."
     state.handUp -> "Meeting mode: your hand is up. The host can make you a speaker."
     else -> "Meeting mode: only speakers can talk or show video."

@@ -491,6 +491,8 @@ private fun RoomScreenContent(
         onStartVideoRecording = actions.onStartVideoRecording,
     )
     var callOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
+    var liveAudioGallery by rememberSaveable(state.roomId, state.selfParticipant, state.meetingAudio) { mutableStateOf(false) }
+    val liveAudioCollapsed = state.meetingAudio && !liveAudioGallery
     var moreOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
     var connectionsOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
     var callLayout by rememberSaveable(state.roomId) { mutableStateOf(CallLayoutChoice.AUTOMATIC) }
@@ -576,7 +578,7 @@ private fun RoomScreenContent(
     val landscapeCall = callShowing && configuration.screenWidthDp > configuration.screenHeightDp && configuration.screenHeightDp <= 540
     val chrome = rememberCallChrome(
         mayHide = callShowing && controlsMayAutoHide(
-            videoShowing = videoShowing(state, videos) && !landscapeCall,
+            videoShowing = !liveAudioCollapsed && !landscapeCall && videoShowing(state, videos),
             // A sheet or dialog takes the window's focus: the controls
             // stay put under it and are there when it closes.
             windowFocused = LocalWindowInfo.current.isWindowFocused,
@@ -980,7 +982,7 @@ private fun RoomScreenContent(
             val shareInsets = if (showCall && !chromeVisible && !landscapeCall)
                 Modifier.windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout)) else Modifier
             CallSharingStatus(state, actions.onToggleScreenShare.takeUnless { actions.lockedCallOnly },
-                shareInsets, includeRemote = !showCall)
+                shareInsets, includeRemote = !showCall || liveAudioCollapsed)
         }
         // Outside the controls that hide on a call: a recording, and why a
         // microphone is locked, are said for as long as they are true.
@@ -1113,6 +1115,11 @@ private fun RoomScreenContent(
                     vertical = landscapeCall,
                 )
             }
+            if (state.onCall && state.meetingAudio && !actions.lockedCallOnly) {
+                TextButton(onClick = { liveAudioGallery = !liveAudioGallery }, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    Text(if (liveAudioGallery) "Hide gallery" else "Show gallery")
+                }
+            }
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 Box(Modifier.weight(1f).fillMaxHeight().testTag("call-video-stage")) {
                     if (!state.mediaRunning) {
@@ -1123,6 +1130,14 @@ private fun RoomScreenContent(
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics) }
+                    } else if (liveAudioCollapsed) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AudioActivityPanel(audioActivity, state, microphoneGate)
+                            CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics)
+                            if (state.currentCall?.participants.orEmpty().none { it != state.selfParticipant }) {
+                                AloneLine(state, ::shareAllowed)
+                            }
+                        }
                     } else CallView(
                         state = state,
                         videos = videos,

@@ -211,7 +211,8 @@ class MainActivity : ComponentActivity() {
                         onDismissRequest = model::cancelNodeHostChoice,
                         title = { androidx.compose.material3.Text(when {
                             choice.pendingRoom == null -> "Where should this room live?"
-                            choice.pendingModerated -> "Resume your moderated room?"
+                            choice.pendingMode == dev.forgesworn.kithmoot.session.NewRoomCallMode.LIVE_AUDIO -> "Resume your Live audio room?"
+                            choice.pendingMode == dev.forgesworn.kithmoot.session.NewRoomCallMode.MODERATED -> "Resume your moderated room?"
                             else -> "Resume your node room?"
                         }) },
                         text = { androidx.compose.material3.Text("${java.net.URI(choice.origin).host} carries this room's messages and calls. You approve new people. Files are off, and the room self-destructs on removal or closure." ) },

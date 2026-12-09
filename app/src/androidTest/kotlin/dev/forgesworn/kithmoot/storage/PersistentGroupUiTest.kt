@@ -84,7 +84,38 @@ class PersistentGroupUiTest {
         assertTrue(signed.policy.on)
         assertEquals(listOf(record.participant), signed.policy.speakers)
         assertTrue(verifyMeetingPolicy(record.id, signed.policy, signed.sig, requireNotNull(record.authority)))
+        assertNull(signed.audio)
         assertNull(record.pendingModerationAt)
+    }
+
+    @Test fun creates_live_audio_with_the_gallery_collapsed_and_capture_off() {
+        val server = StoredGroupRelay().also { relay = it }
+        reset()
+        chooseRelay(server.url)
+        ui.replace("Room name (optional)", "Live audio from creation")
+        ui.click("Live audio")
+        ui.click("Start a room")
+        lateinit var model: RoomViewModel
+        activity.scenario.onActivity { model = ViewModelProvider(it)[RoomViewModel::class.java] }
+        ui.await("the host joined Live audio", timeoutMs = 45_000) {
+            model.room.value.onCall && model.room.value.meetingAudio && ui.hasText("Show gallery")
+        }
+        assertFalse(model.room.value.micOn)
+        assertFalse(model.room.value.cameraOn)
+        val record = requireNotNull(app.savedRooms.get(model.room.value.roomId))
+        val now = System.currentTimeMillis() / 1000
+        val epoch = requireNotNull(activeEpochFor(record, app.roomEpochs.get(record.id)))
+        val signed = server.snapshot().asSequence()
+            .mapNotNull { decodeChatEvent(it, epoch.id, epoch.key, now, record.policy, "control", credentialRoomId = record.id) }
+            .mapNotNull { decodeMeetingOp(it.body) }
+            .first()
+        assertEquals(listOf(record.participant), signed.policy.speakers)
+        assertTrue(verifyAudioMeeting(record.id, signed.policy.version, requireNotNull(signed.audio), requireNotNull(record.authority)))
+        assertNull(record.pendingModerationAt)
+        ui.click("Show gallery")
+        ui.await("gallery is visible") { ui.hasText("Hide gallery") }
+        ui.click("Hide gallery")
+        ui.await("gallery is collapsed again") { ui.hasText("Show gallery") }
     }
 
     @Test fun a_create_and_join_web_group() {

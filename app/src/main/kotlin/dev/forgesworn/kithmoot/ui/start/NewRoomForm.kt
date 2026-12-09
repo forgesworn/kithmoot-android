@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.session.ConferenceLength
+import dev.forgesworn.kithmoot.session.NewRoomCallMode
 
 /**
  * The new-room form used on the first-run screen, expanded pane and New room sheet.
@@ -37,7 +38,7 @@ internal fun NewRoomForm(
     enabled: Boolean,
     busy: Boolean,
     error: String?,
-    onStartRoom: (moderated: Boolean) -> Unit,
+    onStartRoom: (NewRoomCallMode) -> Unit,
     onCancel: (() -> Unit)? = null,
     onStartNearby: ((dev.forgesworn.kithmoot.relay.RoomRoute) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -50,9 +51,9 @@ internal fun NewRoomForm(
     onRoomDestructChanged: ((Boolean) -> Unit)? = null,
     durationSeconds: Int = 7200, onDurationChanged: (Int) -> Unit = {},
 ) {
-    var moderated by rememberSaveable { mutableStateOf(false) }
+    var callMode by rememberSaveable { mutableStateOf(NewRoomCallMode.OPEN) }
     val canStart = enabled && !busy && (conferenceLength != ConferenceLength.CUSTOM || durationSeconds >= 60)
-    val start = { onStartRoom(moderated && !anonymousMode) }
+    val start = { onStartRoom(if (anonymousMode) NewRoomCallMode.OPEN else callMode) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedTextField(
             value = roomName, onValueChange = onRoomNameChanged,
@@ -66,9 +67,11 @@ internal fun NewRoomForm(
             Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Call mode", style = MaterialTheme.typography.titleSmall)
                 CallModeOption("Open call", "Everyone can use their microphone, camera and screen share.",
-                    selected = !moderated, enabled = enabled) { moderated = false }
+                    selected = callMode == NewRoomCallMode.OPEN, enabled = enabled) { callMode = NewRoomCallMode.OPEN }
                 CallModeOption("Moderated call", "People join as audience. You choose who can use their microphone, camera and screen share.",
-                    selected = moderated, enabled = enabled) { moderated = true }
+                    selected = callMode == NewRoomCallMode.MODERATED, enabled = enabled) { callMode = NewRoomCallMode.MODERATED }
+                CallModeOption("Live audio", "Start a moderated call with the camera gallery collapsed.",
+                    selected = callMode == NewRoomCallMode.LIVE_AUDIO, enabled = enabled) { callMode = NewRoomCallMode.LIVE_AUDIO }
             }
         }
         Row(
@@ -97,7 +100,7 @@ internal fun NewRoomForm(
             Button(start, enabled = canStart, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Start a room") }
             if (onCancel != null) TextButton(onCancel, Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
         }
-        if (onStartNearby != null && !anonymousMode && !moderated && conferenceLength == ConferenceLength.NEVER) {
+        if (onStartNearby != null && !anonymousMode && callMode == NewRoomCallMode.OPEN && conferenceLength == ConferenceLength.NEVER) {
             Text("Nearby chat uses Bluetooth while KithMoot is on screen. Send both the invitation link and nearby code.", style = MaterialTheme.typography.bodySmall)
             TextButton({ onStartNearby(dev.forgesworn.kithmoot.relay.RoomRoute.NEARBY) }, enabled = enabled && !busy) { Text("Start nearby chat") }
             TextButton({ onStartNearby(dev.forgesworn.kithmoot.relay.RoomRoute.MIXED) }, enabled = enabled && !busy) { Text("Start nearby + Internet chat") }

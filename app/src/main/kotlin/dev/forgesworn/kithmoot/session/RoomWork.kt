@@ -30,6 +30,7 @@ import dev.forgesworn.kithmoot.protocol.encodeRoomStorageOp
 import dev.forgesworn.kithmoot.protocol.roomStorageFromOp
 import dev.forgesworn.kithmoot.protocol.encodeHandOp
 import dev.forgesworn.kithmoot.protocol.encodeMeetingOp
+import dev.forgesworn.kithmoot.protocol.signAudioMeeting
 import dev.forgesworn.kithmoot.protocol.MEETING_REPOST_SECONDS
 import dev.forgesworn.kithmoot.protocol.MeetingPolicy
 import dev.forgesworn.kithmoot.protocol.SignedMeetingPolicy
@@ -800,9 +801,9 @@ class RoomWork(
     }
     /** Reuse the creation version after an uncertain acknowledgement, so a
      * retry cannot overwrite a later change to the stage. */
-    internal suspend fun publishInitialModeration(version: Long) {
+    internal suspend fun publishInitialModeration(version: Long, audio: Boolean) {
         if (stagePolicy().version < version) {
-            publishMeeting(MeetingPolicy(true, listOf(identity.participant.lowercase()), version))
+            publishMeeting(MeetingPolicy(true, listOf(identity.participant.lowercase()), version), audio)
         }
     }
 
@@ -811,11 +812,12 @@ class RoomWork(
     suspend fun setSpeaker(participant:String,speaking:Boolean)=publishMeeting(withSpeaker(stagePolicy(),participant,speaking,nowMs()))
     /** Sign [next] with the authority key, post it on the control channel,
      *  and adopt it here through the same check every other device makes. */
-    private suspend fun publishMeeting(next:MeetingPolicy) {
+    private suspend fun publishMeeting(next:MeetingPolicy, audio: Boolean = meeting.state.value.policy?.audio != null) {
         check(!closed) {"This room has closed"}
         val sk=authoritySecretKey
         check(moderator&&sk!=null) {"Only the person who made this room can run it as a meeting."}
-        val body=encodeMeetingOp(SignedMeetingPolicy(next,signMeetingPolicy(roomId,next,sk)))
+        val audioSignature = if (next.on && audio) signAudioMeeting(roomId, next.version, sk) else null
+        val body=encodeMeetingOp(SignedMeetingPolicy(next,signMeetingPolicy(roomId,next,sk),audioSignature))
         val sentAt=now()
         val event=encodeChatEvent(body,identity.participant,identity.credential,trafficRoomId,trafficRoomKey,identity.deviceSecretKey,sentAt,
             channel="control",credentialRoomId=roomId,roomEnds=signingEnd())

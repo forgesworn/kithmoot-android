@@ -15,6 +15,7 @@ import dev.forgesworn.kithmoot.protocol.decodeRecordingCaptureOp
 import dev.forgesworn.kithmoot.protocol.verifyRecordingCaptureNotice
 import dev.forgesworn.kithmoot.protocol.decodeHandOp
 import dev.forgesworn.kithmoot.protocol.decodeMeetingOp
+import dev.forgesworn.kithmoot.protocol.verifyAudioMeeting
 import dev.forgesworn.kithmoot.protocol.decodeRecordingOp
 import dev.forgesworn.kithmoot.protocol.meetingAllows
 import dev.forgesworn.kithmoot.protocol.recordingView
@@ -204,13 +205,14 @@ class RoomMeeting(
     private fun ingestMeeting(signed: SignedMeetingPolicy, sentAt: Long) {
         val auth = authority ?: return
         if (!verifyMeetingPolicy(roomId, signed.policy, signed.sig, auth)) return
+        val audio = signed.audio?.takeIf { signed.policy.on && verifyAudioMeeting(roomId, signed.policy.version, it, auth) }
         var news: MeetingNews? = null
         synchronized(this) {
             val before = mutable.value.policy
             if (before != null && before.policy.version >= signed.policy.version) return
             mutable.update { snapshot ->
                 // A speaker's own raised hand has been answered.
-                snapshot.copy(policy = signed, hands = snapshot.hands.filterKeys { !(signed.policy.on && it in signed.policy.speakers) })
+                snapshot.copy(policy = signed.copy(audio = audio), hands = snapshot.hands.filterKeys { !(signed.policy.on && it in signed.policy.speakers) })
             }
             if (fresh(sentAt) && (before?.policy?.on == true) != signed.policy.on) {
                 news = if (signed.policy.on) MeetingNews.MeetingOn else MeetingNews.MeetingOff

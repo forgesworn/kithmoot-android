@@ -25,6 +25,7 @@ internal class NodeCustody private constructor(val wire: JsonObject, val node: N
     val pendingRekey get() = wire["pendingRekey"]?.let(NostrEvent::fromJson)
     val pendingRemoval get() = wire["pendingRemoval"]?.jsonPrimitive?.content
     val pendingModerationAt get() = wire["pendingModerationAt"]?.let { NodeEvidence.number(wire, "pendingModerationAt") }
+    val pendingLiveAudio get() = wire["pendingLiveAudio"] == JsonPrimitive(true)
     fun without(vararg fields: String): NodeCustody = read(JsonObject(wire.filterKeys { it !in fields }))
     fun changed(block: JsonObjectBuilder.() -> Unit): NodeCustody = read(buildJsonObject { wire.forEach { (key, value) -> put(key, value) }; block() })
     override fun toString() = "NodeCustody(redacted)"
@@ -32,7 +33,7 @@ internal class NodeCustody private constructor(val wire: JsonObject, val node: N
         fun read(raw: JsonElement): NodeCustody {
             val value = raw.jsonObject
             require(value.keys.containsAll(setOf("v", "node", "participant", "deviceKey", "credential", "secret", "phase"))
-                && value.keys.all { it in setOf("v", "node", "participant", "deviceKey", "credential", "secret", "phase", "rootKey", "grant", "epochHint", "receiver", "keeper", "pendingClose", "pendingRekey", "rekeyJournal", "pendingRemoval", "pendingModerationAt") }
+                && value.keys.all { it in setOf("v", "node", "participant", "deviceKey", "credential", "secret", "phase", "rootKey", "grant", "epochHint", "receiver", "keeper", "pendingClose", "pendingRekey", "rekeyJournal", "pendingRemoval", "pendingModerationAt", "pendingLiveAudio") }
                 && NodeEvidence.number(value, "v") == 1L && NodeEvidence.string(value, "phase") in listOf("creating", "admitted"))
             val record = NostrEvent.fromJson(value.getValue("node"))
             val node = requireNotNull(NodeRooms.read(value["node"], record.createdAt))
@@ -54,6 +55,7 @@ internal class NodeCustody private constructor(val wire: JsonObject, val node: N
             value["keeper"]?.let { require(it is JsonObject && value["rootKey"] != null); NodeKeeperState.read(it, node) }
             value["rekeyJournal"]?.let { require(value["rootKey"] != null && NodeEvidence.bool(value, "rekeyJournal")) }
             value["pendingModerationAt"]?.let { require(value["rootKey"] != null && NodeEvidence.number(value, "pendingModerationAt") > 0) }
+            value["pendingLiveAudio"]?.let { require(value["pendingModerationAt"] != null && it == JsonPrimitive(true)) }
             value["pendingRemoval"]?.let { require(value["rootKey"] != null && NodeEvidence.key.matches(NodeEvidence.string(value, "pendingRemoval")) && NodeEvidence.string(value, "pendingRemoval") != participant) }
             value["pendingRekey"]?.let {
                 val event = NostrEvent.fromJson(it)

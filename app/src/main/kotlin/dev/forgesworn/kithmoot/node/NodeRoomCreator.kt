@@ -16,7 +16,7 @@ internal data class NodeCreatedRoom(val custody: NodeCustody, val identity: Prim
             return SavedRoom.create(secret, identity, NodeRooms.encodeLink(base, node.wire, now), listOf(node.relay), name, node.event.createdAt,
                 null, node.authority, ends = node.endsAt, roomRelays = listOf(node.relay), roomRelaysSigned = true,
                 destruct = node.existing?.destruct ?: true, nodeRoom = node, accountOwned = true)
-                .withPendingModeration(custody.pendingModerationAt).opened(now)
+                .withPendingModeration(custody.pendingModerationAt, custody.pendingLiveAudio).opened(now)
         } finally { secret.fill(0) }
     }
 }
@@ -31,8 +31,9 @@ internal class NodeRoomCreator(
     private val now: () -> Long = { System.currentTimeMillis() / 1000 },
 ) {
     suspend fun prepare(pair: NodePair, owner: ParticipantSigner, endsAt: Long? = null, membersPolicy: JsonObject? = null,
-        pendingModerationAt: Long? = null): NodeCustody {
+        pendingModerationAt: Long? = null, pendingLiveAudio: Boolean = false): NodeCustody {
         check(allowed()); require(pair.owner == owner.pubkey)
+        require(!pendingLiveAudio || pendingModerationAt != null)
         val secret = Entropy.bytes(32); val key = Entropy.bytes(32)
         try {
             val derived = deriveRoom(secret)
@@ -45,6 +46,7 @@ internal class NodeRoomCreator(
             val custody = NodeCustody.read(buildJsonObject { put("v", 1); put("node", node.wire); put("participant", owner.pubkey)
                 put("deviceKey", identity.deviceSecretKey.toHex()); put("credential", identity.credential.toJson()); put("secret", secret.toHex()); put("rootKey", key.toHex()); put("phase", "creating")
                 pendingModerationAt?.let { put("pendingModerationAt", it) }
+                if (pendingLiveAudio) put("pendingLiveAudio", true)
             })
             store.save(custody); return custody
         } finally { secret.fill(0); key.fill(0) }
