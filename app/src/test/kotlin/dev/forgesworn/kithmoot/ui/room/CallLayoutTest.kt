@@ -10,6 +10,26 @@ import kotlin.test.assertTrue
 class CallLayoutTest {
 
     @Test
+    fun `a narrow mixed gallery fits both portraits and the landscape camera`() {
+        val portrait = 9f / 16f
+        val landscape = 16f / 9f
+        val rows = requireNotNull(fittedGalleryRows(322, 380, 8, FITTED_GALLERY_MIN_CARD_WIDTH,
+            listOf(portrait, landscape, portrait)))
+        assertEquals(2, rows.size)
+        assertTrue(rows.sumOf { it.height } + 8 <= 380)
+        val boxes = rows.flatMap { row ->
+            assertTrue(row.widths.sum() + (row.widths.size - 1) * 8 <= 322)
+            row.widths.map { width ->
+                assertTrue(width >= FITTED_GALLERY_MIN_CARD_WIDTH)
+                width.toFloat() / row.height
+            }
+        }
+        assertEquals(5f / 8f, boxes[0], .01f)
+        assertEquals(1.5f, boxes[1], .01f)
+        assertEquals(5f / 8f, boxes[2], .01f)
+    }
+
+    @Test
     fun `a gallery of portrait cameras fits the full pictures`() {
         val aspects = listOf(null, 9f / 20f, 9f / 16f, 9f / 20f)
         for ((width, height) in listOf(360 to 520, 720 to 360)) {

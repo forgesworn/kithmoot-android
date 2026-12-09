@@ -200,7 +200,6 @@ internal fun fittedGalleryRows(
     if (aspects.size !in 3..MAX_GALLERY_PAGE_SIZE || cameras.any { !it.isFinite() || it <= 0f }) return null
     if (cameras.size < 2 || cameras.none { it < 1f }) return null
     val placeholderAspect = if (width < height) .8f else 1f
-    val ratios = aspects.map { it ?: placeholderAspect }
     var bestRows = emptyList<List<Float>>()
     var rowLimits = emptyList<Int>()
     var commonHeight = 0
@@ -209,19 +208,33 @@ internal fun fittedGalleryRows(
             ((width - gap * (row.size - 1)) / row.sumOf { it.toDouble() }).toInt()
         }
         val candidate = minOf((height - gap * (rows.size - 1)) / rows.size, limits.min())
-        if (candidate <= commonHeight || ratios.any { (candidate * it.toDouble()).toInt() < minCardWidth }) return
+        if (candidate <= commonHeight || rows.any { row -> row.any { (candidate * it.toDouble()).toInt() < minCardWidth } }) return
         bestRows = rows
         rowLimits = limits
         commonHeight = candidate
     }
-    consider(listOf(ratios))
-    for (split in ratios.lastIndex downTo 1) {
-        val first = ratios.subList(0, split)
-        consider(listOf(first, ratios.subList(split, ratios.size)))
-        if (ratios.size <= 4) continue
-        for (next in ratios.lastIndex downTo split + 1) {
-            consider(listOf(first, ratios.subList(split, next), ratios.subList(next, ratios.size)))
+    fun fitRows(ratios: List<Float>) {
+        consider(listOf(ratios))
+        for (split in ratios.lastIndex downTo 1) {
+            val first = ratios.subList(0, split)
+            consider(listOf(first, ratios.subList(split, ratios.size)))
+            if (ratios.size <= 4) continue
+            for (next in ratios.lastIndex downTo split + 1) {
+                consider(listOf(first, ratios.subList(split, next), ratios.subList(next, ratios.size)))
+            }
         }
+    }
+    fitRows(aspects.map { it ?: placeholderAspect })
+    // A wide camera can make the portrait beside it too narrow on a phone.
+    // Use a centred crop to keep both cards readable and within the frame.
+    if (bestRows.isEmpty() && cameras.any { it >= 1f }) {
+        fitRows(aspects.map { aspect ->
+            when {
+                aspect == null -> placeholderAspect
+                aspect < 1f -> maxOf(aspect, minOf(5f / 8f, aspect / .9f))
+                else -> minOf(aspect, maxOf(1.5f, aspect * .8f))
+            }
+        })
     }
     if (bestRows.isEmpty()) return null
 
