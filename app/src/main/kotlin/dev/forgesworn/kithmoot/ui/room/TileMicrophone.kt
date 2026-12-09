@@ -2,7 +2,6 @@ package dev.forgesworn.kithmoot.ui.room
 
 import androidx.compose.runtime.Composable
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.forgesworn.kithmoot.media.AudioReading
@@ -33,11 +32,11 @@ internal fun tileMicrophoneReading(tile: ParticipantTile, levels: CallAudioActiv
 
 /** Collect only inside this strip: audio samples cannot rebuild the video surface. */
 @Composable
-internal fun TileMicrophone(tile: ParticipantTile, context: CallTileContext, modifier: Modifier = Modifier) {
+internal fun TileMicrophone(tile: ParticipantTile, context: CallTileContext, inlineMeter: Boolean) {
     val levels = context.audioActivity?.collectAsStateWithLifecycle()?.value ?: CallAudioActivity()
     val signal = tileMicrophoneReading(tile, levels, context.roomId, context.selfDevice, context.micOn, context.micMuted)
     AudioSignal("${context.nameOf(tile)} microphone", signal.reading.level,
-        signal.status, modifier, waveform = signal.reading.waveform, showLabel = false,
+        signal.status, waveform = signal.reading.waveform, showLabel = false, inlineMeter = inlineMeter,
         describeLocalMic = tile.isSelf && (tile.micDevice == null || tile.micDevice == context.selfDevice),
         textColor = if (tile.participant in context.speaking) MaterialTheme.colorScheme.onPrimary else Color.White)
 }

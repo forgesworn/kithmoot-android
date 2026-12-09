@@ -322,7 +322,9 @@ internal fun CallTile(
                         .then(if (context.showAudio && !item.isScreen) Modifier.widthIn(max = 320.dp).fillMaxWidth(labelFraction)
                             else Modifier.widthIn(max = 280.dp))
                         .padding(if (large) 12.dp else 6.dp),
-                    audio = if (context.showAudio && !item.isScreen) ({ TileMicrophone(tile, context) }) else null,
+                    audio = if (context.showAudio && !item.isScreen) {
+                        { TileMicrophone(tile, context, inlineMeter = galleryCamera && upright) }
+                    } else null,
                 )
             }
             if (previewBounds == null) {

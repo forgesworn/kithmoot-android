@@ -30,6 +30,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.webrtc.EglBase
 import org.webrtc.JavaI420Buffer
 import org.webrtc.PeerConnectionFactory
@@ -204,7 +205,9 @@ class CallIdentityUiTest {
                     }
                 } } }
                 fun bounds(participant: String) = ui.onNodeWithTag("gallery-$participant").fetchSemanticsNode().boundsInWindow
+                val microphone = ui.onNodeWithTag("audio-Ada microphone", useUnmergedTree = true)
                 val wide = bounds(camera)
+                val wideMeterHeight = microphone.fetchSemanticsNode().boundsInWindow.height
                 val neighbour = bounds(self)
                 val otherRow = bounds(third)
                 assertEquals(neighbour.top, wide.top, 1f)
@@ -236,10 +239,15 @@ class CallIdentityUiTest {
                         filled
                     } finally { screenshot.recycle() }
                 }
+                assertTrue("The upright camera keeps the meter alongside its status",
+                    microphone.fetchSemanticsNode().boundsInWindow.height < wideMeterHeight * .75f)
+                ui.onNodeWithText("Ada").performClick()
+                ui.onNodeWithText("Done").assertIsDisplayed().performClick()
                 ui.waitUntil(8_000) {
                     pushCameraFrame(source, rotation = 0)
                     bounds(camera) == wide
                 }
+                assertEquals(wideMeterHeight, microphone.fetchSemanticsNode().boundsInWindow.height, 1f)
             }
         } finally {
             source.capturerObserver.onCapturerStopped()
