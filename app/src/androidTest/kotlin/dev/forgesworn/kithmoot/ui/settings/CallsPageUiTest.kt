@@ -125,6 +125,9 @@ class CallsPageUiTest {
             compose.onNodeWithText("Test microphone").performScrollTo().assertIsEnabled()
             compose.onNodeWithText("Reset to default").performClick()
             assertEquals(MICROPHONE_GATE_DEFAULT_DB, settings.thresholdDb.value)
+            compose.onNodeWithContentDescription("Noise gate threshold")
+                .performSemanticsAction(SemanticsActions.SetProgress) { it(-42f) }
+            assertEquals(-42, settings.thresholdDb.value)
             compose.onNodeWithText("Done").performClick()
             compose.onNodeWithText("Chat").performClick()
             compose.onNodeWithText("Mic setup").assertIsDisplayed().performClick()
@@ -133,7 +136,7 @@ class CallsPageUiTest {
             compose.onNode(hasContentDescription("Leave call") and hasText("Leave")).assertIsDisplayed()
             compose.runOnIdle { room.value = RoomState(roomId = "04".repeat(32), name = "Second mic setup fixture") }
             compose.onNodeWithText("Mic setup").assertIsDisplayed().performClick()
-            compose.onNodeWithText("${MICROPHONE_GATE_DEFAULT_DB} dBFS").assertIsDisplayed()
+            compose.onNodeWithText("-42 dBFS").assertIsDisplayed()
             compose.onNodeWithText("Done").performClick()
             assertEquals(0, micToggles)
         } finally {

@@ -454,6 +454,97 @@ class CallIdentityUiTest {
         }
     }
 
+    @Test fun narrowMixedGalleryKeepsThePicturesWhenTheTilesReflow() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
+        val egl = EglBase.create()
+        val factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
+        val names = listOf("Bea", "Ada", "Cy")
+        val sources = names.map { factory.createVideoSource(false) }
+        val tracks = names.zip(sources) { name, source -> factory.createVideoTrack(name, source) }
+        val panes = tracks.map { TileTrack("${it.id()}-device", it.id(), Roles.CAMERA) }
+        val tiles = names.mapIndexed { index, name ->
+            ParticipantTile("${index + 1}0".repeat(32), index == 0, 1, listOf(panes[index]), null, false, name = name)
+        }
+        val state = RoomState(roomId = "narrow-mixed-gallery", onCall = true, tiles = tiles)
+        val videos = panes.zip(tracks).associate { (pane, track) -> "${pane.device}|${pane.role}" to track }
+        val wide = DpSize(760.dp, 360.dp)
+        var size by mutableStateOf(wide)
+        sources.forEach { it.capturerObserver.onCapturerStarted(true) }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black), contentAlignment = Alignment.Center) {
+                        CallView(state, videos, egl, remember { CallChrome() }, CallLayoutChoice.GALLERY,
+                            swapped = false, onSwap = {}, hideSelf = false, onExpandScreen = {}, onSetVolume = { _, _ -> }, alone = {},
+                            modifier = Modifier.size(size))
+                    }
+                } } }
+                fun cards() = tiles.map { ui.onNodeWithTag("gallery-${it.participant}").fetchSemanticsNode().boundsInWindow }
+                val naturalAspects = listOf(9f / 16f, 16f / 9f, 9f / 16f)
+                ui.waitUntil(8_000) {
+                    sources.forEachIndexed { index, source -> pushCameraFrame(source, if (index == 1) 0 else 90) }
+                    cards().zip(naturalAspects).all { (box, aspect) -> abs(box.width / box.height - aspect) < .02f }
+                }
+                fun captureFilledCards(boxes: List<Rect>, proof: String) = ui.waitUntil(8_000) {
+                    val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                    try {
+                        val filled = boxes.all { box -> listOf(.15f, .5f, .85f).all { fraction ->
+                            Color.red(screenshot.getPixel((box.left + box.width * fraction).roundToInt(),
+                                (box.top + box.height * .4f).roundToInt())) > 175
+                        } }
+                        if (filled) File(context.getExternalFilesDir("ui-proof"), proof).outputStream().use {
+                            screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
+                        }
+                        filled
+                    } finally { screenshot.recycle() }
+                }
+                captureFilledCards(cards(), "mixed-gallery-before-narrow-resize.png")
+                var surfaces = emptyMap<TextureView, SurfaceTexture>()
+                scenario.onActivity { activity ->
+                    surfaces = videoTextures(activity.window.decorView).associateWith { checkNotNull(it.surfaceTexture) }
+                    assertEquals(3, surfaces.size)
+                }
+
+                // The 8 dp inset leaves a 322 × 380 dp gallery. Stop feeding
+                // frames so a replacement renderer cannot hide an interruption.
+                ui.runOnIdle { size = DpSize(338.dp, 396.dp) }
+                val narrow = cards()
+                narrow.zip(listOf(.625f, 1.5f, .625f)).forEach { (box, aspect) ->
+                    assertEquals(aspect, box.width / box.height, .02f)
+                }
+                assertEquals(2, narrow.map { it.center.y }.distinct().size)
+                for ((box, name) in narrow.zip(listOf("Bea (you)", "Ada", "Cy"))) {
+                    val label = ui.onNodeWithText(name).assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+                    assertTrue("$name stays within the picture", label.left >= box.left && label.right <= box.right)
+                }
+                captureFilledCards(narrow, "mixed-gallery-narrow-resize.png")
+                scenario.onActivity { activity ->
+                    assertEquals(surfaces.keys, videoTextures(activity.window.decorView).toSet())
+                    surfaces.forEach { (view, surface) -> assertSame(surface, view.surfaceTexture) }
+                }
+
+                ui.runOnIdle { size = wide }
+                val restored = cards()
+                restored.zip(naturalAspects).forEach { (box, aspect) ->
+                    assertEquals(aspect, box.width / box.height, .02f)
+                }
+                captureFilledCards(restored, "mixed-gallery-after-narrow-resize.png")
+                scenario.onActivity { activity ->
+                    assertEquals(surfaces.keys, videoTextures(activity.window.decorView).toSet())
+                    surfaces.forEach { (view, surface) -> assertSame(surface, view.surfaceTexture) }
+                }
+            }
+        } finally {
+            sources.forEach { it.capturerObserver.onCapturerStopped() }
+            tracks.forEach { it.dispose() }
+            sources.forEach { it.dispose() }
+            factory.dispose()
+            egl.release()
+        }
+    }
+
     @Test fun floatingCameraFillsItsCardWhenTheSourceTurns() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
