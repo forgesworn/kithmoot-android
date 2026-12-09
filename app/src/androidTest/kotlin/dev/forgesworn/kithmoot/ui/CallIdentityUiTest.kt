@@ -302,13 +302,16 @@ class CallIdentityUiTest {
         }
         val state = RoomState(roomId = "mixed-gallery", onCall = true, tiles = tiles)
         val videos = panes.zip(tracks).associate { (pane, track) -> "${pane.device}|${pane.role}" to track }
+        val dee = ParticipantTile("40".repeat(32), false, 1, emptyList(), null, false, name = "Dee")
+        var showDee by mutableStateOf(false)
         var wide by mutableStateOf(false)
         sources.forEach { it.capturerObserver.onCapturerStarted(true) }
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent { KithMootTheme {
                     Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black), contentAlignment = Alignment.Center) {
-                        CallView(state, videos, egl, remember { CallChrome() }, CallLayoutChoice.GALLERY,
+                        CallView(if (showDee) state.copy(tiles = tiles + dee) else state, videos, egl,
+                            remember { CallChrome() }, CallLayoutChoice.GALLERY,
                             swapped = false, onSwap = {}, hideSelf = false, onExpandScreen = {}, onSetVolume = { _, _ -> }, alone = {},
                             modifier = Modifier.size(if (wide) DpSize(720.dp, 320.dp) else DpSize(360.dp, 520.dp)))
                     }
@@ -365,6 +368,19 @@ class CallIdentityUiTest {
                     renderers.forEachIndexed { index, view -> assertSame(surfaces[index], view.surfaceTexture) }
                 }
                 framedPictures("mixed-gallery-side-by-side.png", pictureFractions)
+
+                ui.runOnIdle { wide = false; showDee = true }
+                ui.waitUntil(8_000) {
+                    val (landscape, firstPhone, secondPhone) = cards()
+                    abs(landscape.width / landscape.height - 16f / 9f) < .02f &&
+                        listOf(firstPhone, secondPhone).all { abs(it.width / it.height - 9f / 16f) < .02f }
+                }
+                val placeholder = ui.onNodeWithTag("gallery-${dee.participant}").fetchSemanticsNode().boundsInWindow
+                assertEquals(.8f, placeholder.width / placeholder.height, .02f)
+                scenario.onActivity {
+                    assertEquals(renderers, videoRenderers(it.window.decorView))
+                }
+                framedPictures("mixed-gallery-one-camera-off.png", pictureFractions)
             }
         } finally {
             sources.forEach { it.capturerObserver.onCapturerStopped() }

@@ -193,7 +193,7 @@ internal fun CallTile(
     placeholderPadding: PaddingValues = PaddingValues(0.dp),
     cardSize: DpSize? = null,
     galleryCamera: Boolean = false,
-    onCameraAspectChanged: ((Float) -> Unit)? = null,
+    onCameraAspectChanged: ((Float?) -> Unit)? = null,
 ) {
     val name = context.nameOf(tile)
     val speaking = tile.participant in context.speaking && !item.isScreen
@@ -211,7 +211,7 @@ internal fun CallTile(
     val hasSurface = track != null && eglBase != null
     val cameraAspect = remember(tile.participant, pane?.device, pane?.role, hasSurface) { mutableFloatStateOf(0f) }
     val aspect = cameraAspect.floatValue
-    if (onCameraAspectChanged != null) SideEffect { onCameraAspectChanged(aspect) }
+    if (onCameraAspectChanged != null) SideEffect { onCameraAspectChanged(aspect.takeIf { pane != null }) }
     val upright = aspect > 0f && aspect < 1f
     val compactCamera = galleryCamera || cardSize != null
     val tileSize = cardSize?.let { size ->

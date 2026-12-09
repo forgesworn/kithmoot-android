@@ -188,24 +188,29 @@ internal data class CallGalleryGrid(val capacity: Int, val columns: Int, val wid
 internal data class MixedGalleryRow(val widths: List<Int>, val height: Int)
 
 /** Fit decoded camera shapes in one or two rows without changing their order.
+ * A camera-off placeholder (null) gets a card suited to the stage. Zero means
+ * the camera is still starting, so wait for its shape before fitting the row.
  * Prefer the tallest shortest row, then give any remaining height to the
  * other row, within its available width and without a lone tile dominating. */
 internal fun mixedGalleryRows(
-    width: Int, height: Int, gap: Int, minCardWidth: Int, aspects: List<Float>,
+    width: Int, height: Int, gap: Int, minCardWidth: Int, aspects: List<Float?>,
 ): List<MixedGalleryRow>? {
-    if (aspects.size !in 3..4 || aspects.any { !it.isFinite() || it <= 0f }) return null
-    if (aspects.none { it < 1f } || aspects.none { it >= 1f }) return null
+    val cameras = aspects.filterNotNull()
+    if (aspects.size !in 3..4 || cameras.any { !it.isFinite() || it <= 0f }) return null
+    if (cameras.none { it < 1f } || cameras.none { it >= 1f }) return null
+    val placeholderAspect = if (width < height) .8f else 1f
+    val ratios = aspects.map { it ?: placeholderAspect }
     var bestRows = emptyList<List<Float>>()
     var rowLimits = emptyList<Int>()
     var commonHeight = 0
-    for (split in aspects.size downTo 1) {
-        val rows = if (split == aspects.size) listOf(aspects)
-            else listOf(aspects.subList(0, split), aspects.subList(split, aspects.size))
+    for (split in ratios.size downTo 1) {
+        val rows = if (split == ratios.size) listOf(ratios)
+            else listOf(ratios.subList(0, split), ratios.subList(split, ratios.size))
         val limits = rows.map { row ->
             ((width - gap * (row.size - 1)) / row.sumOf { it.toDouble() }).toInt()
         }
         val candidate = minOf((height - gap * (rows.size - 1)) / rows.size, limits.min())
-        if (candidate <= commonHeight || aspects.any { (candidate * it.toDouble()).toInt() < minCardWidth }) continue
+        if (candidate <= commonHeight || ratios.any { (candidate * it.toDouble()).toInt() < minCardWidth }) continue
         bestRows = rows
         rowLimits = limits
         commonHeight = candidate

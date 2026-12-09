@@ -198,7 +198,7 @@ internal fun CallView(
         tapLabel: String? = "Show or hide call controls",
         placeholderPadding: PaddingValues = PaddingValues(0.dp),
         cardSize: DpSize? = null,
-        onCameraAspectChanged: ((Float) -> Unit)? = null,
+        onCameraAspectChanged: ((Float?) -> Unit)? = null,
     ) {
         val tile = byId[item.participant] ?: return
         CallTile(
@@ -333,7 +333,7 @@ internal fun CallView(
                     onTap = if (arrangement.mode == CallLayoutMode.ONE_TO_ONE) onSwap else chrome::toggle,
                     onTapLabel = if (arrangement.mode == CallLayoutMode.ONE_TO_ONE) "Swap pictures" else "Show or hide call controls",
                     onSetVolume = onSetVolume,
-                    onCameraAspectChanged = { previewAspect = it },
+                    onCameraAspectChanged = { previewAspect = it ?: 0f },
                 )
             }
         }
@@ -372,11 +372,11 @@ private fun Gallery(
     onSelect: (Int) -> Unit,
     speakers: List<String>,
     modifier: Modifier,
-    tile: @Composable (CallItem, Modifier, DpSize, ((Float) -> Unit)?) -> Unit,
+    tile: @Composable (CallItem, Modifier, DpSize, ((Float?) -> Unit)?) -> Unit,
 ) {
     if (items.isEmpty()) return
     val cameraAspects = if (items.size in 3..4) {
-        remember(state.roomId, items.map { it.participant }) { mutableStateMapOf<String, Float>() }
+        remember(state.roomId, items.map { it.participant }) { mutableStateMapOf<String, Float?>() }
     } else null
     val pageStyle = MaterialTheme.typography.labelMedium
     val speakerStyle = MaterialTheme.typography.bodySmall
@@ -397,7 +397,7 @@ private fun Gallery(
                 Modifier.weight(1f).fillMaxWidth(),
             ) { item, modifier, size ->
                 val onAspectChanged = cameraAspects?.let { aspects ->
-                    { ratio: Float -> aspects[item.participant] = ratio }
+                    { ratio: Float? -> aspects[item.participant] = ratio }
                 }
                 tile(item, modifier, size, onAspectChanged)
             }
@@ -431,7 +431,7 @@ private fun Gallery(
 private fun GalleryRows(
     items: List<CallItem>,
     grid: CallGalleryGrid,
-    cameraAspects: Map<String, Float>?,
+    cameraAspects: Map<String, Float?>?,
     modifier: Modifier,
     tile: @Composable (CallItem, Modifier, DpSize) -> Unit,
 ) {
@@ -454,7 +454,7 @@ private fun GalleryRows(
         )
         val fitted = cameraAspects?.let { aspects ->
             mixedGalleryRows(constraints.maxWidth, constraints.maxHeight, gap, MIXED_GALLERY_MIN_CARD_WIDTH.dp.roundToPx(),
-                items.map { aspects[it.participant] ?: 0f })
+                items.map { aspects.getOrDefault(it.participant, 0f) })
         }
         val rows = if (fitted != null) {
             var index = 0
