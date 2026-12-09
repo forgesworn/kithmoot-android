@@ -33,6 +33,7 @@ import org.junit.Assert.assertSame
 import org.webrtc.EglBase
 import org.webrtc.JavaI420Buffer
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSource
 import java.io.File
@@ -360,9 +361,88 @@ class CallIdentityUiTest {
         }
     }
 
-    private fun videoTextures(view: View): List<TextureView> = when (view) {
-        is TextureView -> listOf(view)
-        is ViewGroup -> (0 until view.childCount).flatMap { videoTextures(view.getChildAt(it)) }
+    @Test fun galleryKeepsTheLiveCameraWhenItMovesToAnotherRow() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
+        val egl = EglBase.create()
+        val factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
+        val source = factory.createVideoSource(false)
+        val track = factory.createVideoTrack("gallery-resize-camera", source)
+        val self = "11".repeat(32)
+        val guest = "22".repeat(32)
+        val camera = "33".repeat(32)
+        val pane = TileTrack("camera-device", track.id(), Roles.CAMERA)
+        val state = RoomState(roomId = "call", onCall = true, tiles = listOf(
+            ParticipantTile(self, true, 1, emptyList(), null, false, name = "You"),
+            ParticipantTile(guest, false, 1, emptyList(), null, false, name = "Rowan"),
+            ParticipantTile(camera, false, 1, listOf(pane), null, false, name = "Ada"),
+        ))
+        val narrow = DpSize(205.dp, 625.dp)
+        val wide = DpSize(370.dp, 270.dp)
+        var size by mutableStateOf(narrow)
+        source.capturerObserver.onCapturerStarted(true)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                    CallView(state, mapOf("${pane.device}|${pane.role}" to track), egl, remember { CallChrome() },
+                        CallLayoutChoice.GALLERY, swapped = false, onSwap = {}, hideSelf = false,
+                        onExpandScreen = {}, onSetVolume = { _, _ -> }, alone = {}, modifier = Modifier.size(size))
+                } } }
+                fun bounds(id: String) = ui.onNodeWithTag("gallery-$id").fetchSemanticsNode().boundsInWindow
+                fun rowOrder() = listOf(self, guest, camera).map { bounds(it).top }.distinct().size
+                fun cameraIsVisible(): Boolean {
+                    val tile = bounds(camera)
+                    val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                    try {
+                        val pixel = screenshot.getPixel(
+                            (tile.left + tile.width * .25f).roundToInt(),
+                            (tile.top + tile.height * .25f).roundToInt(),
+                        )
+                        return Color.red(pixel) > 175 && abs(Color.red(pixel) - Color.blue(pixel)) < 5
+                    } finally { screenshot.recycle() }
+                }
+                fun surface(view: View): Any? = when (view) {
+                    is TextureView -> view.surfaceTexture
+                    is SurfaceViewRenderer -> view.holder.surface.takeIf { it.isValid }
+                    else -> null
+                }
+                assertEquals(3, rowOrder())
+                ui.waitUntil(8_000) {
+                    pushCameraFrame(source, rotation = 0)
+                    cameraIsVisible()
+                }
+                lateinit var original: View
+                lateinit var originalSurface: Any
+                scenario.onActivity { activity ->
+                    original = videoRenderers(activity.window.decorView).single()
+                    originalSurface = checkNotNull(surface(original))
+                }
+                // Withhold new frames so a newly mounted renderer cannot hide the interruption.
+                for ((next, rows) in listOf(wide to 2, narrow to 3)) {
+                    ui.runOnIdle { size = next }
+                    assertEquals(rows, rowOrder())
+                    scenario.onActivity { activity ->
+                        assertSame("Ada keeps her renderer across rows", original, videoRenderers(activity.window.decorView).single())
+                        assertSame("Ada keeps her drawn surface across rows", originalSurface, surface(original))
+                    }
+                    ui.waitUntil(3_000) { cameraIsVisible() }
+                }
+            }
+        } finally {
+            source.capturerObserver.onCapturerStopped()
+            track.dispose()
+            source.dispose()
+            factory.dispose()
+            egl.release()
+        }
+    }
+
+    private fun videoTextures(view: View): List<TextureView> = videoRenderers(view).filterIsInstance<TextureView>()
+
+    private fun videoRenderers(view: View): List<View> = when (view) {
+        is TextureView, is SurfaceViewRenderer -> listOf(view)
+        is ViewGroup -> (0 until view.childCount).flatMap { videoRenderers(view.getChildAt(it)) }
         else -> emptyList()
     }
 

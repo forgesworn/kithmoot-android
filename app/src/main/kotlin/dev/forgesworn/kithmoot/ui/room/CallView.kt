@@ -48,10 +48,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.ui.RoomState
@@ -387,16 +389,36 @@ private fun GalleryRows(
     modifier: Modifier,
     tile: @Composable (CallItem, Modifier, DpSize) -> Unit,
 ) {
-    val gap = CALL_GALLERY_GAP.dp
     val cardSize = DpSize(grid.width.dp, grid.height.dp)
-    Box(modifier, contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(gap)) {
-            for (row in items.chunked(grid.columns)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    for (item in row) key(item.participant) {
-                        tile(item, Modifier.testTag("gallery-${item.participant}"), cardSize)
-                    }
+    // All tiles share a parent, so moving between rows preserves the live video view.
+    Layout(
+        modifier = modifier,
+        content = {
+            for (item in items) key(item.participant) {
+                tile(item, Modifier.testTag("gallery-${item.participant}"), cardSize)
+            }
+        },
+    ) { measurables, constraints ->
+        val gap = CALL_GALLERY_GAP.dp.roundToPx()
+        val columns = grid.columns
+        val rowsPerPage = (grid.capacity + columns - 1) / columns
+        val cardConstraints = Constraints(
+            maxWidth = ((constraints.maxWidth - gap * (columns - 1)) / columns).coerceAtLeast(0),
+            maxHeight = ((constraints.maxHeight - gap * (rowsPerPage - 1)) / rowsPerPage).coerceAtLeast(0),
+        )
+        val rows = measurables.map { it.measure(cardConstraints) }.chunked(columns)
+        val rowHeights = rows.map { row -> row.maxOf { it.height } }
+        val galleryHeight = rowHeights.sum() + gap * (rows.size - 1).coerceAtLeast(0)
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            var top = (constraints.maxHeight - galleryHeight) / 2
+            for ((index, row) in rows.withIndex()) {
+                val rowWidth = row.sumOf { it.width } + gap * (row.size - 1)
+                var start = (constraints.maxWidth - rowWidth) / 2
+                for (card in row) {
+                    card.placeRelative(start, top)
+                    start += card.width + gap
                 }
+                top += rowHeights[index] + gap
             }
         }
     }
