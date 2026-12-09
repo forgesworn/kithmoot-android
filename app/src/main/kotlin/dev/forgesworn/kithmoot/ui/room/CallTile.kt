@@ -56,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -262,6 +263,7 @@ internal fun CallTile(
                     isScreenShare = item.isScreen,
                     overlay = overlay,
                     galleryCamera = galleryCamera,
+                    shape = if (item.isScreen) RectangleShape else shape,
                     onFirstFrame = { renderedTrack = track },
                     onAspectChanged = if (item.isScreen) null else { ratio -> cameraAspect.floatValue = ratio },
                     // Marks are zero to one in the shared image, so they sit

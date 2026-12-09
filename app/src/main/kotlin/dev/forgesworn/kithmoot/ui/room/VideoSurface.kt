@@ -1,5 +1,8 @@
 package dev.forgesworn.kithmoot.ui.room
 
+import android.graphics.Outline
+import android.view.View
+import android.view.ViewOutlineProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -13,6 +16,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline as ComposeOutline
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
 import org.webrtc.EglBase
 import org.webrtc.RendererCommon
@@ -47,8 +57,22 @@ fun VideoSurface(
      *  however the tile's shape differs from the frame's. */
     pictureOverlay: (@Composable BoxScope.() -> Unit)? = null,
     galleryCamera: Boolean = false,
+    shape: Shape = RectangleShape,
 ) {
     val renderer = rememberRenderer(eglBase, mirror, fill = !isScreenShare, overlay = overlay)
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    val pictureOutline = remember(shape, direction, density) {
+        object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                when (val frame = shape.createOutline(Size(view.width.toFloat(), view.height.toFloat()), direction, density)) {
+                    is ComposeOutline.Rectangle -> outline.setRect(0, 0, view.width, view.height)
+                    is ComposeOutline.Rounded -> outline.setRoundRect(0, 0, view.width, view.height, frame.roundRect.topLeftCornerRadius.x)
+                    is ComposeOutline.Generic -> outline.setPath(frame.path.asAndroidPath())
+                }
+            }
+        }
+    }
     val aspect = remember(renderer) { mutableFloatStateOf(0f) }
     val firstFrame = rememberUpdatedState(onFirstFrame)
     val aspectChanged = rememberUpdatedState(onAspectChanged)
@@ -88,7 +112,12 @@ fun VideoSurface(
         val (width, height) = if (isScreenShare) fitPicture(maxWidth.value, maxHeight.value, aspect.floatValue)
             else frameCamera(maxWidth.value, maxHeight.value, aspect.floatValue, galleryCamera)
         Box(Modifier.size(width.dp, height.dp)) {
-            AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize())
+            AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize(), update = { view ->
+                // Clip the live surface at its own bounds, including when
+                // the portrait picture is narrower than the stage.
+                view.outlineProvider = pictureOutline
+                view.clipToOutline = shape != RectangleShape
+            })
             pictureOverlay?.invoke(this)
         }
     }

@@ -120,7 +120,9 @@ class CallIdentityUiTest {
                             val lit = (0 until height).count { row ->
                                 Color.red(screenshot.getPixel(left + width / 2, top + row)) > 175
                             }
-                            val matched = abs(lit.toFloat() / height - expectedHeight) < 0.04f
+                            val upperCorner = screenshot.getPixel(left + 2, top + 2)
+                            val rounded = rotation != 90 || Color.red(upperCorner) < 60
+                            val matched = rounded && abs(lit.toFloat() / height - expectedHeight) < 0.04f
                             if (matched) {
                                 File(instrumentation.targetContext.getExternalFilesDir("ui-proof"), proof)
                                     .outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }
