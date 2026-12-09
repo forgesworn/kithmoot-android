@@ -37,11 +37,12 @@ internal fun TileMicrophone(
     context: CallTileContext,
     inlineMeter: Boolean = false,
     textColor: Color = if (tile.participant in context.speaking) MaterialTheme.colorScheme.onPrimary else Color.White,
+    compactStatus: Boolean = false,
 ) {
     val levels = context.audioActivity?.collectAsStateWithLifecycle()?.value ?: CallAudioActivity()
     val signal = tileMicrophoneReading(tile, levels, context.roomId, context.selfDevice, context.micOn, context.micMuted)
     AudioSignal("${context.nameOf(tile)} microphone", signal.reading.level,
         signal.status, waveform = signal.reading.waveform, showLabel = false, inlineMeter = inlineMeter,
         describeLocalMic = tile.isSelf && (tile.micDevice == null || tile.micDevice == context.selfDevice),
-        textColor = textColor)
+        textColor = textColor, compactStatus = compactStatus)
 }

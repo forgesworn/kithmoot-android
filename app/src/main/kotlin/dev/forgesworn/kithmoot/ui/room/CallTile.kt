@@ -197,6 +197,7 @@ internal fun CallTile(
     galleryCamera: Boolean = false,
     onCameraAspectChanged: ((Float?) -> Unit)? = null,
     fitCamera: Boolean = false,
+    thumbnail: Boolean = false,
 ) {
     val name = context.nameOf(tile)
     val speaking = tile.participant in context.speaking && !item.isScreen
@@ -216,6 +217,7 @@ internal fun CallTile(
     val aspect = cameraAspect.floatValue
     if (onCameraAspectChanged != null) SideEffect { onCameraAspectChanged(aspect.takeIf { pane != null }) }
     val upright = aspect > 0f && aspect < 1f
+    val narrowThumbnail = thumbnail && upright
     val compactCamera = galleryCamera || cardSize != null
     val tileSize = cardSize?.let { size ->
         val (width, height) = when {
@@ -229,8 +231,9 @@ internal fun CallTile(
     val border = if (cue.solidLabel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.18f)
     val card = Modifier.background(Color(0xFF1B1B1F), shape).border(cue.borderWidth, border, shape)
     var tileBounds by remember { mutableStateOf(IntSize.Zero) }
-    // Draw the card and its label on the same rectangle as the camera.
-    val (horizontalInset, verticalInset) = if (!item.isScreen && aspect > 0f && tileBounds != IntSize.Zero) {
+    // Draw the card and label on the same rectangle as the camera. The portrait
+    // thumbnail already uses that rectangle as its size, even during a turn.
+    val (horizontalInset, verticalInset) = if (!item.isScreen && !narrowThumbnail && aspect > 0f && tileBounds != IntSize.Zero) {
         val width = tileBounds.width.toFloat()
         val height = tileBounds.height.toFloat()
         val (pictureWidth, pictureHeight) = if (fitCamera) fitPicture(width, height, aspect)
@@ -323,6 +326,7 @@ internal fun CallTile(
                     name = when {
                         tile.isSelf && item.isScreen ->
                             if (item.screen?.device == context.selfDevice) "Your screen" else "Your screen (other device)"
+                        tile.isSelf && thumbnail -> "You"
                         // "Ada (you)", as the web's tiles say; "You" with no name to give.
                         tile.isSelf -> if (name != NAMELESS) "$name (you)" else "You"
                         item.isScreen -> "$name’s screen"
@@ -335,14 +339,16 @@ internal fun CallTile(
                     silenced = tile.isSilencedForYou,
                     solid = cue.solidLabel,
                     compact = !large,
+                    narrowThumbnail = narrowThumbnail,
                     clickLabel = if (tile.isSelf && context.microphoneGate != null) "My microphone settings" else "Who this is and their volume",
                     onClick = { personOpen = true },
                     modifier = modifier.onSizeChanged { labelHeightPx = it.height }
                         .then(if (context.showAudio && !item.isScreen) Modifier.widthIn(max = 320.dp).fillMaxWidth(labelFraction)
                             else Modifier.widthIn(max = 280.dp))
-                        .padding(if (large) 12.dp else 6.dp),
+                        .then(if (narrowThumbnail) Modifier.padding(horizontal = 2.dp, vertical = 4.dp)
+                            else Modifier.padding(if (large) 12.dp else 6.dp)),
                     audio = if (context.showAudio && !item.isScreen) {
-                        { TileMicrophone(tile, context, inlineMeter = overlay || (compactCamera && upright)) }
+                        { TileMicrophone(tile, context, inlineMeter = overlay || (compactCamera && upright), compactStatus = narrowThumbnail) }
                     } else null,
                 )
             }
@@ -412,6 +418,7 @@ private fun NameLabel(
     silenced: Boolean,
     solid: Boolean,
     compact: Boolean,
+    narrowThumbnail: Boolean,
     clickLabel: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -423,17 +430,17 @@ private fun NameLabel(
         modifier
             .background(background, RoundedCornerShape(8.dp))
             .clickable(onClickLabel = clickLabel, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = if (narrowThumbnail) 2.dp else 8.dp, vertical = 4.dp),
     ) {
         Row(if (audio != null) Modifier.fillMaxWidth() else Modifier, verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (muted) Icon(Icons.Filled.MicOff, "Muted", tint = content, modifier = Modifier.size(16.dp))
-            if (silenced) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Silenced for you", tint = content, modifier = Modifier.size(16.dp))
+            if (!narrowThumbnail && muted) Icon(Icons.Filled.MicOff, "Muted", tint = content, modifier = Modifier.size(16.dp))
+            if (!narrowThumbnail && silenced) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Silenced for you", tint = content, modifier = Modifier.size(16.dp))
             Column(if (audio != null) Modifier.weight(1f) else Modifier) {
                 Text(
                     name,
                     style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
-                    color = content, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = content, maxLines = if (narrowThumbnail) 2 else 1, overflow = TextOverflow.Ellipsis,
                 )
                 if (detail != null) Text(detail, style = MaterialTheme.typography.labelSmall, color = content.copy(alpha = 0.85f), maxLines = 1)
             }

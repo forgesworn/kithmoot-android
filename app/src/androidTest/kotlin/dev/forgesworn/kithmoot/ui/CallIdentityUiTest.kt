@@ -16,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
@@ -843,54 +845,101 @@ class CallIdentityUiTest {
         val factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
         val source = factory.createVideoSource(false)
         val track = factory.createVideoTrack("camera", source)
+        val selfSource = factory.createVideoSource(false)
+        val selfTrack = factory.createVideoTrack("self-camera", selfSource)
+        val shareSource = factory.createVideoSource(true)
+        val shareTrack = factory.createVideoTrack("presentation", shareSource)
         val camera = "22".repeat(32)
         val presenter = "33".repeat(32)
+        val self = "44".repeat(32)
         val cameraPane = TileTrack("camera-device", track.id(), Roles.CAMERA)
-        val sharePane = TileTrack("presenter-device", "presentation", Roles.SCREEN)
-        val state = RoomState(roomId = "call", onCall = true, tiles = listOf(
-            ParticipantTile(camera, false, 1, listOf(cameraPane), null, false, name = "Ada"),
+        val selfPane = TileTrack("self-device", selfTrack.id(), Roles.CAMERA)
+        val sharePane = TileTrack("presenter-device", shareTrack.id(), Roles.SCREEN)
+        val state = RoomState(roomId = "call", onCall = true, selfParticipant = self, selfDevice = selfPane.device,
+            micOn = true, micMuted = true, tiles = listOf(
+            ParticipantTile(camera, false, 1, listOf(cameraPane), null, false, name = "Mac Portrait"),
             ParticipantTile(presenter, false, 1, listOf(sharePane), null, false, name = "Rowan"),
+            ParticipantTile(self, true, 1, listOf(selfPane), selfPane.device, true, name = "Alex"),
         ))
-        source.capturerObserver.onCapturerStarted(true)
+        val videos = listOf(cameraPane to track, selfPane to selfTrack, sharePane to shareTrack)
+            .associate { (pane, video) -> "${pane.device}|${pane.role}" to video }
+        val sources = listOf(source, selfSource, shareSource)
+        sources.forEach { it.capturerObserver.onCapturerStarted(true) }
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent { KithMootTheme {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CallView(state, mapOf("${cameraPane.device}|${cameraPane.role}" to track), egl, remember { CallChrome() },
+                        CallView(state, videos, egl, remember { CallChrome() },
                             CallLayoutChoice.AUTOMATIC, swapped = false, onSwap = {}, hideSelf = false,
                             onExpandScreen = {}, onSetVolume = { _, _ -> }, alone = {},
                             modifier = Modifier.size(360.dp, 520.dp))
                     }
                 } } }
                 val thumbnail = ui.onNodeWithTag("call-thumbnail-$camera")
+                val selfThumbnail = ui.onNodeWithTag("call-thumbnail-$self")
                 val wide = thumbnail.fetchSemanticsNode().boundsInRoot.size
-                val stageLabel = ui.onNodeWithText("Rowan’s screen").fetchSemanticsNode().boundsInRoot
+                val label = ui.onNodeWithText("Rowan’s screen")
+                val stageLabel = label.fetchSemanticsNode().boundsInRoot
+                lateinit var stage: TextureView
+                scenario.onActivity { activity ->
+                    stage = videoTextures(activity.window.decorView).maxBy { it.width * it.height }
+                }
+                fun assertStageUnchanged() {
+                    assertEquals(stageLabel, label.fetchSemanticsNode().boundsInRoot)
+                    scenario.onActivity { activity ->
+                        assertSame(stage, videoTextures(activity.window.decorView).maxBy { it.width * it.height })
+                    }
+                }
+                fun pushPortraits(shortSide: Int = 180) {
+                    pushCameraFrame(source, rotation = 90, shortSide = shortSide, luminance = 110)
+                    pushCameraFrame(selfSource, rotation = 90, shortSide = 144, luminance = 180)
+                    pushCameraFrame(shareSource, rotation = 0)
+                }
                 ui.waitUntil(8_000) {
-                    pushCameraFrame(source, rotation = 90)
-                    thumbnail.fetchSemanticsNode().boundsInRoot.width <= wide.width * 0.65f
+                    pushPortraits()
+                    thumbnail.fetchSemanticsNode().boundsInRoot.width <= wide.width * 0.65f &&
+                        selfThumbnail.fetchSemanticsNode().boundsInRoot.width <= wide.width * 0.5f
                 }
                 assertEquals(wide.height, thumbnail.fetchSemanticsNode().boundsInRoot.height)
-                assertEquals(stageLabel, ui.onNodeWithText("Rowan’s screen").fetchSemanticsNode().boundsInRoot)
-                ui.onNodeWithText("Ada").assertIsDisplayed()
+                assertStageUnchanged()
+                fun assertReadable(name: String, card: SemanticsNodeInteraction) {
+                    val node = ui.onNodeWithText(name, useUnmergedTree = true).assertIsDisplayed()
+                    val layouts = mutableListOf<TextLayoutResult>()
+                    node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                    val picture = card.fetchSemanticsNode().boundsInRoot
+                    val label = node.fetchSemanticsNode().boundsInRoot
+                    val layout = layouts.single()
+                    val lastLine = layout.lineCount - 1
+                    assertTrue("$name fits without clipping in $picture. Label $label, layout ${layout.size}, ${layout.lineCount} lines",
+                        !layout.isLineEllipsized(lastLine) && layout.getLineEnd(lastLine, visibleEnd = true) == name.length)
+                    assertTrue("$name stays with its thumbnail", label.left >= picture.left && label.right <= picture.right && label.bottom <= picture.bottom)
+                }
+                assertReadable("Mac Portrait", thumbnail)
+                assertReadable("You", selfThumbnail)
+                ui.onNodeWithTag("audio-Mac Portrait microphone", useUnmergedTree = true)
+                    .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Off"))
+                ui.onNodeWithTag("audio-Alex microphone", useUnmergedTree = true)
+                    .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Muted"))
                 // A taller phone still keeps 75% of its source height and reserves its visible width.
                 ui.waitUntil(8_000) {
-                    pushCameraFrame(source, rotation = 90, shortSide = 144)
+                    pushPortraits(shortSide = 144)
                     val card = thumbnail.fetchSemanticsNode().boundsInRoot
                     abs(card.width / card.height - .60f) < .02f
                 }
                 assertEquals(wide.height, thumbnail.fetchSemanticsNode().boundsInRoot.height)
-                assertEquals(stageLabel, ui.onNodeWithText("Rowan’s screen").fetchSemanticsNode().boundsInRoot)
-                ui.onNodeWithText("Ada").assertIsDisplayed()
+                assertStageUnchanged()
+                assertReadable("Mac Portrait", thumbnail)
+                assertReadable("You", selfThumbnail)
                 ui.waitUntil(8_000) {
                     pushCameraFrame(source, rotation = 0)
                     thumbnail.fetchSemanticsNode().boundsInRoot.size == wide
                 }
-                assertEquals(stageLabel, ui.onNodeWithText("Rowan’s screen").fetchSemanticsNode().boundsInRoot)
+                assertStageUnchanged()
             }
         } finally {
-            source.capturerObserver.onCapturerStopped()
-            track.dispose()
-            source.dispose()
+            sources.forEach { it.capturerObserver.onCapturerStopped() }
+            videos.values.forEach { it.dispose() }
+            sources.forEach { it.dispose() }
             factory.dispose()
             egl.release()
         }

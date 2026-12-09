@@ -234,6 +234,7 @@ internal fun CallView(
         cardSize: DpSize? = null,
         onCameraAspectChanged: ((Float?) -> Unit)? = null,
         fitCamera: Boolean = false,
+        thumbnail: Boolean = false,
     ) {
         val tile = byId[item.participant] ?: return
         CallTile(
@@ -255,6 +256,7 @@ internal fun CallView(
             galleryCamera = arrangement.mode == CallLayoutMode.GRID,
             onCameraAspectChanged = onCameraAspectChanged,
             fitCamera = fitCamera,
+            thumbnail = thumbnail,
         )
     }
 
@@ -360,6 +362,7 @@ internal fun CallView(
                         onTap = if (canPin) ({ pinned = item.participant }) else chrome::toggle,
                         tapLabel = if (canPin) "Show large" else "Show or hide call controls",
                         cardSize = DpSize(STRIP_WIDTH, STRIP_HEIGHT),
+                        thumbnail = true,
                     )
                 }
                 val stageTap: () -> Unit = if (pin != null) ({ pinned = null; chrome.show() }) else chrome::toggle
