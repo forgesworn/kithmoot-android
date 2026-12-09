@@ -304,16 +304,19 @@ class CallIdentityUiTest {
         val videos = panes.zip(tracks).associate { (pane, track) -> "${pane.device}|${pane.role}" to track }
         val dee = ParticipantTile("40".repeat(32), false, 1, emptyList(), null, false, name = "Dee")
         var showDee by mutableStateOf(false)
+        var showEli by mutableStateOf(false)
+        val eli = ParticipantTile("50".repeat(32), false, 1, emptyList(), null, false, name = "Eli")
         var wide by mutableStateOf(false)
         sources.forEach { it.capturerObserver.onCapturerStarted(true) }
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent { KithMootTheme {
                     Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black), contentAlignment = Alignment.Center) {
-                        CallView(if (showDee) state.copy(tiles = tiles + dee) else state, videos, egl,
+                        val visible = tiles + listOfNotNull(dee.takeIf { showDee }, eli.takeIf { showEli })
+                        CallView(state.copy(tiles = visible), videos, egl,
                             remember { CallChrome() }, CallLayoutChoice.GALLERY,
                             swapped = false, onSwap = {}, hideSelf = false, onExpandScreen = {}, onSetVolume = { _, _ -> }, alone = {},
-                            modifier = Modifier.size(if (wide) DpSize(720.dp, 320.dp) else DpSize(360.dp, 520.dp)))
+                            modifier = Modifier.size(if (wide) DpSize(720.dp, if (showEli) 360.dp else 320.dp) else DpSize(360.dp, 520.dp)))
                     }
                 } } }
                 fun cards() = tiles.map { ui.onNodeWithTag("gallery-${it.participant}").fetchSemanticsNode().boundsInWindow }
@@ -381,6 +384,19 @@ class CallIdentityUiTest {
                     assertEquals(renderers, videoRenderers(it.window.decorView))
                 }
                 framedPictures("mixed-gallery-one-camera-off.png", pictureFractions)
+
+                ui.runOnIdle { wide = true; showEli = true }
+                ui.onNodeWithTag("gallery-${eli.participant}").assertIsDisplayed()
+                ui.waitUntil(8_000) {
+                    sources.forEachIndexed { index, source -> pushCameraFrame(source, if (index == 0) 0 else 90) }
+                    val (landscape, firstPhone, secondPhone) = cards()
+                    abs(landscape.width / landscape.height - 16f / 9f) < .02f &&
+                        listOf(firstPhone, secondPhone).all { abs(it.width / it.height - 9f / 16f) < .02f }
+                }
+                framedPictures("mixed-gallery-five-people.png", pictureFractions)
+                scenario.onActivity {
+                    assertEquals(renderers, videoRenderers(it.window.decorView))
+                }
             }
         } finally {
             sources.forEach { it.capturerObserver.onCapturerStopped() }

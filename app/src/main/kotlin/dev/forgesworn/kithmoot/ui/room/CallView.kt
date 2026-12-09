@@ -375,7 +375,7 @@ private fun Gallery(
     tile: @Composable (CallItem, Modifier, DpSize, ((Float?) -> Unit)?) -> Unit,
 ) {
     if (items.isEmpty()) return
-    val cameraAspects = if (items.size in 3..4) {
+    val cameraAspects = if (items.size in 3..MAX_GALLERY_PAGE_SIZE) {
         remember(state.roomId, items.map { it.participant }) { mutableStateMapOf<String, Float?>() }
     } else null
     val pageStyle = MaterialTheme.typography.labelMedium

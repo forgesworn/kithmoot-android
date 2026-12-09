@@ -182,12 +182,13 @@ internal class GallerySpeakerPriority(private val holdMs: Long = SPEAKER_HOLD_MS
 internal const val CALL_GALLERY_GAP = 8
 internal const val CALL_GALLERY_PAGER_HEIGHT = 48
 internal const val MIXED_GALLERY_MIN_CARD_WIDTH = 88
+internal const val MAX_GALLERY_PAGE_SIZE = 9
 
 internal data class CallGalleryGrid(val capacity: Int, val columns: Int, val width: Float, val height: Float)
 
 internal data class MixedGalleryRow(val widths: List<Int>, val height: Int)
 
-/** Fit decoded camera shapes in one or two rows without changing their order.
+/** Fit decoded camera shapes in up to three rows without changing their order.
  * A camera-off placeholder (null) gets a card suited to the stage. Zero means
  * the camera is still starting, so wait for its shape before fitting the row.
  * Prefer the tallest shortest row, then give any remaining height to the
@@ -196,24 +197,31 @@ internal fun mixedGalleryRows(
     width: Int, height: Int, gap: Int, minCardWidth: Int, aspects: List<Float?>,
 ): List<MixedGalleryRow>? {
     val cameras = aspects.filterNotNull()
-    if (aspects.size !in 3..4 || cameras.any { !it.isFinite() || it <= 0f }) return null
+    if (aspects.size !in 3..MAX_GALLERY_PAGE_SIZE || cameras.any { !it.isFinite() || it <= 0f }) return null
     if (cameras.none { it < 1f } || cameras.none { it >= 1f }) return null
     val placeholderAspect = if (width < height) .8f else 1f
     val ratios = aspects.map { it ?: placeholderAspect }
     var bestRows = emptyList<List<Float>>()
     var rowLimits = emptyList<Int>()
     var commonHeight = 0
-    for (split in ratios.size downTo 1) {
-        val rows = if (split == ratios.size) listOf(ratios)
-            else listOf(ratios.subList(0, split), ratios.subList(split, ratios.size))
+    fun consider(rows: List<List<Float>>) {
         val limits = rows.map { row ->
             ((width - gap * (row.size - 1)) / row.sumOf { it.toDouble() }).toInt()
         }
         val candidate = minOf((height - gap * (rows.size - 1)) / rows.size, limits.min())
-        if (candidate <= commonHeight || ratios.any { (candidate * it.toDouble()).toInt() < minCardWidth }) continue
+        if (candidate <= commonHeight || ratios.any { (candidate * it.toDouble()).toInt() < minCardWidth }) return
         bestRows = rows
         rowLimits = limits
         commonHeight = candidate
+    }
+    consider(listOf(ratios))
+    for (split in ratios.lastIndex downTo 1) {
+        val first = ratios.subList(0, split)
+        consider(listOf(first, ratios.subList(split, ratios.size)))
+        if (ratios.size <= 4) continue
+        for (next in ratios.lastIndex downTo split + 1) {
+            consider(listOf(first, ratios.subList(split, next), ratios.subList(next, ratios.size)))
+        }
     }
     if (bestRows.isEmpty()) return null
 
@@ -247,10 +255,10 @@ internal fun callGalleryGrid(
             CallGalleryGrid(tiles, columns, tileWidth, tileWidth / aspect)
         }.maxBy { it.width }
 
-    val whole = fit(height, count.coerceIn(1, 9))
-    if (count <= 9 && (whole.width >= floor || count == 1)) return whole
+    val whole = fit(height, count.coerceIn(1, MAX_GALLERY_PAGE_SIZE))
+    if (count <= MAX_GALLERY_PAGE_SIZE && (whole.width >= floor || count == 1)) return whole
     val pageHeight = (height - pagerHeight).coerceAtLeast(0f)
-    return (minOf(9, count - 1) downTo 2).asSequence()
+    return (minOf(MAX_GALLERY_PAGE_SIZE, count - 1) downTo 2).asSequence()
         .map { fit(pageHeight, it) }
         .firstOrNull { it.width >= floor }
         ?: fit(pageHeight, 1)
