@@ -9,7 +9,10 @@ import dev.forgesworn.kithmoot.protocol.encodeHandOp
 import dev.forgesworn.kithmoot.protocol.verifyMeetingPolicy
 import dev.forgesworn.kithmoot.relay.Filter
 import dev.forgesworn.kithmoot.relay.RoomTransport
+import dev.forgesworn.kithmoot.relay.StoredHistoryUnavailableException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.*
 import kotlin.test.*
@@ -26,13 +29,17 @@ class RoomWorkMeetingTest {
     private val guest = PrimaryIdentity.create(room, 1000, 100, ByteArray(32) { 2 }, ByteArray(32) { 5 })
 
     private class Fixture(val incoming: MutableSharedFlow<NostrEvent>, val sent: MutableList<NostrEvent>, val transport: RoomTransport)
-    private fun fixture(): Fixture {
+    private fun fixture(
+        stored: suspend () -> List<NostrEvent> = { emptyList() },
+        available: suspend () -> List<NostrEvent> = stored,
+    ): Fixture {
         val incoming = MutableSharedFlow<NostrEvent>(extraBufferCapacity = 32)
         val sent = mutableListOf<NostrEvent>()
         return Fixture(incoming, sent, object : RoomTransport {
             override fun publish(event: NostrEvent) { sent.add(event) }
             override fun subscribe(filters: List<Filter>) = incoming
-            override suspend fun queryStored(filters: List<Filter>, timeoutMs: Long) = emptyList<NostrEvent>()
+            override suspend fun queryStored(filters: List<Filter>, timeoutMs: Long) = stored()
+            override suspend fun queryAvailable(filters: List<Filter>, timeoutMs: Long) = available()
             override suspend fun publishConfirmed(event: NostrEvent, timeoutMs: Long): Boolean { sent.add(event); return true }
         })
     }
@@ -84,6 +91,38 @@ class RoomWorkMeetingTest {
         work.setMeetingMode(false)
         assertEquals(MeetingPolicy(false, listOf(host.participant), 200_004), work.meeting.state.value.meeting)
         work.close()
+    }
+
+    @Test fun meeting_controls_load_while_assignment_history_is_unavailable() = runTest {
+        val ownerRelay = fixture()
+        val owner = work(ownerRelay)
+        owner.setMeetingMode(true)
+        val start = ownerRelay.sent.single()
+
+        val assignmentHistory = CompletableDeferred<List<NostrEvent>>()
+        val guestRelay = fixture(stored = { assignmentHistory.await() }, available = { listOf(start) })
+        val listener = RoomWork(room, key, guest, guestRelay.transport, storage, backgroundScope,
+            now = { 200 }, authority = authority)
+        try {
+            val opening = backgroundScope.async { runCatching { listener.open() } }
+            runCurrent()
+            assertEquals(posted(start), listener.meeting.state.value.meeting,
+                "A listener reads the stored speaker policy while assignments are still loading")
+            assertFalse(listener.journal.state.value.ready)
+
+            assignmentHistory.completeExceptionally(StoredHistoryUnavailableException())
+            assertIs<StoredHistoryUnavailableException>(opening.await().exceptionOrNull())
+            assertFalse(listener.journal.state.value.historyComplete)
+
+            owner.setSpeaker(guest.participant, true)
+            val promoted = ownerRelay.sent.last()
+            guestRelay.incoming.emit(promoted)
+            runCurrent()
+            assertEquals(posted(promoted), listener.meeting.state.value.meeting)
+        } finally {
+            listener.close()
+            owner.close()
+        }
     }
 
     @Test fun a_raised_hand_comes_down_when_its_owner_is_made_a_speaker() = runTest {

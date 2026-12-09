@@ -835,7 +835,18 @@ class RoomWork(
             }
         }
     }
-    suspend fun open() { journal.open();settleLogo();refreshActions() }
+    suspend fun open() = supervisorScope {
+        // Moderation and other signed room controls must keep working even
+        // when the assignment journal cannot verify complete relay history.
+        val controls = async {
+            settleLogo()
+            refreshActions()
+        }
+        val assignments = async { journal.open() }
+        joinAll(controls, assignments)
+        assignments.await()
+        controls.await()
+    }
     suspend fun refreshActions() = discoveryMutex.withLock {
         check(!closed) {"This room has closed"}
         val id=trafficRoomId;val key=trafficRoomKey;val epoch=trafficEpoch
