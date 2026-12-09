@@ -426,18 +426,18 @@ private fun GalleryRows(
             maxHeight = ((constraints.maxHeight - gap * (rowsPerPage - 1)) / rowsPerPage).coerceAtLeast(0),
         )
         val rows = measurables.map { it.measure(cardConstraints) }.chunked(columns)
-        val rowHeights = rows.map { row -> row.maxOf { it.height } }
-        val galleryHeight = rowHeights.sum() + gap * (rows.size - 1).coerceAtLeast(0)
+        val rowHeight = minOf(cardSize.height.roundToPx(), cardConstraints.maxHeight)
+        val galleryHeight = rows.size * rowHeight + gap * (rows.size - 1).coerceAtLeast(0)
         layout(constraints.maxWidth, constraints.maxHeight) {
             var top = (constraints.maxHeight - galleryHeight) / 2
-            for ((index, row) in rows.withIndex()) {
+            for (row in rows) {
                 val rowWidth = row.sumOf { it.width } + gap * (row.size - 1)
                 var start = (constraints.maxWidth - rowWidth) / 2
                 for (card in row) {
-                    card.placeRelative(start, top)
+                    card.placeRelative(start, top + (rowHeight - card.height) / 2)
                     start += card.width + gap
                 }
-                top += rowHeights[index] + gap
+                top += rowHeight + gap
             }
         }
     }

@@ -193,6 +193,7 @@ class CallIdentityUiTest {
             ParticipantTile(camera, false, 1, listOf(cameraPane), null, false, name = "Ada"),
             ParticipantTile(third, false, 1, emptyList(), null, false, name = "Rowan"),
         ))
+        var portraitGallery by mutableStateOf(false)
         source.capturerObserver.onCapturerStarted(true)
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -201,7 +202,8 @@ class CallIdentityUiTest {
                         contentAlignment = Alignment.Center) {
                         CallView(state, mapOf("${cameraPane.device}|${cameraPane.role}" to track), egl,
                             remember { CallChrome() }, CallLayoutChoice.GALLERY, swapped = false, onSwap = {}, hideSelf = false,
-                            onExpandScreen = {}, onSetVolume = { _, _ -> }, alone = {}, modifier = Modifier.size(360.dp, 295.dp))
+                            onExpandScreen = {}, onSetVolume = { _, _ -> }, alone = {},
+                            modifier = Modifier.size(360.dp, if (portraitGallery) 520.dp else 295.dp))
                     }
                 } } }
                 fun bounds(participant: String) = ui.onNodeWithTag("gallery-$participant").fetchSemanticsNode().boundsInWindow
@@ -248,6 +250,33 @@ class CallIdentityUiTest {
                     bounds(camera) == wide
                 }
                 assertEquals(wideMeterHeight, microphone.fetchSemanticsNode().boundsInWindow.height, 1f)
+
+                // In an upright gallery the wider feed keeps its useful crop
+                // and has a shorter, centred card, including its name.
+                ui.runOnIdle { portraitGallery = true }
+                ui.waitUntil(8_000) {
+                    pushCameraFrame(source, rotation = 0)
+                    bounds(camera).height < bounds(self).height * .85f
+                }
+                val framed = bounds(camera)
+                val uprightNeighbour = bounds(self)
+                assertEquals(uprightNeighbour.center.y, framed.center.y, 1f)
+                val label = ui.onNodeWithText("Ada").fetchSemanticsNode().boundsInWindow
+                assertTrue(label.top >= framed.top && label.bottom <= framed.bottom)
+                ui.waitUntil(8_000) {
+                    pushCameraFrame(source, rotation = 0)
+                    val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                    try {
+                        val x = framed.center.x.roundToInt()
+                        val y = framed.top.roundToInt() + 6
+                        val filled = Color.red(screenshot.getPixel(x, y)) > 175
+                        if (filled) {
+                            File(instrumentation.targetContext.getExternalFilesDir("ui-proof"), "wide-camera-upright-gallery.png")
+                                .outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        }
+                        filled
+                    } finally { screenshot.recycle() }
+                }
             }
         } finally {
             source.capturerObserver.onCapturerStopped()

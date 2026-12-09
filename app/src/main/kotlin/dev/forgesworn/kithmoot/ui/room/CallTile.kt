@@ -212,10 +212,12 @@ internal fun CallTile(
     val upright = aspect > 0f && aspect < 1f
     val compactCamera = galleryCamera || cardSize != null
     val tileSize = cardSize?.let { size ->
-        val preferredWidth = if (galleryCamera) size.width else minOf(size.width, size.height * maxOf(.75f, aspect))
-        val width = if (upright) frameCamera(preferredWidth.value, size.height.value, aspect, compactCamera).first.dp
+        val preferredWidth = if (upright && !galleryCamera) minOf(size.width, size.height * maxOf(.75f, aspect))
             else size.width
-        Modifier.size(width, size.height)
+        val (width, height) = if (upright || galleryCamera) {
+            frameCamera(preferredWidth.value, size.height.value, aspect, compactCamera)
+        } else size.width.value to size.height.value
+        Modifier.size(width.dp, height.dp)
     } ?: Modifier
     val border = if (cue.solidLabel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.18f)
     val card = Modifier.background(Color(0xFF1B1B1F), shape).border(cue.borderWidth, border, shape)
