@@ -24,3 +24,11 @@ internal fun frameCamera(maxWidth: Float, maxHeight: Float, aspect: Float, compa
     val framedAspect = tileAspect.coerceIn(aspect * minimumVisible, aspect / minimumVisible)
     return fitPicture(maxWidth, maxHeight, framedAspect)
 }
+
+/** Keep the whole extra-tall picture when its gallery card can still carry a readable name. */
+internal fun frameGalleryCamera(maxWidth: Float, maxHeight: Float, aspect: Float): Pair<Float, Float> {
+    if (aspect > 0f && aspect < 9f / 16f && minOf(maxWidth, maxHeight * aspect) >= FITTED_GALLERY_MIN_CARD_WIDTH) {
+        return fitPicture(maxWidth, maxHeight, aspect)
+    }
+    return frameCamera(maxWidth, maxHeight, aspect, compactCamera = true)
+}

@@ -225,7 +225,7 @@ class CallIdentityUiTest {
             ParticipantTile(camera, false, 1, listOf(cameraPane), null, false, name = "Ada"),
             ParticipantTile(third, false, 1, emptyList(), null, false, name = "Rowan"),
         ))
-        var portraitGallery by mutableStateOf(false)
+        var galleryHeight by mutableStateOf(295.dp)
         source.capturerObserver.onCapturerStarted(true)
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -235,7 +235,7 @@ class CallIdentityUiTest {
                         CallView(state, mapOf("${cameraPane.device}|${cameraPane.role}" to track), egl,
                             remember { CallChrome() }, CallLayoutChoice.GALLERY, swapped = false, onSwap = {}, hideSelf = false,
                             onExpandScreen = {}, onSetVolume = { _, _ -> }, alone = {},
-                            modifier = Modifier.size(360.dp, if (portraitGallery) 520.dp else 295.dp))
+                            modifier = Modifier.size(360.dp, galleryHeight))
                     }
                 } } }
                 fun bounds(participant: String) = ui.onNodeWithTag("gallery-$participant").fetchSemanticsNode().boundsInWindow
@@ -285,7 +285,7 @@ class CallIdentityUiTest {
 
                 // In an upright gallery the wider feed keeps its useful crop
                 // and has a shorter, centred card, including its name.
-                ui.runOnIdle { portraitGallery = true }
+                ui.runOnIdle { galleryHeight = 520.dp }
                 ui.waitUntil(8_000) {
                     pushCameraFrame(source, rotation = 0)
                     bounds(camera).height < bounds(self).height * .85f
@@ -309,6 +309,27 @@ class CallIdentityUiTest {
                         filled
                     } finally { screenshot.recycle() }
                 }
+
+                // With one decoded camera the gallery uses its regular rows.
+                // The 9:20 phone can keep its full frame when the card is wide enough.
+                ui.runOnIdle { galleryHeight = 660.dp }
+                ui.waitUntil(8_000) {
+                    pushCameraFrame(source, rotation = 90, shortSide = 144)
+                    val tall = bounds(camera)
+                    if (abs(tall.width / tall.height - 9f / 20f) > .01f) return@waitUntil false
+                    val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                    try {
+                        // The name badge occupies the bottom of this narrow card.
+                        val filled = listOf(.5f to .1f, .1f to .5f, .9f to .5f, .5f to .78f).all { (x, y) ->
+                            Color.red(screenshot.getPixel((tall.left + tall.width * x).roundToInt(),
+                                (tall.top + tall.height * y).roundToInt())) > 175
+                        }
+                        if (filled) File(instrumentation.targetContext.getExternalFilesDir("ui-proof"), "extra-tall-gallery.png")
+                            .outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        filled
+                    } finally { screenshot.recycle() }
+                }
+                ui.onNodeWithText("Ada").assertIsDisplayed()
             }
         } finally {
             source.capturerObserver.onCapturerStopped()
