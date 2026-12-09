@@ -132,16 +132,21 @@ class CallIdentityUiTest {
         val pane = TileTrack(device, track.id(), Roles.CAMERA)
         val tile = ParticipantTile(participant, false, 1, listOf(pane), null, false, name = "Ada")
         val wideSlot = mutableStateOf(false)
+        val tallSlot = mutableStateOf(false)
         source.capturerObserver.onCapturerStarted(true)
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent { KithMootTheme {
                     Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0xff005c31)), contentAlignment = Alignment.Center) {
-                        val size = if (wideSlot.value) DpSize(240.dp, 160.dp) else DpSize(160.dp, 240.dp)
+                        val size = when {
+                            tallSlot.value -> DpSize(160.dp, 340.dp)
+                            wideSlot.value -> DpSize(240.dp, 160.dp)
+                            else -> DpSize(160.dp, 240.dp)
+                        }
                         CallTile(tile, CallItem(participant), CallTileContext(
                             mapOf("$device|${Roles.CAMERA}" to track), egl, emptyMap(), emptyMap(),
                             false, "self", emptySet(), emptyMap(),
-                        ), Modifier.size(size).testTag("framing-tile"), showLabel = wideSlot.value, showExpand = false,
+                        ), Modifier.size(size).testTag("framing-tile"), showLabel = wideSlot.value || tallSlot.value, showExpand = false,
                             galleryCamera = wideSlot.value)
                     }
                 } } }
@@ -196,6 +201,26 @@ class CallIdentityUiTest {
                             File(instrumentation.targetContext.getExternalFilesDir("ui-proof"), "upright-camera-wide-slot.png")
                                 .outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }
                         }
+                        matched
+                    } finally { screenshot.recycle() }
+                }
+
+                // A nearly square portrait feed in a very tall pane leaves
+                // space above and below the video. The frame and name follow the picture.
+                ui.runOnIdle { tallSlot.value = true; wideSlot.value = false }
+                val tallTile = ui.onNodeWithTag("framing-tile").fetchSemanticsNode().boundsInWindow
+                ui.waitUntil(8_000) {
+                    pushCameraFrame(source, rotation = 90, shortSide = 280)
+                    val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                    try {
+                        val x = tallTile.center.x.roundToInt()
+                        val gutter = screenshot.getPixel(x, (tallTile.top + tallTile.height * .025f).roundToInt())
+                        val picture = screenshot.getPixel(x, (tallTile.top + tallTile.height * .09f).roundToInt())
+                        val label = ui.onNodeWithText("Ada").fetchSemanticsNode().boundsInWindow
+                        val matched = Color.green(gutter) > 75 && Color.red(gutter) < 20 && Color.red(picture) > 175 &&
+                            label.bottom < tallTile.bottom - tallTile.height * .045f
+                        if (matched) File(instrumentation.targetContext.getExternalFilesDir("ui-proof"), "upright-camera-tall-slot.png")
+                            .outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }
                         matched
                     } finally { screenshot.recycle() }
                 }

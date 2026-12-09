@@ -210,7 +210,7 @@ internal fun CallView(
             context = context,
             modifier = modifier,
             large = large,
-            shape = if (fullBleed) RectangleShape else androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+            shape = if (fullBleed && !fitCamera) RectangleShape else androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
             onTap = onTap,
             onTapLabel = tapLabel,
             onExpandScreen = { track -> onExpandScreen(SharedScreen(tile.participant, track.device)) },

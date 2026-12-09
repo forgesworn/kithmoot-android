@@ -227,18 +227,23 @@ internal fun CallTile(
     val border = if (cue.solidLabel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.18f)
     val card = Modifier.background(Color(0xFF1B1B1F), shape).border(cue.borderWidth, border, shape)
     var tileBounds by remember { mutableStateOf(IntSize.Zero) }
-    // Fixed boxes, including the featured stage, keep the label on the picture.
-    val sideInset = if (upright && cardSize == null) {
+    // Draw the card and its label on the same rectangle as the camera.
+    val (horizontalInset, verticalInset) = if (!item.isScreen && aspect > 0f && tileBounds != IntSize.Zero) {
         val width = tileBounds.width.toFloat()
         val height = tileBounds.height.toFloat()
-        val framedWidth = if (fitCamera) fitPicture(width, height, aspect).first
-            else frameCamera(width, height, aspect, compactCamera).first
-        with(LocalDensity.current) { ((width - framedWidth) / 2).toDp() }
-    } else 0.dp
+        val (pictureWidth, pictureHeight) = if (fitCamera) fitPicture(width, height, aspect)
+            else frameCamera(width, height, aspect, compactCamera)
+        with(LocalDensity.current) {
+            ((width - pictureWidth).coerceAtLeast(0f) / 2).toDp() to
+                ((height - pictureHeight).coerceAtLeast(0f) / 2).toDp()
+        }
+    } else 0.dp to 0.dp
+    val hasPictureInsets = horizontalInset > 0.dp || verticalInset > 0.dp
+    val picturePadding = Modifier.padding(horizontal = horizontalInset, vertical = verticalInset)
     Box(
         modifier.then(tileSize)
             .onSizeChanged { tileBounds = it }
-            .then(if (sideInset > 0.dp) Modifier else card)
+            .then(if (hasPictureInsets) Modifier else card)
             .then(
                 if (onTap != null) Modifier.clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -249,7 +254,7 @@ internal fun CallTile(
             )
             .semantics { cue.stateDescription?.let { stateDescription = it } },
     ) {
-        if (sideInset > 0.dp) Box(Modifier.matchParentSize().padding(horizontal = sideInset).then(card))
+        if (hasPictureInsets) Box(Modifier.matchParentSize().then(picturePadding).then(card))
         var renderedTrack by remember(tile.participant, pane?.device, pane?.role, hasSurface) {
             mutableStateOf<VideoTrack?>(null)
         }
@@ -337,7 +342,7 @@ internal fun CallTile(
                 )
             }
             if (previewBounds == null) {
-                Label(Modifier.align(Alignment.BottomStart).windowInsetsPadding(insets).padding(horizontal = sideInset))
+                Label(Modifier.align(Alignment.BottomStart).windowInsetsPadding(insets).then(picturePadding))
             } else {
                 var areaOrigin by remember { mutableStateOf<Offset?>(null) }
                 val alignment = remember(previewBounds) {
@@ -361,7 +366,7 @@ internal fun CallTile(
                         else bottom
                     }
                 }
-                Box(Modifier.matchParentSize().windowInsetsPadding(insets).padding(horizontal = sideInset)) {
+                Box(Modifier.matchParentSize().windowInsetsPadding(insets).then(picturePadding)) {
                     // Read the preview's live bounds during placement so dragging the picture
                     // can move the name without recomposing the video tile on each frame.
                     Box(Modifier.fillMaxSize().onGloballyPositioned { areaOrigin = it.positionInRoot() },
