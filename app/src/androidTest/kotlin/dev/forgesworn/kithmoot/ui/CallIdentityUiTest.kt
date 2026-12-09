@@ -697,11 +697,10 @@ class CallIdentityUiTest {
                         val gap = if (left) ada.left - mine.right else mine.left - ada.right
                         val centre = (minOf(ada.left, mine.left) + maxOf(ada.right, mine.right)) / 2
                         abs(ada.width / ada.height - 9f / 20f) < .01f && gap in (stage.width / 110f)..(stage.width / 45f) &&
-                            abs(centre - stage.center.x) <= 2f
+                            abs(centre - stage.center.x) <= 2f && abs(ada.top - mine.top) <= 2f && abs(ada.height - mine.height) <= 2f
                     }
                     val (ada, mine) = pictureBounds()
-                    assertTrue("Full portrait stage: $ada in $stage", ada.height >= stage.height - 2)
-                    assertTrue("Readable portrait preview: $mine", mine.height > stage.height * .40f)
+                    assertTrue("Full portrait stage: $ada in $stage", ada.height >= stage.height * .85f)
                     assertEquals(stage.center.x, (minOf(ada.left, mine.left) + maxOf(ada.right, mine.right)) / 2, 2f)
                     val name = ui.onNodeWithText("Ada").fetchSemanticsNode().boundsInWindow
                     assertTrue("Ada's label sits on the portrait picture: $name / $ada", name.left >= ada.left && name.right <= ada.right)

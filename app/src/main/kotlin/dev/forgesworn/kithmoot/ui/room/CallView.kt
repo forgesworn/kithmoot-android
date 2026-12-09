@@ -246,12 +246,20 @@ internal fun CallView(
         val safeWidth = maxWidth - with(density) {
             (horizontalInsets.getLeft(this, direction) + horizontalInsets.getRight(this, direction)).toDp()
         }
+        val safeHeight = maxHeight - with(density) { (insets.getTop(this) + insets.getBottom(this)).toDp() }
+        val canPair = arrangement.mode == CallLayoutMode.ONE_TO_ONE && arrangement.floating != null &&
+            previewAspect > 0f && stageAspect > 0f && stageAspect < 1f
+        // Match the two portrait heights when the pair can keep most of the stage.
+        val pairHeight = if (canPair && previewAspect < 1f) {
+            minOf(safeHeight - CALL_PREVIEW_MARGIN * 2,
+                (safeWidth - CALL_PREVIEW_MARGIN * 3) / (stageAspect + previewAspect))
+                .takeIf { it > 0.dp && it >= safeHeight * .85f }
+        } else null
+        val pairVerticalMargin = pairHeight?.let { (safeHeight - it) / 2f }
         // Centre the two pictures when the portrait caller can use the full stage height.
-        val spareWidth = safeWidth - maxHeight * stageAspect
-        val pairedPreview = if (arrangement.mode == CallLayoutMode.ONE_TO_ONE && arrangement.floating != null &&
-            previewAspect > 0f && stageAspect > 0f && stageAspect < 1f &&
-            spareWidth >= insetPreview.width + CALL_PREVIEW_MARGIN * 3
-        ) {
+        val spareWidth = safeWidth - (pairHeight ?: maxHeight) * stageAspect
+        val pairedPreview = if (pairHeight != null) DpSize(pairHeight * previewAspect, pairHeight)
+        else if (canPair && spareWidth >= insetPreview.width + CALL_PREVIEW_MARGIN * 3) {
             val widthLimit = minOf(preferredPreview.width, spareWidth - CALL_PREVIEW_MARGIN * 3)
             val heightLimit = minOf(250.dp, maxHeight * .56f)
             val (width, height) = fitPicture(widthLimit.value, heightLimit.value, previewAspect)
@@ -280,7 +288,9 @@ internal fun CallView(
             }
             CallLayoutMode.ONE_TO_ONE ->
                 arrangement.stage?.let {
-                    val stage = if (pairMargin != null) Modifier.windowInsetsPadding(horizontalInsets)
+                    val stage = if (pairMargin != null) (if (pairVerticalMargin != null) {
+                        Modifier.windowInsetsPadding(insets).padding(vertical = pairVerticalMargin)
+                    } else Modifier.windowInsetsPadding(horizontalInsets))
                         .absolutePadding(
                             left = if (previewCorner.left) previewReserve else 0.dp,
                             right = if (previewCorner.left) 0.dp else previewReserve,
@@ -354,7 +364,8 @@ internal fun CallView(
                 },
                 modifier = Modifier.windowInsetsPadding(insets)
                     .padding(horizontal = pairMargin?.minus(CALL_PREVIEW_MARGIN) ?: 0.dp)
-                    .padding(bottom = previewBottomPadding),
+                    .then(if (pairVerticalMargin != null) Modifier.padding(vertical = pairVerticalMargin - CALL_PREVIEW_MARGIN)
+                        else Modifier.padding(bottom = previewBottomPadding)),
             ) { placed ->
                 CallTile(
                     tile = tile,
