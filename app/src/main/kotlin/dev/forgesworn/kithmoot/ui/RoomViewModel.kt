@@ -11986,6 +11986,10 @@ class RoomViewModel @JvmOverloads constructor(
     private fun currentRoomStorage(): dev.forgesworn.kithmoot.protocol.RoomStorageRecord? =
         savedRoom?.takeIf { it.id == _room.value.roomId && !it.anonymous }?.roomStorageRecord
 
+    private fun roomIsShelteredForFiles(roomId: String): Boolean =
+        linkConsents.all().any { it.roomId == roomId } ||
+            savedRoom?.takeIf { it.id == roomId }?.relays.orEmpty().any(LinkRelayAddress::looksLikeLink)
+
     /** Load this device's grants for the room off the main thread, then follow its storage. */
     private fun startGroupFiles(record: SavedRoom, who: dev.forgesworn.kithmoot.session.RoomIdentity, work: RoomWork, scope: CoroutineScope) {
         val authority = record.authority ?: return
@@ -12108,8 +12112,14 @@ class RoomViewModel @JvmOverloads constructor(
             ensureActive()
             if (!canUse()) refuse("File sharing needs an active room and an Internet connection.")
         }
-        fun location() = dev.forgesworn.kithmoot.session.resolveRoomFiles(currentRoomStorage()) {
-            dev.forgesworn.kithmoot.session.resolveFileDestination(filePreferences)
+        fun location(): dev.forgesworn.kithmoot.session.RoomFiles {
+            val roomStorage = currentRoomStorage()
+            if (roomStorage == null && roomIsShelteredForFiles(roomId)) {
+                refuse("This room uses Bothy. Board files through its private route are unavailable on this device.")
+            }
+            return dev.forgesworn.kithmoot.session.resolveRoomFiles(roomStorage) {
+                dev.forgesworn.kithmoot.session.resolveFileDestination(filePreferences)
+            }
         }
         checkRoom()
         val ask = (location() as? dev.forgesworn.kithmoot.session.RoomFiles.Device)
@@ -12152,6 +12162,7 @@ class RoomViewModel @JvmOverloads constructor(
                 origin != null -> {
                     runInterruptible {
                         uploadSealedChatFile(live, roomId, origin, ledger, file.hash, "Add the file again.") { auth ->
+                            if (roomIsShelteredForFiles(roomId)) refuse("This room now uses Bothy. Nothing was attached.")
                             uploadFileMedia(file, origin, auth, fileTransferHttp)
                         }
                     }
