@@ -1289,12 +1289,38 @@ fun KithMootApp(
                     mutableStateOf<dev.forgesworn.kithmoot.node.NodePollHost?>(null)
                 }
                 pollHost?.let { NodePollDialog(it) { pollHost = null } }
+                val canIntroduce = roomState.nodeHosted?.pendingClose == false && startState.account?.pubkey == roomState.selfParticipant &&
+                    !roomState.privateConversation && !roomState.conferenceEnded && !lockedCallOnly && !inPictureInPicture && !callAnswering
+                var introductionHost by remember(model, roomState.roomId, roomState.selfParticipant, canIntroduce) {
+                    mutableStateOf<dev.forgesworn.kithmoot.node.NodeIntroductionHost?>(null)
+                }
+                var introductionHints by remember(model, roomState.roomId, roomState.selfParticipant) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+                val joining = roomState.nodeHosted?.requests.orEmpty()
+                LaunchedEffect(model, roomState.roomId, roomState.selfParticipant, canIntroduce, joining, introductionHost) {
+                    introductionHints = emptyMap()
+                    if (!canIntroduce || joining.isEmpty() || lockedCallOnly) return@LaunchedEffect
+                    val host = model.openNodeIntroductions()?.takeIf { it.keeper } ?: return@LaunchedEffect
+                    while (host.current()) {
+                        val entries = try { host.entries() }
+                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) { emptyList() }
+                        introductionHints = joining.mapNotNull { request ->
+                            entries.firstOrNull { it.applicant == request.participant }?.let { request.id to it.bot }
+                        }.toMap()
+                        kotlinx.coroutines.delay(5_000)
+                    }
+                    introductionHints = emptyMap()
+                }
+                introductionHost?.let { dev.forgesworn.kithmoot.ui.room.NodeIntroductionsDialog(it) { introductionHost = null } }
                 RoomScreen(
                     onCallDiagnostics = { model.launchDiagnostics(DiagnosticSymptom.CALL) },
                     onAnswerNodeAdmission = model::answerNodeAdmission,
                     onRemoveNodeMember = model::removeNodeMember,
                     onCloseNodeRoom = model::closeNodeRoom,
+                    onReadVeilRoster = model::privateNodeVeilRoster,
                     onOpenVeilPolls = if (canManagePolls) ({ pollHost = model.openNodePollHost() }) else null,
+                    onOpenIntroductions = if (canIntroduce) ({ introductionHost = model.openNodeIntroductions() }) else null,
+                    introductionHints = introductionHints,
                     onMoveRoomToNode = model::moveCurrentRoomToNode,
                     filesLine = roomState.roomFilesLine ?: startState.files.roomLine(),
                     onSpryShare = model::setSpryShare,
@@ -1445,8 +1471,12 @@ fun KithMootApp(
                         @Composable { onBack: () -> Unit, onInvite: () -> Unit ->
                             var card by remember(board) { mutableStateOf<dev.forgesworn.kithmoot.board.RoomBoardCard?>(null) }
                             LaunchedEffect(board) { model.boardAssignment.collect { card = it } }
-                            dev.forgesworn.kithmoot.ui.room.RoomBoardPane(board, onBack, onInvite, model.boardInvite,
+                            dev.forgesworn.kithmoot.ui.room.RoomBoardPane(board, {
+                                model.dismissBoardFiles()
+                                onBack()
+                            }, onInvite, model.boardInvite,
                                 discussed = model.boardDiscuss)
+                            dev.forgesworn.kithmoot.ui.room.RoomBoardFileDialogs(model, startState.files, fileChoiceActions)
                             card?.let { selected ->
                                 dev.forgesworn.kithmoot.ui.room.RoomBoardAssignmentDialog(roomState, selected,
                                     onSubmit = { operation ->

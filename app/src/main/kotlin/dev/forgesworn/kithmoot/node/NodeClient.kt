@@ -208,9 +208,11 @@ internal class NodeClient(
         require(NodeEvidence.bool(request(origin, "/node/v1/claim", buildJsonObject { put("code", link.code) }, owner), "paired"))
         return NodePair(origin, service, owner.pubkey, ports)
     }
-    suspend fun enrol(pair: NodePair, record: NodeRoomRecord, owner: ParticipantSigner) {
+    suspend fun enrol(pair: NodePair, record: NodeRoomRecord, owner: ParticipantSigner, veil: NodeVeilPolicy? = null) {
         val node = NodeEvidence.pinned(record, now()); require(pair.owner == owner.pubkey && pair.origin == node.origin && pair.serviceKey == node.serviceKey && pair.turnPorts == node.turnPorts)
-        require(NodeEvidence.bool(request(node.origin, "/node/v1/enrol", buildJsonObject { put("room", node.room); put("authority", node.authority); put("inviter", node.authority); if (node.existing != null) put("existing", true); node.endsAt?.let { put("ends", it) } }, owner), "enrolled"))
+        require(NodeEvidence.bool(request(node.origin, "/node/v1/enrol", buildJsonObject { put("room", node.room); put("authority", node.authority); put("inviter", node.authority); if (node.existing != null) put("existing", true); node.endsAt?.let { put("ends", it) }
+            veil?.let { put("veil", NodeVeilPolicy.read(it.toJson(), node.endsAt).toJson()) }
+        }, owner), "enrolled"))
     }
     suspend fun status(pair: NodePair, owner: ParticipantSigner): NodeStatus {
         require(pair.owner == owner.pubkey)
@@ -229,14 +231,17 @@ internal class NodeClient(
     }
     /** An older Node or an active ordinary room has no Veil step. A live
      * admission is recovered through the same device's authenticated request. */
-    suspend fun veilChallenge(record: NodeRoomRecord, device: ParticipantSigner): JsonObject? {
+    suspend fun veilChallenge(record: NodeRoomRecord, device: ParticipantSigner, required: Boolean = false): JsonObject? {
         val node = NodeEvidence.pinned(record, now())
-        val end = node.endsAt ?: return null
+        val end = node.endsAt ?: run { require(!required); return null }
         require(end > now())
         val body = try {
             request(node.origin, "/node/v1/veil/challenge", buildJsonObject { put("room", node.room); put("resume", true) }, device)
         } catch (failure: NodeRequestException) {
-            if (failure.status == 404 && failure.code in setOf(null, "not-found", "veil-not-enabled")) return null
+            if (failure.status == 404 && failure.code in setOf(null, "not-found", "veil-not-enabled")) {
+                if (required) throw NodeJoinRefusal("The node has not confirmed that Veil admission is enabled for this room.")
+                return null
+            }
             throw failure
         }
         if ("sessionPubkey" !in body) return body

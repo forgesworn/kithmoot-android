@@ -32,6 +32,7 @@ class WeeklyMeetingScreensTest {
         compose.onNodeWithText("Create weekly link").performClick()
         compose.onNodeWithText("Share weekly link").assertIsDisplayed()
         compose.onNodeWithText("Add to calendar").assertIsDisplayed()
+        compose.onNodeWithText("Download calendar file in browser").assertIsDisplayed()
     }
 
     @Test fun calendarReceivesAWeeklyRuleAndThePrivateLinkOnlyWhenRequested() {
@@ -46,5 +47,8 @@ class WeeklyMeetingScreensTest {
         assertFalse(intent.hasExtra(CalendarContract.Events.DESCRIPTION))
         assertEquals(meeting.weeklyLink, weeklyCalendarIntent(meeting, true, now)
             .getStringExtra(CalendarContract.Events.DESCRIPTION))
+        val download = weeklyCalendarDownloadIntent(meeting)
+        assertEquals("/n/weekly-calendar.html", download.data?.path)
+        assertEquals(android.net.Uri.parse(meeting.weeklyLink).encodedFragment, download.data?.encodedFragment)
     }
 }

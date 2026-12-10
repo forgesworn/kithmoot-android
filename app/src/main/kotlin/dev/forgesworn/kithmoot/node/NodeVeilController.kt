@@ -15,7 +15,10 @@ import kotlinx.serialization.json.JsonObject
 
 internal class NodeVeilCancelled : CancellationException("Veil proof exchange cancelled")
 
-internal data class NodeVeilView(val request: VeilDeviceRequest, val busy: Boolean = false, val message: String? = null)
+internal data class NodeVeilView(val request: VeilDeviceRequest, val busy: Boolean = false, val message: String? = null,
+    val roster: JsonObject? = null) {
+    override fun toString() = "NodeVeilView(redacted)"
+}
 
 /** Holds one proof exchange while the caller still owns its room and device. */
 internal class NodeVeilController {
@@ -23,7 +26,7 @@ internal class NodeVeilController {
         data class Submit(val text: String) : Action { override fun toString() = "Submit(redacted)" }
         data object Refresh : Action
     }
-    private class Pending(val request: VeilDeviceRequest, val job: Job) {
+    private class Pending(val request: VeilDeviceRequest, val job: Job, val roster: JsonObject?) {
         val actions = Channel<Action>(1)
     }
     private val lock = Any()
@@ -55,13 +58,13 @@ internal class NodeVeilController {
 
     /** True after submission. False asks the caller to issue a fresh challenge. */
     suspend fun awaitProof(request: VeilDeviceRequest, now: () -> Long, allowed: () -> Boolean,
-        submit: suspend (JsonObject) -> Unit): Boolean = coroutineScope {
+        roster: JsonObject? = null, submit: suspend (JsonObject) -> Unit): Boolean = coroutineScope {
         check(allowed())
-        val item = Pending(request, requireNotNull(currentCoroutineContext()[Job]))
+        val item = Pending(request, requireNotNull(currentCoroutineContext()[Job]), roster)
         synchronized(lock) {
             if (pending != null) throw NodeJoinRefusal("Finish the other Veil membership request first.")
             pending = item
-            state.value = NodeVeilView(request)
+            state.value = NodeVeilView(request, roster = roster)
         }
         try { waitForProof(item, now, allowed, submit) }
         finally {
@@ -73,7 +76,7 @@ internal class NodeVeilController {
     private suspend fun waitForProof(item: Pending, now: () -> Long, allowed: () -> Boolean,
         submit: suspend (JsonObject) -> Unit): Boolean {
         fun display(message: String) = synchronized(lock) {
-            if (pending === item) state.value = NodeVeilView(item.request, message = message)
+            if (pending === item) state.value = NodeVeilView(item.request, message = message, roster = item.roster)
         }
         while (true) {
             val action = item.actions.receive()
@@ -104,17 +107,18 @@ internal class NodeVeilController {
 }
 
 internal suspend fun NodeVeilController.authoriseRoomDevice(node: NodeRoomRecord, identity: RoomIdentity,
-    client: NodeClient, allowed: () -> Boolean, now: () -> Long) {
-    val end = node.endsAt ?: return
+    client: NodeClient, allowed: () -> Boolean, now: () -> Long, policy: NodeVeilPolicy? = null) {
+    val end = node.endsAt ?: run { require(policy == null); return }
+    val roster = policy?.roster(node)
     val device = LocalSigner(identity.deviceSecretKey)
     while (true) {
         check(allowed())
-        val challenge = try { client.veilChallenge(node, device) } catch (failure: NodeRequestException) {
+        val challenge = try { client.veilChallenge(node, device, required = policy != null) } catch (failure: NodeRequestException) {
             if (failure.code == "veil-admission-unavailable") throw NodeJoinRefusal("This device's Veil admission is unavailable.")
             throw failure
         } ?: return
         val request = try { VeilDeviceRequest.prepare(challenge, node.room, end, identity.deviceSecretKey, now()) }
             catch (_: IllegalArgumentException) { throw NodeJoinRefusal("The node returned an invalid Veil challenge.") }
-        if (awaitProof(request, now, allowed) { client.submitVeilAdmission(node, it, device) }) return
+        if (awaitProof(request, now, allowed, roster) { client.submitVeilAdmission(node, it, device) }) return
     }
 }

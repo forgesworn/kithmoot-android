@@ -5,6 +5,9 @@ import dev.forgesworn.kithmoot.protocol.WeeklyMeeting
 import dev.forgesworn.kithmoot.protocol.VeilDeviceRequest
 import dev.forgesworn.kithmoot.node.NodeVeilCancelled
 import dev.forgesworn.kithmoot.node.NodeVeilController
+import dev.forgesworn.kithmoot.node.NodeVeilChoice
+import dev.forgesworn.kithmoot.node.NodeVeilGroups
+import dev.forgesworn.kithmoot.node.NodeVeilPolicy
 import dev.forgesworn.kithmoot.node.NodePollHost
 import dev.forgesworn.kithmoot.node.authoriseRoomDevice
 import dev.forgesworn.kithmoot.session.dmPeer
@@ -1909,7 +1912,8 @@ class RoomViewModel @JvmOverloads constructor(
                 busy = nodeActionBusy.get(), pendingClose = held?.pendingClose != null,
                 message = if (runtime.inbox?.trouble?.value == true) "The node has not confirmed this action. Retry while the keeper is online." else null,
                 members = state?.members.orEmpty().filter { it != current.selfParticipant }.map { it to letInLabel(it) },
-                requests = runtime.inbox?.requests?.value.orEmpty(), existingRoom=runtime.node.existing!=null, destruct=runtime.node.existing?.destruct?:true)) }
+                requests = runtime.inbox?.requests?.value.orEmpty(), existingRoom=runtime.node.existing!=null, destruct=runtime.node.existing?.destruct?:true,
+                hasVeilRoster = runtime.keeper != null && held?.wire?.containsKey("veil") == true)) }
     }
     internal fun answerNodeAdmission(id: String, admit: Boolean) = runNodeAction { runtime, _ ->
         if (admit) runtime.inbox?.admit(id) else runtime.inbox?.decline(id)
@@ -1919,6 +1923,21 @@ class RoomViewModel @JvmOverloads constructor(
         // The account's other devices keep this room too: they hear of the removal at once.
         changeRoomBookmarks { shareOwners(it) }
     }
+    internal suspend fun privateNodeVeilRoster(room: String): String? {
+        val runtime = nodeLiveRoom ?: return null
+        val live = session ?: return null
+        val actor = accountSigner ?: return null
+        fun current() = runtime.node.room == room && nodeLiveRoom === runtime && session === live &&
+            accountSigner === actor && runtime.keeper != null && runtime.permitted() &&
+            _room.value.nodeHosted?.pendingClose == false &&
+            (runtime.node.endsAt ?: Long.MIN_VALUE) > epochSeconds()
+        if (!current()) return null
+        val roster = withContext(Dispatchers.IO) {
+            val held = nodeStore.custody(live.identity.participant, room)
+            held?.takeIf { it.pendingClose == null && it.node.event.id == runtime.node.event.id }?.veil?.roster(runtime.node)
+        }
+        return roster?.takeIf { current() }?.toString()
+    }
     internal fun openNodePollHost(): NodePollHost? {
         val runtime = nodeLiveRoom ?: return null
         val live = session ?: return null
@@ -1927,11 +1946,37 @@ class RoomViewModel @JvmOverloads constructor(
         fun current(): Boolean = nodeLiveRoom === runtime && session === live && accountSigner === actor && runtime.permitted() &&
             _room.value.nodeHosted?.pendingClose == false && (runtime.node.endsAt?.let { it > epochSeconds() } ?: true)
         if (runtime.keeper == null || !current()) return null
-        return NodePollHost(runtime.node, selectedWebApp.joinBase, ::epochSeconds, ::current) {
+        return NodePollHost(runtime.node, selectedWebApp.joinBase, ::epochSeconds, ::current, loadGroups = {
+            nodeStore.pair(participant)?.takeIf { it.origin == runtime.node.origin && it.serviceKey == runtime.node.serviceKey }
+                ?.let { dev.forgesworn.kithmoot.node.NodeVeilGroups.android(getApplication<Application>(), it).read() }.orEmpty()
+        }) {
             nodeStore.custody(participant, runtime.node.room)?.takeIf {
                 it.node.event.id == runtime.node.event.id && it.pendingClose == null && it.pendingRekey == null
             }?.rootKey
         }
+    }
+    internal fun openNodeIntroductions(): dev.forgesworn.kithmoot.node.NodeIntroductionHost? {
+        val runtime = nodeLiveRoom ?: return null
+        val live = session ?: return null
+        val actor = accountSigner?.takeIf { it.pubkey == live.identity.participant } ?: return null
+        fun current(): Boolean = nodeLiveRoom === runtime && session === live && accountSigner === actor && runtime.permitted() &&
+            _room.value.nodeHosted?.pendingClose == false && (runtime.node.endsAt?.let { it > epochSeconds() } ?: true)
+        if (!current()) return null
+        val node = runtime.node
+        val pair = nodeStore.pair(actor.pubkey)?.takeIf { it.origin == node.origin && it.serviceKey == node.serviceKey }
+        val keeper = runtime.keeper != null
+        val groups = pair?.let { dev.forgesworn.kithmoot.node.NodeVeilGroups.android(getApplication<Application>(), it, sponsorship = true) }
+        val store = if (keeper) dev.forgesworn.kithmoot.node.NodeIntroductions.android(getApplication<Application>(), actor.pubkey, node, { id ->
+            dev.forgesworn.kithmoot.node.NodeVeilGroups.members(groups?.read().orEmpty(), id)
+        }) else null
+        return dev.forgesworn.kithmoot.node.NodeIntroductionHost(node, actor, store, pair, groups, ::epochSeconds, ::current,
+            root = {
+                if (!keeper) null else nodeStore.custody(actor.pubkey, node.room)?.takeIf {
+                    it.node.event.id == node.event.id && it.pendingClose == null && it.pendingRekey == null
+                }?.rootKey
+            }, blocked = { key ->
+                deviceBlocks?.contains(key) == true || signetContacts?.state?.value?.blocked?.contains(key) == true
+            })
     }
     internal fun closeNodeRoom() = runNodeAction { runtime, live ->
         val actor = accountSigner
@@ -2087,7 +2132,7 @@ class RoomViewModel @JvmOverloads constructor(
                     if (roomBookmarks?.takeIf { it.identity == keeper.pubkey }?.forgotten(offer.node.room) == true)
                         throw RoomRecoveryException("This room was removed from your account's room list.")
                     val creator = dev.forgesworn.kithmoot.node.NodeRoomCreator(nodeStore, nodeJoinIdentities,
-                        dev.forgesworn.kithmoot.node.NodeClient(now = ::epochSeconds, allowed = current), current, ::epochSeconds)
+                        dev.forgesworn.kithmoot.node.NodeClient(now = ::epochSeconds, allowed = current), current, ::epochSeconds, nodeVeilController)
                     val created = creator.complete(offer.node.room, keeper)
                     require(created.custody.node.event.id == offer.node.event.id && created.custody.device == heldAdmission.device)
                     val restored = created.saved(selectedWebApp.joinBase, accountListedName(offer.node.room, keeper.pubkey).orEmpty(), epochSeconds())
@@ -2163,23 +2208,34 @@ class RoomViewModel @JvmOverloads constructor(
             failed(dev.forgesworn.kithmoot.node.ownAdmissionFailure(error)); null
         }
     }
-    internal fun chooseNodeRoom() {
+    internal fun chooseNodeRoom(groupId: String? = null) {
         val choice = _nodeHostChoice.value ?: return
         val actor = accountSigner ?: return
+        val group = groupId?.let { id -> choice.groups.firstOrNull { it.id == id } ?: return }
+        val networkToken = networkPolicy.token()
         _nodeHostChoice.value = null
         val name = _start.value.roomName
         val length = _start.value.conferenceLength
         val duration = _start.value.roomDurationSeconds
         if (choice.pendingRoom == null && length == ConferenceLength.CUSTOM && duration < 60) { _start.update { it.copy(error = "Choose at least one minute for the room lifetime.") }; return }
         enter(opening = if (choice.pendingRoom == null) "Starting a room on your node…" else "Resuming your node room…") {
-            fun current() = accountSigner === actor
             val pair = requireNotNull(nodeStore.pair(actor.pubkey))
-            require(pair.origin == choice.origin)
+            fun current() = accountSigner === actor && networkPolicy.current(networkToken)
+            check(current() && pair.origin == choice.origin)
+            if (group != null) {
+                val groups = NodeVeilGroups.android(getApplication<Application>(), pair).read()
+                val currentGroup = groups.firstOrNull { it.id == group.id }
+                if (currentGroup?.name != group.name || NodeVeilGroups.members(groups, group.id) != group.members) {
+                    throw RoomRecoveryException("The saved Veil group changed. Open New room and choose the group again.")
+                }
+            }
             val creator = dev.forgesworn.kithmoot.node.NodeRoomCreator(nodeStore, nodeJoinIdentities,
-                dev.forgesworn.kithmoot.node.NodeClient(now = ::epochSeconds, allowed = ::current), ::current, ::epochSeconds)
-            val room = choice.pendingRoom ?: creator.prepare(pair, actor, length.endsFrom(epochSeconds(), duration),
+                dev.forgesworn.kithmoot.node.NodeClient(now = ::epochSeconds, allowed = ::current), ::current, ::epochSeconds, nodeVeilController)
+            val at = epochSeconds()
+            val ends = length.endsFrom(at, duration) ?: (at + 3600).takeIf { group != null }
+            val room = choice.pendingRoom ?: creator.prepare(pair, actor, ends,
                 pendingModerationAt = System.currentTimeMillis().takeIf { choice.mode.moderated },
-                pendingLiveAudio = choice.mode == NewRoomCallMode.LIVE_AUDIO).node.room
+                pendingLiveAudio = choice.mode == NewRoomCallMode.LIVE_AUDIO, veilMembers = group?.members).node.room
             val created = creator.complete(room, actor)
             check(current())
             val saved = created.saved(selectedWebApp.joinBase, name, epochSeconds())
@@ -2524,6 +2580,10 @@ class RoomViewModel @JvmOverloads constructor(
     val boardInvite: kotlinx.coroutines.flow.SharedFlow<Unit> = _boardInvite
     private val _boardAssignment = MutableSharedFlow<dev.forgesworn.kithmoot.board.RoomBoardCard>(extraBufferCapacity = 1)
     internal val boardAssignment = _boardAssignment.asSharedFlow()
+    private val _boardFileConsent = MutableStateFlow<dev.forgesworn.kithmoot.board.RoomBoardFileConsent?>(null)
+    internal val boardFileConsent = _boardFileConsent.asStateFlow()
+    private val _boardFile = MutableStateFlow<dev.forgesworn.kithmoot.board.RoomBoardAttachment?>(null)
+    internal val boardFile = _boardFile.asStateFlow()
     /** Export board's file on its way to wherever the person keeps it: the board's page has no downloads, so the
      *  screen asks with the system's save screen (board/RoomBoardSaves.kt). */
     private val boardSaves = dev.forgesworn.kithmoot.board.RoomBoardSaves<android.net.Uri>(viewModelScope,
@@ -5371,6 +5431,7 @@ class RoomViewModel @JvmOverloads constructor(
                 if (nodeJoin.value?.node?.room == id) cancelNodeJoin()
                 dev.forgesworn.kithmoot.storage.RoomRekeyVault(getApplication(), dev.forgesworn.kithmoot.epoch.RoomRekeyBinding(
                     node.room, node.authority, it.devicePubkey, null, listOf(node.relay), RoomRoute.INTERNET)).forget()
+                dev.forgesworn.kithmoot.node.NodeIntroductions.android(getApplication<Application>(), it.participant, node) { emptyList() }.forget()
                 nodeStore.forgetRoom(id)
                 nodeJoinIdentities.forgetRoom(id)
             }
@@ -6398,7 +6459,19 @@ class RoomViewModel @JvmOverloads constructor(
                     pending?.pendingModerationAt != null -> NewRoomCallMode.MODERATED
                     else -> NewRoomCallMode.OPEN
                 }
-                _nodeHostChoice.value = dev.forgesworn.kithmoot.node.NodeHostChoice(pair.origin, pending?.node?.room, mode, pendingMode)
+                val groups = if (pending != null) emptyList() else try {
+                    val saved = NodeVeilGroups.android(getApplication<Application>(), pair).read()
+                    saved.mapNotNull { group ->
+                        val members = NodeVeilGroups.members(saved, group.id)
+                        if (members.size in NodeVeilPolicy.memberCount) NodeVeilChoice(group.id, group.name, members) else null
+                    }
+                } catch (_: Exception) {
+                    showNotice("The saved Veil groups could not be read. Check Settings before starting a Veil room.")
+                    emptyList()
+                }
+                if (accountSigner !== actor) return@launch
+                _nodeHostChoice.value = dev.forgesworn.kithmoot.node.NodeHostChoice(pair.origin, pending?.node?.room, mode, pendingMode,
+                    finite = _start.value.conferenceLength != ConferenceLength.NEVER, groups = groups)
             } catch (_: Exception) { _start.update { it.copy(error = "The saved node pairing could not be read. Check Settings › Calls › Your KithMoot node.") } }
         }
     }
@@ -11959,17 +12032,27 @@ class RoomViewModel @JvmOverloads constructor(
         val boardScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
         fun isCurrentBoard(): Boolean = session === live && _roomBoard.value?.roomId == roomId
         val canAssign = !privateChat && who is PrimaryIdentity && !chatOnly && roomWork != null
+        val canOfferFiles = !privateChat && live.nodeRoom?.let { it.existing == null } != true
+        fun canUseFiles(): Boolean = canOfferFiles && isCurrentBoard() && _room.value.route.internet &&
+            !_room.value.anonymous && !dev.forgesworn.kithmoot.protocol.conferenceEnded(_room.value.endsAt, epochSeconds())
+        val app = getApplication<dev.forgesworn.kithmoot.KithMootApplication>()
+        val boardFiles = if (canOfferFiles) dev.forgesworn.kithmoot.board.RoomBoardFiles(
+            boardScope, { app.roomBoardOutgoingCache },
+            upload = { file, name, type, said -> uploadRoomBoardFile(live, roomId, file, name, type, ::canUseFiles, said) },
+            open = { file -> if (canUseFiles()) openRoomBoardFile(live, roomId, file) },
+        ) else null
         val board = dev.forgesworn.kithmoot.board.RoomBoard(screen?.get() ?: getApplication(), boardScope, roomId, who.participant) { send ->
             // The credential as it stands, with a quiet renewal nudged: the board sends when nobody pressed anything,
             // so it never brings a signer app up. One that has run out waits for the room's own renewal.
             dev.forgesworn.kithmoot.board.RoomBoardBridge(roomId, who.participant, who.deviceSecretKey,
                 { live.checkCredential(dev.forgesworn.kithmoot.session.CredentialMoment.TICK); live.identity.credential },
                 transport, vault, boardScope, send, live.epochKeys(), policy = policy, ends = ends,
-                offers = dev.forgesworn.kithmoot.board.RoomBoardBridge.Offers(invite = !privateChat, assign = canAssign, save = true),
+                offers = dev.forgesworn.kithmoot.board.RoomBoardBridge.Offers(invite = !privateChat, assign = canAssign, files = canOfferFiles, save = true),
                 hooks = dev.forgesworn.kithmoot.board.RoomBoardBridge.Hooks(
                     discuss = { card -> if (isCurrentBoard()) _boardDiscuss.value = card.title },
                     invite = { if (isCurrentBoard()) _boardInvite.tryEmit(Unit) },
                     assign = { card -> if (isCurrentBoard() && canAssign) _boardAssignment.tryEmit(card) },
+                    files = boardFiles,
                     save = { name, bytes -> if (isCurrentBoard()) boardSaves.keep(name, bytes) else dev.forgesworn.kithmoot.board.RoomBoardSaves.DROPPED }))
         }
         roomBoardScope = boardScope
@@ -11991,8 +12074,133 @@ class RoomViewModel @JvmOverloads constructor(
         _roomBoard.value = null
         roomBoardScope = null
         _boardDiscuss.value = null
+        dismissBoardFiles()
         boardSaves.drop()
         CoroutineScope(Dispatchers.IO).launch { try { board.close() } finally { boardScope?.cancel() } }
+    }
+
+    internal fun dismissBoardFiles() {
+        _boardFileConsent.value?.decision?.complete(false)
+        _boardFile.value = null
+    }
+
+    internal fun closeBoardFile() { _boardFile.value = null }
+
+    internal fun answerBoardFileConsent(consent: dev.forgesworn.kithmoot.board.RoomBoardFileConsent, agreed: Boolean) {
+        if (_boardFileConsent.value !== consent || consent.decision.isCompleted) return
+        if (agreed) {
+            val destination = dev.forgesworn.kithmoot.session.resolveFileDestination(filePreferences)
+            if (destination is dev.forgesworn.kithmoot.session.FileDestination.Default && destination.origin == consent.origin) {
+                val accepted = runCatching { dev.forgesworn.kithmoot.session.acceptDefaultFileServer(filePreferences, consent.origin) }.isSuccess
+                if (!accepted) { consent.decision.complete(false); return }
+                refreshFiles(retired = false)
+            }
+        }
+        consent.decision.complete(agreed)
+    }
+
+    private suspend fun uploadRoomBoardFile(
+        live: RoomSession, roomId: String, source: java.io.File, name: String, type: String?,
+        canUse: () -> Boolean, said: (String) -> Unit,
+    ): JsonObject = kotlinx.coroutines.coroutineScope {
+        fun refuse(words: String): Nothing = throw dev.forgesworn.kithmoot.board.RoomBoardFileRefusal(words)
+        fun checkRoom() {
+            ensureActive()
+            if (!canUse()) refuse("File sharing needs an active room and an Internet connection.")
+        }
+        fun location() = dev.forgesworn.kithmoot.session.resolveRoomFiles(currentRoomStorage()) {
+            dev.forgesworn.kithmoot.session.resolveFileDestination(filePreferences)
+        }
+        checkRoom()
+        val ask = (location() as? dev.forgesworn.kithmoot.session.RoomFiles.Device)
+            ?.destination as? dev.forgesworn.kithmoot.session.FileDestination.Default
+        if (ask != null) {
+            val consent = dev.forgesworn.kithmoot.board.RoomBoardFileConsent(ask.origin)
+            said("Waiting for you to choose where files go…")
+            _boardFileConsent.value = consent
+            val accepted = try { consent.decision.await() } finally { _boardFileConsent.compareAndSet(consent, null) }
+            if (!accepted) refuse("Choose where files go before attaching a file.")
+        }
+        checkRoom()
+        val destination = location()
+        if (destination == dev.forgesworn.kithmoot.session.RoomFiles.Withdrawn) refuse(dev.forgesworn.kithmoot.session.GROUP_NO_STORAGE)
+        val group = destination is dev.forgesworn.kithmoot.session.RoomFiles.Group
+        val origin = if (group) null else {
+            val selected = (destination as? dev.forgesworn.kithmoot.session.RoomFiles.Device)
+                ?.destination as? dev.forgesworn.kithmoot.session.FileDestination.Server
+                ?: refuse("Choose a file server in Settings, under Privacy, to attach files.")
+            chosenMediaStorage(selected.origin)
+        }
+        val limit = origin?.let { dev.forgesworn.kithmoot.session.publicFileServer(it)?.maxBytes }
+            ?: dev.forgesworn.kithmoot.session.MAX_CLEAN_ATTACHMENT_BYTES
+        if (source.length() > limit) refuse("This file is larger than the selected server accepts.")
+        val app = getApplication<Application>()
+        val ledger = dev.forgesworn.kithmoot.storage.MediaUploadLedger(app)
+        val sealedPath = java.io.File.createTempFile("sealed-", ".wbenc", source.parentFile).also { check(it.delete()) }
+        var sealed: SealedFile? = null
+        var attached = false
+        try {
+            said("Preparing encrypted file…")
+            val file = dev.forgesworn.kithmoot.session.sealCleanedFile(source, sealedPath, checkNotNull(source.parentFile),
+                name, type, LocalAttachmentCleaner(app), limit)
+            sealed = file
+            if (file.file.length() > limit && origin != null) refuse("The encrypted file is larger than the selected server accepts.")
+            checkRoom()
+            if (destination != location()) refuse("Where this room keeps files changed. Add the file again.")
+            said("Uploading encrypted file…")
+            val server = when {
+                origin != null -> {
+                    runInterruptible {
+                        uploadSealedChatFile(live, roomId, origin, ledger, file.hash, "Add the file again.") { auth ->
+                            uploadFileMedia(file, origin, auth, fileTransferHttp)
+                        }
+                    }
+                    dev.forgesworn.kithmoot.board.boardFileOrigin(origin)
+                }
+                else -> {
+                    val files = groupFiles?.takeIf { it.roomId == roomId }
+                        ?: refuse("The room’s storage is still opening. Try again.")
+                    when (val result = files.storage.upload(file.file, file.hash)) {
+                        is dev.forgesworn.kithmoot.session.GroupUploadResult.Held -> refuse(result.reason.words)
+                        is dev.forgesworn.kithmoot.session.GroupUploadResult.Stored -> {
+                            recordGroupUpload(live, roomId, result.url, file.hash)
+                            dev.forgesworn.kithmoot.protocol.listedBaseOf(currentRoomStorage()?.nodes.orEmpty(), result.url, file.hash)
+                                ?.let { dev.forgesworn.kithmoot.board.boardFileOrigin(it) }
+                        }
+                    }
+                }
+            } ?: refuse("This file server returned an address a board card cannot use.")
+            checkRoom()
+            val result = buildJsonObject {
+                put("hash", file.hash); put("key", file.key); put("name", file.name)
+                put("type", file.type); put("size", checkNotNull(file.contentSize)); put("encryptedSize", file.file.length())
+                put("servers", kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive(server))))
+            }
+            attached = true
+            result
+        } catch (cleaning: dev.forgesworn.kithmoot.session.AttachmentCleaningFailed) {
+            refuse(checkNotNull(cleaning.message))
+        } finally {
+            sealed?.let {
+                if (!attached) runCatching { ledger.due(hash = it.hash) }
+                ledger.finish(it.hash)
+            }
+            sealedPath.delete()
+        }
+    }
+
+    private fun openRoomBoardFile(live: RoomSession, roomId: String, file: JsonObject) {
+        val (attachment, base) = dev.forgesworn.kithmoot.board.boardChatFile(file, currentRoomStorage()?.nodes)
+            ?: return note("This file is stored on a server this room cannot use.")
+        val selected = groupFiles
+        val source = if (base == null) null else GroupFileSource { share, target, limit ->
+            val files = selected?.takeIf { session === live && groupFiles === it && it.roomId == roomId &&
+                base in currentRoomStorage()?.nodes.orEmpty() }
+                ?: throw dev.forgesworn.kithmoot.session.GroupStorageException(dev.forgesworn.kithmoot.session.GroupStorageReason.ABSENT)
+            runBlocking { files.storage.getToFile(share.sha256, prefer = base, maxBytes = limit, destination = target) }
+            true
+        }
+        _boardFile.value = dev.forgesworn.kithmoot.board.RoomBoardAttachment(attachment, source)
     }
 
     private fun stopGroupFiles() {

@@ -36,6 +36,9 @@ internal fun NodePollDialog(host: NodePollHost, onDismiss: () -> Unit) {
     var status by remember(host) { mutableStateOf<String?>(null) }
     var question by remember(host) { mutableStateOf("") }
     var roster by remember(host) { mutableStateOf("") }
+    var selectedGroup by remember(host) { mutableStateOf<String?>(null) }
+    var groupOptions by remember(host) { mutableStateOf<List<Pair<dev.forgesworn.kithmoot.node.NodeVeilGroup, List<String>>>>(emptyList()) }
+    var choosingGroup by remember(host) { mutableStateOf(false) }
     var minutes by remember(host) { mutableIntStateOf(3) }
     var quorum by remember(host) { mutableStateOf("2") }
     val row = polls.find { it.id == selectedId }
@@ -123,7 +126,28 @@ internal fun NodePollDialog(host: NodePollHost, onDismiss: () -> Unit) {
                 Text("Open a poll", style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(question, { if (it.length <= VeilRoomPoll.MAX_QUESTION) question = it }, Modifier.fillMaxWidth(),
                     label = { Text("Question") }, enabled = !busy, maxLines = 3)
-                OutlinedTextField(roster, { if (it.length <= 2048) roster = it }, Modifier.fillMaxWidth(),
+                Box {
+                    TextButton(onClick = { run {
+                        groupOptions = host.groups()
+                        if (groupOptions.isEmpty()) status = "No saved group has 2 to 16 enrolment keys. Manage groups in node settings."
+                        else choosingGroup = true
+                    } }, enabled = !busy) { Text("Choose a saved group") }
+                    DropdownMenu(choosingGroup, { choosingGroup = false }) {
+                        for ((group, keys) in groupOptions) key(group.id) {
+                            DropdownMenuItem({ Text("${group.name} · ${keys.size} keys") }, {
+                                selectedGroup = group.id
+                                roster = keys.joinToString("\n")
+                                choosingGroup = false
+                            })
+                        }
+                    }
+                }
+                OutlinedTextField(roster, {
+                    if (it.length <= 2048) {
+                        selectedGroup = null
+                        roster = it
+                    }
+                }, Modifier.fillMaxWidth(),
                     label = { Text("Enrolment public keys") }, supportingText = { Text("Enter 2 to 16 keys, one per line.") },
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii), enabled = !busy, maxLines = 4)
                 OutlinedTextField(quorum, { if (it.length <= 2 && it.all(Char::isDigit)) quorum = it }, Modifier.fillMaxWidth(),
@@ -141,8 +165,8 @@ internal fun NodePollDialog(host: NodePollHost, onDismiss: () -> Unit) {
             val minimum = quorum.toIntOrNull()
             TextButton(
                 onClick = { run {
-                    val id = host.open(question, roster, minutes * 60, requireNotNull(minimum))
-                    question = ""; roster = ""
+                    val id = host.open(question, roster, minutes * 60, requireNotNull(minimum), selectedGroup)
+                    question = ""; roster = ""; selectedGroup = null
                     reload(id)
                 } },
                 enabled = loaded && !busy && question.isNotBlank() && roster.isNotBlank() && minimum != null && minimum in 1..VeilRoomPoll.MAX_VOTERS,

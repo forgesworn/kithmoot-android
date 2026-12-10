@@ -141,17 +141,40 @@ class NodeClientTest {
         text = null; contentType = "application/json"
         answer = buildJsonObject { put("error", "veil-not-enabled") }
         assertNull(api.veilChallenge(room, device))
+        assertFailsWith<NodeJoinRefusal> { api.veilChallenge(room, device, required = true) }
+        assertFailsWith<IllegalArgumentException> { api.veilChallenge(node, device, required = true) }
         status = 409; answer = buildJsonObject { put("error", "veil-admission-unavailable") }
         assertEquals(409, assertFailsWith<NodeRequestException> { api.veilChallenge(room, device) }.status)
         status = 200
         answer = buildJsonObject { put("sessionPubkey", owner.pubkey); put("expiresAt", ends) }
         assertFailsWith<IllegalArgumentException> { api.veilChallenge(room, device) }
         answer = buildJsonObject { put("sessionPubkey", device.pubkey); put("expiresAt", ends) }
-        assertNull(api.veilChallenge(room, device))
+        assertNull(api.veilChallenge(room, device, required = true))
         assertEquals("/node/v1/veil/challenge", requests.last().url.encodedPath)
         val sent = Buffer().also { requests.last().body!!.writeTo(it) }.readUtf8()
         assertEquals(buildJsonObject { put("room", room.room); put("resume", true) }, Json.parseToJsonElement(sent))
     }
+    @Test fun `signed keeper enrolment pins the private Veil roster and room lifetime`(): Unit = runBlocking {
+        val end = now + 3600
+        val room = requireNotNull(NodeRooms.read(NodeRooms.sign(root.secretKeyForStorage(), node.room, node.origin,
+            node.serviceKey, now, endsAt = end).toJson(), now))
+        val veil = NodeVeilPolicy.create(now, end, listOf(device.pubkey, owner.pubkey))
+        assertFailsWith<IllegalArgumentException> { NodeVeilPolicy.create(now, null, veil.members) }
+        assertFailsWith<IllegalArgumentException> { NodeVeilPolicy.create(now, end, listOf(device.pubkey, device.pubkey)) }
+        answer = buildJsonObject { put("enrolled", true) }
+        client().enrol(NodePair(room.origin, room.serviceKey, owner.pubkey, room.turnPorts), room, owner, veil)
+        val sent = Buffer().also { requests.last().body!!.writeTo(it) }.readUtf8()
+        val body = Json.parseToJsonElement(sent).jsonObject
+        assertEquals(veil.toJson(), body["veil"])
+        assertEquals(buildJsonObject {
+            put("audience", "wok-room:" + room.room)
+            put("endsAt", end)
+            put("startsAt", now)
+            put("members", JsonArray(veil.members.map(::JsonPrimitive)))
+        }, veil.roster(room))
+        assertTrue(room.wire.toString().contains("wok-room:").not())
+    }
+
     @Test fun `bounded read retries sign new proofs and stop on explicit refusal or malformed data`(): Unit = runBlocking {
         answer = buildJsonObject { put("urls", JsonArray(node.turnUrls.map(::JsonPrimitive))); put("username", "${now + 300}:${"ab".repeat(12)}")
             put("credential", "a".repeat(27) + "="); put("expiresAt", now + 300); put("accessExpiresAt", now + 3600) }

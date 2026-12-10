@@ -18,7 +18,8 @@ private const val HEADER_BYTES = 56
 private const val MAX_FILE_ENVELOPE_BYTES = 260L * 1024 * 1024
 
 /** App-owned file; callers retain it until an explicit save, share or discard. */
-data class SealedFile(val file: File, val hash: String, val key: String, val name: String, val type: String)
+data class SealedFile(val file: File, val hash: String, val key: String, val name: String, val type: String,
+    val contentSize: Long? = null)
 data class OpenedFile(val file: File, val name: String, val type: String, val size: Long)
 
 /** The padding bucket `P(L)`: 64 KiB, then powers of two to 1 MiB, then
@@ -140,7 +141,7 @@ private fun sealStream(input: java.io.InputStream, size: Long, destination: File
         }
         val hash = fileSha256(destination)
         complete = true
-        return SealedFile(destination, hash, recovery.toHex(), safeName, type)
+        return SealedFile(destination, hash, recovery.toHex(), safeName, type, size)
     } finally {
         recovery.fill(0); key.fill(0)
         if (owned && !complete) destination.delete()

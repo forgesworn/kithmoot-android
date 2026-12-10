@@ -21,6 +21,7 @@ internal fun NodeAdmissionPanel(
     modifier: Modifier = Modifier,
     maxHeight: Dp = 260.dp,
     onAnswer: (String, Boolean) -> Unit,
+    introductionHints: Map<String, Boolean> = emptyMap(),
 ) {
     if (!view.keeper || view.requests.isEmpty()) return
     Column(modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
@@ -31,6 +32,9 @@ internal fun NodeAdmissionPanel(
             Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("${request.name ?: "Guest"} wants to join", style = MaterialTheme.typography.titleSmall)
+                    introductionHints[request.id]?.let { bot ->
+                        Text(if (bot) "Has a verified bot sponsorship." else "Has a verified introduction.", style = MaterialTheme.typography.bodySmall)
+                    }
                     Text("Check who this is before admitting them.", style = MaterialTheme.typography.bodySmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { onAnswer(request.id, true) }, enabled = !view.busy && !view.pendingClose) { Text("Admit") }
@@ -78,7 +82,8 @@ internal fun NodeJoinDialog(waiting: Boolean, busy: Boolean, host: String, messa
 }
 
 @Composable
-internal fun NodeRoomPanel(view: NodeHostedRoomView, onRemove: (String) -> Unit, onClose: () -> Unit) {
+internal fun NodeRoomPanel(view: NodeHostedRoomView, onRemove: (String) -> Unit, onClose: () -> Unit,
+    onReadVeilRoster: suspend () -> String? = { null }) {
     var removing by remember { mutableStateOf<Pair<String, String>?>(null) }
     var closing by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -87,6 +92,7 @@ internal fun NodeRoomPanel(view: NodeHostedRoomView, onRemove: (String) -> Unit,
         Text(if(view.existingRoom)"Messages and calls go through this node. This room keeps its existing file settings. Room keys stay on the devices." else "Messages and calls go through this node. Files are off. Room keys stay on the devices.", style = MaterialTheme.typography.bodySmall)
         view.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         if (view.keeper) {
+            if (view.hasVeilRoster && !view.pendingClose) CopyVeilRosterButton(onReadVeilRoster)
             for ((participant, label) in view.members) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(label, Modifier.weight(1f))
                 TextButton(onClick = { removing = participant to label }, enabled = !view.busy && !view.pendingClose) { Text("Remove") }

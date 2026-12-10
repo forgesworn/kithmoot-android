@@ -1,0 +1,23 @@
+{
+  "descriptor": {
+    "kind": 27542,
+    "created_at": 1900000000,
+    "tags": [
+      [
+        "d",
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      ],
+      [
+        "expiration",
+        "1900003600"
+      ]
+    ],
+    "content": "{\"v\":1,\"profile\":\"kithmoot/v1/node-room\",\"room\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"node\":\"https://node.example\",\"service\":\"62c0a046dacce86ddd0343c6d3c7c79c2208ba0d9c9cf24a6d046d21d21f90f7\",\"calls\":\"relay-only\",\"files\":\"off\",\"ends\":1900003600}",
+    "pubkey": "531fe6068134503d2723133227c867ac8fa6c83c537e9a44c3c5bdbdcb1fe337",
+    "id": "9523273337ef1b2949f909f40d7db1d05aa5a21c55ccfeab3fd99b820010f3ea",
+    "sig": "22c022ce36a27b5a4e7d4fda16edf01275f155c9c0a7ff6d2bfb17c2171df17c6509fe56ff23d6d637d9c6ba6c3c49ab21f2bb459477ff01fab983f4f445465e"
+  },
+  "sponsor": "4d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
+  "applicant": "462779ad4aad39514614751a71085f2f10e1c7a593e4e030efb5b8721ce55b0b",
+  "envelope": "kithmoot-intro1:f006a18d5653c4edf5391ff23a61f03ff83d237e880ee61187fa9f379a028e0a:AgcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH9RmtwJpqUJ+vjD0lvdrYfW6nkZNuUNmbQaAblPoDSmzEMWBQYxNthVIQVXNywEpi82IXVetnJvu98DwOLffdOr4TGLm6UMK9sN/NFO0jh/d6AJtLSCB3At7SgaEDFFzqbD6qUmfOrA8rW16SmkKvMDwuTszjWZP/JWr5aWblDNAUHzgcQBdFf8V5VODZXBxNnqE/ehSYpfbp9YJmn+hnqVgC5NnhAtdvkryE302T0B/0JlsvnT++UuDew6oKcICs0+ql5L6WwS9V22gE/QGYYRN4KCd34k1SHWkL8OT99uYXUAMn8SCfpYdehsDBvqMcBuBuvyz8O4VvJ3egRM/sOpVlHNLvsWjaJf/y06yr9f3D2JPDyV/2CxZkCc1p1ei2S3tHo/uXkHSel5IGSA0NFwfYjeW/mh9a96aXp1XvBKaScgFEcyILuSeNxx0SDDQOIGVEwtTkqzRRRTwvrvGEkBBdMv5XwMDzGe8uyF8FiF9npDDQGTIXlNFN3FtZtewSEWpnknCy4os5GgbAF/4DSFAsZMD1bVnQ6RYAz0hudDzgptzaCIUXxbSykDUdSiS9kiy0pIVyPz8v8s5pXYA70kNwiaTON2K9VM7PhCAmVuiiKID4zEy4iP8/V0QQCTQq9hAITx/oXdeBW53cOoEo0ofTHt5CDiBLevWS6O30okKNuzBvItjP3UuBrlzmbpAcAD0akYPrzaV8ZVbwzdmn+2FM"
+}
