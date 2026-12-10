@@ -72,6 +72,7 @@ class RoomRecoveryUiTest {
         ui.click("Delete saved rooms…")
         ui.click("Delete saved rooms")
         ui.home()
+        ui.await("normal new-room form after storage reset") { ui.hasText("Start a room, then send the link.") }
         ui.assertEnabled("Start a room", true)
     }
 

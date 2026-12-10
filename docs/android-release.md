@@ -1,3 +1,8 @@
+## 0.6.226 (249) — Connect calls through your paired Spry node
+
+Android sends Spry requests in the format the node expects. This restores
+the HTTPS exchange that obtains the relay credentials needed to join a call.
+
 ## 0.6.224 (247) — Clearer calls and quicker microphone setup
 
 Two-person calls give you a larger self-view. Gallery pages give sustained
