@@ -17,6 +17,20 @@ import dev.forgesworn.kithmoot.protocol.CredentialCheck
 
 import dev.forgesworn.kithmoot.lab.MetadataHttp
 import dev.forgesworn.kithmoot.account.AccountNetworkMode
+import dev.forgesworn.kithmoot.account.DmRelayLoad
+import dev.forgesworn.kithmoot.account.ListLookup
+import dev.forgesworn.kithmoot.account.PROFILE_NOT_CONFIRMED
+import dev.forgesworn.kithmoot.account.ProfileBaseResult
+import dev.forgesworn.kithmoot.account.RelayListCheck
+import dev.forgesworn.kithmoot.account.RelayListOutcome
+import dev.forgesworn.kithmoot.account.classifyList
+import dev.forgesworn.kithmoot.account.dmRelayLoad
+import dev.forgesworn.kithmoot.account.dmRelaysCanSave
+import dev.forgesworn.kithmoot.account.mergedDmRelayTags
+import dev.forgesworn.kithmoot.account.profilePublishRefusal
+import dev.forgesworn.kithmoot.account.publishRelayList
+import dev.forgesworn.kithmoot.account.publishedRelayList
+import dev.forgesworn.kithmoot.account.resolveProfileBase
 import dev.forgesworn.kithmoot.account.ChatGroupEdit
 import dev.forgesworn.kithmoot.account.ChatGroupSync
 import dev.forgesworn.kithmoot.account.ChatLayout
@@ -476,6 +490,15 @@ data class StartState(
     /** The account's own DM relay list (NIP-17, kind 10050) as last looked up
      *  or saved; null until looked up. */
     val dmRelays: List<String>? = null,
+    /** The found inbox list's tags that are not `relay` tags, and its time: kept when it is replaced. */
+    val dmRelayOtherTags: List<List<String>> = emptyList(),
+    val dmRelayBaseAt: Long = 0,
+    /** Set when the inbox relay list could not be looked up: the page says so and keeps Save off. */
+    val dmRelaysFailed: Boolean = false,
+    /** The kind 0 tags of the profile an edit starts from, carried into the edit. */
+    val profileBaseTags: List<List<String>> = emptyList(),
+    /** Where the check of the published kind 10002 stands before Publish is offered. */
+    val relayListCheck: dev.forgesworn.kithmoot.account.RelayListCheck = dev.forgesworn.kithmoot.account.RelayListCheck.Idle,
     /** A constrained room profile: new local identity, onion relays and Orbot only. */
     val anonymousMode: Boolean = false,
     val busy: Boolean = false,
@@ -1059,6 +1082,14 @@ private val backgroundInboxWrites = Dispatchers.IO.limitedParallelism(1)
 private val nip77Writes = Dispatchers.IO.limitedParallelism(1)
 /** How long starting a private conversation waits for the two DM relay lists. */
 private const val DM_RELAY_LOOKUP_MS = 2_500L
+/** Looking at the account's own profile, relay or inbox list: how long, and how long relays get to open. */
+private const val OWN_LIST_LOOKUP_MS = 12_000L
+private const val OWN_LIST_CONNECT_MS = 6_000L
+/** The second, longer look when the first did not settle, and the look before anything is signed. */
+private const val OWN_LIST_PATIENT_MS = 25_000L
+private const val OWN_LIST_PATIENT_CONNECT_MS = 15_000L
+private const val DM_RELAYS_NOT_LOADED = "Couldn't load your Nostr inbox relay list, so it can't be changed yet. Check your connection and retry."
+internal const val RELAY_LIST_NOT_CHECKED = "Couldn't check your published relay list, so nothing was changed. Check your connection and retry."
 /** Said when the person pressed Stop upload, however the work in progress ended. */
 private const val UPLOAD_STOPPED = "Upload stopped. Nothing was sent to the conversation."
 /** How long a contact card this phone hands out is good for. */
@@ -3438,7 +3469,8 @@ class RoomViewModel @JvmOverloads constructor(
                 retainedAccount = null, savedSignerUnavailable = false, signingIn = guestPreview != null, signInError = null,
                 relayChoices = accountRelays.orEmpty(), relays = selectedRelays ?: defaultRelays,
                 profileMetadata = null, profileBaseId = null, profileBaseAt = 0, profileMessage = null, profileBusy = false,
-                dmRelays = null, follows = null, followsLoading = false, followsError = null, followProfiles = emptyMap(),
+                profileBaseTags = emptyList(), relayListCheck = dev.forgesworn.kithmoot.account.RelayListCheck.Idle,
+                dmRelays = null, dmRelayOtherTags = emptyList(), dmRelayBaseAt = 0, dmRelaysFailed = false, follows = null, followsLoading = false, followsError = null, followProfiles = emptyMap(),
                 privateChatProfiles = emptyMap(), myAccountCard = null, contactCardStatus = null,
                 latestMessageTimes = emptyMap(), unreadCounts = emptyMap(), mentionedRooms = emptySet(),
                 projects = ProjectAccountSnapshot(), projectsBusy = false, projectError = null,
@@ -6301,27 +6333,49 @@ class RoomViewModel @JvmOverloads constructor(
             if (accountSigner === actor) reportRelayHealth("profile", pool.health.value) }
     }
 
+    /**
+     * One look at the account's own kind [kind] list, on its read relays and the public profile
+     * relays the privacy notice names, and nowhere else. Read-only: this pool never publishes.
+     * Never throws except on cancellation; anything that goes wrong is [ListLookup.Unknown].
+     */
+    private suspend fun lookUpOwnList(actor: ParticipantSigner, kind: Int, patient: Boolean = false): ListLookup {
+        try {
+            networkPolicy.requireNostr()
+            val urls = (accountRelayChoices().filter { it.read }.map { it.url } + PROFILE_RELAYS)
+                .mapNotNull { runCatching { canonicalRoomRelayUrl(it) }.getOrNull() }.distinct()
+            if (urls.isEmpty()) return ListLookup.Unknown("no read relay is selected")
+            val pool = RelayPool(urls, ordinaryRelaySockets(), CoroutineScope(kotlin.coroutines.coroutineContext),
+                readRelays = urls.toSet(), writeRelays = emptySet())
+            pool.start()
+            try {
+                val evidence = pool.queryWithEvidence(listOf(Filter(kinds = listOf(kind), authors = listOf(actor.pubkey), limit = 1)),
+                    if (patient) OWN_LIST_PATIENT_MS else OWN_LIST_LOOKUP_MS, if (patient) OWN_LIST_PATIENT_CONNECT_MS else OWN_LIST_CONNECT_MS)
+                return classifyList(kind, actor.pubkey, epochSeconds(), evidence)
+            } finally { pool.stop() }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { return ListLookup.Unknown(e.message ?: "the lookup failed") }
+    }
+
     /** Read current signed metadata before offering an editor, so unknown fields survive. */
     fun loadEditableProfile() {
         if (!nostrActionAllowed()) return
         val networkToken = networkPolicy.token()
         val actor = accountSigner ?: return
         if (_start.value.profileBusy) return
-        _start.update { it.copy(profileBusy = true, profileMessage = null, profileMetadata = null) }
+        _start.update { it.copy(profileBusy = true, profileMessage = null, profileMetadata = null, profileBaseTags = emptyList()) }
         launchAccountNetwork(networkToken) launch@ {
             try {
                 networkPolicy.requireCurrent(networkToken)
-                val event = withAccountRelayPool(actor) { pool -> ProfileMetadata.latest(
-                    pool.queryStored(listOf(Filter(kinds = listOf(0), authors = listOf(actor.pubkey), limit = 1))), actor.pubkey, epochSeconds()) }
+                val known = _start.value.account?.profile?.let { it.createdAt to it.eventId }
+                val result = resolveProfileBase(known) { patient -> lookUpOwnList(actor, 0, patient) }
                 if (accountSigner !== actor) return@launch
-                val known = _start.value.account?.profile
-                check(known == null || event != null && (event.createdAt > known.createdAt || event.createdAt == known.createdAt && event.id <= known.eventId)) {
-                    "The relays did not return the current profile. Retry before editing."
+                when (result) {
+                    is ProfileBaseResult.Ready -> _start.update { it.copy(profileMetadata = result.base.metadata, profileBaseId = result.base.eventId,
+                        profileBaseAt = result.base.createdAt, profileBaseTags = result.base.tags) }
+                    is ProfileBaseResult.Refused -> _start.update { it.copy(profileMessage = result.message) }
                 }
-                val metadata = event?.let { kotlinx.serialization.json.Json.parseToJsonElement(it.content).jsonObject } ?: JsonObject(emptyMap())
-                _start.update { it.copy(profileMetadata = metadata, profileBaseId = event?.id, profileBaseAt = event?.createdAt ?: 0) }
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { if (accountSigner === actor) _start.update { it.copy(profileMessage = "Could not load your current profile. Check the read relays and retry before editing.") } }
+            catch (_: Exception) { if (accountSigner === actor) _start.update { it.copy(profileMessage = PROFILE_NOT_CONFIRMED) } }
             finally { if (accountSigner === actor) _start.update { it.copy(profileBusy = false) } }
         }
     }
@@ -6337,18 +6391,20 @@ class RoomViewModel @JvmOverloads constructor(
         catch (e: Exception) { _start.update { it.copy(profileMessage = e.message ?: "Check the profile fields.") }; return }
         val baseId = _start.value.profileBaseId
         val baseAt = _start.value.profileBaseAt
+        val tags = _start.value.profileBaseTags
         _start.update { it.copy(profileBusy = true, profileMessage = null) }
         launchAccountNetwork(networkToken) launch@ {
             try {
                 networkPolicy.requireCurrent(networkToken)
+                val previousPending = pendingProfile?.takeIf { it.pubkey == actor.pubkey && it.content == content && it.tags == tags }
+                // Looked at again now, not trusted from when the editor opened: unknown signs nothing.
+                val refusal = profilePublishRefusal(lookUpOwnList(actor, 0, patient = true), baseId, pendingProfile?.id)
+                if (refusal != null) { if (accountSigner === actor) _start.update { it.copy(profileMessage = refusal) }; return@launch }
+                networkPolicy.requireCurrent(networkToken)
+                check(accountSigner === actor) { "The account changed." }
                 withAccountRelayPool(actor) { pool ->
-                    val previousPending = pendingProfile?.takeIf { it.pubkey == actor.pubkey && it.content == content }
-                    val current = ProfileMetadata.latest(pool.queryStored(listOf(Filter(kinds = listOf(0), authors = listOf(actor.pubkey), limit = 1))), actor.pubkey, epochSeconds())
-                    check(current?.id == baseId || previousPending != null && current?.id == previousPending.id) { "Your profile changed on another device. Reload it before publishing." }
-                    networkPolicy.requireCurrent(networkToken)
-                    check(accountSigner === actor) { "The account changed." }
                     val at = maxOf(epochSeconds(), baseAt + 1)
-                    val event = previousPending ?: checkedSignedEvent(actor.sign(0, at, emptyList(), content), actor.pubkey, 0, at, emptyList(), content)
+                    val event = previousPending ?: checkedSignedEvent(actor.sign(0, at, tags, content), actor.pubkey, 0, at, tags, content)
                     networkPolicy.requireCurrent(networkToken)
                     check(accountSigner === actor) { "The account changed." }
                     pendingProfile = event
@@ -6366,22 +6422,29 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Look up the account's own DM relay list before offering an editor. */
+    /** Look up the account's own DM relay list before offering an editor. A lookup that did not
+     *  settle is a failure, shown with Retry and no Save, never an empty list. */
     fun loadDmRelays() {
         if (!nostrActionAllowed()) return
         val networkToken = networkPolicy.token()
         val actor = accountSigner ?: return
         if (_start.value.profileBusy) return
-        _start.update { it.copy(profileBusy = true, profileMessage = null, dmRelays = null) }
+        _start.update { it.copy(profileBusy = true, profileMessage = null, dmRelays = null, dmRelaysFailed = false,
+            dmRelayOtherTags = emptyList(), dmRelayBaseAt = 0) }
         launchAccountNetwork(networkToken) launch@ {
             try {
                 networkPolicy.requireCurrent(networkToken)
-                val lists = lookUpDmRelayLists(listOf(actor.pubkey), accountRelayChoices().filter { it.read }.map { it.url } + PROFILE_RELAYS)
-                if (accountSigner === actor) _start.update { it.copy(dmRelays = latestDmRelayList(lists, actor.pubkey),
-                    profileMessage = null) }
+                val load = dmRelayLoad(lookUpOwnList(actor, KIND_DM_RELAYS, patient = true))
+                if (accountSigner === actor) _start.update {
+                    when (load) {
+                        is DmRelayLoad.Loaded -> it.copy(dmRelays = load.relays, dmRelayOtherTags = load.otherTags,
+                            dmRelayBaseAt = load.createdAt, dmRelaysFailed = false, profileMessage = null)
+                        DmRelayLoad.Failed -> it.copy(dmRelays = null, dmRelaysFailed = true, profileMessage = DM_RELAYS_NOT_LOADED)
+                    }
+                }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
-                if (accountSigner === actor) _start.update { it.copy(profileMessage = "Your inbox relay list could not be checked. Try again before replacing it.") }
+                if (accountSigner === actor) _start.update { it.copy(dmRelays = null, dmRelaysFailed = true, profileMessage = DM_RELAYS_NOT_LOADED) }
             } finally {
                 if (accountSigner === actor) _start.update { it.copy(profileBusy = false) }
             }
@@ -6396,25 +6459,31 @@ class RoomViewModel @JvmOverloads constructor(
         AccountWriteHold.process.personActed()
         val actor = accountSigner ?: return
         if (_start.value.profileBusy) return
-        val tags = try { dmRelayListTags(relays) } catch (e: IllegalArgumentException) {
+        // Only over a list that was looked up: empty means confirmed none, null means not known.
+        if (!dmRelaysCanSave(_start.value.dmRelays, busy = false)) {
+            _start.update { it.copy(profileMessage = DM_RELAYS_NOT_LOADED) }; return
+        }
+        val otherTags = _start.value.dmRelayOtherTags
+        val baseAt = _start.value.dmRelayBaseAt
+        val tags = try { mergedDmRelayTags(relays, otherTags) } catch (e: IllegalArgumentException) {
             _start.update { it.copy(profileMessage = "Not saved: ${e.message}.") }; return
         }
         _start.update { it.copy(profileBusy = true, profileMessage = null) }
         launchAccountNetwork(networkToken) launch@ {
             try {
                 networkPolicy.requireCurrent(networkToken)
-                val urls = (accountRelayChoices().filter { it.write }.map { it.url } + PROFILE_RELAYS + tags.map { it[1] })
+                val urls = (accountRelayChoices().filter { it.write }.map { it.url } + PROFILE_RELAYS + tags.filter { it[0] == "relay" }.map { it[1] })
                     .mapNotNull { runCatching { canonicalRoomRelayUrl(it) }.getOrNull() }.distinct()
                 val pool = RelayPool(urls, ordinaryRelaySockets(), CoroutineScope(kotlin.coroutines.coroutineContext))
                 pool.start()
                 try {
-                    val at = epochSeconds()
+                    val at = maxOf(epochSeconds(), baseAt + 1)
                     val event = checkedSignedEvent(actor.sign(KIND_DM_RELAYS, at, tags, ""), actor.pubkey, KIND_DM_RELAYS, at, tags, "")
                     networkPolicy.requireCurrent(networkToken)
                     check(accountSigner === actor) { "The account changed." }
                     check(pool.publishConfirmed(event))
-                    if (accountSigner === actor) _start.update { it.copy(dmRelays = tags.map { tag -> tag[1] },
-                        profileMessage = "Your Nostr inbox relays were published.") }
+                    if (accountSigner === actor) _start.update { it.copy(dmRelays = tags.filter { tag -> tag[0] == "relay" }.map { tag -> tag[1] },
+                        dmRelayBaseAt = at, profileMessage = "Your Nostr inbox relays were published.") }
                     if (accountSigner === actor && peopleNostrEnabled(actor.pubkey)) refreshPeopleNostr()
                 } finally { pool.stop() }
             } catch (e: CancellationException) { throw e }
@@ -6423,28 +6492,67 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
+    /** First step of publishing the public relay list: look at what is published now. The dialog
+     *  opens only when that is known; otherwise Settings says it could not check, with Retry. */
+    fun checkAccountRelayList() {
+        if (!nostrActionAllowed()) return
+        val networkToken = networkPolicy.token()
+        val actor = accountSigner ?: return
+        if (_start.value.profileBusy) return
+        if (try { RelaySelection.tags(accountRelayChoices()); false } catch (_: Exception) { true }) return
+        _start.update { it.copy(profileBusy = true, profileMessage = null, relayListCheck = RelayListCheck.Checking) }
+        launchAccountNetwork(networkToken) launch@ {
+            var next: RelayListCheck = RelayListCheck.Failed
+            try {
+                networkPolicy.requireCurrent(networkToken)
+                next = when (val found = lookUpOwnList(actor, 10002, patient = true)) {
+                    is ListLookup.Unknown -> RelayListCheck.Failed
+                    ListLookup.Absent -> RelayListCheck.Ready(null)
+                    is ListLookup.Found -> RelayListCheck.Ready(publishedRelayList(found.event))
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { next = RelayListCheck.Failed }
+            finally { if (accountSigner === actor) _start.update { it.copy(profileBusy = false, relayListCheck = next) } }
+        }
+    }
+
+    fun dismissAccountRelayListCheck() { _start.update { it.copy(relayListCheck = RelayListCheck.Idle) } }
+
+    /** Confirmed in the dialog: publish over exactly the list that was shown. It is looked at again
+     *  first, and nothing is signed unless it is still that list. */
     fun publishAccountRelayList() {
         if (!nostrActionAllowed()) return
         val networkToken = networkPolicy.token()
         AccountWriteHold.process.personActed()
         val actor = accountSigner ?: return
         if (_start.value.profileBusy) return
-        val tags = try { RelaySelection.tags(accountRelayChoices()) } catch (_: Exception) { return }
-        _start.update { it.copy(profileBusy = true, profileMessage = null) }
+        val ready = _start.value.relayListCheck as? RelayListCheck.Ready ?: return
+        val choices = accountRelayChoices()
+        if (try { RelaySelection.tags(choices); false } catch (_: Exception) { true }) return
+        _start.update { it.copy(profileBusy = true, profileMessage = null, relayListCheck = RelayListCheck.Idle) }
         launchAccountNetwork(networkToken) launch@ {
             try {
                 networkPolicy.requireCurrent(networkToken)
                 withAccountRelayPool(actor) { pool ->
-                val latest = pool.queryAvailable(listOf(Filter(kinds = listOf(10002), authors = listOf(actor.pubkey), limit = 1)))
-                    .filter { it.kind == 10002 && it.pubkey == actor.pubkey && it.createdAt <= epochSeconds() + 60 && Events.verify(it) }
-                    .maxOfOrNull { it.createdAt } ?: 0
-                val at = maxOf(epochSeconds(), latest + 1)
-                val event = pendingRelayList?.takeIf { it.pubkey == actor.pubkey && it.tags == tags }
-                    ?: checkedSignedEvent(actor.sign(10002, at, tags, ""), actor.pubkey, 10002, at, tags, "")
-                networkPolicy.requireCurrent(networkToken)
-                    check(accountSigner === actor); pendingRelayList = event; check(pool.publishConfirmed(event))
-                if (accountSigner === actor) { pendingRelayList = null; _start.update { it.copy(profileMessage = "Public relay list accepted by a write relay.") } }
-            } } catch (e: CancellationException) { throw e }
+                    val outcome = publishRelayList(choices, ready.published, pendingRelayList?.takeIf { it.pubkey == actor.pubkey }, ::epochSeconds,
+                        lookup = { lookUpOwnList(actor, 10002, patient = true) },
+                        sign = { tags, at ->
+                            networkPolicy.requireCurrent(networkToken)
+                            check(accountSigner === actor) { "The account changed." }
+                            checkedSignedEvent(actor.sign(10002, at, tags, ""), actor.pubkey, 10002, at, tags, "")
+                        },
+                        remember = { event -> networkPolicy.requireCurrent(networkToken); check(accountSigner === actor); pendingRelayList = event },
+                        send = { event -> pool.publishConfirmed(event) })
+                    if (accountSigner !== actor) return@withAccountRelayPool
+                    val message = when (outcome) {
+                        is RelayListOutcome.Published -> { pendingRelayList = null; "Public relay list accepted by a write relay." }
+                        RelayListOutcome.Unchecked -> RELAY_LIST_NOT_CHECKED
+                        RelayListOutcome.Changed -> "Your published relay list changed since it was checked. Nothing was sent. Check it again before replacing it."
+                        RelayListOutcome.NotAccepted -> "Relay-list publication was not confirmed. Check your signer and write relays."
+                    }
+                    _start.update { it.copy(profileMessage = message) }
+                }
+            } catch (e: CancellationException) { throw e }
             catch (_: Exception) { if (accountSigner === actor) _start.update { it.copy(profileMessage = "Relay-list publication was not confirmed. Check your signer and write relays.") } }
             finally { if (accountSigner === actor) _start.update { it.copy(profileBusy = false) } }
         }
