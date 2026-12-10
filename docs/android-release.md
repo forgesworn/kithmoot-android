@@ -1,3 +1,9 @@
+## 0.6.227 (250) — Recover stalled call connections
+
+If a call connection stalls after both devices answer, Android can try
+the next relay address advertised by your node. It keeps using an address
+that is carrying another peer’s call media.
+
 ## 0.6.226 (249) — Connect calls through your paired Spry node
 
 Android sends Spry requests in the format the node expects. This restores

@@ -953,7 +953,7 @@ class WebRtcEngine(
         private var connection: PeerConnection? = null
         @Volatile private var connected = false
         @Volatile private var everConnected = false
-        private var recoveryRequested = false
+        @Volatile private var recoveryRequested = false
         private val gathering = nodeRoute?.let { route -> NodeGatheringFallback(
             schedule = { millis, action ->
                 val timer = engineScope.launch(MediaDispatcher) { delay(millis); action() }
@@ -1254,6 +1254,12 @@ class WebRtcEngine(
             onNodeRecovery?.invoke(device)
         }
 
+        private fun askNodeHealthRecovery(reason: String) {
+            if (recoveryRequested) return
+            if (!everConnected) gathering?.connectionTimedOut(handle?.hasNegotiatedDescriptions() == true)
+            if (!recoveryRequested) askNodeRecovery(reason)
+        }
+
         /** Carry out what the ladder decided. */
         private suspend fun carry(actions: List<HealthAction>) {
             for (action in actions) {
@@ -1265,13 +1271,13 @@ class WebRtcEngine(
                     is HealthAction.ReportDead -> link.reportHealth(action.roles.associateWith { "dead" })
                     is HealthAction.RefreshSlot -> link.refreshSlot(action.role)
                     HealthAction.RestartIce -> {
-                        if (nodeLease != null) askNodeRecovery("health restart")
+                        if (nodeLease != null) askNodeHealthRecovery("health restart")
                         else {
                             Log.i("KithMootMedia", "health restart peer=${device.take(8)} gen=${link.generation}")
                             link.restartIce()
                         }
                     }
-                    HealthAction.Rebuild -> if (nodeLease != null) askNodeRecovery("health rebuild")
+                    HealthAction.Rebuild -> if (nodeLease != null) askNodeHealthRecovery("health rebuild")
                         else rebuildLink(device, nextGeneration(link.generation, link.lastRemoteGeneration), open = true)
                 }
             }

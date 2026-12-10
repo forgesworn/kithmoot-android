@@ -52,6 +52,18 @@ class NodeGatheringFallbackTest {
         val retired = Rig(); retired.fallback.gatheringStarted(); retired.active = false
         retired.tick(8000); assertEquals(0, retired.advanced)
     }
+    @Test fun `an answered offer can advance a gathered route before transport failure`() {
+        val r = Rig()
+        r.fallback.gatheringStarted()
+        r.fallback.relayCandidate()
+        r.fallback.connectionTimedOut(negotiated = false)
+        assertEquals(0, r.recovered)
+        r.fallback.connectionTimedOut(negotiated = true)
+        assertEquals(1, r.advanced)
+        assertEquals(1, r.recovered)
+        r.fallback.transportFailed()
+        assertEquals(1, r.recovered)
+    }
     @Test fun `an established failure leaves route repair to its owner`() {
         val r = Rig(); r.fallback.gatheringStarted(); r.fallback.relayCandidate()
         r.fallback.connectionState(true); r.fallback.connectionState(false)
