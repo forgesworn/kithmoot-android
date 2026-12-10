@@ -47,6 +47,7 @@ internal fun ModeratorEndorsementsDialog(host: NodeModeratorHost, onCall: Boolea
     var keys by remember(host) { mutableStateOf("") }
     var state by remember(host) { mutableStateOf<NodeModeratorHost.State?>(null) }
     var candidate by remember(host) { mutableStateOf("") }
+    var revoke by remember(host) { mutableStateOf<Pair<ModeratorEndorsements.Call, String>?>(null) }
     var approver by remember(host) { mutableStateOf("") }
     var incoming by remember(host) { mutableStateOf("") }
     var reviewed by remember(host) { mutableStateOf<ModeratorEndorsements.Request?>(null) }
@@ -61,6 +62,7 @@ internal fun ModeratorEndorsementsDialog(host: NodeModeratorHost, onCall: Boolea
     }
     val currentCall = if (onCall && moderated) host.call() else null
     val candidates = if (currentCall != null) host.candidates() else emptyList()
+    val moderators = if (currentCall != null && ownerView) host.moderators() else emptyList()
     val progress = state?.progress?.takeIf { it.request.call == currentCall }
     val members = state?.members.orEmpty()
 
@@ -184,6 +186,18 @@ internal fun ModeratorEndorsementsDialog(host: NodeModeratorHost, onCall: Boolea
                             TextButton({ replaceRequest = true; candidate = "" }, enabled = !busy) { Text("Start a new request") }
                         }
                     }
+                    if (currentCall != null && moderators.isNotEmpty()) {
+                        val removal = revoke?.takeIf { it.first == currentCall }
+                        if (removal == null) {
+                            ModeratorChoice("Remove a moderator", moderators, "", !busy) { revoke = currentCall to it }
+                        } else {
+                            val name = moderators.firstOrNull { it.first == removal.second }?.second ?: moderatorNpub(removal.second)
+                            Text("Remove ${name}'s moderator role?")
+                            TextButton({ run { host.revoke(removal.first, removal.second); revoke = null; message = "Moderator role removed." } },
+                                enabled = !busy && moderators.any { it.first == removal.second }) { Text("Remove moderator role") }
+                            TextButton({ revoke = null }, enabled = !busy) { Text("Keep moderator role") }
+                        }
+                    }
                 } else {
                     if (host.keeper) TextButton({
                         incoming = ""
@@ -209,7 +223,7 @@ internal fun ModeratorEndorsementsDialog(host: NodeModeratorHost, onCall: Boolea
                         Text("Candidate", style = MaterialTheme.typography.titleSmall)
                         Text(moderatorNpub(request.candidate))
                         Text("Expires ${moderatorExpiry(request.expires)}")
-                        TextButton({ run { sealedReply = host.endorse(request, readKeyFile()) } }, enabled = !busy) {
+                        TextButton({ run { sealedReply = host.endorse(incoming, request, readKeyFile()) } }, enabled = !busy) {
                             Text("Endorse this candidate")
                         }
                     }

@@ -2006,7 +2006,9 @@ class RoomViewModel @JvmOverloads constructor(
             }?.rootKey?.copyOf()
         }, ::epochSeconds, ::current, work::moderatorEndorsementCall, {
             work.moderatorCandidates().map { it to letInLabel(it) }
-        }, work::appointEndorsedModerator)
+        }, {
+            work.appointedModerators().map { it to letInLabel(it) }
+        }, work::appointEndorsedModerator, work::revokeModerator)
     }
     internal fun closeNodeRoom() = runNodeAction { runtime, live ->
         val actor = accountSigner

@@ -66,7 +66,9 @@ internal class NodeModeratorHost(
     val current: () -> Boolean,
     val call: () -> ModeratorEndorsements.Call?,
     val candidates: () -> List<Pair<String, String>>,
+    val moderators: () -> List<Pair<String, String>>,
     private val publish: suspend (ModeratorEndorsements.Call, String, () -> Boolean) -> Unit,
+    private val unpublish: suspend (ModeratorEndorsements.Call, String, () -> Boolean) -> Unit,
 ) {
     data class Progress(val request: ModeratorEndorsements.Request, val count: Int)
     data class State(val members: List<String>, val progress: Progress?)
@@ -141,14 +143,24 @@ internal class NodeModeratorHost(
         publish(expected, request.candidate, ::stillCurrent)
     }
 
+    suspend fun revoke(expected: ModeratorEndorsements.Call, key: String) {
+        ownerStore()
+        check(call() == expected && moderators().any { it.first == key }) { "The room or moderator changed." }
+        unpublish(expected, key, current)
+    }
+
     suspend fun review(input: String, keyText: String): ModeratorEndorsements.Request = withContext(Dispatchers.IO) {
         check(current())
         endorsementKey(keyText) { ModeratorEndorsements.review(node, input, it, now()) }
     }.also { check(current()) }
 
-    suspend fun endorse(reviewed: ModeratorEndorsements.Request, keyText: String): String = withContext(Dispatchers.IO) {
+    suspend fun endorse(input: String, reviewed: ModeratorEndorsements.Request, keyText: String): String = withContext(Dispatchers.IO) {
         check(current())
-        endorsementKey(keyText) { ModeratorEndorsements.endorse(node, reviewed, it, now()) }
+        endorsementKey(keyText) {
+            val request = ModeratorEndorsements.review(node, input, it, now())
+            check(request.event.id == reviewed.event.id) { "Review the updated request before endorsing." }
+            ModeratorEndorsements.endorse(node, request, it, now())
+        }
     }.also { check(current() && now() < reviewed.expires) }
 
     private fun ownerStore(): NodeModeratorEndorsements {

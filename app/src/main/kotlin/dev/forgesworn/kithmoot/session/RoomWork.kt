@@ -951,22 +951,41 @@ class RoomWork(
         }.map { it.participant }
     }
 
+    internal fun appointedModerators(): List<String> {
+        val active = moderatorEndorsementCall() ?: return emptyList()
+        return studioRoles.value?.takeIf { it.epoch == active.epoch }?.roles.orEmpty()
+            .filterValues { it == CallStudioRole.MODERATOR }.keys.sorted()
+    }
+
     internal suspend fun appointEndorsedModerator(
+        expected: ModeratorEndorsements.Call, candidate: String, evidenceStillCurrent: () -> Boolean,
+    ) = changeModerator(expected, candidate, appoint = true, evidenceStillCurrent)
+
+    internal suspend fun revokeModerator(expected: ModeratorEndorsements.Call, candidate: String, stillCurrent: () -> Boolean) =
+        changeModerator(expected, candidate, appoint = false, stillCurrent)
+
+    private suspend fun changeModerator(
         expected: ModeratorEndorsements.Call,
         candidate: String,
-        evidenceStillCurrent: () -> Boolean,
+        appoint: Boolean,
+        stillCurrent: () -> Boolean,
     ): Unit = mixMutex.withLock {
         val key = authoritySecretKey
         val previous = studioRoles.value?.takeIf { it.epoch == expected.epoch }
-        fun allowed() = moderator && nodeRoom != null && evidenceStillCurrent() &&
-            moderatorEndorsementCall() == expected && candidate in moderatorCandidates()
+        fun allowed(): Boolean {
+            if (!moderator || !stillCurrent() || moderatorEndorsementCall() != expected) return false
+            return if (appoint) candidate in moderatorCandidates() else candidate in appointedModerators()
+        }
         check(key != null && allowed()) { "The room, call, roles or endorsements changed." }
+        val roles = previous?.roles.orEmpty().let {
+            if (appoint) it + (candidate to CallStudioRole.MODERATOR) else it - candidate
+        }
         val next = signCallStudioRolePolicy(roomId, expected.epoch, identity.participant,
-            maxOf(nowMs(), expected.revision + 1), previous?.roles.orEmpty() + (candidate to CallStudioRole.MODERATOR), key)
+            maxOf(nowMs(), expected.revision + 1), roles, key)
         publishStudioChange(encodeCallStudioRolePolicy(next)) {
             allowed() || studioRoles.value == next && moderatorEndorsementCall()?.let {
                 it.id == expected.id && it.epoch == expected.epoch && it.revision == next.revision
-            } == true && evidenceStillCurrent()
+            } == true && stillCurrent()
         }
         receiveStudioRoles(next)
         check(studioRoles.value == next) { "The room roles changed. Review the current moderator list." }
