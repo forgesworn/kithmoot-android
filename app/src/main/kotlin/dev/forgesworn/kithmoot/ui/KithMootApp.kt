@@ -243,6 +243,26 @@ fun KithMootApp(
     val workspaceSnapshot by accountModel.workspace.collectAsState()
     val workspaceAccountState by accountModel.start.collectAsState()
     val roomState = actualRoomState.copy(projectBrand = dev.forgesworn.kithmoot.ui.room.currentRoomProjectBrand(actualRoomState, workspaceAccountState))
+    var weeklyEditor by remember(roomState.roomId, roomState.selfParticipant, roomState.joinUrl,
+        roomState.nativeHosting, stage, lockedCallOnly, inPictureInPicture) { mutableStateOf(false) }
+    val weeklyInvitation by model.weeklyInvitation.collectAsState()
+    if (!lockedCallOnly && !inPictureInPicture) {
+        weeklyInvitation?.let { meeting ->
+            dev.forgesworn.kithmoot.ui.room.WeeklyMeetingInvitationDialog(meeting, model::closeWeeklyInvitation,
+                onJoin = { model.joinFromUrl(meeting.roomLink) })
+        }
+        if (weeklyEditor && stage == Stage.ROOM && model.mayScheduleWeeklyMeeting(roomState)) {
+            val expected = remember { roomState }
+            dev.forgesworn.kithmoot.ui.room.WeeklyMeetingEditor(
+                roomState.name, create = { model.scheduleWeeklyMeeting(expected, it) },
+                canShare = {
+                    model.room.value.joinUrl == expected.joinUrl && model.canShareRoomInvitation(expected.nativeHosting) &&
+                        model.mayScheduleWeeklyMeeting(model.room.value)
+                },
+                onDismiss = { weeklyEditor = false },
+            )
+        }
+    }
     val workspaceOrigin by model.workspaceOrigin.collectAsState()
     val workspaceProjectsRequest by model.workspaceProjectsRequest.collectAsState()
     val videos by model.videos.collectAsState()
@@ -1435,6 +1455,7 @@ fun KithMootApp(
                     onResendNativeRetirement = model::resendNativeRetirement,
                     onRecoverNativePending = model::recoverNativePendingUpdate,
                     onCanShareInvitation = model::canShareRoomInvitation,
+                    onScheduleWeeklyMeeting = if (model.mayScheduleWeeklyMeeting(roomState)) { { weeklyEditor = true } } else null,
                     inPictureInPicture = inPictureInPicture,
                     onPopOut = onPopOut,
                     lockedCallOnly = lockedCallOnly,

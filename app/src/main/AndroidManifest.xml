@@ -116,6 +116,7 @@
                 <data android:path="/j" />
                 <data android:path="/j/" />
                 <data android:path="/j/index.html" />
+                <data android:path="/n/weekly.html" />
                 <!-- The short-link page: the same invitation in its short
                      form. Opened here, it is read from the fragment and kept
                      on /j, so the browser's hop through /n is never needed. -->

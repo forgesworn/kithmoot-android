@@ -3,6 +3,7 @@ package dev.forgesworn.kithmoot.epoch
 import dev.forgesworn.kithmoot.session.RoomSession
 import dev.forgesworn.kithmoot.storage.SavedRoom
 import dev.forgesworn.kithmoot.storage.RoomRepository
+import dev.forgesworn.kithmoot.protocol.WeeklyMeeting
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,6 +30,12 @@ internal class NativeKeeperEntry private constructor(private val source: NativeK
             room.verifyNativeAuthority(source)
             room.takeIf { !closed && owner.canReadObservedInvitation(expected) }
         }
+    }
+
+    fun scheduleWeeklyMeeting(expected: NativeHostingState, roomLink: String, schedule: WeeklyMeeting.Schedule): WeeklyMeeting.Invitation {
+        val owner = checkNotNull(controller)
+        check(!closed && owner.canReadObservedInvitation(expected)) { "The room invitation has changed. Open it again." }
+        return source.scheduleWeeklyMeeting(checkNotNull(expected.revision), checkNotNull(expected.epoch), roomLink, schedule)
     }
 
     suspend fun start(live: RoomSession, endpoints: NativeKeeperEndpoints, parent: CoroutineScope,

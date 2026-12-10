@@ -1,6 +1,7 @@
 package dev.forgesworn.kithmoot.ui
 
 import dev.forgesworn.kithmoot.protocol.DisplayName
+import dev.forgesworn.kithmoot.protocol.WeeklyMeeting
 import dev.forgesworn.kithmoot.protocol.VeilDeviceRequest
 import dev.forgesworn.kithmoot.node.NodeVeilCancelled
 import dev.forgesworn.kithmoot.node.NodeVeilController
@@ -6518,9 +6519,21 @@ class RoomViewModel @JvmOverloads constructor(
         } ?: ProjectAccountSnapshot())
     }
 
+    private val _weeklyInvitation = MutableStateFlow<WeeklyMeeting.Invitation?>(null)
+    internal val weeklyInvitation = _weeklyInvitation.asStateFlow()
+    internal fun closeWeeklyInvitation() { _weeklyInvitation.value = null }
+
     /** Joins from a pasted or tapped link. The one entry point for both. */
     fun joinFromUrl(raw: String) {
         val url = raw.trim()
+        closeWeeklyInvitation()
+        if (WeeklyMeeting.isWeeklyLink(url)) {
+            val meeting = WeeklyMeeting.read(url, epochSeconds())
+            _start.update { it.copy(joinUrl = "") }
+            if (meeting != null) _weeklyInvitation.value = meeting
+            else showNotice("This weekly invitation could not be opened. Ask the host for the complete link.")
+            return
+        }
         if (url.isNotEmpty()) cancelNodeJoin()
         val linkNow = epochSeconds()
         diagnosticEntry = null
@@ -13425,6 +13438,43 @@ class RoomViewModel @JvmOverloads constructor(
         val controller = nativeKeeperController ?: return false
         return session != null && entry.binding.pin == expected.binding.pin &&
             state.roomId == expected.binding.room && controller.canShareObservedInvitation(expected)
+    }
+
+    internal fun mayScheduleWeeklyMeeting(state: RoomState): Boolean =
+        state.canShareInvitation && state.route.internet && state.endsAt == null &&
+            !state.anonymous && !state.chatOnly && !state.quiet &&
+            (state.nativeHosting != null || state.nodeHosted?.keeper == true || state.canRotateInvitation)
+
+    internal suspend fun scheduleWeeklyMeeting(expected: RoomState, schedule: WeeklyMeeting.Schedule): WeeklyMeeting.Invitation {
+        val live = checkNotNull(session)
+        val address = selectedWebApp
+        val node = nodeLiveRoom
+        val native = nativeKeeperEntry
+        fun stillSelected(): Boolean {
+            val current = _room.value
+            return appVisible && session === live && nodeLiveRoom === node && nativeKeeperEntry === native &&
+                selectedWebApp === address && expected.joinUrl == current.joinUrl &&
+                current.nativeHosting == expected.nativeHosting && mayScheduleWeeklyMeeting(current)
+        }
+        check(stillSelected()) { "The room invitation has changed. Open it again." }
+        val meeting = withContext(Dispatchers.IO) {
+            check(stillSelected()) { "The room invitation has changed. Open it again." }
+            if (native != null) {
+                native.scheduleWeeklyMeeting(checkNotNull(expected.nativeHosting), expected.joinUrl, schedule)
+            } else {
+                val authority = if (node != null) {
+                    check(node.keeper != null && node.permitted())
+                    nodeStore.custody(live.identity.participant, node.node.room)?.takeIf {
+                        it.node.event.id == node.node.event.id && it.pendingClose == null && it.pendingRekey == null
+                    }?.rootKey
+                } else roomInvitationHost?.takeIf { it.delegation.isEmpty() }?.inviterSecretKey?.copyOf()
+                check(authority != null) { "Only the room host can schedule a meeting." }
+                try { WeeklyMeeting.create(expected.joinUrl, schedule, authority, epochSeconds()) }
+                finally { authority.fill(0) }
+            }
+        }
+        check(stillSelected()) { "The room invitation has changed. Open it again." }
+        return meeting
     }
 
     /** Uses the native source's complete audience; no legacy host key. */
