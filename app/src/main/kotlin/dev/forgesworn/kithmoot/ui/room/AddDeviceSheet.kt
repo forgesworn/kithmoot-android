@@ -224,6 +224,7 @@ fun InviteSheet(
     note: String = INVITE_NOTE_ASK,
     onMintOwnLink: (() -> Unit)? = null,
     onRecoverExposedLink: (() -> Unit)? = null,
+    onScheduleWeeklyMeeting: (() -> Unit)? = null,
 ) {
     if (!canShare()) return
     var recovering by remember(joinUrl) { mutableStateOf(false) }
@@ -277,6 +278,12 @@ fun InviteSheet(
         )
         Spacer(Modifier.height(20.dp))
         ShareRoomRow(joinUrl, canShare = canShare)
+        if (onScheduleWeeklyMeeting != null) {
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(onClick = onScheduleWeeklyMeeting, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text("Schedule a weekly meeting")
+            }
+        }
         if (canRotateInvitation) {
             Spacer(Modifier.height(12.dp))
             OutlinedButton(onClick = onRotateInvitation, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("New link") }

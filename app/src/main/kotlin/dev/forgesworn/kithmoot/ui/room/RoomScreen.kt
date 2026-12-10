@@ -264,6 +264,7 @@ fun RoomScreen(
     onResendNativeRetirement: ((NativeHostingState, String) -> Unit)? = null,
     onRecoverNativePending: ((NativeHostingState) -> Unit)? = null,
     onCanShareInvitation: (NativeHostingState?) -> Boolean = { it == null },
+    onScheduleWeeklyMeeting: (() -> Unit)? = null,
     onReplaceNativeInvitation: ((NativeHostingState) -> Unit)? = null,
     onChooseFacePrivacy: (dev.forgesworn.kithmoot.media.effects.FacePrivacyMode) -> Unit = {},
     /** Whether this room is pinned in Chats; null when it is not saved on this phone, so cannot be. */
@@ -364,6 +365,7 @@ fun RoomScreen(
         onResendNativeRetirement = onResendNativeRetirement,
         onRecoverNativePending = onRecoverNativePending,
         onCanShareInvitation = onCanShareInvitation,
+        onScheduleWeeklyMeeting = onScheduleWeeklyMeeting,
         onReplaceNativeInvitation = onReplaceNativeInvitation,
         onChooseFacePrivacy = onChooseFacePrivacy,
         pinned = pinned,
@@ -451,6 +453,7 @@ private class RoomScreenActions(
     val onResendNativeRetirement: ((NativeHostingState, String) -> Unit)?,
     val onRecoverNativePending: ((NativeHostingState) -> Unit)?,
     val onCanShareInvitation: (NativeHostingState?) -> Boolean,
+    val onScheduleWeeklyMeeting: (() -> Unit)?,
     val onReplaceNativeInvitation: ((NativeHostingState) -> Unit)?,
     val onChooseFacePrivacy: (dev.forgesworn.kithmoot.media.effects.FacePrivacyMode) -> Unit,
     val pinned: Boolean?,
@@ -659,6 +662,9 @@ private fun RoomScreenContent(
                 note = state.inviteNote,
                 onMintOwnLink = if (state.canMintOwnLink) actions.onMintOwnInvitation else null,
                 onRecoverExposedLink = actions.onRecoverExposedLink.takeIf { state.canRecoverExposedLink },
+                onScheduleWeeklyMeeting = actions.onScheduleWeeklyMeeting?.let { open ->
+                    { inviteOpen = false; open() }
+                },
             )
         }
     }

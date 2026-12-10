@@ -111,6 +111,7 @@
                 <data android:scheme="https" />
                 <data android:host="kithmoot.forgesworn.dev" />
                 <data android:host="kithmoot.app" />
+                <data android:path="/n/weekly.html" />
                 <data android:pathPrefix="/j" />
                 <!-- The short-link page: the same invitation in its short
                      form. Opened here, it is read from the fragment and kept

@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.activity.result.contract.ActivityResultContracts
 import dev.forgesworn.kithmoot.account.Nip55Bridge
 import dev.forgesworn.kithmoot.account.SignetSignIn
+import dev.forgesworn.kithmoot.protocol.WeeklyMeeting
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.withLock
@@ -368,7 +369,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(link) {
                     val url = link ?: return@LaunchedEffect
                     incoming.value = null
-                    model.forgetParkedRoom()
+                    if (!WeeklyMeeting.isWeeklyLink(url)) model.forgetParkedRoom()
                     val target = if (visiting) visitor else model
                     target.onJoinUrlChanged(url)
                     target.joinFromUrl(url)
