@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import dev.forgesworn.kithmoot.ui.room.AddDeviceSheet
 import dev.forgesworn.kithmoot.ui.room.ChatPane
 import dev.forgesworn.kithmoot.ui.room.ContactCardsSheet
+import dev.forgesworn.kithmoot.ui.room.NodePollDialog
 import dev.forgesworn.kithmoot.ui.room.RoomScreen
 import dev.forgesworn.kithmoot.ui.room.callRoleNeedsMicrophone
 import dev.forgesworn.kithmoot.ui.start.ProjectsScreen
@@ -1262,11 +1263,18 @@ fun KithMootApp(
                 }
                 Box(Modifier.weight(1f).fillMaxHeight().then(if (roomRail) Modifier.consumeWindowInsets(RAIL_SIDE) else Modifier)) {
             roomUiState.SaveableStateProvider("${roomState.selfParticipant}:${roomState.roomId}") {
+                val canManagePolls = roomState.nodeHosted?.let { it.keeper && !it.pendingClose } == true &&
+                    !roomState.privateConversation && !roomState.conferenceEnded && !lockedCallOnly && !inPictureInPicture && !callAnswering
+                var pollHost by remember(model, roomState.roomId, roomState.selfParticipant, canManagePolls) {
+                    mutableStateOf<dev.forgesworn.kithmoot.node.NodePollHost?>(null)
+                }
+                pollHost?.let { NodePollDialog(it) { pollHost = null } }
                 RoomScreen(
                     onCallDiagnostics = { model.launchDiagnostics(DiagnosticSymptom.CALL) },
                     onAnswerNodeAdmission = model::answerNodeAdmission,
                     onRemoveNodeMember = model::removeNodeMember,
                     onCloseNodeRoom = model::closeNodeRoom,
+                    onOpenVeilPolls = if (canManagePolls) ({ pollHost = model.openNodePollHost() }) else null,
                     onMoveRoomToNode = model::moveCurrentRoomToNode,
                     filesLine = roomState.roomFilesLine ?: startState.files.roomLine(),
                     onSpryShare = model::setSpryShare,

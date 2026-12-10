@@ -5,6 +5,8 @@ import dev.forgesworn.kithmoot.ui.CallSummary
 import dev.forgesworn.kithmoot.ui.RoomState
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class RoomHeaderTest {
     private val a = "aa".repeat(32)
@@ -43,6 +45,15 @@ class RoomHeaderTest {
         val none = roomMenuGroups(privateChat = false, canInvite = false, narrow = false, board = false, pinned = null, canAddToProject = false,
             notifications = false)
         assertEquals(listOf(listOf(RoomMenuItem.ROOM_INFO), listOf(RoomMenuItem.LEAVE_ROOM)), none)
+    }
+
+    @Test fun `Veil polls appear only when the room has a poll keeper action`() {
+        fun menu(keeper: Boolean, private: Boolean = false) = roomMenuGroups(privateChat = private, canInvite = false,
+            narrow = true, board = false, pinned = null, canAddToProject = false, veilPolls = keeper).flatten()
+
+        assertTrue(RoomMenuItem.VEIL_POLLS in menu(true))
+        assertFalse(RoomMenuItem.VEIL_POLLS in menu(false))
+        assertFalse(RoomMenuItem.VEIL_POLLS in menu(true, private = true))
     }
 
     @Test fun `the call banner names who is on the call, never by key`() {

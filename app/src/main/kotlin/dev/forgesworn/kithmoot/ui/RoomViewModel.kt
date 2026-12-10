@@ -4,6 +4,7 @@ import dev.forgesworn.kithmoot.protocol.DisplayName
 import dev.forgesworn.kithmoot.protocol.VeilDeviceRequest
 import dev.forgesworn.kithmoot.node.NodeVeilCancelled
 import dev.forgesworn.kithmoot.node.NodeVeilController
+import dev.forgesworn.kithmoot.node.NodePollHost
 import dev.forgesworn.kithmoot.node.authoriseRoomDevice
 import dev.forgesworn.kithmoot.session.dmPeer
 
@@ -1898,6 +1899,20 @@ class RoomViewModel @JvmOverloads constructor(
         requireNotNull(runtime.rekeys).remove(person, live)
         // The account's other devices keep this room too: they hear of the removal at once.
         changeRoomBookmarks { shareOwners(it) }
+    }
+    internal fun openNodePollHost(): NodePollHost? {
+        val runtime = nodeLiveRoom ?: return null
+        val live = session ?: return null
+        val actor = accountSigner
+        val participant = live.identity.participant
+        fun current(): Boolean = nodeLiveRoom === runtime && session === live && accountSigner === actor && runtime.permitted() &&
+            _room.value.nodeHosted?.pendingClose == false && (runtime.node.endsAt?.let { it > epochSeconds() } ?: true)
+        if (runtime.keeper == null || !current()) return null
+        return NodePollHost(runtime.node, selectedWebApp.joinBase, ::epochSeconds, ::current) {
+            nodeStore.custody(participant, runtime.node.room)?.takeIf {
+                it.node.event.id == runtime.node.event.id && it.pendingClose == null && it.pendingRekey == null
+            }?.rootKey
+        }
     }
     internal fun closeNodeRoom() = runNodeAction { runtime, live ->
         val actor = accountSigner

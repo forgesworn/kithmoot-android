@@ -259,6 +259,7 @@ fun RoomScreen(
     onAnswerNodeAdmission: (String, Boolean) -> Unit = { _, _ -> },
     onRemoveNodeMember: (String) -> Unit = {},
     onCloseNodeRoom: () -> Unit = {},
+    onOpenVeilPolls: (() -> Unit)? = null,
     onMoveRoomToNode: () -> Unit = {},
     onRetireNativeInvitation: ((NativeHostingState) -> Unit)? = null,
     onResendNativeRetirement: ((NativeHostingState, String) -> Unit)? = null,
@@ -359,6 +360,7 @@ fun RoomScreen(
         onAnswerNodeAdmission = onAnswerNodeAdmission,
         onRemoveNodeMember = onRemoveNodeMember,
         onCloseNodeRoom = onCloseNodeRoom,
+        onOpenVeilPolls = onOpenVeilPolls,
         onMoveRoomToNode = onMoveRoomToNode,
         onRetireNativeInvitation = onRetireNativeInvitation,
         onResendNativeRetirement = onResendNativeRetirement,
@@ -446,6 +448,7 @@ private class RoomScreenActions(
     val onAnswerNodeAdmission: (String, Boolean) -> Unit,
     val onRemoveNodeMember: (String) -> Unit,
     val onCloseNodeRoom: () -> Unit,
+    val onOpenVeilPolls: (() -> Unit)?,
     val onMoveRoomToNode: () -> Unit,
     val onRetireNativeInvitation: ((NativeHostingState) -> Unit)?,
     val onResendNativeRetirement: ((NativeHostingState, String) -> Unit)?,
@@ -692,6 +695,7 @@ private fun RoomScreenContent(
         canAddToProject = actions.onAddToProject != null,
         notifications = actions.notify != null,
         account = actions.accountMenu != null,
+        veilPolls = actions.onOpenVeilPolls != null,
     )
     var accountOpen by remember(state.roomId) { mutableStateOf(false) }
     var notifyOpen by rememberSaveable(state.roomId) { mutableStateOf(false) }
@@ -877,6 +881,7 @@ private fun RoomScreenContent(
                         RoomMenuItem.NOTIFICATIONS -> notifyOpen = true
                         RoomMenuItem.SEARCH -> { callOpen = false; workOpen = false; boardOpen = false; actions.onSearch() }
                         RoomMenuItem.INVITE -> if (shareAllowed()) inviteOpen = true
+                        RoomMenuItem.VEIL_POLLS -> actions.onOpenVeilPolls?.invoke()
                         RoomMenuItem.NEW_TASK -> { callOpen = false; workOpen = true }
                         RoomMenuItem.PIN -> actions.onPin(true)
                         RoomMenuItem.UNPIN -> actions.onPin(false)

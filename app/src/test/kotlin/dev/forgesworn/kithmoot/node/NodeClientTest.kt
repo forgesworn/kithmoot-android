@@ -28,12 +28,13 @@ class NodeClientTest {
     }
     private var status = 200
     private val statuses = ArrayDeque<Int>()
+    private val answers = ArrayDeque<JsonObject>()
     private var contentType = "application/json"
     private var text: String? = null
     private fun client(allowed: () -> Boolean = { true }) = NodeClient(OkHttpClient.Builder().addInterceptor { chain ->
         requests += chain.request()
         Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(statuses.removeFirstOrNull() ?: status).message("fixture")
-            .header("Content-Type", contentType).body((text ?: answer.toString()).toResponseBody(contentType.toMediaType())).build()
+            .header("Content-Type", contentType).body((text ?: (answers.removeFirstOrNull() ?: answer).toString()).toResponseBody(contentType.toMediaType())).build()
     }.build(), { now }, allowed)
     private fun grant(status: String = "active"): JsonObject = Events.sign(root.secretKeyForStorage(), 27541, now,
         listOf(listOf("t", "grant"), listOf("grant", "ab".repeat(16)), listOf("d", node.room), listOf("device", device.pubkey), listOf("server", "node.example"),
@@ -41,6 +42,92 @@ class NodeClientTest {
     private fun active(): NodeAccess.Active {
         val grant = (parseGroupEvent(grant(), now) as GroupEventVerdict.Ok).parsed as ParsedGrant
         return NodeAccess.Active(grant, "a".repeat(43), now + 3600)
+    }
+    @Test fun `poll management binds the room authority and exact motion across retries`(): Unit = runBlocking {
+        val api = client()
+        val circle = VeilRoomPoll.Circle.from(listOf(device.pubkey, owner.pubkey))
+        val motion = VeilRoomPoll.signMotion(root.secretKeyForStorage(), circle, "test", "Approve the agenda?", now - 1, now + 60, 2)
+        assertFailsWith<IllegalArgumentException> { api.listPolls(node, owner) }
+        assertFailsWith<IllegalArgumentException> { api.openPoll(node, device, motion) }
+        assertFailsWith<IllegalArgumentException> { api.openPoll(node, root, motion.copy(circle = VeilRoomPoll.Circle.from(listOf(root.pubkey, device.pubkey)))) }
+        assertTrue(requests.isEmpty())
+
+        val ticket = "ab".repeat(32)
+        val row = buildJsonObject {
+            put("id", motion.event.id); put("question", motion.event.content); put("closesAt", motion.closesAt)
+            put("phase", "open"); put("ticket", ticket)
+        }
+        answer = buildJsonObject { put("now", now); put("polls", JsonArray(listOf(row))) }
+        val list = api.listPolls(node, root)
+        assertEquals(now, list.now)
+        assertEquals(NodePollRow(motion.event.id, motion.event.content, motion.closesAt, NodePollPhase.OPEN, ticket), list.polls.single())
+        assertFalse(list.toString().contains(ticket))
+        answer = JsonObject(answer + ("polls" to JsonArray(listOf(row, row))))
+        assertFailsWith<IllegalArgumentException> { api.listPolls(node, root) }
+
+        answer = buildJsonObject { put("poll", "00".repeat(32)) }
+        assertFailsWith<IllegalArgumentException> { api.openPoll(node, root, motion) }
+        answer = buildJsonObject { put("poll", motion.event.id) }
+        assertEquals(motion.event.id, api.openPoll(node, root, motion))
+        val bodies = requests.map { request ->
+            assertEquals("https://node.example/node/v1/polls/manage", request.url.toString())
+            assertNull(request.header("Cookie"))
+            val body = Buffer().also { requireNotNull(request.body).writeTo(it) }.readUtf8()
+            val event = NostrEvent.fromJson(Json.parseToJsonElement(String(Base64.getDecoder().decode(
+                requireNotNull(request.header("Authorization")).removePrefix("Nostr ")
+            ))))
+            assertTrue(Events.verify(event)); assertEquals(root.pubkey, event.pubkey)
+            assertEquals(listOf("payload", Digests.sha256(body.toByteArray()).toHex()), event.tags[2])
+            Json.parseToJsonElement(body).jsonObject.also { assertEquals(node.room, it.getValue("room").jsonPrimitive.content) }
+        }
+        assertEquals(listOf("list", "list", "open", "open"), bodies.map { it.getValue("action").jsonPrimitive.content })
+        assertEquals(bodies[2], bodies[3])
+        assertEquals(motion.event.toJson(), bodies.last()["motion"])
+        assertEquals(JsonArray(circle.members.map(::JsonPrimitive)), bodies.last()["members"])
+    }
+    @Test fun `reading a private poll sends only the ticket and checks the signed electorate`(): Unit = runBlocking {
+        val api = client()
+        val circle = VeilRoomPoll.Circle.from(listOf(device.pubkey, owner.pubkey))
+        val motion = VeilRoomPoll.signMotion(root.secretKeyForStorage(), circle, "test", "Approve the agenda?", now - 1, now + 60, 2)
+        val row = NodePollRow(motion.event.id, motion.event.content, motion.closesAt, NodePollPhase.OPEN, "ab".repeat(32))
+        answer = buildJsonObject {
+            put("poll", row.id); put("question", row.question); put("closesAt", row.closesAt); put("phase", "closed")
+            put("motion", motion.event.toJson()); put("members", JsonArray(circle.members.map(::JsonPrimitive)))
+        }
+        val detail = api.readPoll(node, row)
+        assertEquals(NodePollPhase.CLOSED, detail.phase)
+        assertEquals(motion.event, detail.motion.event)
+        assertNull(detail.tally)
+        val request = requests.single()
+        assertEquals("https://node.example/node/v1/polls/view", request.url.toString())
+        assertNull(request.header("Authorization")); assertNull(request.header("Cookie")); assertNull(request.header("Referer"))
+        val body = Buffer().also { requireNotNull(request.body).writeTo(it) }.readUtf8()
+        assertEquals(buildJsonObject { put("poll", row.id); put("ticket", row.ticket) }, Json.parseToJsonElement(body))
+        answer = JsonObject(answer + ("members" to JsonArray(listOf(JsonPrimitive(device.pubkey), JsonPrimitive(service.pubkey)))))
+        assertFailsWith<IllegalArgumentException> { api.readPoll(node, row) }
+    }
+    @Test fun `the authority never signs or publishes a tally with no verified ballots`(): Unit = runBlocking {
+        val circle = VeilRoomPoll.Circle.from(listOf(device.pubkey, owner.pubkey))
+        val motion = VeilRoomPoll.signMotion(root.secretKeyForStorage(), circle, "test", "Approve the agenda?", now - 61, now - 1, 2)
+        val row = NodePollRow(motion.event.id, motion.event.content, motion.closesAt, NodePollPhase.CLOSED, "ab".repeat(32))
+        answers += buildJsonObject {
+            put("poll", row.id); put("question", row.question); put("closesAt", row.closesAt); put("phase", "closed")
+            put("motion", motion.event.toJson()); put("members", JsonArray(circle.members.map(::JsonPrimitive)))
+        }
+        answers += buildJsonObject {
+            put("template", buildJsonObject { put("kind", VeilPollTally.KIND); put("created_at", now); put("tags", JsonArray(emptyList())); put("content", "") })
+        }
+        val signed = mutableListOf<Int>()
+        val authority = object : ParticipantSigner by root {
+            override suspend fun sign(kind: Int, createdAt: Long, tags: List<List<String>>, content: String): NostrEvent {
+                signed += kind
+                return root.sign(kind, createdAt, tags, content)
+            }
+        }
+        assertFailsWith<IllegalArgumentException> { client().publishPoll(node, authority, row, now) }
+        assertEquals(listOf(27235), signed)
+        assertEquals(listOf("/node/v1/polls/view", "/node/v1/polls/manage"), requests.map { it.url.encodedPath })
+        assertNull(requests.first().header("Authorization"))
     }
     @Test fun `Veil preflight resumes only this room device and preserves ordinary and older nodes`(): Unit = runBlocking {
         val ends = now + 3600
