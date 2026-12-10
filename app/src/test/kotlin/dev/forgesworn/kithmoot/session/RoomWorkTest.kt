@@ -1,6 +1,8 @@
 package dev.forgesworn.kithmoot.session
 
+import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.protocol.NostrEvent
+import dev.forgesworn.kithmoot.protocol.signAdmins
 import dev.forgesworn.kithmoot.relay.Filter
 import dev.forgesworn.kithmoot.relay.RoomTransport
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -11,6 +13,69 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RoomWorkTest {
+    @Test fun `invitation room close sends an admin request only to a live keeper in the active epoch`() = runTest {
+        val room = "a".repeat(64)
+        val key = ByteArray(32) { 9 }
+        val authority = ByteArray(32) { 3 }
+        val person = PrimaryIdentity.create(room, 1000, 100, ByteArray(32) { 1 }, ByteArray(32) { 4 })
+        val keeper = PrimaryIdentity.create(room, 1000, 100, ByteArray(32) { 2 }, ByteArray(32) { 5 })
+        val incoming = MutableSharedFlow<NostrEvent>(extraBufferCapacity = 32)
+        val sent = mutableListOf<NostrEvent>()
+        val transport = object : RoomTransport {
+            override fun publish(event: NostrEvent) = error("Unconfirmed send")
+            override fun subscribe(filters: List<Filter>) = incoming
+            override suspend fun queryStored(filters: List<Filter>, timeoutMs: Long) = emptyList<NostrEvent>()
+            override suspend fun publishConfirmed(event: NostrEvent, timeoutMs: Long) = sent.add(event)
+            override suspend fun publishConfirmedGuarded(
+                event: NostrEvent, generation: Long, stillAllowed: () -> Boolean, timeoutMs: Long,
+            ) = stillAllowed() && sent.add(event)
+        }
+        val storage = object : AssignmentStorage {
+            var value: String? = null
+            override suspend fun load() = value
+            override suspend fun save(encrypted: String) { value = encrypted }
+        }
+        val work = RoomWork(room, key, person, transport, storage, backgroundScope, now = { 202 },
+            authority = Schnorr.publicKeyHex(authority), legacyInvitationRoom = true)
+        work.open()
+        sent.clear()
+
+        suspend fun announce(at: Long, admins: List<String>, signingKey: ByteArray = authority, epoch: Int = 0) {
+            val body = buildJsonObject {
+                put("op", "admins")
+                put("host", keeper.participant)
+                put("epoch", epoch)
+                put("admins", JsonArray(admins.map(::JsonPrimitive)))
+                put("sig", signAdmins(room, epoch, admins, signingKey))
+            }
+            incoming.emit(encodeChatEvent(body.toString(), keeper.participant, keeper.credential, room, key,
+                keeper.deviceSecretKey, at, channel = CONTROL_CHANNEL))
+            runCurrent()
+        }
+
+        announce(200, listOf(person.participant), keeper.deviceSecretKey)
+        announce(200, listOf(person.participant), epoch = 1)
+        assertNull(work.invitationCloseKeeper.value)
+        assertFailsWith<IllegalStateException> { work.requestInvitationRoomClose(keeper.participant, 0) { true } }
+        announce(200, listOf(person.participant))
+        assertEquals(keeper.participant, work.invitationCloseKeeper.value)
+        assertFailsWith<IllegalStateException> { work.requestInvitationRoomClose(keeper.participant, 0) { false } }
+        assertFailsWith<IllegalStateException> { work.requestInvitationRoomClose(keeper.participant, 1) { true } }
+        assertTrue(sent.isEmpty())
+
+        work.requestInvitationRoomClose(keeper.participant, 0) { true }
+        val request = assertNotNull(decodeChatEvent(sent.single(), room, key, 202, channel = CONTROL_CHANNEL))
+        assertEquals(person.participant, request.participant)
+        assertEquals("{\"op\":\"close\"}", request.body)
+        announce(201, emptyList())
+        announce(200, listOf(person.participant))
+        assertNull(work.invitationCloseKeeper.value)
+        announce(202, listOf(person.participant))
+        work.rekey("b".repeat(64), ByteArray(32) { 8 }, 1)
+        assertNull(work.invitationCloseKeeper.value)
+        work.close()
+    }
+
     @Test fun verified_room_discovery_updates_actions_without_creating_work()=runTest {
         val room="a".repeat(64);val key=ByteArray(32){9}
         val person=PrimaryIdentity.create(room,1000,100,ByteArray(32){1},ByteArray(32){4})

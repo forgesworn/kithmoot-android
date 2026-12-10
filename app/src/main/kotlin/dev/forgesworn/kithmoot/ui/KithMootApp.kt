@@ -1325,6 +1325,7 @@ fun KithMootApp(
                     onAnswerNodeAdmission = model::answerNodeAdmission,
                     onRemoveNodeMember = model::removeNodeMember,
                     onCloseNodeRoom = model::closeNodeRoom,
+                    onCloseInvitationRoom = model::requestInvitationRoomClose,
                     onReadVeilRoster = model::privateNodeVeilRoster,
                     onOpenVeilPolls = if (canManagePolls) ({ pollHost = model.openNodePollHost() }) else null,
                     onOpenModeratorEndorsements = if (canOpenEndorsements) ({ moderatorHost = model.openNodeModeratorEndorsements() }) else null,

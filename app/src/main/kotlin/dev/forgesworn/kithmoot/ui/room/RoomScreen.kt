@@ -259,6 +259,7 @@ fun RoomScreen(
     onAnswerNodeAdmission: (String, Boolean) -> Unit = { _, _ -> },
     onRemoveNodeMember: (String) -> Unit = {},
     onCloseNodeRoom: () -> Unit = {},
+    onCloseInvitationRoom: ((String, String) -> Unit)? = null,
     onReadVeilRoster: suspend (String) -> String? = { null },
     onOpenVeilPolls: (() -> Unit)? = null,
     onOpenIntroductions: (() -> Unit)? = null,
@@ -369,6 +370,7 @@ fun RoomScreen(
         onAnswerNodeAdmission = onAnswerNodeAdmission,
         onRemoveNodeMember = onRemoveNodeMember,
         onCloseNodeRoom = onCloseNodeRoom,
+        onCloseInvitationRoom = onCloseInvitationRoom,
         onReadVeilRoster = onReadVeilRoster,
         onOpenVeilPolls = onOpenVeilPolls,
         onOpenIntroductions = onOpenIntroductions,
@@ -466,6 +468,7 @@ private class RoomScreenActions(
     val onAnswerNodeAdmission: (String, Boolean) -> Unit,
     val onRemoveNodeMember: (String) -> Unit,
     val onCloseNodeRoom: () -> Unit,
+    val onCloseInvitationRoom: ((String, String) -> Unit)?,
     val onReadVeilRoster: suspend (String) -> String?,
     val onOpenVeilPolls: (() -> Unit)?,
     val onOpenIntroductions: (() -> Unit)?,
@@ -876,6 +879,12 @@ private fun RoomScreenContent(
                 if (state.privateConversation && state.chatLabel != null) TextButton(onClick = { actions.onRenameRoom("") }) { Text("Use their name") }
             },
             authority = {
+                val room = state.roomId
+                val keeper = state.invitationCloseKeeper
+                val close = actions.onCloseInvitationRoom
+                if (keeper != null && close != null && state.movedOn == null && !state.conferenceEnded) {
+                    InvitationCloseRow(room, keeper, keeper in state.agentParticipants, state.invitationCloseBusy, close)
+                }
                 state.nodeHosted?.let { node ->
                     NodeRoomPanel(node, actions.onRemoveNodeMember, actions.onCloseNodeRoom) {
                         state.roomId?.let { actions.onReadVeilRoster(it) }
