@@ -32,6 +32,7 @@ internal data class CallPathFacts(
     /** The host of the first device STUN address; null when none is set. */
     val stunHost: String? = null,
     val stunUnreadable: Boolean = false,
+    val stunOff: Boolean = false,
     val nowMs: Long = 0,
     val zone: ZoneId = ZoneId.systemDefault(),
 )
@@ -70,7 +71,7 @@ internal object CallPathWords {
     const val ROW_SPRY = "Your Spry node"
     const val ROW_SERVER = "Relay server"
     const val ROW_PUBLIC = "Public call relays"
-    const val ADVANCED = "Advanced"
+    const val ADVANCED = "STUN settings"
 
     const val HIDE_IP = "Hide my IP address on calls"
     const val HIDE_IP_NOTE = "Calls always go through a relay, so people on the call don't see your IP address. " +
@@ -162,13 +163,11 @@ internal object CallPathWords {
     const val OWN_CALLS = "Your own calls use your relay server, which comes first. People in your rooms can still use this relay."
 
     // Sub-pages: Advanced.
-    const val ADV_TITLE = "Advanced"
+    const val ADV_TITLE = ADVANCED
     const val ADV_STUN = "Your STUN server"
-    const val ADV_STUN_NOTE = "STUN helps a call find a direct path. Calls use Google's and Cloudflare's public STUN servers unless you enter your own, " +
-        "for example stun:stun.example.org:3478. Kept on this device and never added to room links."
     const val ADV_SAVE = "Save"
-    const val ADV_USE_DEFAULT = "Use the default"
-    const val ADV_USING_DEFAULT = "Using Google's and Cloudflare's public STUN servers."
+    const val ADV_USE_DEFAULT = "Use default STUN"
+    const val ADV_USING_DEFAULT = "Default STUN servers are Google and Cloudflare."
     fun advUsing(host: String) = "Using your STUN server: $host."
     const val ADV_UNREADABLE = "The saved STUN server can't be read. Save it again or use the default."
 
@@ -221,6 +220,7 @@ internal object CallPathWords {
             publicRow = publicRow(f),
             advancedRow = when {
                 f.stunUnreadable -> STUN_UNREADABLE
+                f.stunOff -> stunHost("Off")
                 f.stunHost != null -> stunHost(f.stunHost)
                 else -> STUN_DEFAULT
             },

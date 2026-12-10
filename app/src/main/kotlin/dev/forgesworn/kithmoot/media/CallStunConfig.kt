@@ -11,11 +11,13 @@ import java.util.Locale
  * Safari refuses `stuns:`, so a setting means the same on every app.
  */
 internal class CallStunConfig private constructor(val urls: List<String>) {
-    fun encode(): ByteArray = urls.joinToString("\n").toByteArray(Charsets.UTF_8)
+    fun encode(): ByteArray = (if (urls.isEmpty()) DISABLED else urls.joinToString("\n")).toByteArray(Charsets.UTF_8)
 
     companion object {
         const val MAX_SERVERS = 4
         const val FORMAT_HELP = "Use stun:host:3478, separated by commas, or leave it empty to use the default."
+        private const val DISABLED = "off"
+        val OFF = CallStunConfig(emptyList())
         private val address = Regex("^(stun):(\\[[0-9a-f:.]+\\]|[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::([0-9]{1,5}))?$", RegexOption.IGNORE_CASE)
 
         /** Null for an empty field, which means the default. */
@@ -35,13 +37,14 @@ internal class CallStunConfig private constructor(val urls: List<String>) {
         fun decode(bytes: ByteArray): CallStunConfig {
             try {
                 require(bytes.size <= 4096)
-                return requireNotNull(parse(bytes.toString(Charsets.UTF_8)))
+                val saved = bytes.toString(Charsets.UTF_8)
+                return if (saved == DISABLED) OFF else requireNotNull(parse(saved))
             } catch (_: Exception) {
                 throw IllegalArgumentException(UNREADABLE)
             }
         }
 
-        const val UNREADABLE = "Your saved STUN server could not be read. Save it again or remove it in Settings › Calls › Advanced, then reopen the room."
+        const val UNREADABLE = "Your saved STUN server could not be read. Save it again or use the default in Settings › Calls › STUN settings, then reopen the room."
     }
 }
 

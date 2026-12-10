@@ -33,18 +33,30 @@ class CallStunConfigTest {
         assertFalse(CallStunConfig.isStunUrl("stun:" + "a".repeat(260)))
     }
 
+    @Test fun `off is stored separately from using the default`() {
+        val off = CallStunConfig.decode(CallStunConfig.OFF.encode())
+        assertTrue(off.urls.isEmpty())
+        assertTrue(CallIceServers.resolve(ownStun = off).isEmpty())
+        val relay = CallRelayConfig.parse("turn:private.example:3478", "friend", "test-secret")!!
+        val configured = CallIceServers.resolve(relay, off).single()
+        assertEquals(relay.urls, configured.urls)
+        assertEquals("friend", configured.username)
+        assertEquals("test-secret", configured.password)
+        assertEquals(listOf(relay.urls), CallIceServers.resolveDefaultTurn(relay, off, relayOnly = false).map { it.urls })
+    }
+
     @Test fun `an unreadable saved value says where to fix it`() {
         val failure = assertFailsWith<IllegalArgumentException> { CallStunConfig.decode("turn:x".toByteArray()) }
         assertEquals(CallStunConfig.UNREADABLE, failure.message)
-        assertTrue("Settings › Calls › Advanced" in CallStunConfig.UNREADABLE)
+        assertTrue("Settings › Calls › STUN settings" in CallStunConfig.UNREADABLE)
     }
 
     @Test fun `the dialog names who answers by default, and that it sees the IP address`() {
         val words = stunServerExplanation()
-        assertTrue("Without one, calls ask Google’s and Cloudflare’s." in words)
-        assertTrue("It sees your IP address when a call starts, never the call itself." in words)
-        assertTrue("never added to room links" in words)
-        assertTrue("Without one, calls only connect on the same network or through your call relay." in stunServerExplanation(emptyList()))
+        assertTrue("Google (stun.l.google.com:19302) and Cloudflare (stun.cloudflare.com:3478)" in words)
+        assertTrue("The server sees your public IP address, port and when you connect to it." in words)
+        assertTrue("It carries no call audio or video." in words)
+        assertTrue("This build has no default STUN server." in stunServerExplanation(emptyList()))
     }
 
     @Test fun `the Connections row shows your own servers once set`() {

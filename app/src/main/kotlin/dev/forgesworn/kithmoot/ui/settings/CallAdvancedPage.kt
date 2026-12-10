@@ -33,34 +33,31 @@ import kotlinx.coroutines.withContext
 /** The old Connections row's line, kept for the build's own words: the person's own servers, or who answers when [own] is null because they set none. */
 internal fun stunServerSummary(own: List<String>? = null): String =
     if (own == null) CallIceServers.defaultStunWords()
+    else if (own.isEmpty()) "Off"
     else "Your own: " + own.joinToString(", ") { it.substringAfter(':').replace(Regex(":[0-9]+$"), "") }
 
 /** The explanation for a build whose default is not the stock Google and Cloudflare pair. Words for the default come from the build, so a build that names another server says so. */
 internal fun stunServerExplanation(defaults: List<String> = CallIceServers.DEFAULT_STUN_URLS): String {
     val fallback = when {
-        defaults.isEmpty() -> "Without one, calls only connect on the same network or through your call relay."
-        defaults == CallIceServers.STOCK_STUN -> "Without one, calls ask Google’s and Cloudflare’s."
-        defaults == listOf(CallIceServers.CLOUDFLARE_STUN) -> "Without one, calls ask Cloudflare’s."
-        else -> "Without one, calls ask " + defaults.joinToString(", ") + "."
+        defaults.isEmpty() -> "This build has no default STUN server."
+        defaults == CallIceServers.STOCK_STUN -> "The defaults are Google (stun.l.google.com:19302) and Cloudflare (stun.cloudflare.com:3478)."
+        defaults == listOf(CallIceServers.CLOUDFLARE_STUN) -> "The default is Cloudflare (stun.cloudflare.com:3478)."
+        else -> "The default servers are " + defaults.joinToString(", ") + "."
     }
-    return "A STUN server tells this phone its public address so a call can connect directly. It sees your IP address " +
-        "when a call starts, never the call itself. $fallback With a call relay of your own and nothing here, calls ask " +
-        "your relay instead. Set it on each device that needs it; it is never added to room links. Leave and reopen the room after changing it."
+    return "STUN helps calls connect directly. The server sees your public IP address, port and when you connect to it. " +
+        "It carries no call audio or video. $fallback A call relay you choose can supply its own STUN server."
 }
-
-/** The STUN page's explanation: the spec's words for the stock Google and Cloudflare default, the build's own for any other. */
-internal fun stunPageNote(defaults: List<String> = CallIceServers.DEFAULT_STUN_URLS): String =
-    if (defaults == CallIceServers.STOCK_STUN) CallPathWords.ADV_STUN_NOTE else stunServerExplanation(defaults)
 
 /** The page's status line: who answers STUN now. */
 internal fun stunPageStatus(own: List<String>?, defaults: List<String> = CallIceServers.DEFAULT_STUN_URLS): String = when {
-    own != null -> CallPathWords.advUsing(own.firstOrNull()?.let(CallPathWords::hostOf) ?: own.first())
+    own?.isEmpty() == true -> "STUN is off on this device."
+    own != null -> CallPathWords.advUsing(own.joinToString(", ") { CallPathWords.hostOf(it) ?: it })
     defaults == CallIceServers.STOCK_STUN -> CallPathWords.ADV_USING_DEFAULT
     defaults.isEmpty() -> "Using no STUN server."
     else -> "Using " + CallIceServers.defaultStunWords(defaults).removeSuffix(" unless you set your own") + "."
 }
 
-/** Settings, Calls, Advanced: the device's own STUN server. */
+/** Settings, Calls, STUN settings. */
 @Composable
 internal fun CallAdvancedPage() {
     val context = LocalContext.current.applicationContext
@@ -82,16 +79,14 @@ internal fun CallAdvancedPage() {
         catch (_: Exception) { unreadable = true; problem = true; message = CallPathWords.ADV_UNREADABLE }
         finally { loading = false }
     }
-    fun save(remove: Boolean) {
-        val value = try { if (remove) null else CallStunConfig.parse(urls) }
-        catch (error: IllegalArgumentException) { message = error.message; problem = true; return }
+    fun save(value: CallStunConfig?) {
         saving = true
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { store.save(value) }
                 own = value?.urls
                 unreadable = false
-                if (value == null) urls = ""
+                urls = value?.urls?.joinToString(", ") ?: ""
                 problem = false
                 message = null
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -101,17 +96,22 @@ internal fun CallAdvancedPage() {
     }
     val idle = !loading && !saving
     SettingsSection(null) {
-        if (!unreadable) SettingsStaticRow(stunPageStatus(own), live = true)
+        if (!loading && !unreadable) SettingsStaticRow(stunPageStatus(own), live = true)
+        SettingsNote(stunServerExplanation())
         Column(Modifier.fillMaxWidth().padding(horizontal = RowHorizontal, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(urls, { urls = it; message = null }, Modifier.fillMaxWidth(),
                 label = { Text(CallPathWords.ADV_STUN) },
-                supportingText = { Text("Separate addresses with commas. Leave empty for the default.") },
+                supportingText = { Text("Enter an address like stun:stun.example.org:3478 to replace all STUN servers on this device. Separate addresses with commas.") },
                 isError = problem && message != null, enabled = idle,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done))
-            Button({ save(false) }, Modifier.heightIn(min = 48.dp), enabled = idle) { Text(CallPathWords.ADV_SAVE) }
+            Button({
+                try { save(CallStunConfig.parse(urls)) }
+                catch (error: IllegalArgumentException) { message = error.message; problem = true }
+            }, Modifier.heightIn(min = 48.dp), enabled = idle && urls.isNotBlank()) { Text(CallPathWords.ADV_SAVE) }
         }
         message?.let { SettingsNote(it, live = true) }
-        if (own != null || unreadable) SettingsActionRow(CallPathWords.ADV_USE_DEFAULT, enabled = idle) { save(true) }
-        SettingsNote(stunPageNote())
+        if (own?.isEmpty() != true) SettingsActionRow("Turn off STUN", enabled = idle) { save(CallStunConfig.OFF) }
+        if (own != null || unreadable) SettingsActionRow(CallPathWords.ADV_USE_DEFAULT, enabled = idle) { save(null) }
+        SettingsNote("With STUN off, some calls may need a call relay. People on direct calls can still see your IP address. For changes to take effect, leave and reopen the room.")
     }
 }
