@@ -64,6 +64,35 @@ internal class NodeTurnLogin(val urls: List<String>, val username: String, val c
     override fun toString() = "NodeTurnLogin(redacted)"
 }
 internal data class NodeOperation(val phase: String, val receipt: NodeCloseReceipt? = null)
+internal enum class NodePollPhase(val wire: String) {
+    OPEN("open"), CLOSED("closed"), NO_QUORUM("no-quorum"), COUNTED("counted");
+
+    companion object {
+        fun read(body: JsonObject): NodePollPhase {
+            val phase = NodeEvidence.string(body, "phase")
+            return requireNotNull(entries.find { it.wire == phase })
+        }
+    }
+}
+internal data class NodePollRow(
+    val id: String, val question: String, val closesAt: Long, val phase: NodePollPhase, val ticket: String,
+) {
+    override fun toString() = "NodePollRow(redacted)"
+}
+internal data class NodePollList(val now: Long, val polls: List<NodePollRow>)
+internal class NodePollDetail(val phase: NodePollPhase, val motion: VeilRoomPoll.Motion, val tally: JsonObject?, private val counts: JsonObject?) {
+    override fun toString() = "NodePollDetail(redacted)"
+
+    fun verifiedResult(at: Long): VeilPollTally.Result {
+        require(phase == NodePollPhase.COUNTED)
+        val checked = VeilPollTally.verifyPublished(requireNotNull(tally), motion, at)
+        val reported = requireNotNull(counts)
+        require(reported.keys == setOf("ayes", "noes", "turnout") && NodeEvidence.number(reported, "ayes") == checked.yes.toLong()
+            && NodeEvidence.number(reported, "noes") == checked.no.toLong()
+            && NodeEvidence.number(reported, "turnout") == (checked.yes + checked.no).toLong())
+        return checked
+    }
+}
 /** [code] is the node's short refusal reason, such as `device-already-granted`. It is never
  * shown: the message stays the same whatever the node says. */
 internal class NodeRequestException(val status: Int = 0, val code: String? = null) : IOException("Your KithMoot node is unavailable or refused this request.") {
@@ -227,6 +256,91 @@ internal class NodeClient(
         require(body.keys == setOf("sessionPubkey", "expiresAt") && NodeEvidence.string(body, "sessionPubkey") == device.pubkey
             && NodeEvidence.number(body, "expiresAt") == end && end > now())
     }
+    suspend fun listPolls(record: NodeRoomRecord, authority: ParticipantSigner): NodePollList {
+        val node = activePollRoom(record, authority)
+        val body = request(node.origin, POLL_MANAGE, buildJsonObject { put("action", "list"); put("room", node.room) }, authority)
+        require(body.keys == setOf("now", "polls"))
+        val rows = requireNotNull(body["polls"] as? JsonArray)
+        require(rows.size <= 32)
+        val polls = rows.map { element ->
+            val row = requireNotNull(element as? JsonObject)
+            require(row.keys == setOf("id", "question", "closesAt", "phase", "ticket"))
+            val id = NodeEvidence.string(row, "id")
+            val question = NodeEvidence.string(row, "question")
+            val ticket = NodeEvidence.string(row, "ticket")
+            val closesAt = NodeEvidence.number(row, "closesAt")
+            require(NodeEvidence.key.matches(id) && NodeEvidence.key.matches(ticket) && question.length in 1..VeilRoomPoll.MAX_QUESTION
+                && closesAt in 1 until (node.endsAt ?: Long.MAX_VALUE))
+            NodePollRow(id, question, closesAt, NodePollPhase.read(row), ticket)
+        }
+        require(polls.map { it.id }.distinct().size == polls.size)
+        return NodePollList(NodeEvidence.number(body, "now"), polls)
+    }
+    suspend fun openPoll(record: NodeRoomRecord, authority: ParticipantSigner, motion: VeilRoomPoll.Motion): String {
+        val node = activePollRoom(record, authority)
+        val wire = motion.event.toJson()
+        val verified = VeilRoomPoll.readMotion(wire, node.authority, motion.circle, motion.event.id)
+        require(verified.closesAt < (node.endsAt ?: Long.MAX_VALUE))
+        val result = request(node.origin, POLL_MANAGE, buildJsonObject {
+            put("action", "open")
+            put("motion", wire)
+            put("members", JsonArray(verified.circle.members.map(::JsonPrimitive)))
+            put("room", node.room)
+        }, authority)
+        require(result.keys == setOf("poll") && NodeEvidence.string(result, "poll") == verified.event.id)
+        return verified.event.id
+    }
+    /** A poll ticket authorises the private view without disclosing an identity. */
+    suspend fun readPoll(record: NodeRoomRecord, row: NodePollRow): NodePollDetail {
+        val node = NodeEvidence.pinned(record, now())
+        require(NodeEvidence.key.matches(row.id) && NodeEvidence.key.matches(row.ticket))
+        val body = buildJsonObject { put("poll", row.id); put("ticket", row.ticket) }
+        val view = exchange(Request.Builder().url(node.origin + "/node/v1/polls/view")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .header("Cache-Control", "no-store").build())
+        val phase = NodePollPhase.read(view)
+        val fields = setOf("poll", "question", "closesAt", "phase", "motion", "members")
+        require(view.keys == if (phase == NodePollPhase.COUNTED) fields + setOf("tally", "counts") else fields)
+        require(NodeEvidence.string(view, "poll") == row.id && NodeEvidence.string(view, "question") == row.question
+            && NodeEvidence.number(view, "closesAt") == row.closesAt)
+        val roster = requireNotNull(view["members"] as? JsonArray).map { member ->
+            requireNotNull((member as? JsonPrimitive)?.takeIf { it.isString }?.content)
+        }
+        val circle = VeilRoomPoll.Circle.from(roster)
+        val motion = VeilRoomPoll.readMotion(requireNotNull(view["motion"] as? JsonObject), node.authority, circle, row.id)
+        require(motion.event.content == row.question && motion.closesAt == row.closesAt && motion.closesAt < (node.endsAt ?: Long.MAX_VALUE))
+        val tally = if (phase == NodePollPhase.COUNTED) requireNotNull(view["tally"] as? JsonObject) else null
+        val counts = if (phase == NodePollPhase.COUNTED) requireNotNull(view["counts"] as? JsonObject) else null
+        return NodePollDetail(phase, motion, tally, counts)
+    }
+    suspend fun publishPoll(record: NodeRoomRecord, authority: ParticipantSigner, row: NodePollRow, latestTallyTime: Long): VeilPollTally.Result {
+        val node = activePollRoom(record, authority)
+        val detail = readPoll(node, row)
+        if (detail.phase == NodePollPhase.COUNTED) {
+            return detail.verifiedResult(latestTallyTime)
+        }
+        require(detail.phase == NodePollPhase.CLOSED)
+        val prepared = request(node.origin, POLL_MANAGE, buildJsonObject {
+            put("action", "prepare"); put("poll", row.id); put("room", node.room)
+        }, authority)
+        require(prepared.keys == setOf("template"))
+        val draft = VeilPollTally.verifyDraft(prepared.getValue("template").jsonObject, detail.motion, latestTallyTime)
+        permitted()
+        val tally = authority.sign(VeilPollTally.KIND, draft.createdAt, draft.tags.map { it.toList() }, "")
+        require(tally.pubkey == node.authority && tally.kind == VeilPollTally.KIND && tally.createdAt == draft.createdAt
+            && tally.tags == draft.tags && tally.content.isEmpty() && Events.verify(tally))
+        val published = request(node.origin, POLL_MANAGE, buildJsonObject {
+            put("action", "publish"); put("poll", row.id); put("tally", tally.toJson()); put("room", node.room)
+        }, authority)
+        require(published.keys == setOf("published") && NodeEvidence.bool(published, "published"))
+        return draft.result
+    }
+    private fun activePollRoom(record: NodeRoomRecord, authority: ParticipantSigner): NodeRoomRecord {
+        val at = now()
+        val node = NodeEvidence.pinned(record, at)
+        require(authority.pubkey == node.authority && at < (node.endsAt ?: Long.MAX_VALUE))
+        return node
+    }
     suspend fun access(record: NodeRoomRecord, grantId: String?, device: ParticipantSigner): NodeAccess {
         val node = NodeEvidence.pinned(record, now()); if (node.endsAt?.let { it <= now() } == true) return NodeAccess.Ended
         require(if(grantId==null)node.existing!=null else NodeEvidence.operation.matches(grantId))
@@ -273,8 +387,9 @@ internal class NodeClient(
         return NodeOperation(phase, if (phase == "done") requireNotNull(NodeRooms.receipt(body["result"]?.jsonObject?.get("receipt"), serviceKey, operation, now())) else null)
     }
     companion object {
+        private const val POLL_MANAGE = "/node/v1/polls/manage"
         private val PATHS = setOf("/node/v1/claim", "/node/v1/enrol", "/groups/v1/events", "/node/v1/access", "/node/v1/close",
-            "/node/v1/operation", "/node/v1/status", "/node/v1/veil/challenge", "/node/v1/veil/admit", "/v1/credentials")
+            "/node/v1/operation", "/node/v1/status", "/node/v1/veil/challenge", "/node/v1/veil/admit", POLL_MANAGE, "/v1/credentials")
         private val defaultHttp by lazy { OkHttpClient.Builder().callTimeout(6, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).cookieJar(CookieJar.NO_COOKIES).authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE).dns(PublicOnlyDns()).build() }
     }

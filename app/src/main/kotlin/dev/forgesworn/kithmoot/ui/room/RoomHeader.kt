@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.HowToVote
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.AccountCircle
@@ -74,7 +75,7 @@ internal fun presenceLine(participants: Collection<String>, agents: Set<String>)
 
 /** The ⋮ menu's items, in its three groups, as the web's room menu has them. */
 internal enum class RoomMenuItem(val label: String) {
-    ROOM_INFO("Room info"), SEARCH("Search in room"), ACCOUNT("Account…"), INVITE("Invite people…"),
+    ROOM_INFO("Room info"), SEARCH("Search in room"), ACCOUNT("Account…"), INVITE("Invite people…"), VEIL_POLLS("Veil polls…"),
     NOTIFICATIONS("Notifications"), NEW_TASK("New task…"), PIN("Pin"), UNPIN("Unpin"), ADD_TO_PROJECT("Add to project…"),
     LEAVE_ROOM("Leave room…"), LEAVE_PRIVATE("Leave private chat…"),
 }
@@ -96,12 +97,14 @@ internal fun roomMenuGroups(
     /** The room's Notifications sheet can be opened here. */
     notifications: Boolean = true,
     account: Boolean = false,
+    veilPolls: Boolean = false,
 ): List<List<RoomMenuItem>> = listOf(
     buildList {
         add(RoomMenuItem.ROOM_INFO)
         if (narrow) add(RoomMenuItem.SEARCH)
         if (account) add(RoomMenuItem.ACCOUNT)
         if (canInvite && !privateChat) add(RoomMenuItem.INVITE)
+        if (veilPolls && !privateChat) add(RoomMenuItem.VEIL_POLLS)
     },
     buildList {
         if (notifications) add(RoomMenuItem.NOTIFICATIONS)
@@ -118,6 +121,7 @@ private fun RoomMenuItem.icon(muted: Boolean): ImageVector = when (this) {
     RoomMenuItem.NOTIFICATIONS -> if (muted) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications
     RoomMenuItem.SEARCH -> Icons.Filled.Search
     RoomMenuItem.INVITE -> Icons.Filled.PersonAdd
+    RoomMenuItem.VEIL_POLLS -> Icons.Outlined.HowToVote
     RoomMenuItem.NEW_TASK -> Icons.Outlined.TaskAlt
     RoomMenuItem.PIN, RoomMenuItem.UNPIN -> Icons.Outlined.PushPin
     RoomMenuItem.ADD_TO_PROJECT -> Icons.Outlined.CreateNewFolder

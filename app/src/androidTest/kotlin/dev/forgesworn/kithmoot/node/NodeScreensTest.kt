@@ -1,6 +1,9 @@
 package dev.forgesworn.kithmoot.node
 
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -36,6 +39,26 @@ import java.io.File
  * NodeNativeMediaTest's actual-service integration journey. */
 class NodeScreensTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun roomLinksOpenInAndroidAndBallotPagesStayInTheBrowser() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        fun appHandles(host: String, path: String): Boolean {
+            val link = Intent(Intent.ACTION_VIEW, Uri.parse("https://$host$path#synthetic"))
+                .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(context.packageName)
+            return context.packageManager.queryIntentActivities(link, PackageManager.ResolveInfoFlags.of(
+                PackageManager.MATCH_DEFAULT_ONLY.toLong(),
+            )).isNotEmpty()
+        }
+        for (host in listOf("kithmoot.app", "kithmoot.forgesworn.dev")) {
+            for (path in listOf("/j", "/j/", "/j/index.html", "/n/", "/n/index.html")) {
+                assertTrue("$host$path should open KithMoot", appHandles(host, path))
+            }
+            for (path in listOf("/j/poll.html", "/j/poll-result.html")) {
+                assertFalse("$host$path should open in a browser", appHandles(host, path))
+            }
+        }
+    }
+
     private fun capture(name: String) {
         compose.waitForIdle()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
