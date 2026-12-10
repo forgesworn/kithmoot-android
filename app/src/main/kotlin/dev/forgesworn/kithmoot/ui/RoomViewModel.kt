@@ -2522,6 +2522,8 @@ class RoomViewModel @JvmOverloads constructor(
     private val _boardInvite = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     /** The board's Invite people: the room's own invitation. */
     val boardInvite: kotlinx.coroutines.flow.SharedFlow<Unit> = _boardInvite
+    private val _boardAssignment = MutableSharedFlow<dev.forgesworn.kithmoot.board.RoomBoardCard>(extraBufferCapacity = 1)
+    internal val boardAssignment = _boardAssignment.asSharedFlow()
     /** Export board's file on its way to wherever the person keeps it: the board's page has no downloads, so the
      *  screen asks with the system's save screen (board/RoomBoardSaves.kt). */
     private val boardSaves = dev.forgesworn.kithmoot.board.RoomBoardSaves<android.net.Uri>(viewModelScope,
@@ -11956,16 +11958,18 @@ class RoomViewModel @JvmOverloads constructor(
         // Its own, so the page can finish writing its copy after the room's own work has stopped.
         val boardScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
         fun isCurrentBoard(): Boolean = session === live && _roomBoard.value?.roomId == roomId
+        val canAssign = !privateChat && who is PrimaryIdentity && !chatOnly && roomWork != null
         val board = dev.forgesworn.kithmoot.board.RoomBoard(screen?.get() ?: getApplication(), boardScope, roomId, who.participant) { send ->
             // The credential as it stands, with a quiet renewal nudged: the board sends when nobody pressed anything,
             // so it never brings a signer app up. One that has run out waits for the room's own renewal.
             dev.forgesworn.kithmoot.board.RoomBoardBridge(roomId, who.participant, who.deviceSecretKey,
                 { live.checkCredential(dev.forgesworn.kithmoot.session.CredentialMoment.TICK); live.identity.credential },
                 transport, vault, boardScope, send, live.epochKeys(), policy = policy, ends = ends,
-                offers = dev.forgesworn.kithmoot.board.RoomBoardBridge.Offers(invite = !privateChat, save = true),
+                offers = dev.forgesworn.kithmoot.board.RoomBoardBridge.Offers(invite = !privateChat, assign = canAssign, save = true),
                 hooks = dev.forgesworn.kithmoot.board.RoomBoardBridge.Hooks(
                     discuss = { card -> if (isCurrentBoard()) _boardDiscuss.value = card.title },
                     invite = { if (isCurrentBoard()) _boardInvite.tryEmit(Unit) },
+                    assign = { card -> if (isCurrentBoard() && canAssign) _boardAssignment.tryEmit(card) },
                     save = { name, bytes -> if (isCurrentBoard()) boardSaves.keep(name, bytes) else dev.forgesworn.kithmoot.board.RoomBoardSaves.DROPPED }))
         }
         roomBoardScope = boardScope

@@ -1443,8 +1443,19 @@ fun KithMootApp(
                         it.roomId == roomState.roomId && it.participant == roomState.selfParticipant
                     }?.let { board ->
                         @Composable { onBack: () -> Unit, onInvite: () -> Unit ->
+                            var card by remember(board) { mutableStateOf<dev.forgesworn.kithmoot.board.RoomBoardCard?>(null) }
+                            LaunchedEffect(board) { model.boardAssignment.collect { card = it } }
                             dev.forgesworn.kithmoot.ui.room.RoomBoardPane(board, onBack, onInvite, model.boardInvite,
                                 discussed = model.boardDiscuss)
+                            card?.let { selected ->
+                                dev.forgesworn.kithmoot.ui.room.RoomBoardAssignmentDialog(roomState, selected,
+                                    onSubmit = { operation ->
+                                        if (model.roomBoard.value === board) model.submitWork(null, operation, null)
+                                        else card = null
+                                    },
+                                    onDismiss = { card = null },
+                                )
+                            }
                         }
                     },
                     onMintOwnInvitation = model::mintOwnInvitation,
