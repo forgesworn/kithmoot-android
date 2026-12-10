@@ -101,6 +101,7 @@ class RoomBoardBridge(
         val discuss: (RoomBoardCard) -> Unit = {},
         val invite: () -> Unit = {},
         val assign: (RoomBoardCard) -> Unit = {},
+        val files: RoomBoardFiles? = null,
         /** Keep Export board's file, [name] as the page suggests it made safe ([saveName]), where the person says.
          *  Null once it is kept; otherwise the words the page shows. The page waits for this, so it must return. */
         val save: suspend (name: String, bytes: ByteArray) -> String? = { _, _ -> "This app cannot save exports." },
@@ -163,6 +164,7 @@ class RoomBoardBridge(
             reading?.job?.cancel()
             reading = null
             sealed.clear()
+            hooks.files?.stop()
             if (ready) post(buildJsonObject { put("t", "close") }) else finish()
         }
     }
@@ -179,6 +181,7 @@ class RoomBoardBridge(
         sealed.clear()
         adding.clear()
         saving = null
+        hooks.files?.stop()
         epoch.key.fill(0)
         finished.complete(Unit)
     }
@@ -194,7 +197,7 @@ class RoomBoardBridge(
             "closed" -> finish()
             "ready" -> {
                 ready = true
-                post(buildJsonObject { put("t", "start"); put("self", self); put("invite", offers.invite); put("assign", offers.assign); put("files", offers.files); put("save", offers.save) })
+                post(buildJsonObject { put("t", "start"); put("self", self); put("invite", offers.invite); put("assign", offers.assign); put("files", offers.files && hooks.files != null); put("save", offers.save) })
                 postMembers()
             }
             "listen" -> m.int("gen")?.takeIf { it in 1..Int.MAX_VALUE.toLong() }?.let { listen(it.toInt()) }
@@ -221,6 +224,7 @@ class RoomBoardBridge(
             "discuss" -> card(m["card"])?.let(hooks.discuss)
             "invite" -> if (offers.invite) hooks.invite()
             "assign" -> if (offers.assign) card(m["card"])?.let(hooks.assign)
+            "file.add", "file.chunk", "file.cancel", "file.open" -> if (offers.files) hooks.files?.receive(m, type, re, ::post)
             "save" -> if (re != null) startSave(re, m)
             "save.chunk" -> if (re != null) saveChunk(re, m)
             "save.cancel" -> if (re != null && saving?.re == re) saving = null

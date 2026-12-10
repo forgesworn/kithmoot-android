@@ -1446,8 +1446,12 @@ fun KithMootApp(
                         @Composable { onBack: () -> Unit, onInvite: () -> Unit ->
                             var card by remember(board) { mutableStateOf<dev.forgesworn.kithmoot.board.RoomBoardCard?>(null) }
                             LaunchedEffect(board) { model.boardAssignment.collect { card = it } }
-                            dev.forgesworn.kithmoot.ui.room.RoomBoardPane(board, onBack, onInvite, model.boardInvite,
+                            dev.forgesworn.kithmoot.ui.room.RoomBoardPane(board, {
+                                model.dismissBoardFiles()
+                                onBack()
+                            }, onInvite, model.boardInvite,
                                 discussed = model.boardDiscuss)
+                            dev.forgesworn.kithmoot.ui.room.RoomBoardFileDialogs(model, startState.files, fileChoiceActions)
                             card?.let { selected ->
                                 dev.forgesworn.kithmoot.ui.room.RoomBoardAssignmentDialog(roomState, selected,
                                     onSubmit = { operation ->

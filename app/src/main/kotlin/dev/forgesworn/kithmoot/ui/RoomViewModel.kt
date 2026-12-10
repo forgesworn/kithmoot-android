@@ -2557,6 +2557,10 @@ class RoomViewModel @JvmOverloads constructor(
     val boardInvite: kotlinx.coroutines.flow.SharedFlow<Unit> = _boardInvite
     private val _boardAssignment = MutableSharedFlow<dev.forgesworn.kithmoot.board.RoomBoardCard>(extraBufferCapacity = 1)
     internal val boardAssignment = _boardAssignment.asSharedFlow()
+    private val _boardFileConsent = MutableStateFlow<dev.forgesworn.kithmoot.board.RoomBoardFileConsent?>(null)
+    internal val boardFileConsent = _boardFileConsent.asStateFlow()
+    private val _boardFile = MutableStateFlow<dev.forgesworn.kithmoot.board.RoomBoardAttachment?>(null)
+    internal val boardFile = _boardFile.asStateFlow()
     /** Export board's file on its way to wherever the person keeps it: the board's page has no downloads, so the
      *  screen asks with the system's save screen (board/RoomBoardSaves.kt). */
     private val boardSaves = dev.forgesworn.kithmoot.board.RoomBoardSaves<android.net.Uri>(viewModelScope,
@@ -12004,17 +12008,27 @@ class RoomViewModel @JvmOverloads constructor(
         val boardScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
         fun isCurrentBoard(): Boolean = session === live && _roomBoard.value?.roomId == roomId
         val canAssign = !privateChat && who is PrimaryIdentity && !chatOnly && roomWork != null
+        val canOfferFiles = !privateChat && live.nodeRoom?.let { it.existing == null } != true
+        fun canUseFiles(): Boolean = canOfferFiles && isCurrentBoard() && _room.value.route.internet &&
+            !_room.value.anonymous && !dev.forgesworn.kithmoot.protocol.conferenceEnded(_room.value.endsAt, epochSeconds())
+        val app = getApplication<dev.forgesworn.kithmoot.KithMootApplication>()
+        val boardFiles = if (canOfferFiles) dev.forgesworn.kithmoot.board.RoomBoardFiles(
+            boardScope, { app.roomBoardOutgoingCache },
+            upload = { file, name, type, said -> uploadRoomBoardFile(live, roomId, file, name, type, ::canUseFiles, said) },
+            open = { file -> if (canUseFiles()) openRoomBoardFile(live, roomId, file) },
+        ) else null
         val board = dev.forgesworn.kithmoot.board.RoomBoard(screen?.get() ?: getApplication(), boardScope, roomId, who.participant) { send ->
             // The credential as it stands, with a quiet renewal nudged: the board sends when nobody pressed anything,
             // so it never brings a signer app up. One that has run out waits for the room's own renewal.
             dev.forgesworn.kithmoot.board.RoomBoardBridge(roomId, who.participant, who.deviceSecretKey,
                 { live.checkCredential(dev.forgesworn.kithmoot.session.CredentialMoment.TICK); live.identity.credential },
                 transport, vault, boardScope, send, live.epochKeys(), policy = policy, ends = ends,
-                offers = dev.forgesworn.kithmoot.board.RoomBoardBridge.Offers(invite = !privateChat, assign = canAssign, save = true),
+                offers = dev.forgesworn.kithmoot.board.RoomBoardBridge.Offers(invite = !privateChat, assign = canAssign, files = canOfferFiles, save = true),
                 hooks = dev.forgesworn.kithmoot.board.RoomBoardBridge.Hooks(
                     discuss = { card -> if (isCurrentBoard()) _boardDiscuss.value = card.title },
                     invite = { if (isCurrentBoard()) _boardInvite.tryEmit(Unit) },
                     assign = { card -> if (isCurrentBoard() && canAssign) _boardAssignment.tryEmit(card) },
+                    files = boardFiles,
                     save = { name, bytes -> if (isCurrentBoard()) boardSaves.keep(name, bytes) else dev.forgesworn.kithmoot.board.RoomBoardSaves.DROPPED }))
         }
         roomBoardScope = boardScope
@@ -12036,8 +12050,133 @@ class RoomViewModel @JvmOverloads constructor(
         _roomBoard.value = null
         roomBoardScope = null
         _boardDiscuss.value = null
+        dismissBoardFiles()
         boardSaves.drop()
         CoroutineScope(Dispatchers.IO).launch { try { board.close() } finally { boardScope?.cancel() } }
+    }
+
+    internal fun dismissBoardFiles() {
+        _boardFileConsent.value?.decision?.complete(false)
+        _boardFile.value = null
+    }
+
+    internal fun closeBoardFile() { _boardFile.value = null }
+
+    internal fun answerBoardFileConsent(consent: dev.forgesworn.kithmoot.board.RoomBoardFileConsent, agreed: Boolean) {
+        if (_boardFileConsent.value !== consent || consent.decision.isCompleted) return
+        if (agreed) {
+            val destination = dev.forgesworn.kithmoot.session.resolveFileDestination(filePreferences)
+            if (destination is dev.forgesworn.kithmoot.session.FileDestination.Default && destination.origin == consent.origin) {
+                val accepted = runCatching { dev.forgesworn.kithmoot.session.acceptDefaultFileServer(filePreferences, consent.origin) }.isSuccess
+                if (!accepted) { consent.decision.complete(false); return }
+                refreshFiles(retired = false)
+            }
+        }
+        consent.decision.complete(agreed)
+    }
+
+    private suspend fun uploadRoomBoardFile(
+        live: RoomSession, roomId: String, source: java.io.File, name: String, type: String?,
+        canUse: () -> Boolean, said: (String) -> Unit,
+    ): JsonObject = kotlinx.coroutines.coroutineScope {
+        fun refuse(words: String): Nothing = throw dev.forgesworn.kithmoot.board.RoomBoardFileRefusal(words)
+        fun checkRoom() {
+            ensureActive()
+            if (!canUse()) refuse("File sharing needs an active room and an Internet connection.")
+        }
+        fun location() = dev.forgesworn.kithmoot.session.resolveRoomFiles(currentRoomStorage()) {
+            dev.forgesworn.kithmoot.session.resolveFileDestination(filePreferences)
+        }
+        checkRoom()
+        val ask = (location() as? dev.forgesworn.kithmoot.session.RoomFiles.Device)
+            ?.destination as? dev.forgesworn.kithmoot.session.FileDestination.Default
+        if (ask != null) {
+            val consent = dev.forgesworn.kithmoot.board.RoomBoardFileConsent(ask.origin)
+            said("Waiting for you to choose where files go…")
+            _boardFileConsent.value = consent
+            val accepted = try { consent.decision.await() } finally { _boardFileConsent.compareAndSet(consent, null) }
+            if (!accepted) refuse("Choose where files go before attaching a file.")
+        }
+        checkRoom()
+        val destination = location()
+        if (destination == dev.forgesworn.kithmoot.session.RoomFiles.Withdrawn) refuse(dev.forgesworn.kithmoot.session.GROUP_NO_STORAGE)
+        val group = destination is dev.forgesworn.kithmoot.session.RoomFiles.Group
+        val origin = if (group) null else {
+            val selected = (destination as? dev.forgesworn.kithmoot.session.RoomFiles.Device)
+                ?.destination as? dev.forgesworn.kithmoot.session.FileDestination.Server
+                ?: refuse("Choose a file server in Settings, under Privacy, to attach files.")
+            chosenMediaStorage(selected.origin)
+        }
+        val limit = origin?.let { dev.forgesworn.kithmoot.session.publicFileServer(it)?.maxBytes }
+            ?: dev.forgesworn.kithmoot.session.MAX_CLEAN_ATTACHMENT_BYTES
+        if (source.length() > limit) refuse("This file is larger than the selected server accepts.")
+        val app = getApplication<Application>()
+        val ledger = dev.forgesworn.kithmoot.storage.MediaUploadLedger(app)
+        val sealedPath = java.io.File.createTempFile("sealed-", ".wbenc", source.parentFile).also { check(it.delete()) }
+        var sealed: SealedFile? = null
+        var attached = false
+        try {
+            said("Preparing encrypted file…")
+            val file = dev.forgesworn.kithmoot.session.sealCleanedFile(source, sealedPath, checkNotNull(source.parentFile),
+                name, type, LocalAttachmentCleaner(app), limit)
+            sealed = file
+            if (file.file.length() > limit && origin != null) refuse("The encrypted file is larger than the selected server accepts.")
+            checkRoom()
+            if (destination != location()) refuse("Where this room keeps files changed. Add the file again.")
+            said("Uploading encrypted file…")
+            val server = when {
+                origin != null -> {
+                    runInterruptible {
+                        uploadSealedChatFile(live, roomId, origin, ledger, file.hash, "Add the file again.") { auth ->
+                            uploadFileMedia(file, origin, auth, fileTransferHttp)
+                        }
+                    }
+                    dev.forgesworn.kithmoot.board.boardFileOrigin(origin)
+                }
+                else -> {
+                    val files = groupFiles?.takeIf { it.roomId == roomId }
+                        ?: refuse("The room’s storage is still opening. Try again.")
+                    when (val result = files.storage.upload(file.file, file.hash)) {
+                        is dev.forgesworn.kithmoot.session.GroupUploadResult.Held -> refuse(result.reason.words)
+                        is dev.forgesworn.kithmoot.session.GroupUploadResult.Stored -> {
+                            recordGroupUpload(live, roomId, result.url, file.hash)
+                            dev.forgesworn.kithmoot.protocol.listedBaseOf(currentRoomStorage()?.nodes.orEmpty(), result.url, file.hash)
+                                ?.let { dev.forgesworn.kithmoot.board.boardFileOrigin(it) }
+                        }
+                    }
+                }
+            } ?: refuse("This file server returned an address a board card cannot use.")
+            checkRoom()
+            val result = buildJsonObject {
+                put("hash", file.hash); put("key", file.key); put("name", file.name)
+                put("type", file.type); put("size", checkNotNull(file.contentSize)); put("encryptedSize", file.file.length())
+                put("servers", kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive(server))))
+            }
+            attached = true
+            result
+        } catch (cleaning: dev.forgesworn.kithmoot.session.AttachmentCleaningFailed) {
+            refuse(checkNotNull(cleaning.message))
+        } finally {
+            sealed?.let {
+                if (!attached) runCatching { ledger.due(hash = it.hash) }
+                ledger.finish(it.hash)
+            }
+            sealedPath.delete()
+        }
+    }
+
+    private fun openRoomBoardFile(live: RoomSession, roomId: String, file: JsonObject) {
+        val (attachment, base) = dev.forgesworn.kithmoot.board.boardChatFile(file, currentRoomStorage()?.nodes)
+            ?: return note("This file is stored on a server this room cannot use.")
+        val selected = groupFiles
+        val source = if (base == null) null else GroupFileSource { share, target, limit ->
+            val files = selected?.takeIf { session === live && groupFiles === it && it.roomId == roomId &&
+                base in currentRoomStorage()?.nodes.orEmpty() }
+                ?: throw dev.forgesworn.kithmoot.session.GroupStorageException(dev.forgesworn.kithmoot.session.GroupStorageReason.ABSENT)
+            runBlocking { files.storage.getToFile(share.sha256, prefer = base, maxBytes = limit, destination = target) }
+            true
+        }
+        _boardFile.value = dev.forgesworn.kithmoot.board.RoomBoardAttachment(attachment, source)
     }
 
     private fun stopGroupFiles() {
