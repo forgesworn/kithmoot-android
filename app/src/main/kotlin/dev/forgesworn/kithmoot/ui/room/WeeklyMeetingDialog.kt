@@ -4,6 +4,7 @@ import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.provider.CalendarContract
 import android.text.format.DateFormat
 import androidx.compose.foundation.layout.Arrangement
@@ -122,7 +123,7 @@ internal fun WeeklyMeetingInvitationDialog(
     val context = LocalContext.current
     val upcoming = remember(invitation) { schedule.upcoming(Instant.now()) }
     var includeLink by remember(invitation) { mutableStateOf(false) }
-    var calendarError by remember(invitation) { mutableStateOf(false) }
+    var calendarError by remember(invitation) { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(schedule.title) },
@@ -136,9 +137,13 @@ internal fun WeeklyMeetingInvitationDialog(
                 Switch(checked = includeLink, onCheckedChange = { includeLink = it })
                 TextButton(onClick = {
                     try { context.startActivity(weeklyCalendarIntent(invitation, includeLink, Instant.now())) }
-                    catch (_: ActivityNotFoundException) { calendarError = true }
+                    catch (_: ActivityNotFoundException) { calendarError = "No calendar app is available. Download a calendar file in your browser." }
                 }) { Text("Add to calendar") }
-                if (calendarError) Text("No calendar app is available to add the meeting.")
+                TextButton(onClick = {
+                    try { context.startActivity(weeklyCalendarDownloadIntent(invitation)) }
+                    catch (_: ActivityNotFoundException) { calendarError = "No browser is available to download the calendar file." }
+                }) { Text("Download calendar file in browser") }
+                calendarError?.let { Text(it) }
             }
         },
         confirmButton = {
@@ -161,4 +166,10 @@ internal fun weeklyCalendarIntent(invitation: WeeklyMeeting.Invitation, includeL
         .putExtra(CalendarContract.Events.EVENT_TIMEZONE, schedule.zone)
         .putExtra(CalendarContract.Events.RRULE, "FREQ=WEEKLY")
         .apply { if (includeLink) putExtra(CalendarContract.Events.DESCRIPTION, invitation.weeklyLink) }
+}
+
+/** The browser generates the same local .ics file as KithMoot Web. */
+internal fun weeklyCalendarDownloadIntent(invitation: WeeklyMeeting.Invitation): Intent {
+    val download = Uri.parse(invitation.weeklyLink).buildUpon().path("/n/weekly-calendar.html").build()
+    return Intent(Intent.ACTION_VIEW, download).addCategory(Intent.CATEGORY_BROWSABLE)
 }
