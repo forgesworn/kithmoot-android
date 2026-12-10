@@ -44,8 +44,9 @@ internal class NodeVeilGroups(private val storage: RoomStorage) {
         private const val MAX_BYTES = 3 * MAX_TEXT
         private val idPattern = Regex("[a-zA-Z0-9_-]{1,64}")
 
-        fun android(context: Context, pair: NodePair): NodeVeilGroups {
-            val alias = "kithmoot.node-groups.v1.${pair.owner}.${pair.serviceKey}"
+        fun android(context: Context, pair: NodePair, sponsorship: Boolean = false): NodeVeilGroups {
+            val purpose = if (sponsorship) "sponsors." else ""
+            val alias = "kithmoot.node-groups.v1.$purpose${pair.owner}.${pair.serviceKey}"
             return NodeVeilGroups(EncryptedRoomStorage(context, alias, MAX_BYTES, alias.encodeToByteArray()))
         }
 

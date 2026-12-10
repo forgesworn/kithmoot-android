@@ -81,9 +81,9 @@ internal fun VeilEnrolmentSettings() {
 }
 
 @Composable
-internal fun NodeVeilGroupsDialog(pair: NodePair, isCurrent: () -> Boolean, onDismiss: () -> Unit) {
+internal fun NodeVeilGroupsDialog(pair: NodePair, isCurrent: () -> Boolean, onDismiss: () -> Unit, sponsorship: Boolean = false) {
     val context = LocalContext.current
-    val store = remember(pair) { NodeVeilGroups.android(context, pair) }
+    val store = remember(pair, sponsorship) { NodeVeilGroups.android(context, pair, sponsorship) }
     val current by rememberUpdatedState(isCurrent)
     val scope = rememberCoroutineScope()
     var groups by remember(pair) { mutableStateOf<List<NodeVeilGroup>?>(null) }
@@ -164,7 +164,7 @@ internal fun NodeVeilGroupsDialog(pair: NodePair, isCurrent: () -> Boolean, onDi
     val snapshot = groups
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Veil groups") },
+        title = { Text(if (sponsorship) "Sponsor groups" else "Veil groups") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { choosing = true }, enabled = snapshot != null && !busy) {
@@ -176,7 +176,7 @@ internal fun NodeVeilGroupsDialog(pair: NodePair, isCurrent: () -> Boolean, onDi
                 }
                 OutlinedTextField(name, { if (it.length <= 120) name = it }, label = { Text("Group name") },
                     enabled = snapshot != null && !busy, singleLine = true)
-                OutlinedTextField(keys, { if (it.length <= 300_000) keys = it }, label = { Text("Public enrolment keys") },
+                OutlinedTextField(keys, { if (it.length <= 300_000) keys = it }, label = { Text(if (sponsorship) "Account public keys" else "Public enrolment keys") },
                     supportingText = { Text("Use one npub or hex public key per line.") }, maxLines = 5,
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii),
                     enabled = snapshot != null && !busy)
@@ -189,8 +189,10 @@ internal fun NodeVeilGroupsDialog(pair: NodePair, isCurrent: () -> Boolean, onDi
                     }
                 }
                 Row {
-                    TextButton(onClick = { backupMode = true }, enabled = !snapshot.isNullOrEmpty() && !busy) { Text("Back up") }
-                    TextButton(onClick = { backupMode = false }, enabled = snapshot != null && !busy) { Text("Restore") }
+                    if (!sponsorship) {
+                        TextButton(onClick = { backupMode = true }, enabled = !snapshot.isNullOrEmpty() && !busy) { Text("Back up") }
+                        TextButton(onClick = { backupMode = false }, enabled = snapshot != null && !busy) { Text("Restore") }
+                    }
                     if (selected.isNotEmpty()) TextButton(onClick = { deleting = true }, enabled = !busy) { Text("Delete group") }
                 }
                 status?.let { Text(it) }
@@ -227,7 +229,7 @@ internal fun NodeVeilGroupsDialog(pair: NodePair, isCurrent: () -> Boolean, onDi
     }
     if (deleting) AlertDialog(
         onDismissRequest = { deleting = false }, title = { Text("Delete this group?") },
-        text = { Text("This also removes it from groups that include it. Existing rooms and polls keep their issued rosters.") },
+        text = { Text(if (sponsorship) "Accounts lose this source of sponsorship in rooms using the group." else "This also removes it from groups that include it. Existing rooms and polls keep their issued rosters.") },
         confirmButton = { TextButton(onClick = {
             deleting = false
             val id = selected

@@ -21,6 +21,7 @@ internal fun NodeAdmissionPanel(
     modifier: Modifier = Modifier,
     maxHeight: Dp = 260.dp,
     onAnswer: (String, Boolean) -> Unit,
+    introductionHints: Map<String, Boolean> = emptyMap(),
 ) {
     if (!view.keeper || view.requests.isEmpty()) return
     Column(modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
@@ -31,6 +32,9 @@ internal fun NodeAdmissionPanel(
             Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("${request.name ?: "Guest"} wants to join", style = MaterialTheme.typography.titleSmall)
+                    introductionHints[request.id]?.let { bot ->
+                        Text(if (bot) "Has a verified bot sponsorship." else "Has a verified introduction.", style = MaterialTheme.typography.bodySmall)
+                    }
                     Text("Check who this is before admitting them.", style = MaterialTheme.typography.bodySmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { onAnswer(request.id, true) }, enabled = !view.busy && !view.pendingClose) { Text("Admit") }
