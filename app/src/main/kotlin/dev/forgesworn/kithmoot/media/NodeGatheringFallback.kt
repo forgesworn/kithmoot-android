@@ -39,6 +39,13 @@ internal class NodeGatheringFallback(
         if (isConnected) { established = true; stopTimer() }
     }
     fun transportFailed() = fallback()
+
+    fun connectionTimedOut(negotiated: Boolean) {
+        // The health ladder can replace a link before ICE reports failure.
+        // A gathered relay candidate and both descriptions distinguish this
+        // timeout from an offer still waiting for a signalling answer.
+        if (negotiated && relay) fallback()
+    }
     private fun arm() {
         if (closed || relay || refused || requested || established || cancel != null) return
         cancel = schedule(4_000) { cancel = null; fallback() }

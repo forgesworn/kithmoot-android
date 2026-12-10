@@ -161,6 +161,11 @@ class WebRtcPeerConnection(
         connection.localDescription?.let { SdpData(it.type.canonicalForm(), it.description) }
     }
 
+    fun hasNegotiatedDescriptions(): Boolean = readNative(false) {
+        connection.signalingState() == PeerConnection.SignalingState.STABLE &&
+            connection.localDescription != null && connection.remoteDescription != null
+    }
+
     override fun restartIce(): Boolean = readNative(false) { connection.restartIce(); true }
 
     /** Null once the native connection has been disposed, which means "do not
