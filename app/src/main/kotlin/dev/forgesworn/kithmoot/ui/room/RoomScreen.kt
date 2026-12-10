@@ -667,6 +667,7 @@ private fun RoomScreenContent(
                 onDone = { backgroundOpen = false },
                 onChooseFace = actions.onChooseFacePrivacy,
                 faceStatus = state.facePrivacyStatus,
+                microphoneSettings = microphoneGate,
             )
         }
     }

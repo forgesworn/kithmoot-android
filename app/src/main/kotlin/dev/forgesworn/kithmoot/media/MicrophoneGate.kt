@@ -33,12 +33,22 @@ class MicrophoneGateSettings private constructor(context: Context) {
     private val threshold = MutableStateFlow(preferences.getInt("gateThreshold", 0)
         .takeIf { it in MICROPHONE_GATE_MIN_DB..MICROPHONE_GATE_MAX_DB })
     val thresholdDb = threshold.asStateFlow()
+    private val voice = MutableStateFlow(VoiceMaskPreset.entries.firstOrNull {
+        it.name == preferences.getString("voiceMask", null)
+    } ?: VoiceMaskPreset.OFF)
+    val voiceMask = voice.asStateFlow()
 
     fun setThreshold(db: Int?) {
         if (db != null && db !in MICROPHONE_GATE_MIN_DB..MICROPHONE_GATE_MAX_DB) return
         if (threshold.value == db) return
         threshold.value = db
         preferences.edit().putInt("gateThreshold", db ?: 0).apply()
+    }
+
+    fun setVoiceMask(preset: VoiceMaskPreset) {
+        if (voice.value == preset) return
+        voice.value = preset
+        preferences.edit().putString("voiceMask", preset.name).apply()
     }
 
     companion object {
