@@ -126,22 +126,27 @@ internal object SpryClient {
     private val KEY = Regex("^[0-9a-f]{64}$")
     private const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
 
+    internal fun httpsRequest(url: String, body: ByteArray, key: ByteArray): Request {
+        val event = Events.sign(key, 27235, System.currentTimeMillis() / 1000,
+            listOf(listOf("u", url), listOf("method", "POST"), listOf("payload", Digests.sha256(body).toHex()),
+                listOf("nonce", Base64.getUrlEncoder().withoutPadding().encodeToString(Entropy.bytes(32)))), "")
+        // Deployed Spry nodes require exactly application/json. OkHttp adds
+        // a charset to String bodies, so send the same UTF-8 bytes we signed.
+        return Request.Builder().url(url).post(body.toRequestBody("application/json".toMediaType()))
+            .header("Authorization", "Nostr " + Base64.getEncoder().encodeToString(event.toCompactJson().toByteArray(Charsets.UTF_8)))
+            .header("Cache-Control", "no-store").build()
+    }
+
     /** Signed, body-bound requests: no cookies, referrer, room key or redirect.
      *  Throws [SpryRequestException], carrying the node's status when it answered. */
     private suspend fun request(endpoint: String, path: String, body: JsonObject, key: ByteArray): JsonObject = withContext(Dispatchers.Default) {
         require(path in SpryLink.PATHS) { "Invalid Spry request." }
         try {
             val origin = spryEndpoint(endpoint)
-            require(body.toString().toByteArray(Charsets.UTF_8).size <= 8192)
+            val bytes = body.toString().toByteArray(Charsets.UTF_8)
+            require(bytes.size <= 8192)
             if (origin.startsWith("spry:")) return@withContext SpryControl.request(client, origin, path, body, key)
-            val url = origin + path
-            val text = body.toString()
-            val event = Events.sign(key, 27235, System.currentTimeMillis() / 1000,
-                listOf(listOf("u", url), listOf("method", "POST"), listOf("payload", Digests.sha256(text.toByteArray(Charsets.UTF_8)).toHex()),
-                    listOf("nonce", Base64.getUrlEncoder().withoutPadding().encodeToString(Entropy.bytes(32)))), "")
-            val request = Request.Builder().url(url).post(text.toRequestBody("application/json".toMediaType()))
-                .header("Authorization", "Nostr " + Base64.getEncoder().encodeToString(event.toCompactJson().toByteArray(Charsets.UTF_8)))
-                .header("Cache-Control", "no-store").build()
+            val request = httpsRequest(origin + path, bytes, key)
             withTimeout(6500) { suspendCancellableCoroutine { waiting ->
                 val call = client.newCall(request)
                 waiting.invokeOnCancellation { call.cancel() }
