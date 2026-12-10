@@ -21,6 +21,7 @@ private val viewerImageTypes = setOf("image/gif", "image/png", "image/jpeg", "im
 private val viewerImageExtensions = setOf("gif", "png", "jpg", "jpeg", "webp")
 
 fun attachmentPresentation(attachment: ChatAttachment): AttachmentPresentation {
+    if (privateBothyLocation(attachment.url, attachment.sha256) != null) return AttachmentPresentation.FILE
     if (recordingPlaybackMime(attachment.type) != null) return AttachmentPresentation.RECORDING
     // Both open in the in-app viewer, which holds a file in memory: a larger one is a file to save.
     val fits = attachment.size == null || attachment.size <= MAX_IMAGE_ENVELOPE_BYTES

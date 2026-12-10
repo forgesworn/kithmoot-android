@@ -4,13 +4,16 @@ KithMoot consumes ForgeSworn Link as a reviewed binary hand-off. It does not
 rebuild Link, copy JNI libraries into the repository, or accept an unpinned
 release name.
 
-The current hand-off is Link commit `eaec3942add473fbb2dc0bbe0a9594f6521f3aee`,
-published as the permanent prerelease `android-ffi-eaec394`, with archive SHA-256
-`45a617d6ac4a6059ff6a1e5c8e4c6334bd16c5f10cca25acf9e2dd5d65d570f3`.
+The current hand-off is Link commit `61299b4e53284be569c76b2d2c9de92dcba4600f`,
+published as the permanent prerelease `android-ffi-61299b4`, with archive SHA-256
+`0d33af4dc4dbfe05effd0679836b8d60fa85d4c382b00f48f2a8e7c3b37c7f20`.
 Its manifest pins the two shipped ABIs and the generated UniFFI Kotlin binding
 individually.
 
-This hand-off adds the pinned-peer `/drops` path beside `/events` and static
+This hand-off enables bounded, paired Blossom requests (forgesworn-link #72).
+Android keeps the existing paired-only configuration with direct paths disabled.
+The previous `android-ffi-eaec394` hand-off added the pinned-peer `/drops`
+path beside `/events` and static
 HTTP timeout phase labels (forgesworn-link #71). It also includes current
 main’s closed-session replacement fix. The app remains responsible for
 original-room consent and subscription routing; the SDK does not merge these

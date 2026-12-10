@@ -65,6 +65,13 @@ import dev.forgesworn.kithmoot.session.resolveCatalogueArtwork
 import dev.forgesworn.kithmoot.session.artworkFallback
 import dev.forgesworn.kithmoot.session.MAX_CHAT_TEXT_LENGTH
 import dev.forgesworn.kithmoot.session.GroupFileSource
+import dev.forgesworn.kithmoot.session.fetchBothyAttachment
+import dev.forgesworn.kithmoot.session.privateBothyLocation
+import dev.forgesworn.kithmoot.session.bothyFileOrigin
+import dev.forgesworn.kithmoot.session.deleteBothyAttachment
+import dev.forgesworn.kithmoot.session.MAX_BOTHY_FILE_BYTES
+import dev.forgesworn.kithmoot.session.uploadBothyAttachment
+import dev.forgesworn.kithmoot.storage.PrivateBothyFileVault
 import dev.forgesworn.kithmoot.session.SealedFile
 import dev.forgesworn.kithmoot.session.SealedMedia
 import dev.forgesworn.kithmoot.session.fileTransferHttp
@@ -1053,7 +1060,6 @@ private val nip77Writes = Dispatchers.IO.limitedParallelism(1)
 /** How long starting a private conversation waits for the two DM relay lists. */
 private const val DM_RELAY_LOOKUP_MS = 2_500L
 /** Said when the person pressed Stop upload, however the work in progress ended. */
-private const val BOTHY_UPLOAD_UNAVAILABLE = "This room uses Bothy. Private file uploads are unavailable on Android."
 private const val UPLOAD_STOPPED = "Upload stopped. Nothing was sent to the conversation."
 /** How long a contact card this phone hands out is good for. */
 private const val CARD_TTL_SECONDS = 7L * 24 * 60 * 60
@@ -2867,6 +2873,8 @@ class RoomViewModel @JvmOverloads constructor(
     private val rendezvous = (application as KithMootApplication).rendezvous
     private val contacts = (application as KithMootApplication).contacts
     private val linkConsents = (application as KithMootApplication).linkConsents
+    private val bothyFiles = (application as KithMootApplication).bothyFileVault
+    private val bothyFileTransfer = Mutex()
     private val standaloneWokConsents = (application as KithMootApplication).standaloneWokConsents
     private val nip77Events = (application as KithMootApplication).nip77Events
     private val nip77Offers: Nip77OfferArchive = (application as KithMootApplication).nip77Offers
@@ -12009,11 +12017,122 @@ class RoomViewModel @JvmOverloads constructor(
     private fun currentRoomStorage(): dev.forgesworn.kithmoot.protocol.RoomStorageRecord? =
         savedRoom?.takeIf { it.id == _room.value.roomId && !it.anonymous }?.roomStorageRecord
 
-    private fun roomHasLinkFileRoute(roomId: String): Boolean =
-        savedRoom?.takeIf { it.id == roomId }?.relays.orEmpty().any(LinkRelayAddress::looksLikeLink)
-
     private fun roomIsShelteredForFiles(roomId: String): Boolean =
-        roomHasLinkFileRoute(roomId) || linkConsents.all().any { it.roomId == roomId }
+        savedRoom?.takeIf { it.id == roomId }?.relays.orEmpty().any(LinkRelayAddress::looksLikeLink) ||
+            linkConsents.all().any { it.roomId == roomId }
+
+    private fun selectedBothyForFiles(roomId: String, participant: String): LinkConsent? =
+        linkConsents.all().singleOrNull {
+            it.roomId == roomId && it.accountPubkey == participant && it.state == LinkConsentState.ACTIVE
+        }
+
+    private data class BothyFileRoom(
+        val consent: LinkConsent,
+        val signer: ParticipantSigner,
+        val until: Long,
+        val current: () -> Boolean,
+    ) {
+        val scope get() = PrivateBothyFileVault.Scope(consent)
+    }
+
+    private fun bothyFileRoom(live: RoomSession, roomId: String, cleanup: Boolean = false): BothyFileRoom? {
+        val state = _room.value
+        if (state.roomId != roomId || state.anonymous || !state.route.internet) return null
+        val participant = live.identity.participant
+        val account = accountSession?.takeIf { it.account.pubkey == participant } ?: return null
+        val signer = accountSigner?.takeIf { it.pubkey == participant } ?: return null
+        val consent = selectedBothyForFiles(roomId, participant) ?: return null
+        val epoch = live.epochState.value as? dev.forgesworn.kithmoot.session.RoomEpochState.Active
+        val until = state.endsAt ?: Long.MAX_VALUE
+        fun current(): Boolean {
+            val actual = _room.value
+            return session === live && accountSession === account && accountSigner === signer &&
+                actual.roomId == roomId && !actual.anonymous && actual.route.internet &&
+                (cleanup || (epoch != null && live.epochState.value == epoch && actual.endsAt == state.endsAt &&
+                    actual.movedOn == null && epochSeconds() < until)) &&
+                selectedBothyForFiles(roomId, participant) == consent &&
+                linkEngine.privateInboxRouteCurrent(consent.canonicalUrl, consent.routeId)
+        }
+        return BothyFileRoom(consent, signer, until, ::current).takeIf { it.current() }
+    }
+
+    internal data class BothyFileSettings(val allowed: Boolean?, val uploads: List<PrivateBothyFileVault.Upload>)
+
+    internal suspend fun bothyFileSettings(roomId: String): BothyFileSettings? = withContext(Dispatchers.IO) {
+        val live = session ?: return@withContext null
+        val room = bothyFileRoom(live, roomId, cleanup = true) ?: return@withContext null
+        val uploads = bothyFiles.uploads(room.scope)
+        val allowed = if (currentRoomStorage() == null && bothyFileRoom(live, roomId) != null)
+            bothyFiles.permission(room.scope, epochSeconds()) != null else null
+        if (room.current() && (allowed != null || uploads.isNotEmpty())) BothyFileSettings(allowed, uploads) else null
+    }
+
+    internal suspend fun setBothyFilePermission(roomId: String, allow: Boolean): Unit = withContext(Dispatchers.IO) {
+        val live = checkNotNull(session)
+        val room = checkNotNull(bothyFileRoom(live, roomId)) { "Connect this room to its Bothy first." }
+        check(appVisible && currentRoomStorage() == null && room.current()) { "Where this room keeps files changed." }
+        if (allow) bothyFiles.allow(room.scope, room.until) else bothyFiles.revoke(room.scope.account, roomId)
+        if (!room.current()) {
+            bothyFiles.revoke(room.scope.account, roomId)
+            error("The room or its Bothy connection changed.")
+        }
+    }
+
+    internal suspend fun removeBothyUpload(roomId: String, upload: PrivateBothyFileVault.Upload): String =
+        withContext(Dispatchers.IO) {
+            val room = checkNotNull(session?.let { bothyFileRoom(it, roomId, cleanup = true) }) {
+                "Open this room with the account and Bothy that stored the file."
+            }
+            withBothyFileTransfer {
+                val task = currentCoroutineContext()
+                deleteBothyAttachment(upload, room.consent, room.signer, bothyFiles, linkEngine, ::epochSeconds) {
+                    task.isActive && appVisible && room.current()
+                }
+            }
+        }
+
+    private suspend fun <T> withBothyFileTransfer(transfer: suspend () -> T): T {
+        check(bothyFileTransfer.tryLock()) { "Another private file transfer is running. Try again when it finishes." }
+        try {
+            return transfer()
+        } finally {
+            bothyFileTransfer.unlock()
+        }
+    }
+
+    private val bothyUploadLimit: Long
+        get() = minOf(MAX_BOTHY_FILE_BYTES, Runtime.getRuntime().maxMemory() / 6)
+
+    private fun bothyUploadRoom(live: RoomSession, roomId: String): BothyFileRoom {
+        val room = checkNotNull(bothyFileRoom(live, roomId)) { "Connect this room to its Bothy first." }
+        check(bothyFiles.permission(room.scope, epochSeconds()) != null) {
+            "Allow encrypted files on this room's Bothy under Room info → Privacy and connection."
+        }
+        return room
+    }
+
+    private suspend fun uploadPrivateRoomFile(room: BothyFileRoom, hash: String, body: ByteArray): String {
+        val task = currentCoroutineContext()
+        check(body.size <= bothyUploadLimit) {
+            "This device can upload encrypted files to Bothy up to ${dev.forgesworn.kithmoot.session.formatLimit(bothyUploadLimit)}."
+        }
+        val permission = checkNotNull(bothyFiles.permission(room.scope, epochSeconds())) { "Private file permission changed." }
+        return uploadBothyAttachment(hash, body, room.consent, room.signer, permission, bothyFiles, linkEngine, ::epochSeconds) {
+            task.isActive && appVisible && room.current() && currentRoomStorage() == null
+        }
+    }
+
+    private suspend fun uploadPrivateRoomFile(room: BothyFileRoom, file: SealedFile): ChatAttachment = withBothyFileTransfer {
+        check(file.file.length() <= bothyUploadLimit) {
+            "This device can upload encrypted files to Bothy up to ${dev.forgesworn.kithmoot.session.formatLimit(bothyUploadLimit)}."
+        }
+        val bytes = file.file.readBytes()
+        try {
+            file.attachmentAt(uploadPrivateRoomFile(room, file.hash, bytes))
+        } finally {
+            bytes.fill(0)
+        }
+    }
 
     /** Load this device's grants for the room off the main thread, then follow its storage. */
     private fun startGroupFiles(record: SavedRoom, who: dev.forgesworn.kithmoot.session.RoomIdentity, work: RoomWork, scope: CoroutineScope) {
@@ -12138,17 +12257,20 @@ class RoomViewModel @JvmOverloads constructor(
             if (!canUse()) refuse("File sharing needs an active room and an Internet connection.")
         }
         fun location(): dev.forgesworn.kithmoot.session.RoomFiles {
-            val roomStorage = currentRoomStorage()
-            if (roomStorage == null && roomIsShelteredForFiles(roomId)) {
-                refuse("This room uses Bothy. Board files through its private route are unavailable on this device.")
-            }
-            return dev.forgesworn.kithmoot.session.resolveRoomFiles(roomStorage) {
+            return dev.forgesworn.kithmoot.session.resolveRoomFiles(currentRoomStorage()) {
                 dev.forgesworn.kithmoot.session.resolveFileDestination(filePreferences)
             }
         }
         checkRoom()
-        val ask = (location() as? dev.forgesworn.kithmoot.session.RoomFiles.Device)
-            ?.destination as? dev.forgesworn.kithmoot.session.FileDestination.Default
+        fun usesBothy() = currentRoomStorage() == null && roomIsShelteredForFiles(roomId)
+        val privateRoom = if (usesBothy()) try {
+            bothyUploadRoom(live, roomId)
+        } catch (error: IllegalStateException) {
+            refuse(error.message ?: "Open the room with its paired Bothy before attaching a file.")
+        } else null
+        val ask = if (privateRoom != null) null else
+            (location() as? dev.forgesworn.kithmoot.session.RoomFiles.Device)
+                ?.destination as? dev.forgesworn.kithmoot.session.FileDestination.Default
         if (ask != null) {
             val consent = dev.forgesworn.kithmoot.board.RoomBoardFileConsent(ask.origin)
             said("Waiting for you to choose where files go…")
@@ -12160,13 +12282,13 @@ class RoomViewModel @JvmOverloads constructor(
         val destination = location()
         if (destination == dev.forgesworn.kithmoot.session.RoomFiles.Withdrawn) refuse(dev.forgesworn.kithmoot.session.GROUP_NO_STORAGE)
         val group = destination is dev.forgesworn.kithmoot.session.RoomFiles.Group
-        val origin = if (group) null else {
+        val origin = if (group || privateRoom != null) null else {
             val selected = (destination as? dev.forgesworn.kithmoot.session.RoomFiles.Device)
                 ?.destination as? dev.forgesworn.kithmoot.session.FileDestination.Server
                 ?: refuse("Choose a file server in Settings, under Privacy, to attach files.")
             chosenMediaStorage(selected.origin)
         }
-        val limit = origin?.let { dev.forgesworn.kithmoot.session.publicFileServer(it)?.maxBytes }
+        val limit = if (privateRoom != null) bothyUploadLimit else origin?.let { dev.forgesworn.kithmoot.session.publicFileServer(it)?.maxBytes }
             ?: dev.forgesworn.kithmoot.session.MAX_CLEAN_ATTACHMENT_BYTES
         if (source.length() > limit) refuse("This file is larger than the selected server accepts.")
         val app = getApplication<Application>()
@@ -12181,13 +12303,22 @@ class RoomViewModel @JvmOverloads constructor(
             sealed = file
             if (file.file.length() > limit && origin != null) refuse("The encrypted file is larger than the selected server accepts.")
             checkRoom()
-            if (destination != location()) refuse("Where this room keeps files changed. Add the file again.")
+            if ((privateRoom != null) != usesBothy() || (privateRoom == null && destination != location())) {
+                refuse("Where this room keeps files changed. Add the file again.")
+            }
             said("Uploading encrypted file…")
             val server = when {
+                privateRoom != null -> {
+                    try {
+                        uploadPrivateRoomFile(privateRoom, file)
+                    } catch (error: IllegalStateException) {
+                        refuse(error.message ?: "Bothy could not store the file.")
+                    }
+                    bothyFileOrigin(privateRoom.consent)
+                }
                 origin != null -> {
                     runInterruptible {
                         uploadSealedChatFile(live, roomId, origin, ledger, file.hash, "Add the file again.") { auth ->
-                            if (roomIsShelteredForFiles(roomId)) refuse("This room now uses Bothy. Nothing was attached.")
                             uploadFileMedia(file, origin, auth, fileTransferHttp)
                         }
                     }
@@ -12229,12 +12360,19 @@ class RoomViewModel @JvmOverloads constructor(
         val (attachment, base) = dev.forgesworn.kithmoot.board.boardChatFile(file, currentRoomStorage()?.nodes)
             ?: return note("This file is stored on a server this room cannot use.")
         val selected = groupFiles
-        val source = if (base == null) null else GroupFileSource { share, target, limit ->
-            val files = selected?.takeIf { session === live && groupFiles === it && it.roomId == roomId &&
-                base in currentRoomStorage()?.nodes.orEmpty() }
-                ?: throw dev.forgesworn.kithmoot.session.GroupStorageException(dev.forgesworn.kithmoot.session.GroupStorageReason.ABSENT)
-            runBlocking { files.storage.getToFile(share.sha256, prefer = base, maxBytes = limit, destination = target) }
-            true
+        val source = when {
+            privateBothyLocation(attachment.url, attachment.sha256) != null -> GroupFileSource { share, target, limit ->
+                runBlocking { fetchPrivateRoomFile(live, roomId, share, target, limit) }
+                true
+            }
+            base != null -> GroupFileSource { share, target, limit ->
+                val files = selected?.takeIf { session === live && groupFiles === it && it.roomId == roomId &&
+                    base in currentRoomStorage()?.nodes.orEmpty() }
+                    ?: throw dev.forgesworn.kithmoot.session.GroupStorageException(dev.forgesworn.kithmoot.session.GroupStorageReason.ABSENT)
+                runBlocking { files.storage.getToFile(share.sha256, prefer = base, maxBytes = limit, destination = target) }
+                true
+            }
+            else -> null
         }
         _boardFile.value = dev.forgesworn.kithmoot.board.RoomBoardAttachment(attachment, source)
     }
@@ -12460,8 +12598,29 @@ class RoomViewModel @JvmOverloads constructor(
      * storage, which is fetched the way it always was. Blocking: the caller is
      * already off the main thread and can be interrupted.
      */
-    val groupFileSource = GroupFileSource { attachment, destination, limit ->
-        runBlocking { fetchGroupAttachmentToFile(attachment, destination, limit) }
+    fun roomFileSource(expectedRoom: String) = GroupFileSource { attachment, destination, limit ->
+        val live = session
+        check(live != null && _room.value.roomId == expectedRoom) { "The room changed. Open the file again." }
+        runBlocking {
+            if (privateBothyLocation(attachment.url, attachment.sha256) != null) {
+                fetchPrivateRoomFile(live, expectedRoom, attachment, destination, limit)
+                true
+            } else fetchGroupAttachmentToFile(attachment, destination, limit)
+        }
+    }
+
+    private suspend fun fetchPrivateRoomFile(live: RoomSession, roomId: String, attachment: ChatAttachment,
+        destination: java.io.File, limit: Long) {
+        val room = checkNotNull(bothyFileRoom(live, roomId)) { "Connect this room to the Bothy that holds the file." }
+        val permission = checkNotNull(bothyFiles.permission(room.scope, epochSeconds())) {
+            "Allow encrypted files on this room's Bothy under Room info → Privacy and connection."
+        }
+        val task = currentCoroutineContext()
+        withBothyFileTransfer {
+            fetchBothyAttachment(attachment, room.consent, destination, limit, linkEngine) {
+                task.isActive && appVisible && room.current() && bothyFiles.permission(room.scope, epochSeconds()) == permission
+            }
+        }
     }
 
     private suspend fun fetchGroupAttachmentToFile(attachment: ChatAttachment, destination: java.io.File, limit: Long): Boolean {
@@ -12507,7 +12666,7 @@ class RoomViewModel @JvmOverloads constructor(
         check(session === live) { "The room changed. $again" }
         // The last word: a room that names its own storage never sends a file to this device's server.
         check(currentRoomStorage() == null) { "This room keeps its files on the group’s own storage. $again" }
-        check(!roomIsShelteredForFiles(roomId)) { BOTHY_UPLOAD_UNAVAILABLE }
+        check(!roomIsShelteredForFiles(roomId)) { "This room now keeps files on Bothy. $again" }
         val at = epochSeconds(); val ends = _room.value.endsAt
         check(ends == null || ends > at) { "This room has ended." }
         val key = live.identity.deviceSecretKey
@@ -12539,6 +12698,17 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
+    private suspend fun uploadLongTextToBothy(live: RoomSession, roomId: String, fullText: String): ChatAttachment =
+        withBothyFileTransfer {
+            val room = bothyUploadRoom(live, roomId)
+            val document = sealLongChatDocument(fullText, java.time.Instant.now())
+            try {
+                document.attachmentAt(uploadPrivateRoomFile(room, document.hash, document.envelope))
+            } finally {
+                document.envelope.fill(0)
+            }
+        }
+
     /**
      * A photo or any other file picked under the paperclip, up to 256 MiB. No
      * external file traffic for an anonymous room. A chosen server takes it at
@@ -12561,12 +12731,39 @@ class RoomViewModel @JvmOverloads constructor(
                 return _room.update { it.copy(chatSendError = dev.forgesworn.kithmoot.session.GROUP_NO_STORAGE, fileNotice = null, filesOff = null) }
             is dev.forgesworn.kithmoot.session.RoomFiles.Device -> Unit
         }
-        if (roomHasLinkFileRoute(_room.value.roomId)) return note(BOTHY_UPLOAD_UNAVAILABLE)
+        if (roomIsShelteredForFiles(_room.value.roomId)) return uploadBothyChatFile(uri)
         when (val destination = roomFiles.destination) {
             is dev.forgesworn.kithmoot.session.FileDestination.Server -> uploadChatFile(uri, destination.origin)
             is dev.forgesworn.kithmoot.session.FileDestination.Default ->
                 _room.update { it.copy(fileNotice = FileNotice(destination.origin, uri), filesOff = null) }
             is dev.forgesworn.kithmoot.session.FileDestination.Off -> _room.update { it.copy(filesOff = destination, fileNotice = null) }
+        }
+    }
+
+    private fun uploadBothyChatFile(uri: android.net.Uri) {
+        val live = session ?: return
+        val scope = sessionScope ?: return
+        val roomId = _room.value.roomId
+        _room.update { it.copy(mediaBusy = true, fileUploadRunning = true, chatSendError = null) }
+        chatFileJob = scope.launch(Dispatchers.IO) {
+            var sealed: SealedFile? = null
+            try {
+                val room = bothyUploadRoom(live, roomId)
+                check(currentRoomStorage() == null) { "Where this room keeps files changed. Choose the file again." }
+                val directory = java.io.File(getApplication<Application>().cacheDir, "outgoing-files").apply { mkdirs() }
+                val file = sealPicked(uri, pickedFile(uri), directory, bothyUploadLimit)
+                sealed = file
+                val share = uploadPrivateRoomFile(room, file)
+                _room.update { if (session === live) it.copy(chatAttachments = it.chatAttachments + share) else it }
+            } catch (cancelled: CancellationException) {
+                if (session === live) _room.update { it.copy(chatSendError = UPLOAD_STOPPED) }
+                throw cancelled
+            } catch (error: Exception) {
+                if (session === live) _room.update { it.copy(chatSendError = error.message ?: "Bothy could not store the file.") }
+            } finally {
+                sealed?.file?.delete()
+                if (session === live) _room.update { it.copy(mediaBusy = false, fileUploadRunning = false) }
+            }
         }
     }
 
@@ -12766,11 +12963,8 @@ class RoomViewModel @JvmOverloads constructor(
             return
         }
         val toGroup = roomFiles is dev.forgesworn.kithmoot.session.RoomFiles.Group
-        if (asDocument && !toGroup && roomHasLinkFileRoute(_room.value.roomId)) {
-            _room.update { it.copy(chatSendError = "Shorten this message. $BOTHY_UPLOAD_UNAVAILABLE") }
-            return
-        }
-        val destination = (roomFiles as? dev.forgesworn.kithmoot.session.RoomFiles.Device)?.destination
+        val toBothy = !toGroup && asDocument && roomIsShelteredForFiles(_room.value.roomId)
+        val destination = (roomFiles as? dev.forgesworn.kithmoot.session.RoomFiles.Device)?.destination.takeUnless { toBothy }
         val storage = (destination as? dev.forgesworn.kithmoot.session.FileDestination.Server)?.origin
         if (asDocument) {
             val state = _room.value
@@ -12802,7 +12996,13 @@ class RoomViewModel @JvmOverloads constructor(
             var kept = false
             try {
                 if (asDocument) {
-                    document = try { if (toGroup) uploadLongTextToGroup(live, roomId, body) else uploadLongTextDocument(live, roomId, checkNotNull(storage), body) }
+                    document = try {
+                        when {
+                            toGroup -> uploadLongTextToGroup(live, roomId, body)
+                            toBothy -> uploadLongTextToBothy(live, roomId, body)
+                            else -> uploadLongTextDocument(live, roomId, checkNotNull(storage), body)
+                        }
+                    }
                         finally { if (session === live) _room.update { it.copy(mediaBusy = false) } }
                 }
                 val outgoingText = if (asDocument) longChatPreviewBody(body) else text

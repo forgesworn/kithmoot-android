@@ -42,17 +42,19 @@ internal fun attachmentTypeHint(type: String?): String? = type?.takeIf {
             it.substringAfter(';').isNotBlank() && it.all { c -> c.code in 32..126 }))
 }?.lowercase()
 
-/** Mirrors `normaliseAttachment`: a share is https with a 32-byte hash and
- * key or it is nothing, and a bad hint is dropped rather than the share. */
+/** Mirrors the web wire format. A Bothy reference binds the URL to the same
+ * ciphertext hash and is resolved only through a paired room route. */
 fun parseAttachment(value: JsonElement): ChatAttachment? = runCatching {
     val obj = value.jsonObject
     fun string(key: String) = (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
     val url = string("url") ?: return null
-    require(url.length in 1..2048 && URI(url).scheme.equals("https", true) && URI(url).host != null)
-    val hash = string("sha256")?.takeIf(hex64::matches) ?: return null
+    require(url.length in 1..2048)
+    val hash = string("sha256")?.takeIf(hex64::matches)?.lowercase() ?: return null
+    val uri = URI(url)
+    require(privateBothyLocation(url, hash) != null || uri.scheme.equals("https", true) && uri.host != null)
     val key = string("key")?.takeIf(hex64::matches) ?: return null
     require(obj["event"] == null || string("event")?.matches(hex64) == true)
-    ChatAttachment(url, hash.lowercase(), key.lowercase(),
+    ChatAttachment(url, hash, key.lowercase(),
         sanitiseAttachmentName(string("name")),
         attachmentTypeHint(string("type")),
         attachmentSize(obj["size"]),

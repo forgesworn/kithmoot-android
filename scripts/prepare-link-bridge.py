@@ -10,9 +10,9 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-EXPECTED_ARCHIVE_SHA256 = "45a617d6ac4a6059ff6a1e5c8e4c6334bd16c5f10cca25acf9e2dd5d65d570f3"
-EXPECTED_COMMIT = "eaec3942add473fbb2dc0bbe0a9594f6521f3aee"
-EXPECTED_MANIFEST_SHA256 = "6ffd7f6cdcaaa3827b99893c031cd2c4f8778ac120b605f2f6e4ea84c29e65ad"
+EXPECTED_ARCHIVE_SHA256 = "29028d95f8f674d3fdc47bf0cef223aa47dd249266c38c1d6b72491c685bd127"
+EXPECTED_COMMIT = "24a8abd79d45287fa7241dc781d7150b2b047f8f"
+EXPECTED_MANIFEST_SHA256 = "8bdbbf68faac4418ed5227f0aced9421c3494bff2e26077f820ecd2527d1e7ed"
 EXPECTED_FILES = {
     "jniLibs/arm64-v8a/liblink_ffi.so",
     "jniLibs/x86_64/liblink_ffi.so",
