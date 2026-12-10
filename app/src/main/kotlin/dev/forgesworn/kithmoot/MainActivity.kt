@@ -208,19 +208,8 @@ class MainActivity : ComponentActivity() {
                 val nodeSettings by model.nodeSettings.collectAsState()
                 val nodeHostChoice by model.nodeHostChoice.collectAsState()
                 nodeHostChoice?.let { choice ->
-                    androidx.compose.material3.AlertDialog(
-                        onDismissRequest = model::cancelNodeHostChoice,
-                        title = { androidx.compose.material3.Text(when {
-                            choice.pendingRoom == null -> "Where should this room live?"
-                            choice.pendingMode == dev.forgesworn.kithmoot.session.NewRoomCallMode.LIVE_AUDIO -> "Resume your Live audio room?"
-                            choice.pendingMode == dev.forgesworn.kithmoot.session.NewRoomCallMode.MODERATED -> "Resume your moderated room?"
-                            else -> "Resume your node room?"
-                        }) },
-                        text = { androidx.compose.material3.Text("${java.net.URI(choice.origin).host} carries this room's messages and calls. You approve new people. Files are off, and the room self-destructs on removal or closure." ) },
-                        confirmButton = { androidx.compose.material3.TextButton(onClick = model::chooseNodeRoom) {
-                            androidx.compose.material3.Text(if (choice.pendingRoom == null) "Use my node" else "Resume room") } },
-                        dismissButton = { androidx.compose.material3.TextButton(onClick = model::chooseRelayRoom) { androidx.compose.material3.Text("Use ordinary relays") } },
-                    )
+                    dev.forgesworn.kithmoot.ui.room.NodeHostDialog(choice,
+                        onChoose = model::chooseNodeRoom, onOrdinary = model::chooseRelayRoom, onCancel = model::cancelNodeHostChoice)
                 }
                 nodeSettings.pairingOrigin?.let { origin ->
                     androidx.compose.material3.AlertDialog(
