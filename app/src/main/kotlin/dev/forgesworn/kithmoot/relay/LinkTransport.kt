@@ -222,7 +222,10 @@ class ReflectiveLinkTransportRuntime : LinkTransportRuntime {
         ) }
         val config = configClass.constructors.single().newInstance(state.transportSeed.copyOf(), emptyList<String>(), false, routes)
         val companion = requireNotNull(engineClass.getField("Companion").get(null))
-        val engine = requireNotNull(invokeReflected(companion.javaClass.methods.single { it.name == "start" && it.parameterCount == 1 }, companion, config))
+        // A person approves the signed card through Bothy pairing. The pinned
+        // cards carry the WSS destinations for both new and recovered routes.
+        val constructor = companion.javaClass.methods.single { it.name == "startFromSignedCards" && it.parameterCount == 1 }
+        val engine = requireNotNull(invokeReflected(constructor, companion, config))
         return ReflectiveLinkTransportSession(engine, routeClass)
     }
 
