@@ -26,6 +26,7 @@ class IncomingCallRingCoordinator(
      *  background listener - written into every ring decision logged. */
     private val source: String,
     private val now: () -> Long = System::currentTimeMillis,
+    private val onDecline: (roomId: String, callId: String, since: Long) -> Unit = { _, _, _ -> },
 ) {
     private val tracker = IncomingCallTracker()
     private val settings = CallRingSettings(context)
@@ -103,7 +104,11 @@ class IncomingCallRingCoordinator(
             is IncomingCallChange.Ring -> {
                 OwnCallElsewhereNotice.cancel(context, roomId)
                 if (foreground) showBanner(change.call, until) else hideBanner()
-                when (ringingNow(roomId)) {
+                val mode = ringingNow(roomId)
+                if (mode != CallRingMode.NOTHING && since != null && until != null) {
+                    IncomingCallRinger.onDecline(roomId, change.call.id, until) { onDecline(roomId, change.call.id, since) }
+                }
+                when (mode) {
                     CallRingMode.NOTHING -> Unit
                     // Through Telecom where it can, the notification alone where it cannot.
                     CallRingMode.QUIET -> CallTelecom.ring(context, roomId, roomName, change.call.id, CallerNames.label(context, change.call.caller), quiet = true, until = until)

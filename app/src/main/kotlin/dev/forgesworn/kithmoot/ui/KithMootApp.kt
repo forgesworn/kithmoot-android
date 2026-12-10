@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import dev.forgesworn.kithmoot.ui.room.AddDeviceSheet
 import dev.forgesworn.kithmoot.ui.room.ChatPane
 import dev.forgesworn.kithmoot.ui.room.ContactCardsSheet
+import dev.forgesworn.kithmoot.ui.room.NodePollDialog
 import dev.forgesworn.kithmoot.ui.room.RoomScreen
 import dev.forgesworn.kithmoot.ui.room.callRoleNeedsMicrophone
 import dev.forgesworn.kithmoot.ui.start.ProjectsScreen
@@ -242,6 +243,26 @@ fun KithMootApp(
     val workspaceSnapshot by accountModel.workspace.collectAsState()
     val workspaceAccountState by accountModel.start.collectAsState()
     val roomState = actualRoomState.copy(projectBrand = dev.forgesworn.kithmoot.ui.room.currentRoomProjectBrand(actualRoomState, workspaceAccountState))
+    var weeklyEditor by remember(roomState.roomId, roomState.selfParticipant, roomState.joinUrl,
+        roomState.nativeHosting, stage, lockedCallOnly, inPictureInPicture) { mutableStateOf(false) }
+    val weeklyInvitation by model.weeklyInvitation.collectAsState()
+    if (!lockedCallOnly && !inPictureInPicture) {
+        weeklyInvitation?.let { meeting ->
+            dev.forgesworn.kithmoot.ui.room.WeeklyMeetingInvitationDialog(meeting, model::closeWeeklyInvitation,
+                onJoin = { model.joinFromUrl(meeting.roomLink) })
+        }
+        if (weeklyEditor && stage == Stage.ROOM && model.mayScheduleWeeklyMeeting(roomState)) {
+            val expected = remember { roomState }
+            dev.forgesworn.kithmoot.ui.room.WeeklyMeetingEditor(
+                roomState.name, create = { model.scheduleWeeklyMeeting(expected, it) },
+                canShare = {
+                    model.room.value.joinUrl == expected.joinUrl && model.canShareRoomInvitation(expected.nativeHosting) &&
+                        model.mayScheduleWeeklyMeeting(model.room.value)
+                },
+                onDismiss = { weeklyEditor = false },
+            )
+        }
+    }
     val workspaceOrigin by model.workspaceOrigin.collectAsState()
     val workspaceProjectsRequest by model.workspaceProjectsRequest.collectAsState()
     val videos by model.videos.collectAsState()
@@ -1262,11 +1283,18 @@ fun KithMootApp(
                 }
                 Box(Modifier.weight(1f).fillMaxHeight().then(if (roomRail) Modifier.consumeWindowInsets(RAIL_SIDE) else Modifier)) {
             roomUiState.SaveableStateProvider("${roomState.selfParticipant}:${roomState.roomId}") {
+                val canManagePolls = roomState.nodeHosted?.let { it.keeper && !it.pendingClose } == true &&
+                    !roomState.privateConversation && !roomState.conferenceEnded && !lockedCallOnly && !inPictureInPicture && !callAnswering
+                var pollHost by remember(model, roomState.roomId, roomState.selfParticipant, canManagePolls) {
+                    mutableStateOf<dev.forgesworn.kithmoot.node.NodePollHost?>(null)
+                }
+                pollHost?.let { NodePollDialog(it) { pollHost = null } }
                 RoomScreen(
                     onCallDiagnostics = { model.launchDiagnostics(DiagnosticSymptom.CALL) },
                     onAnswerNodeAdmission = model::answerNodeAdmission,
                     onRemoveNodeMember = model::removeNodeMember,
                     onCloseNodeRoom = model::closeNodeRoom,
+                    onOpenVeilPolls = if (canManagePolls) ({ pollHost = model.openNodePollHost() }) else null,
                     onMoveRoomToNode = model::moveCurrentRoomToNode,
                     filesLine = roomState.roomFilesLine ?: startState.files.roomLine(),
                     onSpryShare = model::setSpryShare,
@@ -1415,8 +1443,19 @@ fun KithMootApp(
                         it.roomId == roomState.roomId && it.participant == roomState.selfParticipant
                     }?.let { board ->
                         @Composable { onBack: () -> Unit, onInvite: () -> Unit ->
+                            var card by remember(board) { mutableStateOf<dev.forgesworn.kithmoot.board.RoomBoardCard?>(null) }
+                            LaunchedEffect(board) { model.boardAssignment.collect { card = it } }
                             dev.forgesworn.kithmoot.ui.room.RoomBoardPane(board, onBack, onInvite, model.boardInvite,
                                 discussed = model.boardDiscuss)
+                            card?.let { selected ->
+                                dev.forgesworn.kithmoot.ui.room.RoomBoardAssignmentDialog(roomState, selected,
+                                    onSubmit = { operation ->
+                                        if (model.roomBoard.value === board) model.submitWork(null, operation, null)
+                                        else card = null
+                                    },
+                                    onDismiss = { card = null },
+                                )
+                            }
                         }
                     },
                     onMintOwnInvitation = model::mintOwnInvitation,
@@ -1427,6 +1466,7 @@ fun KithMootApp(
                     onResendNativeRetirement = model::resendNativeRetirement,
                     onRecoverNativePending = model::recoverNativePendingUpdate,
                     onCanShareInvitation = model::canShareRoomInvitation,
+                    onScheduleWeeklyMeeting = if (model.mayScheduleWeeklyMeeting(roomState)) { { weeklyEditor = true } } else null,
                     inPictureInPicture = inPictureInPicture,
                     onPopOut = onPopOut,
                     lockedCallOnly = lockedCallOnly,

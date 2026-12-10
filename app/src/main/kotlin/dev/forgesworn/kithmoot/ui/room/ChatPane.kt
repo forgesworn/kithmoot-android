@@ -635,7 +635,8 @@ fun ChatPane(
                                 // A link takes its own tap; anywhere else the bubble's tap and hold still open reactions.
                                 val messageText = if (r.retracted) "Message retracted" else artworkMessageText(message.body, message.artwork)
                                 if (messageText.isNotEmpty()) PackMessageText(messageText, modifier = Modifier.onGloballyPositioned { dev.forgesworn.kithmoot.StartupTiming.readable() }, style = MaterialTheme.typography.bodyLarge,
-                                    color = if (r.retracted) metaInk else bubbleInk, linkColor = if (mine) tokens.onMine else MaterialTheme.colorScheme.primary)
+                                    color = if (r.retracted) metaInk else bubbleInk, linkColor = if (mine) tokens.onMine else MaterialTheme.colorScheme.primary,
+                                    allowStandaloneEmoji = message.attachments.isEmpty() && message.artwork.isEmpty())
                                 if (!r.retracted) message.attachments.forEachIndexed { attachmentIndex, attachment ->
                                     val open = { expandedImage = ExpandedAttachment(refOf(r.original), attachmentIndex, attachment) }
                                     when (attachmentPresentation(attachment)) {

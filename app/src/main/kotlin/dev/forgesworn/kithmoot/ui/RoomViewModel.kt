@@ -1,9 +1,11 @@
 package dev.forgesworn.kithmoot.ui
 
 import dev.forgesworn.kithmoot.protocol.DisplayName
+import dev.forgesworn.kithmoot.protocol.WeeklyMeeting
 import dev.forgesworn.kithmoot.protocol.VeilDeviceRequest
 import dev.forgesworn.kithmoot.node.NodeVeilCancelled
 import dev.forgesworn.kithmoot.node.NodeVeilController
+import dev.forgesworn.kithmoot.node.NodePollHost
 import dev.forgesworn.kithmoot.node.authoriseRoomDevice
 import dev.forgesworn.kithmoot.session.dmPeer
 
@@ -280,6 +282,7 @@ import dev.forgesworn.kithmoot.relay.RelayPolicy
 import dev.forgesworn.kithmoot.relay.TorCarrierTimings
 import dev.forgesworn.kithmoot.relay.TorOnlyRelayUrls
 import dev.forgesworn.kithmoot.protocol.BothyPairing
+import dev.forgesworn.kithmoot.service.CallMicrophoneService
 import dev.forgesworn.kithmoot.service.ScreenShareService
 import dev.forgesworn.kithmoot.session.ChatMessage
 import dev.forgesworn.kithmoot.session.KIND_CHAT
@@ -817,6 +820,7 @@ data class RoomState(
      *  can talk or show video. See protocol/Meeting.kt. */
     val meetingOn: Boolean = false,
     val broadcastNotice: BroadcastGuestNotice? = null,
+    val callDeclineNotice: String? = null,
     /** This person may use a microphone, camera or screen share: always,
      *  outside meeting mode. */
     val meetingSpeaker: Boolean = true,
@@ -1360,7 +1364,14 @@ class RoomViewModel @JvmOverloads constructor(
             else -> DiagnosticFinding(DiagnosticStage.MEDIA, DiagnosticOutcome.UNKNOWN, DiagnosticCode.CALL_NEEDS_ANOTHER_PERSON,
                 "Two-way audio and video need another person.", "Join the same call and check audio and video in both directions.")
         }
-        return listOf(routeResult, relay, media)
+        val incomingAudio = engine?.incomingAudioWindows().orEmpty().map { (device, window) ->
+            val person = live.participants.value.firstOrNull { p -> p.devices.any { it.device == device } }
+            val tile = current.tiles.firstOrNull { it.participant == person?.participant }
+            val name = if (tile?.isSelf == true) "your other device" else tile?.cardName?.takeIf { it.isNotBlank() }
+                ?: tile?.name?.takeIf { it.isNotBlank() }
+            name to window
+        }
+        return listOfNotNull(routeResult, relay, media, incomingAudioFinding(incomingAudio))
     }
 
     private fun checkRoomList(): DiagnosticFinding {
@@ -1480,7 +1491,12 @@ class RoomViewModel @JvmOverloads constructor(
 
     /** See notifications/IncomingCallRingCoordinator.kt. One per open room,
      *  same as [notifications] above. */
-    private val callRinger = dev.forgesworn.kithmoot.notifications.IncomingCallRingCoordinator(application, source = "room")
+    private val callRinger = dev.forgesworn.kithmoot.notifications.IncomingCallRingCoordinator(
+        application, source = "room",
+        onDecline = { roomId, callId, _ ->
+            session?.takeIf { it.room.roomId == roomId }?.let { runCatching { it.declineCall(callId) } }
+        },
+    )
     // Declared before init, whose collectors run at once on Main.immediate.
     /** Held by Telecom: a phone call answered over this one. Remote sound is
      *  silenced (see the remote audio collector in startMedia) and a live
@@ -1492,7 +1508,11 @@ class RoomViewModel @JvmOverloads constructor(
     @Volatile private var micMutedForHold = false
 
     val callRingBanner: StateFlow<dev.forgesworn.kithmoot.notifications.IncomingCall?> get() = callRinger.banner
-    fun dismissCallRingBanner() = callRinger.dismissBanner()
+    fun dismissCallRingBanner() {
+        val ringing = callRinger.banner.value
+        callRinger.dismissBanner()
+        ringing?.let { runCatching { session?.declineCall(it.id) } }
+    }
     fun answerCallRingBanner() = callRinger.dismissBanner(answered = true)
     fun setCallRingForeground(foreground: Boolean) { callRinger.foreground = foreground }
     fun callRingMode(roomId: String) = callRinger.modeFor(roomId)
@@ -1898,6 +1918,20 @@ class RoomViewModel @JvmOverloads constructor(
         requireNotNull(runtime.rekeys).remove(person, live)
         // The account's other devices keep this room too: they hear of the removal at once.
         changeRoomBookmarks { shareOwners(it) }
+    }
+    internal fun openNodePollHost(): NodePollHost? {
+        val runtime = nodeLiveRoom ?: return null
+        val live = session ?: return null
+        val actor = accountSigner
+        val participant = live.identity.participant
+        fun current(): Boolean = nodeLiveRoom === runtime && session === live && accountSigner === actor && runtime.permitted() &&
+            _room.value.nodeHosted?.pendingClose == false && (runtime.node.endsAt?.let { it > epochSeconds() } ?: true)
+        if (runtime.keeper == null || !current()) return null
+        return NodePollHost(runtime.node, selectedWebApp.joinBase, ::epochSeconds, ::current) {
+            nodeStore.custody(participant, runtime.node.room)?.takeIf {
+                it.node.event.id == runtime.node.event.id && it.pendingClose == null && it.pendingRekey == null
+            }?.rootKey
+        }
     }
     internal fun closeNodeRoom() = runNodeAction { runtime, live ->
         val actor = accountSigner
@@ -2488,6 +2522,8 @@ class RoomViewModel @JvmOverloads constructor(
     private val _boardInvite = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     /** The board's Invite people: the room's own invitation. */
     val boardInvite: kotlinx.coroutines.flow.SharedFlow<Unit> = _boardInvite
+    private val _boardAssignment = MutableSharedFlow<dev.forgesworn.kithmoot.board.RoomBoardCard>(extraBufferCapacity = 1)
+    internal val boardAssignment = _boardAssignment.asSharedFlow()
     /** Export board's file on its way to wherever the person keeps it: the board's page has no downloads, so the
      *  screen asks with the system's save screen (board/RoomBoardSaves.kt). */
     private val boardSaves = dev.forgesworn.kithmoot.board.RoomBoardSaves<android.net.Uri>(viewModelScope,
@@ -6485,9 +6521,21 @@ class RoomViewModel @JvmOverloads constructor(
         } ?: ProjectAccountSnapshot())
     }
 
+    private val _weeklyInvitation = MutableStateFlow<WeeklyMeeting.Invitation?>(null)
+    internal val weeklyInvitation = _weeklyInvitation.asStateFlow()
+    internal fun closeWeeklyInvitation() { _weeklyInvitation.value = null }
+
     /** Joins from a pasted or tapped link. The one entry point for both. */
     fun joinFromUrl(raw: String) {
         val url = raw.trim()
+        closeWeeklyInvitation()
+        if (WeeklyMeeting.isWeeklyLink(url)) {
+            val meeting = WeeklyMeeting.read(url, epochSeconds())
+            _start.update { it.copy(joinUrl = "") }
+            if (meeting != null) _weeklyInvitation.value = meeting
+            else showNotice("This weekly invitation could not be opened. Ask the host for the complete link.")
+            return
+        }
         if (url.isNotEmpty()) cancelNodeJoin()
         val linkNow = epochSeconds()
         diagnosticEntry = null
@@ -8341,8 +8389,10 @@ class RoomViewModel @JvmOverloads constructor(
                 // Roster-only emissions reuse the same chat list; resolving it
                 // again for a notice is wasted work.
                 var acceptedChat: List<dev.forgesworn.kithmoot.session.ChatMessage>? = null
-                combine(live.participants, live.chat) { people, chat -> people to chat }
-                    .collect { (people, chat) ->
+                var declineCallId: String? = null
+                val shownDeclines = mutableSetOf<String>()
+                combine(live.participants, live.chat, live.ringDeclines) { people, chat, declines -> Triple(people, chat, declines) }
+                    .collect { (people, chat, ringDeclines) ->
                         shownChat = chat
                         if (!chatOnly && chat !== acceptedChat) { acceptedChat = chat; notifications.accept(chat) }
                         // Best-effort, for the background call listener's caller
@@ -8358,6 +8408,22 @@ class RoomViewModel @JvmOverloads constructor(
                         // The room's current call is the head of the same list
                         // every other client picks from - see RoomSession.calls.
                         val current = callsOf(people).firstOrNull()
+                        val ownCall = live.currentCall()
+                        if (declineCallId != ownCall?.id) {
+                            declineCallId = ownCall?.id
+                            shownDeclines.clear()
+                            _room.update { it.copy(callDeclineNotice = null) }
+                        }
+                        if (session === live && ownCall != null && epochSeconds() - ownCall.since < 60) {
+                            val declines = ringDeclines.filterValues { it == ownCall.id }.keys +
+                                people.filter { person -> person.devices.any { it.callDeclined == ownCall.id } }.map { it.participant }
+                            for (participant in declines) {
+                                if (participant == who.participant || people.any { it.participant == participant && it.call?.id == ownCall.id } ||
+                                    !shownDeclines.add(participant)) continue
+                                val label = dev.forgesworn.kithmoot.notifications.CallerNames.label(getApplication(), participant)
+                                _room.update { it.copy(callDeclineNotice = "$label declined the call.") }
+                            }
+                        }
                         val onCall = current?.devices.orEmpty()
                         // A person's devices answer as one: once any of them is
                         // on the call, none of the others rings for it, whoever
@@ -8872,6 +8938,12 @@ class RoomViewModel @JvmOverloads constructor(
                 }
             }
             launch {
+                media.localMedia.tracks.map { local -> local.any { it.role == Roles.MIC } }
+                    .distinctUntilChanged().drop(1).collect { hasMicrophone ->
+                        if (!hasMicrophone && engine === media) CallMicrophoneService.stop(getApplication())
+                    }
+            }
+            launch {
                 media.audioRouting.loudspeakerOn.collect { on ->
                     _room.update { if (session === live && engine === media) it.copy(loudspeakerOn = on) else it }
                 }
@@ -8989,6 +9061,7 @@ class RoomViewModel @JvmOverloads constructor(
 
     /** Tear down peer connections before an old epoch can continue media exchange. */
     private fun disposeRoomMedia(media: WebRtcEngine) {
+        if (engine === media) CallMicrophoneService.stop(getApplication())
         shareDrawingOverlay.close()
         val managed = nodeManagedCall
         if (managed?.engine === media) { managed.dispose(); nodeManagedCall = null }
@@ -9423,7 +9496,10 @@ class RoomViewModel @JvmOverloads constructor(
         opening?.cancel()
         opening = null
         // Both belong to the call's instance; a chat-only room has neither.
-        if (!chatOnly) ScreenShareService.stop(getApplication())
+        if (!chatOnly) {
+            ScreenShareService.stop(getApplication())
+            CallMicrophoneService.stop(getApplication())
+        }
         dropCallRelays()
         engine?.let(::disposeRoomMedia)
         engine = null
@@ -9778,7 +9854,7 @@ class RoomViewModel @JvmOverloads constructor(
         val startup = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             var file: java.io.File? = null
             var noticeId: String? = null
-            var installed = false
+            val installed = AtomicBoolean(false)
             var preparedCapture: dev.forgesworn.kithmoot.media.recording.CallAudioCapture? = null
             try {
                 val source = recordingApplication.recordings.begin(
@@ -9787,7 +9863,10 @@ class RoomViewModel @JvmOverloads constructor(
                     discardAt = originalState.endsAt?.takeIf { originalState.destruct })
                 file = source
                 val recordingNotice = work.startRecording(layout?.wire ?: "audio",
-                    stillAllowed = { nativeRecordingGeneration == ticket && (layout == null || appVisible) &&
+                    // A gallery recording can only start in the foreground.
+                    // Once capture is installed, its warning stays active while
+                    // visibility pauses the capture and until the owner stops it.
+                    stillAllowed = { nativeRecordingGeneration == ticket && (layout == null || appVisible || installed.get()) &&
                         originalSession.currentCall()?.id == origin.call &&
                         (originalSession.epochState.value as? dev.forgesworn.kithmoot.session.RoomEpochState.Active)?.epoch == originalEpoch &&
                         (!liveWarnings || originalSession.liveRecordingCompatible(origin.call)) },
@@ -9845,7 +9924,7 @@ class RoomViewModel @JvmOverloads constructor(
                     nativeRecordingOwner = NativeRecordingOwner(recordingId, media, work, source, capture, origin, layout, captureKey, captureName, speaker)
                     nativeRecordingStarting = false
                     nativeRecordingStartJob = null
-                    installed = true
+                    installed.set(true)
                     _room.update { it.copy(nativeRecording = true, nativeRecordingPaused = false, nativeRecordingBusy = false, nativeRecordingPreparing = false) }
                     capture
                 }
@@ -9869,7 +9948,7 @@ class RoomViewModel @JvmOverloads constructor(
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { if (engine === media && nativeRecordingGeneration == ticket) note(error.message ?: "Recording could not start.") }
             finally {
-                if (!installed) withContext(NonCancellable) {
+                if (!installed.get()) withContext(NonCancellable) {
                     preparedCapture?.let { runCatching { it.discard() } }
                     file?.let { runCatching { recordingApplication.recordings.abandon(it) } }
                     noticeId?.let { runCatching { work.stopRecording(it) } }
@@ -10602,6 +10681,7 @@ class RoomViewModel @JvmOverloads constructor(
                 // round leaves a device advertising tracks for a call it has
                 // just said it is not on.
                 engine?.setCallActive(false)
+                CallMicrophoneService.stop(getApplication())
                 ScreenShareService.stop(getApplication())
                 // Local hang-up must complete even during a relay outage or rekey.
                 runCatching { live.release(Roles.MIC) }
@@ -10772,7 +10852,7 @@ class RoomViewModel @JvmOverloads constructor(
      * stays on this device while the microphone is on another.
      */
     private fun startClaimedMicrophone(live: RoomSession, media: dev.forgesworn.kithmoot.media.LocalMedia, heldSound: Boolean, muted: Boolean = false) {
-        if (media.startMicrophone(muted = muted) == null) {
+        if (!startCallMicrophone(media, muted)) {
             live.release(Roles.MIC)
             if (!heldSound) live.release(Roles.MONITOR)
             note("The microphone would not start.")
@@ -10789,12 +10869,25 @@ class RoomViewModel @JvmOverloads constructor(
         val media = engine?.localMedia ?: return
         // Claimed beside the speaker in takeJoinRoles, unless the clocks refused that.
         if (!claimed) live.claim(Roles.MIC)
-        if (media.startMicrophone() == null) {
+        if (!startCallMicrophone(media)) {
             live.release(Roles.MIC)
             note("The microphone would not start.")
         }
     }
 
+
+    private fun startCallMicrophone(media: dev.forgesworn.kithmoot.media.LocalMedia, muted: Boolean = false): Boolean {
+        if (appVisible && !CallMicrophoneService.start(getApplication())) {
+            note("Keep KithMoot open to use the microphone on this call.")
+        }
+        var started = false
+        try {
+            started = media.startMicrophone(muted) != null
+            return started
+        } finally {
+            if (!started) CallMicrophoneService.stop(getApplication())
+        }
+    }
 
     /**
      * The mic button's one action, three states.
@@ -10893,11 +10986,17 @@ class RoomViewModel @JvmOverloads constructor(
             if (appVisible != visible) recordingVisibilityRevision.incrementAndGet()
             appVisible = visible
         }
+        runCatching { session?.setCallAway(!visible) }
         if (!visible) broadcastGuest?.retire()
         roomTrace?.record(RelayTraceEvent.VISIBILITY, if (visible) 1 else 0)
         // Back in front of the person, perhaps after a night: renew this
         // device's credential now if the wall clock says it is due.
-        if (visible) session?.checkCredential(dev.forgesworn.kithmoot.session.CredentialMoment.RESUME)
+        if (visible) {
+            session?.checkCredential(dev.forgesworn.kithmoot.session.CredentialMoment.RESUME)
+            if (engine?.localMedia?.tracks?.value?.any { it.role == Roles.MIC } == true) {
+                CallMicrophoneService.start(getApplication())
+            }
+        }
         if (!visible) {
             val video = synchronized(nativeRecordingLock) { nativeRecordingOwner?.layout != null }
             if (video) {
@@ -11859,16 +11958,18 @@ class RoomViewModel @JvmOverloads constructor(
         // Its own, so the page can finish writing its copy after the room's own work has stopped.
         val boardScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
         fun isCurrentBoard(): Boolean = session === live && _roomBoard.value?.roomId == roomId
+        val canAssign = !privateChat && who is PrimaryIdentity && !chatOnly && roomWork != null
         val board = dev.forgesworn.kithmoot.board.RoomBoard(screen?.get() ?: getApplication(), boardScope, roomId, who.participant) { send ->
             // The credential as it stands, with a quiet renewal nudged: the board sends when nobody pressed anything,
             // so it never brings a signer app up. One that has run out waits for the room's own renewal.
             dev.forgesworn.kithmoot.board.RoomBoardBridge(roomId, who.participant, who.deviceSecretKey,
                 { live.checkCredential(dev.forgesworn.kithmoot.session.CredentialMoment.TICK); live.identity.credential },
                 transport, vault, boardScope, send, live.epochKeys(), policy = policy, ends = ends,
-                offers = dev.forgesworn.kithmoot.board.RoomBoardBridge.Offers(invite = !privateChat, save = true),
+                offers = dev.forgesworn.kithmoot.board.RoomBoardBridge.Offers(invite = !privateChat, assign = canAssign, save = true),
                 hooks = dev.forgesworn.kithmoot.board.RoomBoardBridge.Hooks(
                     discuss = { card -> if (isCurrentBoard()) _boardDiscuss.value = card.title },
                     invite = { if (isCurrentBoard()) _boardInvite.tryEmit(Unit) },
+                    assign = { card -> if (isCurrentBoard() && canAssign) _boardAssignment.tryEmit(card) },
                     save = { name, bytes -> if (isCurrentBoard()) boardSaves.keep(name, bytes) else dev.forgesworn.kithmoot.board.RoomBoardSaves.DROPPED }))
         }
         roomBoardScope = boardScope
@@ -13343,6 +13444,43 @@ class RoomViewModel @JvmOverloads constructor(
             state.roomId == expected.binding.room && controller.canShareObservedInvitation(expected)
     }
 
+    internal fun mayScheduleWeeklyMeeting(state: RoomState): Boolean =
+        state.canShareInvitation && state.route.internet && state.endsAt == null &&
+            !state.anonymous && !state.chatOnly && !state.quiet &&
+            (state.nativeHosting != null || state.nodeHosted?.keeper == true || state.canRotateInvitation)
+
+    internal suspend fun scheduleWeeklyMeeting(expected: RoomState, schedule: WeeklyMeeting.Schedule): WeeklyMeeting.Invitation {
+        val live = checkNotNull(session)
+        val address = selectedWebApp
+        val node = nodeLiveRoom
+        val native = nativeKeeperEntry
+        fun stillSelected(): Boolean {
+            val current = _room.value
+            return appVisible && session === live && nodeLiveRoom === node && nativeKeeperEntry === native &&
+                selectedWebApp === address && expected.joinUrl == current.joinUrl &&
+                current.nativeHosting == expected.nativeHosting && mayScheduleWeeklyMeeting(current)
+        }
+        check(stillSelected()) { "The room invitation has changed. Open it again." }
+        val meeting = withContext(Dispatchers.IO) {
+            check(stillSelected()) { "The room invitation has changed. Open it again." }
+            if (native != null) {
+                native.scheduleWeeklyMeeting(checkNotNull(expected.nativeHosting), expected.joinUrl, schedule)
+            } else {
+                val authority = if (node != null) {
+                    check(node.keeper != null && node.permitted())
+                    nodeStore.custody(live.identity.participant, node.node.room)?.takeIf {
+                        it.node.event.id == node.node.event.id && it.pendingClose == null && it.pendingRekey == null
+                    }?.rootKey
+                } else roomInvitationHost?.takeIf { it.delegation.isEmpty() }?.inviterSecretKey?.copyOf()
+                check(authority != null) { "Only the room host can schedule a meeting." }
+                try { WeeklyMeeting.create(expected.joinUrl, schedule, authority, epochSeconds()) }
+                finally { authority.fill(0) }
+            }
+        }
+        check(stillSelected()) { "The room invitation has changed. Open it again." }
+        return meeting
+    }
+
     /** Uses the native source's complete audience; no legacy host key. */
     fun changeNativeRoomKey(expected: NativeHostingState) = changeNativeMembers(expected, emptyList())
 
@@ -13803,6 +13941,7 @@ class RoomViewModel @JvmOverloads constructor(
      */
     private fun adoptRoomCall(pressed: Boolean) {
         val live = session ?: return
+        live.setCallAway(!appVisible)
         // Never while a leave is settling. See leaveCall.
         if (leavingCall) {
             Log.i(JOIN_LOG, "call adopt skipped reason=leave-in-flight")

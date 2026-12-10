@@ -44,5 +44,5 @@ internal fun TileMicrophone(
     AudioSignal("${context.nameOf(tile)} microphone", signal.reading.level,
         signal.status, waveform = signal.reading.waveform, showLabel = false, inlineMeter = inlineMeter,
         describeLocalMic = tile.isSelf && (tile.micDevice == null || tile.micDevice == context.selfDevice),
-        textColor = textColor, compactStatus = compactStatus)
+        textColor = textColor, compactStatus = compactStatus, away = tile.callAway)
 }

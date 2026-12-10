@@ -55,6 +55,18 @@ object IncomingCallRinger {
     private val handler = Handler(Looper.getMainLooper())
     private val timeouts = mutableMapOf<String, Runnable>()
 
+    private data class DeclineAction(val callId: String, val until: Long, val send: () -> Unit)
+    private val declines = java.util.concurrent.ConcurrentHashMap<String, DeclineAction>()
+
+    internal fun onDecline(roomId: String, callId: String, until: Long, send: () -> Unit) {
+        declines[roomId] = DeclineAction(callId, until, send)
+    }
+
+    internal fun decline(roomId: String, callId: String) {
+        val action = declines[roomId]?.takeIf { it.callId == callId } ?: return
+        if (declines.remove(roomId, action) && System.currentTimeMillis() < action.until) action.send()
+    }
+
     fun channel(context: Context) {
         val channel = NotificationChannel(CHANNEL_ID, "Incoming calls", NotificationManager.IMPORTANCE_HIGH)
         channel.description = "A call starting in a room you have open on this device."
@@ -158,6 +170,7 @@ object IncomingCallRinger {
             handler.post { stop(context, roomId, reason) }
             return
         }
+        declines.remove(roomId)
         CallTelecom.ringStopped(roomId, reason)
         cancelTimeout(roomId)
         NotificationManagerCompat.from(context).cancel(roomId, NOTIFICATION_ID)

@@ -111,11 +111,17 @@
                 <data android:scheme="https" />
                 <data android:host="kithmoot.forgesworn.dev" />
                 <data android:host="kithmoot.app" />
-                <data android:pathPrefix="/j" />
+                <!-- Only the room entry points belong to the app. Ballot and
+                     result pages under /j/ open in the browser. -->
+                <data android:path="/j" />
+                <data android:path="/j/" />
+                <data android:path="/j/index.html" />
+                <data android:path="/n/weekly.html" />
                 <!-- The short-link page: the same invitation in its short
                      form. Opened here, it is read from the fragment and kept
                      on /j, so the browser's hop through /n is never needed. -->
-                <data android:pathPrefix="/n/" />
+                <data android:path="/n/" />
+                <data android:path="/n/index.html" />
             </intent-filter>
 
             <!-- The scheme form, for anywhere an https link would be swallowed
@@ -166,6 +172,11 @@
             android:name=".media.recording.IsolatedRecordingPlayerService"
             android:exported="false"
             android:process="dev.forgesworn.kithmoot.recording.playback" />
+
+        <service
+            android:name=".service.CallMicrophoneService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
         <service
             android:name=".service.ScreenShareService"

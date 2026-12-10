@@ -167,4 +167,7 @@ private val familiarDrawings = mapOf(
     ":fs_vitark_still:" to R.drawable.fm_fs_vitark_still,
     ":fs_vitark_record:" to R.drawable.fm_fs_vitark_record,
 )
-fun familiarArtworkDrawable(emoji: String): Int? = familiarDrawings[emoji.replace("\uFE0F", "")] ?: roomArtDrawables[emoji.replace("\uFE0F", "")]
+fun familiarArtworkDrawable(emoji: String): Int? {
+    val canonical = emoji.replace("\uFE0F", "")
+    return emojiLibraryDrawables[canonical] ?: familiarDrawings[canonical] ?: roomArtDrawables[canonical]
+}

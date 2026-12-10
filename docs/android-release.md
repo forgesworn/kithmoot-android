@@ -1,3 +1,27 @@
+## 0.6.230 (253) — Room polls and weekly meetings
+
+In a room you keep on your KithMoot node, open **More → Veil polls** to open a
+poll, share ballots and publish the verified result. Ballots and results open
+in the browser.
+
+Schedule a weekly meeting from a standing room and add its recurrence to your
+calendar. Private joining links are optional in your calendar.
+
+Use **Assign** on a board card to start an agent task draft. If someone’s
+incoming audio breaks up, their connection details can show it.
+
+## 0.6.229 (252) — Pride emoji and face skin tones
+
+Choose from Pride, Neurodiversity and Availability in the emoji picker.
+The skin tone setting now includes 46 faces. Send one emoji on its own
+to show it at a larger size with its name.
+
+## 0.6.228 (251) — Call declines and Away status
+
+An explicit decline gives the caller feedback, including when you decline a
+call from another room. Switching apps marks you as Away. An enabled microphone
+uses an Android foreground service during an internet call.
+
 ## 0.6.227 (250) — Recover stalled call connections
 
 If a call connection stalls after both devices answer, Android can try

@@ -259,11 +259,13 @@ fun RoomScreen(
     onAnswerNodeAdmission: (String, Boolean) -> Unit = { _, _ -> },
     onRemoveNodeMember: (String) -> Unit = {},
     onCloseNodeRoom: () -> Unit = {},
+    onOpenVeilPolls: (() -> Unit)? = null,
     onMoveRoomToNode: () -> Unit = {},
     onRetireNativeInvitation: ((NativeHostingState) -> Unit)? = null,
     onResendNativeRetirement: ((NativeHostingState, String) -> Unit)? = null,
     onRecoverNativePending: ((NativeHostingState) -> Unit)? = null,
     onCanShareInvitation: (NativeHostingState?) -> Boolean = { it == null },
+    onScheduleWeeklyMeeting: (() -> Unit)? = null,
     onReplaceNativeInvitation: ((NativeHostingState) -> Unit)? = null,
     onChooseFacePrivacy: (dev.forgesworn.kithmoot.media.effects.FacePrivacyMode) -> Unit = {},
     /** Whether this room is pinned in Chats; null when it is not saved on this phone, so cannot be. */
@@ -359,11 +361,13 @@ fun RoomScreen(
         onAnswerNodeAdmission = onAnswerNodeAdmission,
         onRemoveNodeMember = onRemoveNodeMember,
         onCloseNodeRoom = onCloseNodeRoom,
+        onOpenVeilPolls = onOpenVeilPolls,
         onMoveRoomToNode = onMoveRoomToNode,
         onRetireNativeInvitation = onRetireNativeInvitation,
         onResendNativeRetirement = onResendNativeRetirement,
         onRecoverNativePending = onRecoverNativePending,
         onCanShareInvitation = onCanShareInvitation,
+        onScheduleWeeklyMeeting = onScheduleWeeklyMeeting,
         onReplaceNativeInvitation = onReplaceNativeInvitation,
         onChooseFacePrivacy = onChooseFacePrivacy,
         pinned = pinned,
@@ -446,11 +450,13 @@ private class RoomScreenActions(
     val onAnswerNodeAdmission: (String, Boolean) -> Unit,
     val onRemoveNodeMember: (String) -> Unit,
     val onCloseNodeRoom: () -> Unit,
+    val onOpenVeilPolls: (() -> Unit)?,
     val onMoveRoomToNode: () -> Unit,
     val onRetireNativeInvitation: ((NativeHostingState) -> Unit)?,
     val onResendNativeRetirement: ((NativeHostingState, String) -> Unit)?,
     val onRecoverNativePending: ((NativeHostingState) -> Unit)?,
     val onCanShareInvitation: (NativeHostingState?) -> Boolean,
+    val onScheduleWeeklyMeeting: (() -> Unit)?,
     val onReplaceNativeInvitation: ((NativeHostingState) -> Unit)?,
     val onChooseFacePrivacy: (dev.forgesworn.kithmoot.media.effects.FacePrivacyMode) -> Unit,
     val pinned: Boolean?,
@@ -659,6 +665,9 @@ private fun RoomScreenContent(
                 note = state.inviteNote,
                 onMintOwnLink = if (state.canMintOwnLink) actions.onMintOwnInvitation else null,
                 onRecoverExposedLink = actions.onRecoverExposedLink.takeIf { state.canRecoverExposedLink },
+                onScheduleWeeklyMeeting = actions.onScheduleWeeklyMeeting?.let { open ->
+                    { inviteOpen = false; open() }
+                },
             )
         }
     }
@@ -692,6 +701,7 @@ private fun RoomScreenContent(
         canAddToProject = actions.onAddToProject != null,
         notifications = actions.notify != null,
         account = actions.accountMenu != null,
+        veilPolls = actions.onOpenVeilPolls != null,
     )
     var accountOpen by remember(state.roomId) { mutableStateOf(false) }
     var notifyOpen by rememberSaveable(state.roomId) { mutableStateOf(false) }
@@ -877,6 +887,7 @@ private fun RoomScreenContent(
                         RoomMenuItem.NOTIFICATIONS -> notifyOpen = true
                         RoomMenuItem.SEARCH -> { callOpen = false; workOpen = false; boardOpen = false; actions.onSearch() }
                         RoomMenuItem.INVITE -> if (shareAllowed()) inviteOpen = true
+                        RoomMenuItem.VEIL_POLLS -> actions.onOpenVeilPolls?.invoke()
                         RoomMenuItem.NEW_TASK -> { callOpen = false; workOpen = true }
                         RoomMenuItem.PIN -> actions.onPin(true)
                         RoomMenuItem.UNPIN -> actions.onPin(false)
@@ -928,6 +939,10 @@ private fun RoomScreenContent(
                     onJoin = ::startOrJoin,
                 )
             }
+        }
+        if (state.onCall && !actions.inPictureInPicture) state.callDeclineNotice?.let { decline ->
+            Text(decline, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium)
         }
         // On the call view the control bar carries Leave, so this row is only
         // for joining from it, and for saying what is happening while it changes.

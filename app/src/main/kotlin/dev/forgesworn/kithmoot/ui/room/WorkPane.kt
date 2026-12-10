@@ -4,11 +4,15 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import dev.forgesworn.kithmoot.board.RoomBoardCard
 import dev.forgesworn.kithmoot.session.SharedAssignment
 import dev.forgesworn.kithmoot.session.assignmentText
 import dev.forgesworn.kithmoot.ui.RoomState
@@ -21,7 +25,7 @@ fun WorkPane(state:RoomState,onSubmit:(String?,JsonObject,String?)->Unit,onRetry
     var creating by rememberSaveable(state.roomId){mutableStateOf(false)}
     var submittedAt by rememberSaveable(state.roomId){mutableStateOf(-1L)}
     LaunchedEffect(state.workCompleted){if(submittedAt>=0&&state.workCompleted>submittedAt){creating=false;submittedAt=-1}}
-    val canUpdate=state.work.ready&&!state.workBusy&&state.work.pendingSends==0&&!state.secondary&&state.movedOn==null
+    val canUpdate = canUpdateRoomWork(state)
     val selected = state.work.assignments.find { it.id == targetAssignment }
     val listState = rememberLazyListState()
     var targetScrolled by remember(targetAssignment, targetRequest) { mutableStateOf(false) }
@@ -79,20 +83,51 @@ fun WorkPane(state:RoomState,onSubmit:(String?,JsonObject,String?)->Unit,onRetry
     }
 }
 
+private fun canUpdateRoomWork(state: RoomState): Boolean =
+    state.work.ready && !state.workBusy && state.work.pendingSends == 0 && !state.secondary && state.movedOn == null
+
 @Composable
-private fun NewAssignment(state:RoomState,enabled:Boolean,onCreate:(JsonObject)->Unit) {
+internal fun RoomBoardAssignmentDialog(state: RoomState, card: RoomBoardCard,
+    onSubmit: (JsonObject) -> Unit, onDismiss: () -> Unit,
+) {
+    var submittedAt by remember(card) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(state.workCompleted) {
+        if (submittedAt?.let { state.workCompleted > it } == true) onDismiss()
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Assign board card") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+                    NewAssignment(state, canUpdateRoomWork(state), card) {
+                        submittedAt = state.workCompleted
+                        onSubmit(it)
+                    }
+                }
+                (state.workError ?: state.work.error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (state.work.pendingSends > 0) Text("A saved update is waiting for confirmation. Retry it in Tasks.")
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+@Composable
+private fun NewAssignment(state:RoomState,enabled:Boolean,card:RoomBoardCard?=null,onCreate:(JsonObject)->Unit) {
     val actions=state.workActions.filter{a->state.tiles.any{it.participant==a.owner}}
     var selected by rememberSaveable(state.roomId){mutableStateOf("")}
     var expanded by remember{mutableStateOf(false)}
-    var objective by rememberSaveable(state.roomId){mutableStateOf("")}
-    var criteria by rememberSaveable(state.roomId){mutableStateOf("")}
+    var objective by rememberSaveable(state.roomId,card?.id){mutableStateOf(card?.title?.trim()?.take(1000).orEmpty())}
+    var criteria by rememberSaveable(state.roomId,card?.id){mutableStateOf(card?.description?.trim()?.take(2000).orEmpty())}
     var inputJson by rememberSaveable(state.roomId,selected){mutableStateOf("{}")}
     val action=actions.find{"${it.owner}:${it.id}"==selected}
     val inputs=Json.parseToJsonElement(inputJson).jsonObject
     val fields=action?.definition?.get("inputs")?.jsonArray.orEmpty()
     val valid=action!=null&&objective.isNotBlank()&&objective.length<=1000&&criteria.isNotBlank()&&criteria.length<=2000&&fields.all{field->val f=field.jsonObject;val value=inputs.assignmentText(f.assignmentText("id")!!).orEmpty();value.length<=1000&&(!f.getValue("required").jsonPrimitive.boolean||value.isNotBlank())}
     ElevatedCard {Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-        Text("New shared task",style=MaterialTheme.typography.titleMedium)
+        if (card == null) Text("New shared task",style=MaterialTheme.typography.titleMedium)
         Box {
             OutlinedButton(onClick={expanded=true},enabled=enabled&&actions.isNotEmpty()){Text(action?.let{"${it.agentName} · ${it.label}"}?:"Choose an agent action")}
             DropdownMenu(expanded,onDismissRequest={expanded=false}){

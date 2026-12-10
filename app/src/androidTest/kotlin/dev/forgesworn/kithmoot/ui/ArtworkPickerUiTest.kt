@@ -163,7 +163,7 @@ class ArtworkPickerUiTest {
             capture("emoji-portrait")
             ui.onNodeWithContentDescription("👍 Thumbs up").performClick().performClick()
             ui.onNodeWithText("Keep this draft 👍👍").assertIsDisplayed()
-            ui.onNodeWithContentDescription("Hand colour: Classic yellow").performClick()
+            ui.onNodeWithContentDescription("Skin tone: Classic yellow").performClick()
             ui.onNodeWithText("Dark skin").performClick()
             ui.onNodeWithContentDescription("👍🏿 Thumbs up").performClick()
             ui.onNodeWithText("Keep this draft 👍👍👍🏿").assertIsDisplayed()

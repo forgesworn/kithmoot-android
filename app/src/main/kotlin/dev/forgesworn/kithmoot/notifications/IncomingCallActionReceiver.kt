@@ -11,8 +11,7 @@ import dev.forgesworn.kithmoot.telecom.CallTelecom
  * intents, off [dev.forgesworn.kithmoot.ui.incoming.IncomingCallActivity]'s
  * own buttons).
  *
- * Decline only cancels this device's notification for this call; it never
- * tells the room anything. Both record the call in [HandledCalls], so it
+ * Decline acknowledges the active ring. Both record the call in [HandledCalls], so it
  * does not ring again while it runs, whichever tracker is watching the room.
  */
 class IncomingCallActionReceiver : BroadcastReceiver() {
@@ -21,7 +20,11 @@ class IncomingCallActionReceiver : BroadcastReceiver() {
         val callId = intent.getStringExtra(IncomingCallRinger.EXTRA_CALL_ID).orEmpty()
         HandledCalls.add(roomId, callId)
         // Before the stop: an answered Telecom call must outlive the ring.
-        if (intent.action == ACTION_ANSWER) CallTelecom.answeredInApp(roomId) else CallTelecom.declinedInApp(roomId)
+        if (intent.action == ACTION_ANSWER) CallTelecom.answeredInApp(roomId)
+        else if (intent.action == ACTION_DECLINE) {
+            IncomingCallRinger.decline(roomId, callId)
+            CallTelecom.declinedInApp(roomId)
+        }
         IncomingCallRinger.stop(context, roomId)
         if (intent.action != ACTION_ANSWER) return
         context.startActivity(answerIntent(context, roomId, intent.getStringExtra(IncomingCallRinger.EXTRA_ROOM_NAME).orEmpty(), callId))

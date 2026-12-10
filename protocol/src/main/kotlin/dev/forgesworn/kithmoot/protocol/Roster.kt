@@ -201,6 +201,8 @@ data class RosterEntry(
     /** Random for each uninterrupted attendance on this device. Broadcast
      * consent belongs to this attendance, even when rejoining the same call. */
     val callJoin: String? = null,
+    val callAway: Boolean = false,
+    val callDeclined: String? = null,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("participant", participant)
@@ -237,6 +239,8 @@ data class RosterEntry(
         if (sid != null) put("sid", sid)
         if (call != null) put("call", call.toJson())
         if (call != null && !left) sanitiseCallJoin(callJoin)?.let { put("callJoin", it) }
+        if (call != null && !left && callAway) put("callAway", true)
+        if (!left) sanitiseCallJoin(callDeclined)?.let { put("callDeclined", it) }
     }
 
     companion object {
@@ -292,6 +296,10 @@ data class RosterEntry(
                 // well-formed membership counts, and a malformed one is dropped
                 // rather than carried around as a value nothing can read.
                 call = call,
+                callAway = call != null && !left && json["callAway"].isHonestTrue(),
+                callDeclined = if (!left) sanitiseCallJoin(
+                    (json["callDeclined"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+                ) else null,
                 callJoin = if (call != null && !left) sanitiseCallJoin(
                     (json["callJoin"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
                 ) else null,

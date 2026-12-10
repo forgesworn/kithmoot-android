@@ -251,6 +251,15 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         try { allowed() && invitationAvailable(revision, epoch) }
         catch (_: Exception) { false }
     }
+    fun scheduleWeeklyMeeting(revision: Long, epoch: Int, roomLink: String,
+        schedule: WeeklyMeeting.Schedule,
+    ): WeeklyMeeting.Invitation = lock.withLock {
+        check(allowed() && invitationAvailable(revision, epoch) && ends() == null) {
+            "The room invitation has changed. Open it again."
+        }
+        require(decodeInvitationUrl(roomLink)?.invitation == invitationUnlocked()) { "The room invitation has changed." }
+        WeeklyMeeting.create(roomLink, schedule, material.signer, time())
+    }
     /** Only a fresh IO reader holding this source's exclusive unbound lease.
      * This reads the actual source, never promotes a SavedRoom hint. */
     fun canReadStoredInvitation(): Boolean = lock.withLock {

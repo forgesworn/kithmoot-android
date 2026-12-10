@@ -1,0 +1,51 @@
+{
+  "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+  "created_at": 1796800180,
+  "kind": 30383,
+  "tags": [
+    [
+      "d",
+      "8f5297e4dda6742cc4b8b504eceb3da85b2e0958ac574907e5513d2d0345ff9e"
+    ],
+    [
+      "e",
+      "8f5297e4dda6742cc4b8b504eceb3da85b2e0958ac574907e5513d2d0345ff9e"
+    ],
+    [
+      "rank",
+      "1"
+    ],
+    [
+      "veil-ring",
+      "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+      "e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd13",
+      "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
+    ],
+    [
+      "veil-threshold",
+      "2",
+      "3"
+    ],
+    [
+      "veil-agg",
+      "sum"
+    ],
+    [
+      "veil-version",
+      "2"
+    ],
+    [
+      "veil-sig",
+      "{\"c0\":\"f924028ce58c72a17ba702f1fbd21695797fead573a4fb83580eb75a2f93e319\",\"electionId\":\"veil:v2:a19ae3268a06eba7c19b04f7c0b1cb33574cd7f0845e38cf5ffecec317f8a754:30383:e:8f5297e4dda6742cc4b8b504eceb3da85b2e0958ac574907e5513d2d0345ff9e:8f5297e4dda6742cc4b8b504eceb3da85b2e0958ac574907e5513d2d0345ff9e\",\"message\":\"{\\\"circleId\\\":\\\"a19ae3268a06eba7c19b04f7c0b1cb33574cd7f0845e38cf5ffecec317f8a754\\\",\\\"kind\\\":30383,\\\"metrics\\\":{\\\"rank\\\":0},\\\"proofVersion\\\":\\\"v2\\\",\\\"subject\\\":\\\"8f5297e4dda6742cc4b8b504eceb3da85b2e0958ac574907e5513d2d0345ff9e\\\",\\\"subjectTag\\\":\\\"e\\\",\\\"subjectTagValue\\\":\\\"8f5297e4dda6742cc4b8b504eceb3da85b2e0958ac574907e5513d2d0345ff9e\\\"}\",\"responses\":[\"703243de667a8fbc6f47efe5c0ebcc2a902a5ae24df27fccd4d14f7327887f14\",\"8d17c38d3b0f32cb8d98e80c79234feca9a31fa46a17d66a98439796e8af5836\",\"8a6c2e66ba5c7c3a9a176f6923dd58294f7e9d07208b76ae1683466ef77f52fc\"]}",
+      "03638cbb03079e2e93d6899e6aeb8f3159d1d3abbe67f1b448f498fd191fa99c77"
+    ],
+    [
+      "veil-sig",
+      "{\"c0\":\"5f66203e2ec9658276f9a86cd7a562a42fb2ee199eac4f59bb4c3e56e8dd9541\",\"electionId\":\"veil:v2:a19ae3268a06eba7c19b04f7c0b1cb33574cd7f0845e38cf5ffecec317f8a754:30383:e:8f5297e4dda6742cc4b8b504eceb3da85b2e0958ac574907e5513d2d0345ff9e:8f5297e4dda6742cc4b8b504eceb3da85b2e0958ac574907e5513d2d0345ff9e\",\"message\":\"{\\\"circleId\\\":\\\"a19ae3268a06eba7c19b04f7c0b1cb33574cd7f0845e38cf5ffecec317f8a754\\\",\\\"kind\\\":30383,\\\"metrics\\\":{\\\"rank\\\":1},\\\"proofVersion\\\":\\\"v2\\\",\\\"subject\\\":\\\"8f5297e4dda6742cc4b8b504eceb3da85b2e0958ac574907e5513d2d0345ff9e\\\",\\\"subjectTag\\\":\\\"e\\\",\\\"subjectTagValue\\\":\\\"8f5297e4dda6742cc4b8b504eceb3da85b2e0958ac574907e5513d2d0345ff9e\\\"}\",\"responses\":[\"01caf3c4474303c72fcc2a7ce99f00e35190326f636bbf501448689b6d331295\",\"96c1d03ceaf8daf350fc9520ad016391f4f4c262a9dccf04579cb840a768d0c5\",\"6289ed6b436cff0f8f0b4bdb98e916a75af62559b8631bd8b65b2a71dd4d6015\"]}",
+      "03f7086b10e9e72e7edd04108267004523d60d90636416ba37b66523b1797b7144"
+    ]
+  ],
+  "content": "",
+  "id": "0c1638c13763923d2b5d30103ec0871417b9722b3a7ab83011f8ec60de29ebec",
+  "sig": "5259e096120fab38cee5e5782b564a6e9110e23f04b2e18b74543e1514b3013d026949435237530fb26e29c1929d9e64f637613f8890e3941e0329662bb7ceff"
+}
