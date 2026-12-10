@@ -210,7 +210,12 @@ class MainActivity : ComponentActivity() {
                 nodeHostChoice?.let { choice ->
                     androidx.compose.material3.AlertDialog(
                         onDismissRequest = model::cancelNodeHostChoice,
-                        title = { androidx.compose.material3.Text(if (choice.pendingRoom == null) "Where should this room live?" else "Resume your node room?") },
+                        title = { androidx.compose.material3.Text(when {
+                            choice.pendingRoom == null -> "Where should this room live?"
+                            choice.pendingMode == dev.forgesworn.kithmoot.session.NewRoomCallMode.LIVE_AUDIO -> "Resume your Live audio room?"
+                            choice.pendingMode == dev.forgesworn.kithmoot.session.NewRoomCallMode.MODERATED -> "Resume your moderated room?"
+                            else -> "Resume your node room?"
+                        }) },
                         text = { androidx.compose.material3.Text("${java.net.URI(choice.origin).host} carries this room's messages and calls. You approve new people. Files are off, and the room self-destructs on removal or closure." ) },
                         confirmButton = { androidx.compose.material3.TextButton(onClick = model::chooseNodeRoom) {
                             androidx.compose.material3.Text(if (choice.pendingRoom == null) "Use my node" else "Resume room") } },
@@ -442,7 +447,7 @@ class MainActivity : ComponentActivity() {
                                 onStopRecording = model::stopNativeRecording, onToggleRecordingPause = model::toggleNativeRecordingPause,
                                 videos = callVideos, eglBase = model.eglBase, onSetVolume = model::setCallVolume,
                                 audioActivity = model.audioActivity, microphoneGate = model.microphoneGate,
-                                onStopSharing = model::stopScreenShare)
+                                onStopSharing = model::stopScreenShare, onAnswerBroadcast = model::answerBroadcast)
                         }) else null,
                         callRoomId = callRoom.roomId.takeIf { callStage == Stage.ROOM },
                         onBackToCall = backToCall,

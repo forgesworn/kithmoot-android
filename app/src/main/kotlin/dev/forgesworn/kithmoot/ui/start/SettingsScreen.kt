@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -246,7 +247,7 @@ fun SettingsScreen(
             }
             SettingsPage.CALLS -> CallsPage(callPath, state.hideIpOnCalls, onHideIpOnCalls,
                 publicShown = publicCallRelays != null, nodeSummary = nodeSummary, onOpen = { go(it) })
-            SettingsPage.MICROPHONE -> MicrophonePage(shown == target, callUsesMicrophone)
+            SettingsPage.MICROPHONE, SettingsPage.BACKGROUND_NOISE -> MicrophonePage(shown == target, callUsesMicrophone)
             SettingsPage.NODE -> nodePage?.invoke() ?: dev.forgesworn.kithmoot.ui.settings.SettingsNote("Node settings are unavailable.")
             SettingsPage.SPRY -> {
                 val failedAt by SpryRoomAccess.ownFailedAt.collectAsState()
@@ -303,7 +304,7 @@ internal fun settingsTitle(page: SettingsPage): String = when (page) {
     SettingsPage.PRIVACY -> "Privacy"
     SettingsPage.FILES -> dev.forgesworn.kithmoot.ui.room.WHERE_FILES_GO
     SettingsPage.CALLS -> CallPathWords.TITLE
-    SettingsPage.MICROPHONE -> "My microphone"
+    SettingsPage.MICROPHONE, SettingsPage.BACKGROUND_NOISE -> "Microphone & background noise"
     SettingsPage.NODE -> "Your KithMoot node"
     SettingsPage.SPRY -> CallPathWords.SPRY_TITLE
     SettingsPage.RELAY_SERVER -> CallPathWords.SRV_TITLE
@@ -367,6 +368,8 @@ private fun SettingsRoot(
             selected = selected == SettingsPage.NOTIFICATIONS) { onOpen(SettingsPage.NOTIFICATIONS) }
         SettingsNavRow(CallPathWords.ROOT, callPath.rootSub, icon = Icons.Outlined.Call,
             selected = selected == SettingsPage.CALLS) { onOpen(SettingsPage.CALLS) }
+        SettingsNavRow("Microphone & background noise", "Calibrate or adjust your noise gate for every room on this phone",
+            icon = Icons.Outlined.Mic, selected = selected == SettingsPage.BACKGROUND_NOISE) { onOpen(SettingsPage.BACKGROUND_NOISE) }
         SettingsNavRow("Display", "Text size: ${LocalTextSizeSetting.current.size.label}", icon = Icons.Outlined.FormatSize,
             selected = selected == SettingsPage.DISPLAY) { onOpen(SettingsPage.DISPLAY) }
         SettingsNavRow("Privacy", privacySummary(state.publicProfiles), icon = Icons.Outlined.Lock,

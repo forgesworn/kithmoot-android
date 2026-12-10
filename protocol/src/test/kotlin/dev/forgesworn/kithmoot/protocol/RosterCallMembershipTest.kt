@@ -1,6 +1,8 @@
 package dev.forgesworn.kithmoot.protocol
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -92,4 +94,17 @@ class RosterCallMembershipTest {
         assertTrue(json.containsKey("call"))
         assertEquals(call, RosterEntry.fromJson(json).call)
     }
+
+    @Test
+    fun `attendance belongs to a well-formed current call`() {
+        val call = CallMembership("c0ffeec0ffeec0ffeec0ffeec0ffeec0", 1_799_999_940)
+        val join = "ab".repeat(16)
+        val current = entry(call).copy(callJoin = join).toJson()
+        assertEquals(join, RosterEntry.fromJson(current).callJoin)
+        assertNull(RosterEntry.fromJson(JsonObject(current - "call")).callJoin)
+        assertNull(RosterEntry.fromJson(JsonObject(current + ("left" to JsonPrimitive(true)))).callJoin)
+        assertNull(RosterEntry.fromJson(JsonObject(current + ("callJoin" to JsonPrimitive(join.uppercase())))).callJoin)
+        assertFalse(entry(call).copy(callJoin = join, left = true).toJson().containsKey("callJoin"))
+    }
+
 }

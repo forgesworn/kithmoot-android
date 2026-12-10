@@ -1,15 +1,12 @@
 package dev.forgesworn.kithmoot.ui.room
 
 import dev.forgesworn.kithmoot.session.Roles
-import kotlin.math.ceil
-import kotlin.math.sqrt
 
 /**
  * How the call view is arranged, decided without Compose so it can be tested.
  *
- * The rule of thumb is Signal's: the people you are talking to fill the
- * screen, you are a small picture you can move out of the way, and what is
- * large changes only when there is a reason.
+ * In one-to-one calls the other person fills the screen, with a movable
+ * preview of yourself. In group layouts, your picture has its own slot.
  */
 enum class CallLayoutMode {
     /** Nobody else here: your own picture and one line saying so. */
@@ -23,6 +20,8 @@ enum class CallLayoutMode {
     /** Somebody is sharing a screen: the share is large, people in a strip. */
     SHARE,
 }
+
+enum class CallLayoutChoice { AUTOMATIC, GALLERY, SPEAKER }
 
 /** One box on the call view: a person's camera, or one of their shared screens. */
 data class CallItem(val participant: String, val screen: TileTrack? = null) {
@@ -63,17 +62,17 @@ fun stageableShare(tiles: List<ParticipantTile>, selfDevice: String, preferredDe
  * Arranges the call.
  *
  * @param activeSpeaker whoever [ActiveSpeaker] has settled on, if anyone.
- * @param preferGrid the person asked for equal tiles in a large call.
+ * @param layout the selected layout for groups of at least three.
  * @param swapped in a one-to-one call, your picture is large and theirs small.
  * @param selfDevice this device's own key, so that only the share it is itself
  *   sending is kept off its stage; see [stageableShare].
- * @param hideSelf your own picture is tucked away. You are never removed
- *   from a stage you asked for, only from the floating tile.
+ * @param hideSelf hides your own picture from the preview, gallery or strip.
+ *   You stay on the stage when you have chosen to put yourself there.
  */
 fun arrangeCall(
     tiles: List<ParticipantTile>,
     activeSpeaker: String? = null,
-    preferGrid: Boolean = false,
+    layout: CallLayoutChoice = CallLayoutChoice.AUTOMATIC,
     swapped: Boolean = false,
     hideSelf: Boolean = false,
     selfDevice: String = "",
@@ -82,11 +81,11 @@ fun arrangeCall(
     val self = tiles.firstOrNull { it.isSelf }
     val others = tiles.filter { !it.isSelf }
     val selfItem = self?.let { CallItem(it.participant) }
-    val floatingSelf = selfItem.takeIf { !hideSelf }
+    val visibleSelf = selfItem.takeIf { !hideSelf }
 
     val share = stageableShare(tiles, selfDevice, preferredShareDevice)
     if (share != null) {
-        val people = others.map { CallItem(it.participant) } + listOfNotNull(floatingSelf)
+        val people = others.sortedBy { it.participant != activeSpeaker }.map { CallItem(it.participant) } + listOfNotNull(visibleSelf)
         return CallArrangement(CallLayoutMode.SHARE, stage = share, strip = people)
     }
 
@@ -95,34 +94,187 @@ fun arrangeCall(
         others.size == 1 -> {
             val other = CallItem(others.single().participant)
             if (swapped && selfItem != null) CallArrangement(CallLayoutMode.ONE_TO_ONE, stage = selfItem, floating = other)
-            else CallArrangement(CallLayoutMode.ONE_TO_ONE, stage = other, floating = floatingSelf)
+            else CallArrangement(CallLayoutMode.ONE_TO_ONE, stage = other, floating = visibleSelf)
         }
-        others.size < SPEAKER_LAYOUT_FROM || preferGrid ->
-            CallArrangement(CallLayoutMode.GRID, grid = others.map { CallItem(it.participant) }, floating = floatingSelf)
+        layout == CallLayoutChoice.GALLERY ||
+            (layout == CallLayoutChoice.AUTOMATIC && others.size < SPEAKER_LAYOUT_FROM) ->
+            CallArrangement(CallLayoutMode.GRID, grid = listOfNotNull(visibleSelf) + others.map { CallItem(it.participant) })
         else -> {
             val lead = others.firstOrNull { it.participant == activeSpeaker } ?: others.first()
             CallArrangement(
                 CallLayoutMode.SPEAKER,
                 stage = CallItem(lead.participant),
-                strip = others.filter { it !== lead }.map { CallItem(it.participant) },
-                floating = floatingSelf,
+                strip = others.filter { it !== lead }.map { CallItem(it.participant) } + listOfNotNull(visibleSelf),
             )
         }
     }
 }
 
-/** Columns and rows for [count] equal tiles. Two across on a phone held upright. */
-fun gridShape(count: Int, landscape: Boolean): Pair<Int, Int> {
-    if (count <= 0) return 0 to 0
-    val columns = when {
-        count == 1 -> 1
-        count == 2 -> if (landscape) 2 else 1
-        count == 4 -> 2
-        landscape -> minOf(count, ceil(sqrt(count * 16.0 / 9.0)).toInt().coerceAtLeast(2))
-        else -> 2
+/** The gallery keeps its tile slots until the caller opens the first page.
+ * Then sustained talkers can replace lower-priority first-page tiles. */
+internal class CallGalleryPages {
+    private val order = mutableListOf<String>()
+    private var previous: Page? = null
+
+    data class Page(val index: Int, val count: Int, val visible: List<String>)
+
+    fun update(ids: List<String>, capacity: Int, selection: Int, speakers: List<String>): Page {
+        val present = ids.toSet()
+        order.retainAll(present)
+        order.addAll(present - order.toSet())
+        val count = ((order.size + capacity - 1) / capacity).coerceAtLeast(1)
+        // On a later page, preserve a visible tile when the gallery is resized
+        // or somebody leaves. An explicit page selection takes precedence.
+        val anchor = previous?.takeIf { it.index == selection && selection > 0 }
+            ?.visible?.firstOrNull { it in present }
+        val page = if (anchor == null) selection.coerceIn(0, count - 1) else order.indexOf(anchor) / capacity
+        if (page == 0 && count > 1) {
+            val priority = speakers.asSequence().filter { it in present }.distinct().take(capacity).toSet()
+            var slot = capacity - 1
+            for (id in priority) {
+                val from = order.indexOf(id)
+                if (from < capacity) continue
+                while (order[slot] in priority) slot--
+                order[from] = order[slot]
+                order[slot--] = id
+            }
+        }
+        return Page(page, count, order.drop(page * capacity).take(capacity)).also { previous = it }
     }
-    val rows = (count + columns - 1) / columns
-    return columns to rows
+}
+
+private const val SPEAKER_HOLD_MS = 1_500L
+
+/** Who earns space on the first gallery page. A continuous turn outranks
+ * past turns after the same hold used by the featured speaker. */
+internal class GallerySpeakerPriority(private val holdMs: Long = SPEAKER_HOLD_MS) {
+    private data class Turn(val since: Long, var sustained: Boolean = false)
+
+    private val turns = mutableMapOf<String, Turn>()
+    private var recent = emptyList<String>()
+
+    var recheckAt: Long? = null
+        private set
+
+    fun update(speaking: Set<String>, present: List<String>, now: Long): List<String> {
+        val participants = present.toSet()
+        val audible = speaking.intersect(participants)
+        turns.keys.retainAll(audible)
+        recheckAt = null
+        val promoted = linkedSetOf<String>()
+        for (id in audible) {
+            val turn = turns.getOrPut(id) { Turn(now) }
+            if (turn.sustained) continue
+            val deadline = turn.since + holdMs
+            if (now >= deadline) {
+                turn.sustained = true
+                promoted.add(id)
+            } else {
+                recheckAt = minOf(recheckAt ?: deadline, deadline)
+            }
+        }
+        recent = promoted.toList() + recent.filter { it !in promoted && it in participants }
+        val (active, resting) = recent.partition { turns[it]?.sustained == true }
+        return active + resting
+    }
+}
+
+internal const val CALL_GALLERY_GAP = 8
+internal const val CALL_GALLERY_PAGER_HEIGHT = 48
+internal const val FITTED_GALLERY_MIN_CARD_WIDTH = 88
+internal const val MAX_GALLERY_PAGE_SIZE = 9
+
+internal data class CallGalleryGrid(val capacity: Int, val columns: Int, val width: Float, val height: Float)
+
+internal data class FittedGalleryRow(val widths: List<Int>, val height: Int)
+
+/** Fit decoded camera shapes in up to three rows without changing their order.
+ * A camera-off placeholder (null) gets a card suited to the stage. Zero means
+ * the camera is still starting, so wait for its shape before fitting the row.
+ * Prefer the tallest shortest row, then give any remaining height to the
+ * other row, within its available width and without a lone tile dominating. */
+internal fun fittedGalleryRows(
+    width: Int, height: Int, gap: Int, minCardWidth: Int, aspects: List<Float?>,
+): List<FittedGalleryRow>? {
+    val cameras = aspects.filterNotNull()
+    if (aspects.size !in 3..MAX_GALLERY_PAGE_SIZE || cameras.any { !it.isFinite() || it <= 0f }) return null
+    if (cameras.size < 2 || cameras.none { it < 1f }) return null
+    val placeholderAspect = if (width < height) .8f else 1f
+    var bestRows = emptyList<List<Float>>()
+    var rowLimits = emptyList<Int>()
+    var commonHeight = 0
+    fun consider(rows: List<List<Float>>) {
+        val limits = rows.map { row ->
+            ((width - gap * (row.size - 1)) / row.sumOf { it.toDouble() }).toInt()
+        }
+        val candidate = minOf((height - gap * (rows.size - 1)) / rows.size, limits.min())
+        if (candidate <= commonHeight || rows.any { row -> row.any { (candidate * it.toDouble()).toInt() < minCardWidth } }) return
+        bestRows = rows
+        rowLimits = limits
+        commonHeight = candidate
+    }
+    fun fitRows(ratios: List<Float>) {
+        consider(listOf(ratios))
+        for (split in ratios.lastIndex downTo 1) {
+            val first = ratios.subList(0, split)
+            consider(listOf(first, ratios.subList(split, ratios.size)))
+            if (ratios.size <= 4) continue
+            for (next in ratios.lastIndex downTo split + 1) {
+                consider(listOf(first, ratios.subList(split, next), ratios.subList(next, ratios.size)))
+            }
+        }
+    }
+    fitRows(aspects.map { it ?: placeholderAspect })
+    // A wide camera can make the portrait beside it too narrow on a phone.
+    // Use a centred crop to keep both cards readable and within the frame.
+    if (bestRows.isEmpty() && cameras.any { it >= 1f }) {
+        fitRows(aspects.map { aspect ->
+            when {
+                aspect == null -> placeholderAspect
+                aspect < 1f -> maxOf(aspect, minOf(5f / 8f, aspect / .9f))
+                else -> minOf(aspect, maxOf(1.5f, aspect * .8f))
+            }
+        })
+    }
+    if (bestRows.isEmpty()) return null
+
+    var remaining = height - gap * (bestRows.size - 1) - commonHeight * bestRows.size
+    val largerRowLimit = (commonHeight * 1.6f).toInt()
+    return bestRows.mapIndexed { index, row ->
+        val extra = minOf(remaining, minOf(rowLimits[index], largerRowLimit) - commonHeight)
+        remaining -= extra
+        val rowHeight = commonHeight + extra
+        FittedGalleryRow(row.map { (rowHeight * it.toDouble()).toInt() }, rowHeight)
+    }
+}
+
+/** Fit equal, named tiles in the view. A partial final page uses the same
+ *  dimensions as the full page, with its shorter rows centred. */
+internal fun callGalleryGrid(
+    width: Float, height: Float, count: Int, pagerHeight: Float = CALL_GALLERY_PAGER_HEIGHT.toFloat(),
+): CallGalleryGrid {
+    val landscape = width > height
+    val aspect = if (landscape) 1.5f else .8f
+    val floor = if (landscape) 128f else maxOf(118f, width * .39f)
+    val maxColumns = if (landscape) 4 else 2
+    val gap = CALL_GALLERY_GAP
+
+    fun fit(availableHeight: Float, tiles: Int): CallGalleryGrid =
+        (1..minOf(maxColumns, tiles)).map { columns ->
+            val rows = (tiles + columns - 1) / columns
+            val byWidth = (width - (columns - 1) * gap) / columns
+            val byHeight = (availableHeight - (rows - 1) * gap) / rows * aspect
+            val tileWidth = minOf(byWidth, byHeight).coerceAtLeast(0f)
+            CallGalleryGrid(tiles, columns, tileWidth, tileWidth / aspect)
+        }.maxBy { it.width }
+
+    val whole = fit(height, count.coerceIn(1, MAX_GALLERY_PAGE_SIZE))
+    if (count <= MAX_GALLERY_PAGE_SIZE && (whole.width >= floor || count == 1)) return whole
+    val pageHeight = (height - pagerHeight).coerceAtLeast(0f)
+    return (minOf(MAX_GALLERY_PAGE_SIZE, count - 1) downTo 2).asSequence()
+        .map { fit(pageHeight, it) }
+        .firstOrNull { it.width >= floor }
+        ?: fit(pageHeight, 1)
 }
 
 /**
@@ -133,7 +285,7 @@ fun gridShape(count: Int, landscape: Boolean): Pair<Int, Int> {
  * [holdMs] without a break, while whoever holds it is quiet. Crosstalk
  * leaves it where it is. A person who leaves hands it on at once.
  */
-class ActiveSpeaker(private val holdMs: Long = 1_500) {
+class ActiveSpeaker(private val holdMs: Long = SPEAKER_HOLD_MS) {
     var current: String? = null
         private set
     private var candidate: String? = null

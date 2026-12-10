@@ -281,6 +281,7 @@ class WebRtcEngine(
 
     /** This device's microphone, measured on the record thread. See [SpeakingLevels.RMS]. */
     private val microphoneLevel = WaveformMeter()
+    @Volatile private var microphoneRecorderRunning = false
     private val _audioActivity = MutableStateFlow(DeviceAudioActivity())
     val audioActivity: StateFlow<DeviceAudioActivity> = _audioActivity.asStateFlow()
     private val _speakingDevices = MutableStateFlow<Set<String>>(emptySet())
@@ -313,6 +314,10 @@ class WebRtcEngine(
         )
         audioDevice = JavaAudioDeviceModule.builder(context.applicationContext)
             .setSampleRate(48_000)
+            .setAudioRecordStateCallback(object : JavaAudioDeviceModule.AudioRecordStateCallback {
+                override fun onWebRtcAudioRecordStart() { microphoneRecorderRunning = true }
+                override fun onWebRtcAudioRecordStop() { microphoneRecorderRunning = false }
+            })
             .setAudioBufferCallback { buffer, format, channels, rate, bytes, timestamp ->
                 // Measured before any app sound is mixed in, so the speaking
                 // cue follows this person's voice rather than a shared video.
@@ -537,11 +542,17 @@ class WebRtcEngine(
                 select(reading)?.let { device to it }
             }.groupBy({ it.first }, { it.second }).mapValues { it.value.maxBy { reading -> reading.level ?: 0.0 } }
             val incoming = loudest { it.incoming }
-            val speaking = if (mic == null) { selfSpeech.reset(); false } else selfSpeech.update(mic, android.os.SystemClock.elapsedRealtime())
+            val now = android.os.SystemClock.elapsedRealtime()
+            val speaking = if (mic == null) { selfSpeech.reset(); false } else selfSpeech.update(mic, now)
+            // The meter sees input before PlaybackAudio clears a muted mic. Only the local setup
+            // dialog reads this peak. Keeping it separate leaves the call's meters muted.
+            val privateMicrophone = if (!micLive && (microphoneRecorderRunning || microphone.waveform.isNotEmpty()))
+                MicrophoneTestSample(now, microphone.waveform.maxOfOrNull { kotlin.math.abs(it) }) else null
             _audioActivity.value = if (callActive) DeviceAudioActivity(mic, incoming.mapValues { it.value.level },
-                android.os.SystemClock.elapsedRealtime(), microphone.waveform.takeIf { micLive } ?: emptyList(),
+                now, microphone.waveform.takeIf { micLive } ?: emptyList(),
                 incoming.mapValues { it.value.waveform }, loudest { it.microphone },
-                microphoneHearsOthers = mic != null && !speaking && selfSpeech.othersAudible) else DeviceAudioActivity()
+                microphoneHearsOthers = mic != null && !speaking && selfSpeech.othersAudible,
+                privateMicrophone = privateMicrophone) else DeviceAudioActivity()
             _selfSpeaking.value = speaking
         }
     }

@@ -195,23 +195,26 @@ internal fun CallBanner(text: String, joinEnabled: Boolean, onJoin: () -> Unit) 
     }
 }
 
-/** On the call but reading the chat: "On the call · 4:07", then Mute, Return
- *  and Leave, as the docked bar has them; the buttons wrap under the words
- *  when large text leaves no room beside them. */
+/** The current call and its controls while reading chat. The controls wrap
+ *  when the available width or text size leaves too little space. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun OnCallBar(text: String, mic: MicrophoneAction, leaving: Boolean, onMic: () -> Unit, onReturn: () -> Unit, onLeave: () -> Unit) {
+internal fun OnCallBar(text: String, mic: MicrophoneAction, leaving: Boolean, onMic: () -> Unit,
+    onMicSetup: (() -> Unit)?, onReturn: () -> Unit, onLeave: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
         FlowRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(text, Modifier.align(Alignment.CenterVertically).padding(end = 8.dp),
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = onMic, enabled = !leaving, modifier = Modifier.heightIn(min = 48.dp).semantics {
                     contentDescription = "Microphone"
                     stateDescription = mic.status
                     onClick(label = mic.label, action = null)
                 }) { Text(mic.label) }
+                if (onMicSetup != null) TextButton(
+                    onClick = onMicSetup, enabled = !leaving, modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Mic setup") }
                 FilledTonalButton(onClick = onReturn, enabled = !leaving, modifier = Modifier.heightIn(min = 48.dp)) { Text("Return") }
                 Button(onClick = onLeave, enabled = !leaving, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Leave call" },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)) {

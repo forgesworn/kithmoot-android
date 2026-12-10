@@ -49,6 +49,7 @@ import dev.forgesworn.kithmoot.relay.RoomRoute
 import dev.forgesworn.kithmoot.ui.StartState
 import dev.forgesworn.kithmoot.ui.qr.QrScanner
 import dev.forgesworn.kithmoot.session.ConferenceLength
+import dev.forgesworn.kithmoot.session.NewRoomCallMode
 import dev.forgesworn.kithmoot.ui.theme.LocalTextSizeSetting
 import kotlin.math.roundToInt
 
@@ -66,7 +67,7 @@ fun StartScreen(
     onRelaysChanged: (String) -> Unit,
     onAnonymousModeChanged: (Boolean) -> Unit,
     onPersistentGroupChanged: (Boolean) -> Unit,
-    onStartRoom: () -> Unit,
+    onStartRoom: (NewRoomCallMode) -> Unit,
     onStartNearby: ((RoomRoute) -> Unit)? = null,
     onRecoverNativeCreation: () -> Unit = {},
     onConferenceLengthChanged: (ConferenceLength) -> Unit = {},
@@ -512,7 +513,7 @@ private fun ColumnScope.Preamble(state: StartState, onAddOfferedCard: () -> Unit
 @Composable
 private fun BoxWithConstraintsScope.ColdContent(
     layout: HomeLayout, state: StartState, enabled: Boolean,
-    onRoomNameChanged: (String) -> Unit, onAnonymousModeChanged: (Boolean) -> Unit, onStartRoom: () -> Unit,
+    onRoomNameChanged: (String) -> Unit, onAnonymousModeChanged: (Boolean) -> Unit, onStartRoom: (NewRoomCallMode) -> Unit,
     onStartNearby: ((RoomRoute) -> Unit)?,
     onConferenceLengthChanged: (ConferenceLength) -> Unit,
     onRoomDestructChanged: (Boolean) -> Unit = {},
@@ -587,7 +588,7 @@ private fun BoxWithConstraintsScope.ReturningContent(
     onMoveToGroup: (String) -> Unit, onGroupDrop: (String, ChatDrop) -> Unit,
     now: Long, zone: java.time.ZoneId, locale: java.util.Locale, is24Hour: Boolean,
     listState: androidx.compose.foundation.lazy.LazyListState, newRoomOpen: Boolean, onNewRoomOpenChanged: (Boolean) -> Unit,
-    onRoomNameChanged: (String) -> Unit, onAnonymousModeChanged: (Boolean) -> Unit, onStartRoom: () -> Unit,
+    onRoomNameChanged: (String) -> Unit, onAnonymousModeChanged: (Boolean) -> Unit, onStartRoom: (NewRoomCallMode) -> Unit,
     onStartNearby: ((RoomRoute) -> Unit)?,
     onConferenceLengthChanged: (ConferenceLength) -> Unit,
     onRoomDestructChanged: (Boolean) -> Unit = {},

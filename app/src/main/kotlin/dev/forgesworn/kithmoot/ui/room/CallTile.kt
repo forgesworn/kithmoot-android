@@ -43,22 +43,30 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -182,7 +190,14 @@ internal fun CallTile(
     /** Keeps the label and buttons clear of the system bars on a full-bleed stage. */
     insets: WindowInsets = WindowInsets(0, 0, 0, 0),
     labelFraction: Float = 1f,
+    /** Bounds of a movable preview over the featured tile, in root coordinates. */
+    previewBounds: State<Rect?>? = null,
     placeholderPadding: PaddingValues = PaddingValues(0.dp),
+    cardSize: DpSize? = null,
+    galleryCamera: Boolean = false,
+    onCameraAspectChanged: ((Float?) -> Unit)? = null,
+    fitCamera: Boolean = false,
+    thumbnail: Boolean = false,
 ) {
     val name = context.nameOf(tile)
     val speaking = tile.participant in context.speaking && !item.isScreen
@@ -191,11 +206,49 @@ internal fun CallTile(
     var labelHeightPx by remember { mutableIntStateOf(0) }
     if (personOpen) PersonDialog(tile, name, context, onSetVolume) { personOpen = false }
 
+    val livePane = item.screen ?: tile.videos.firstOrNull { it.role == Roles.CAMERA && context.videoFor(it) != null }
+        ?: tile.videos.firstOrNull { it.role == Roles.CAMERA }
+    val held = rememberHeldPicture(item, livePane, livePane?.let(context::videoFor))
+    val pane = held?.pane ?: livePane
+    val track = held?.track
+    val eglBase = context.eglBase
+    val hasSurface = track != null && eglBase != null
+    val cameraAspect = remember(tile.participant, pane?.device, pane?.role, hasSurface) { mutableFloatStateOf(0f) }
+    val aspect = cameraAspect.floatValue
+    if (onCameraAspectChanged != null) SideEffect { onCameraAspectChanged(aspect.takeIf { pane != null }) }
+    val upright = aspect > 0f && aspect < 1f
+    val narrowThumbnail = thumbnail && upright
+    val compactCamera = galleryCamera || cardSize != null
+    val tileSize = cardSize?.let { size ->
+        val (width, height) = when {
+            galleryCamera -> frameGalleryCamera(size.width.value, size.height.value, aspect)
+            upright -> frameCamera(minOf(size.width, size.height * maxOf(.75f, aspect)).value,
+                size.height.value, aspect, compactCamera = true)
+            else -> size.width.value to size.height.value
+        }
+        Modifier.size(width.dp, height.dp)
+    } ?: Modifier
     val border = if (cue.solidLabel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.18f)
+    val card = Modifier.background(Color(0xFF1B1B1F), shape).border(cue.borderWidth, border, shape)
+    var tileBounds by remember { mutableStateOf(IntSize.Zero) }
+    // Draw the card and label on the same rectangle as the camera. The portrait
+    // thumbnail already uses that rectangle as its size, even during a turn.
+    val (horizontalInset, verticalInset) = if (!item.isScreen && !narrowThumbnail && aspect > 0f && tileBounds != IntSize.Zero) {
+        val width = tileBounds.width.toFloat()
+        val height = tileBounds.height.toFloat()
+        val (pictureWidth, pictureHeight) = if (fitCamera) fitPicture(width, height, aspect)
+            else frameCamera(width, height, aspect, compactCamera)
+        with(LocalDensity.current) {
+            ((width - pictureWidth).coerceAtLeast(0f) / 2).toDp() to
+                ((height - pictureHeight).coerceAtLeast(0f) / 2).toDp()
+        }
+    } else 0.dp to 0.dp
+    val hasPictureInsets = horizontalInset > 0.dp || verticalInset > 0.dp
+    val picturePadding = Modifier.padding(horizontal = horizontalInset, vertical = verticalInset)
     Box(
-        modifier
-            .background(Color(0xFF1B1B1F), shape)
-            .border(cue.borderWidth, border, shape)
+        modifier.then(tileSize)
+            .onSizeChanged { tileBounds = it }
+            .then(if (hasPictureInsets) Modifier else card)
             .then(
                 if (onTap != null) Modifier.clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -206,13 +259,7 @@ internal fun CallTile(
             )
             .semantics { cue.stateDescription?.let { stateDescription = it } },
     ) {
-        val livePane = item.screen ?: tile.videos.firstOrNull { it.role == Roles.CAMERA && context.videoFor(it) != null }
-            ?: tile.videos.firstOrNull { it.role == Roles.CAMERA }
-        val held = rememberHeldPicture(item, livePane, livePane?.let(context::videoFor))
-        val pane = held?.pane ?: livePane
-        val track = held?.track
-        val eglBase = context.eglBase
-        val hasSurface = track != null && eglBase != null
+        if (hasPictureInsets) Box(Modifier.matchParentSize().then(picturePadding).then(card))
         var renderedTrack by remember(tile.participant, pane?.device, pane?.role, hasSurface) {
             mutableStateOf<VideoTrack?>(null)
         }
@@ -220,7 +267,9 @@ internal fun CallTile(
         LaunchedEffect(track, renderedTrack) {
             if (renderedTrack != null && renderedTrack !== track) {
                 delay(PICTURE_GRACE_MS)
-                renderedTrack = null
+                // The renderer may have presented the replacement just
+                // before this delay ended, before Compose restarts the effect.
+                if (renderedTrack !== track) renderedTrack = null
             }
         }
         if (pane != null && track != null && eglBase != null) {
@@ -231,8 +280,14 @@ internal fun CallTile(
                     modifier = Modifier.fillMaxSize(),
                     mirror = mirroredPane(tile.isSelf, pane.role, context.mirrorSelf),
                     isScreenShare = item.isScreen,
-                    overlay = overlay,
+                    fitCamera = fitCamera,
+                    compactCamera = compactCamera,
+                    shape = if (item.isScreen) RectangleShape else shape,
+                    // Every call tile can resize between frames. A texture
+                    // carries the last complete buffer into the new bounds.
+                    useTexture = true,
                     onFirstFrame = { renderedTrack = track },
+                    onAspectChanged = if (item.isScreen) null else { ratio -> cameraAspect.floatValue = ratio },
                     // Marks are zero to one in the shared image, so they sit
                     // on the letterboxed picture, not across the whole tile.
                     pictureOverlay = if (item.isScreen) {
@@ -264,31 +319,74 @@ internal fun CallTile(
                     .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp)),
             ) { Text("Expand screen share") }
         }
-        if (showLabel) NameLabel(
-            name = when {
-                tile.isSelf && item.isScreen ->
-                    if (item.screen?.device == context.selfDevice) "Your screen" else "Your screen (other device)"
-                // "Ada (you)", as the web's tiles say; "You" with no name to give.
-                tile.isSelf -> if (name != NAMELESS) "$name (you)" else "You"
-                item.isScreen -> "$name’s screen"
-                else -> name
-            },
-            // No key on the call (design-calm-shell check 13): it is in the person's sheet.
-            detail = "can hear you".takeIf { tile.participant in context.agentsHearing && !item.isScreen },
-            muted = tile.hasMic && if (context.showAudio && tile.micIsThisDevice && tile.micDevice == context.selfDevice)
-                context.micMuted else tile.micMuted,
-            silenced = tile.isSilencedForYou,
-            solid = cue.solidLabel,
-            compact = !large,
-            clickLabel = if (tile.isSelf && context.microphoneGate != null) "My microphone settings" else "Who this is and their volume",
-            onClick = { personOpen = true },
-            modifier = Modifier.align(Alignment.BottomStart).windowInsetsPadding(insets)
-                .onSizeChanged { labelHeightPx = it.height }
-                .then(if (context.showAudio && !item.isScreen) Modifier.widthIn(max = 320.dp).fillMaxWidth(labelFraction)
-                    else Modifier.widthIn(max = 280.dp))
-                .padding(if (large) 12.dp else 6.dp),
-            audio = if (context.showAudio && !item.isScreen) ({ TileMicrophone(tile, context) }) else null,
-        )
+        if (showLabel) {
+            @Composable
+            fun Label(modifier: Modifier) {
+                NameLabel(
+                    name = when {
+                        tile.isSelf && item.isScreen ->
+                            if (item.screen?.device == context.selfDevice) "Your screen" else "Your screen (other device)"
+                        tile.isSelf && thumbnail -> "You"
+                        // "Ada (you)", as the web's tiles say; "You" with no name to give.
+                        tile.isSelf -> if (name != NAMELESS) "$name (you)" else "You"
+                        item.isScreen -> "$name’s screen"
+                        else -> name
+                    },
+                    // No key on the call (design-calm-shell check 13): it is in the person's sheet.
+                    detail = "can hear you".takeIf { tile.participant in context.agentsHearing && !item.isScreen },
+                    muted = tile.hasMic && if (context.showAudio && tile.micIsThisDevice && tile.micDevice == context.selfDevice)
+                        context.micMuted else tile.micMuted,
+                    silenced = tile.isSilencedForYou,
+                    solid = cue.solidLabel,
+                    compact = !large,
+                    narrowThumbnail = narrowThumbnail,
+                    clickLabel = if (tile.isSelf && context.microphoneGate != null) "My microphone settings" else "Who this is and their volume",
+                    onClick = { personOpen = true },
+                    modifier = modifier.onSizeChanged { labelHeightPx = it.height }
+                        .then(if (context.showAudio && !item.isScreen) Modifier.widthIn(max = 320.dp).fillMaxWidth(labelFraction)
+                            else Modifier.widthIn(max = 280.dp))
+                        .then(if (narrowThumbnail) Modifier.padding(horizontal = 2.dp, vertical = 4.dp)
+                            else Modifier.padding(if (large) 12.dp else 6.dp)),
+                    audio = if (context.showAudio && !item.isScreen) {
+                        { TileMicrophone(tile, context, inlineMeter = overlay || (compactCamera && upright), compactStatus = narrowThumbnail) }
+                    } else null,
+                )
+            }
+            if (previewBounds == null) {
+                Label(Modifier.align(Alignment.BottomStart).windowInsetsPadding(insets).then(picturePadding))
+            } else {
+                var areaOrigin by remember { mutableStateOf<Offset?>(null) }
+                val alignment = remember(previewBounds) {
+                    Alignment { size, space, direction ->
+                        val bottom = Alignment.BottomStart.align(size, space, direction)
+                        val preview = previewBounds.value
+                        val origin = areaOrigin
+                        if (preview == null || origin == null) return@Alignment bottom
+                        fun overlapsPreview(position: IntOffset): Boolean {
+                            val left = origin.x + position.x
+                            val top = origin.y + position.y
+                            return preview.overlaps(Rect(left, top, left + size.width, top + size.height))
+                        }
+                        if (!overlapsPreview(bottom)) return@Alignment bottom
+                        val otherSide = Alignment.BottomEnd.align(size, space, direction)
+                        if (!overlapsPreview(otherSide)) return@Alignment otherSide
+                        // Both lower corners are covered. Use the edge with more room.
+                        val roomAbove = preview.top - origin.y
+                        val roomBelow = origin.y + space.height - preview.bottom
+                        if (roomAbove > roomBelow) Alignment.TopStart.align(size, space, direction)
+                        else bottom
+                    }
+                }
+                Box(Modifier.matchParentSize().windowInsetsPadding(insets).then(picturePadding)) {
+                    // Read the preview's live bounds during placement so dragging the picture
+                    // can move the name without recomposing the video tile on each frame.
+                    Box(Modifier.fillMaxSize().onGloballyPositioned { areaOrigin = it.positionInRoot() },
+                        contentAlignment = alignment) {
+                        Label(Modifier)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -320,6 +418,7 @@ private fun NameLabel(
     silenced: Boolean,
     solid: Boolean,
     compact: Boolean,
+    narrowThumbnail: Boolean,
     clickLabel: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -331,17 +430,17 @@ private fun NameLabel(
         modifier
             .background(background, RoundedCornerShape(8.dp))
             .clickable(onClickLabel = clickLabel, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = if (narrowThumbnail) 2.dp else 8.dp, vertical = 4.dp),
     ) {
         Row(if (audio != null) Modifier.fillMaxWidth() else Modifier, verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (muted) Icon(Icons.Filled.MicOff, "Muted", tint = content, modifier = Modifier.size(16.dp))
-            if (silenced) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Silenced for you", tint = content, modifier = Modifier.size(16.dp))
+            if (!narrowThumbnail && muted) Icon(Icons.Filled.MicOff, "Muted", tint = content, modifier = Modifier.size(16.dp))
+            if (!narrowThumbnail && silenced) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Silenced for you", tint = content, modifier = Modifier.size(16.dp))
             Column(if (audio != null) Modifier.weight(1f) else Modifier) {
                 Text(
                     name,
                     style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
-                    color = content, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = content, maxLines = if (narrowThumbnail) 2 else 1, overflow = TextOverflow.Ellipsis,
                 )
                 if (detail != null) Text(detail, style = MaterialTheme.typography.labelSmall, color = content.copy(alpha = 0.85f), maxLines = 1)
             }

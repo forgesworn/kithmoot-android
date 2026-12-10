@@ -617,6 +617,8 @@ fun KithMootApp(
     // Notifications & sound offers it for as long as it is missing.
     val callBusy = roomState.onCall || roomState.callJoinPending || roomState.callChanging ||
         lockedCallOnly || callAnswering || inPictureInPicture || callRoomId != null
+    val canTestRoomMic = !roomState.callJoinPending && !roomState.callChanging &&
+        !lockedCallOnly && !callAnswering && !inPictureInPicture && callRoomId == null
     var fullScreenAsk by remember { mutableStateOf(false) }
     LaunchedEffect(stage, callBusy) {
         if (stage != Stage.ROOM || callBusy) return@LaunchedEffect
@@ -978,7 +980,7 @@ fun KithMootApp(
                         onRelaysChanged = model::onRelaysChanged,
                         onAnonymousModeChanged = model::onAnonymousModeChanged,
                         onPersistentGroupChanged = model::onPersistentGroupChanged,
-                        onStartRoom = { leaveForList(); model.startRoom() },
+                        onStartRoom = { mode -> leaveForList(); model.startRoom(mode) },
                         onStartNearby = { route ->
                             if (nearbyPermissions.any { androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED }) {
                                 nearbyRoomRequest = null; nearbyInviteRequest = null; nearbyCreateRequest = route
@@ -1271,6 +1273,7 @@ fun KithMootApp(
                     state = roomState,
                     audioActivity = model.audioActivity,
                     microphoneGate = model.microphoneGate,
+                    privateMicTestAvailable = canTestRoomMic,
                     workspaceTarget = workspaceOrigin?.takeIf { it.account == startState.account?.pubkey && it.room == roomState.roomId },
                     accountMenu = accountMenu.takeIf { model === accountModel },
                     videos = videos,
@@ -1396,6 +1399,7 @@ fun KithMootApp(
                     },
                     onRaiseHand = model::raiseHand,
                     onSetMeetingMode = model::setMeetingMode,
+                    onAnswerBroadcast = model::answerBroadcast,
                     onSetSpeaker = model::setSpeaker,
                     onEditRoomMix = model::editRoomMix,
                     onAnswerRecordingConsent = model::answerRecordingConsent,

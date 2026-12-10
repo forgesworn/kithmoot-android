@@ -47,8 +47,14 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
     audioActivity: kotlinx.coroutines.flow.StateFlow<dev.forgesworn.kithmoot.media.CallAudioActivity>? = null,
     microphoneGate: dev.forgesworn.kithmoot.media.MicrophoneGateSettings? = null,
     onStopSharing: (() -> Unit)? = null,
+    onAnswerBroadcast: (String, Boolean) -> Unit = { _, _ -> },
 ) {
-    var galleryVisible by androidx.compose.runtime.saveable.rememberSaveable(call.roomId) { mutableStateOf(true) }
+    var galleryVisible by androidx.compose.runtime.saveable.rememberSaveable(call.roomId, call.liveAudio) { mutableStateOf(!call.liveAudio) }
+    var micSetupOpen by remember(call.roomId, call.onCall) { mutableStateOf(false) }
+    if (micSetupOpen && microphoneGate != null) {
+        MicrophoneSetupDialog(call, microphoneGate, audioActivity,
+            privateTestAvailable = !call.callJoinPending && !call.callChanging) { micSetupOpen = false }
+    }
     val chrome = remember(call.roomId) { CallChrome() }
     val mic = microphoneAction(call.micOn, call.micMuted)
     val regular = !call.anonymous && !call.quiet && !call.privateConversation && !call.conferenceEnded
@@ -73,10 +79,11 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
             }
             RecordingBanner(call.recording, description = recordingCaptureDescription(call))
             CallSharingStatus(call, onStopSharing)
+            if (call.onCall) BroadcastNotice(call.broadcastNotice, onAnswerBroadcast)
             if (call.onCall && !galleryVisible) AudioActivityPanel(audioActivity, call, microphoneGate)
             if (call.onCall && galleryVisible) CallView(
                 state = call, videos = videos, eglBase = eglBase, chrome = chrome,
-                preferGrid = false, swapped = false, onSwap = {}, hideSelf = false,
+                layout = CallLayoutChoice.AUTOMATIC, swapped = false, onSwap = {}, hideSelf = false,
                 onExpandScreen = { onBack() }, onSetVolume = onSetVolume,
                 alone = {}, modifier = Modifier.fillMaxWidth().height(180.dp)
                     .semantics { contentDescription = "Call gallery" },
@@ -96,6 +103,7 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
                         onClick(label = mic.label, action = null)
                     },
                 ) { Text(mic.label) }
+                if (call.onCall && microphoneGate != null) TextButton(onClick = { micSetupOpen = true }) { Text("Mic setup") }
                 Button(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) { Text("Return") }
                 if (call.onCall) OutlinedButton(
                     onClick = onLeave,

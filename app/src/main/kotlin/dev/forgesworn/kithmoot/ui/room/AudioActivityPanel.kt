@@ -13,14 +13,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -97,7 +103,8 @@ internal fun AudioActivityPanel(activity: StateFlow<CallAudioActivity>?, call: R
 @Composable
 internal fun AudioSignal(label: String, level: Double?, status: String?, modifier: Modifier = Modifier,
     reducedMotion: Boolean = !ValueAnimator.areAnimatorsEnabled(), waveform: List<Float> = emptyList(),
-    showLabel: Boolean = true, textColor: Color = Color.Unspecified, describeLocalMic: Boolean = false) {
+    showLabel: Boolean = true, textColor: Color = Color.Unspecified, describeLocalMic: Boolean = false,
+    inlineMeter: Boolean = false, compactStatus: Boolean = false) {
     val value = level?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
     val state = status ?: when { value == null -> "Waiting"; value >= 0.005 -> "Speaking"; else -> "Quiet" }
     val speaking = state == "Speaking"
@@ -107,19 +114,10 @@ internal fun AudioSignal(label: String, level: Double?, status: String?, modifie
     val frame = if (showLabel) Modifier.background(MaterialTheme.colorScheme.surfaceContainer, shape)
         .border(1.dp, if (speaking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, shape)
         .padding(horizontal = 6.dp, vertical = 4.dp) else Modifier
-    Column(modifier.then(frame).semantics(mergeDescendants = true) {
-        contentDescription = if (describeLocalMic) "Microphone on this device" else label
-        stateDescription = state
-    }.testTag("audio-$label")) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (showLabel) Text(label, Modifier.weight(1f).clearAndSetSemantics {}, style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (showLabel && state == "Silenced for you") "Silenced" else state, Modifier.clearAndSetSemantics {},
-                style = MaterialTheme.typography.labelMedium,
-                color = if (showLabel) MaterialTheme.colorScheme.onSurfaceVariant else textColor,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Canvas(Modifier.fillMaxWidth().height(if (showLabel) 18.dp else 14.dp).background(Color(0xFF1B1B1F), RoundedCornerShape(3.dp))
+
+    @Composable
+    fun Meter(modifier: Modifier) {
+        Canvas(modifier.background(Color(0xFF1B1B1F), RoundedCornerShape(3.dp))
             .testTag(if (reducedMotion) "audio-level" else "audio-trace")) {
             if (reducedMotion) {
                 drawRect(Color.White.copy(alpha = 0.15f), topLeft = Offset(0f, size.height / 3), size = Size(size.width, size.height / 3))
@@ -140,5 +138,35 @@ internal fun AudioSignal(label: String, level: Double?, status: String?, modifie
                 }
             }
         }
+    }
+
+    Column(modifier.then(frame).semantics(mergeDescendants = true) {
+        contentDescription = if (describeLocalMic) "Microphone on this device" else label
+        stateDescription = state
+    }.testTag("audio-$label")) {
+        if (compactStatus) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                val icon = when (state) {
+                    "Off", "Muted" -> Icons.Filled.MicOff
+                    "Silenced for you" -> Icons.AutoMirrored.Filled.VolumeOff
+                    else -> Icons.Filled.Mic
+                }
+                Icon(icon, contentDescription = null, tint = textColor, modifier = Modifier.size(14.dp))
+                Meter(Modifier.weight(1f).height(8.dp))
+            }
+            return@Column
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (showLabel) Text(label, Modifier.weight(1f).clearAndSetSemantics {}, style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val statusWidth = if (inlineMeter) Modifier.weight(.65f, fill = false) else Modifier
+            val visibleStatus = if ((showLabel || inlineMeter) && state == "Silenced for you") "Silenced" else state
+            Text(visibleStatus, statusWidth.clearAndSetSemantics {},
+                style = MaterialTheme.typography.labelMedium,
+                color = if (showLabel) MaterialTheme.colorScheme.onSurfaceVariant else textColor,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (inlineMeter) Meter(Modifier.weight(.35f).height(8.dp))
+        }
+        if (!inlineMeter) Meter(Modifier.fillMaxWidth().height(if (showLabel) 18.dp else 14.dp))
     }
 }

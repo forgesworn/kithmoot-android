@@ -3,21 +3,20 @@ package dev.forgesworn.kithmoot.ui.room
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,20 +25,26 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items as listItems
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -48,13 +53,22 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.ui.RoomState
+import kotlin.math.sqrt
 import kotlinx.coroutines.delay
 import org.webrtc.EglBase
 import org.webrtc.VideoTrack
@@ -88,9 +102,24 @@ internal fun rememberActiveSpeaker(speaking: Set<String>, present: List<String>)
     return current?.takeIf { it in present }
 }
 
+@Composable
+private fun rememberGallerySpeakers(roomId: String, speaking: Set<String>, present: List<String>): List<String> {
+    val tracker = remember(roomId) { GallerySpeakerPriority() }
+    var priority by remember(tracker) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(tracker, speaking, present) {
+        do {
+            val now = android.os.SystemClock.elapsedRealtime()
+            priority = tracker.update(speaking, present, now)
+            val next = tracker.recheckAt ?: break
+            delay((next - now).coerceAtLeast(1L))
+        } while (true)
+    }
+    return priority
+}
+
 /**
- * The call itself: the arrangement [arrangeCall] chose, drawn edge to edge,
- * with your own picture floating over it.
+ * Draws [arrangeCall]'s stage, strip or gallery, with a movable preview in
+ * one-to-one calls.
  *
  * @param alone one line over your own picture while nobody else is
  *   here.
@@ -101,7 +130,7 @@ internal fun CallView(
     videos: Map<String, VideoTrack>,
     eglBase: EglBase?,
     chrome: CallChrome,
-    preferGrid: Boolean,
+    layout: CallLayoutChoice,
     swapped: Boolean,
     onSwap: () -> Unit,
     hideSelf: Boolean,
@@ -147,7 +176,7 @@ internal fun CallView(
                 item(key = label) {
                     Text(label, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                 }
-                listItems(group, key = { it.participant }) { tile ->
+                items(group, key = { it.participant }) { tile ->
                     AudioStageParticipant(
                         tile = tile,
                         context = context,
@@ -161,6 +190,10 @@ internal fun CallView(
     }
     val present = state.tiles.filter { !it.isSelf }.map { it.participant }
     val speaker = rememberActiveSpeaker(state.speaking, present)
+    val gallerySpeakers = rememberGallerySpeakers(state.roomId, state.speaking, present)
+    val galleryPages = remember(state.roomId) { CallGalleryPages() }
+    var galleryPage by rememberSaveable(state.roomId) { mutableStateOf(0) }
+
     // A strip tile tapped in a large call stays on the stage until tapped
     // again or they leave, whoever is talking.
     var pinned by rememberSaveable(state.roomId, state.onCall) { mutableStateOf<String?>(null) }
@@ -171,7 +204,8 @@ internal fun CallView(
     val arrangement = if (voiceOnly) CallArrangement(
         CallLayoutMode.GRID,
         grid = callers.filter { !hideSelf || !it.isSelf }.map { CallItem(it.participant) },
-    ) else arrangeCall(state.tiles, pin ?: speaker, preferGrid, swapped, hideSelf, state.selfDevice, shareDevice)
+    ) else arrangeCall(state.tiles, pin ?: speaker, layout, swapped, hideSelf, state.selfDevice, shareDevice)
+    val previewBounds = remember(arrangement.floating?.participant) { mutableStateOf<Rect?>(null) }
     SideEffect { shareDevice = arrangement.stage?.screen?.device }
     val byId = state.tiles.associateBy { it.participant }
     // With the bars showing, the header and the controls already keep the
@@ -197,6 +231,10 @@ internal fun CallView(
         onTap: (() -> Unit)? = chrome::toggle,
         tapLabel: String? = "Show or hide call controls",
         placeholderPadding: PaddingValues = PaddingValues(0.dp),
+        cardSize: DpSize? = null,
+        onCameraAspectChanged: ((Float?) -> Unit)? = null,
+        fitCamera: Boolean = false,
+        thumbnail: Boolean = false,
     ) {
         val tile = byId[item.participant] ?: return
         CallTile(
@@ -205,22 +243,77 @@ internal fun CallView(
             context = context,
             modifier = modifier,
             large = large,
-            shape = if (fullBleed) RectangleShape else androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+            shape = if (fullBleed && !fitCamera) RectangleShape else androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
             onTap = onTap,
             onTapLabel = tapLabel,
             onExpandScreen = { track -> onExpandScreen(SharedScreen(tile.participant, track.device)) },
             onSetVolume = onSetVolume,
             insets = if (fullBleed) insets else none,
             labelFraction = if (fullBleed && arrangement.floating != null) 0.5f else 1f,
+            previewBounds = previewBounds.takeIf { fullBleed && arrangement.floating != null },
             placeholderPadding = placeholderPadding,
+            cardSize = cardSize,
+            galleryCamera = arrangement.mode == CallLayoutMode.GRID,
+            onCameraAspectChanged = onCameraAspectChanged,
+            fitCamera = fitCamera,
+            thumbnail = thumbnail,
         )
     }
 
     BoxWithConstraints(modifier.fillMaxSize().background(Color.Black)) {
         val landscape = maxWidth > maxHeight
-        val preferredPreview = if (landscape) DpSize(160.dp, 120.dp) else DpSize(128.dp, 172.dp)
-        val previewScale = minOf(1f, maxWidth / (preferredPreview.width * 2f), maxHeight / (preferredPreview.height * 2f))
-        val previewSize = DpSize(preferredPreview.width * previewScale, preferredPreview.height * previewScale)
+        val preferredPreview = if (landscape) DpSize(212.dp, 140.dp) else DpSize(168.dp, 190.dp)
+        var previewAspect by remember(arrangement.floating?.participant) { mutableFloatStateOf(0f) }
+        var stageAspect by remember(arrangement.stage?.participant) { mutableFloatStateOf(0f) }
+        val insetPreview = if (previewAspect > 0f) {
+            val widthLimit = minOf(preferredPreview.width, maxWidth * .42f)
+            val heightLimit = minOf(if (landscape) 166.dp else 250.dp, maxHeight * .46f)
+            val (width, height) = fitPicture(widthLimit.value, heightLimit.value, previewAspect)
+            DpSize(width.dp, height.dp)
+        } else {
+            val scale = minOf(1f, maxWidth * .42f / preferredPreview.width, maxHeight * .46f / preferredPreview.height)
+            DpSize(preferredPreview.width * scale, preferredPreview.height * scale)
+        }
+        val horizontalInsets = insets.only(WindowInsetsSides.Horizontal)
+        val direction = LocalLayoutDirection.current
+        val density = LocalDensity.current
+        val safeWidth = maxWidth - with(density) {
+            (horizontalInsets.getLeft(this, direction) + horizontalInsets.getRight(this, direction)).toDp()
+        }
+        val safeHeight = maxHeight - with(density) { (insets.getTop(this) + insets.getBottom(this)).toDp() }
+        val canPair = arrangement.mode == CallLayoutMode.ONE_TO_ONE && arrangement.floating != null &&
+            previewAspect > 0f && stageAspect > 0f && stageAspect < 1f
+        // Match the two portrait heights when the pair can keep most of the stage.
+        val pairHeight = if (canPair && previewAspect < 1f) {
+            minOf(safeHeight - CALL_PREVIEW_MARGIN * 2,
+                (safeWidth - CALL_PREVIEW_MARGIN * 3) / (stageAspect + previewAspect))
+                .takeIf { it > 0.dp && it >= safeHeight * .85f }
+        } else null
+        val pairVerticalMargin = pairHeight?.let { (safeHeight - it) / 2f }
+        // Centre the two pictures when the portrait caller can use the full stage height.
+        val spareWidth = safeWidth - (pairHeight ?: maxHeight) * stageAspect
+        val pairedPreview = if (pairHeight != null) DpSize(pairHeight * previewAspect, pairHeight)
+        else if (canPair && spareWidth >= insetPreview.width + CALL_PREVIEW_MARGIN * 3) {
+            val availableWidth = spareWidth - CALL_PREVIEW_MARGIN * 3
+            // Use the space beside the portrait caller for a landscape
+            // self-view, keeping the caller's picture larger by area.
+            val widthLimit = if (previewAspect >= 1f) {
+                val widthByArea = maxHeight * sqrt(stageAspect * previewAspect * .8f)
+                minOf(availableWidth, maxOf(insetPreview.width, widthByArea))
+            } else minOf(preferredPreview.width, availableWidth)
+            val heightLimit = if (previewAspect >= 1f) maxHeight * (2f / 3f)
+                else minOf(250.dp, maxHeight * .56f)
+            val (width, height) = fitPicture(widthLimit.value, heightLimit.value, previewAspect)
+            DpSize(width.dp, height.dp)
+        }
+        else null
+        val previewSize = pairedPreview ?: insetPreview
+        val previewReserve = previewSize.width + CALL_PREVIEW_MARGIN
+        val pairMargin = pairedPreview?.let { (spareWidth - previewReserve) / 2f }
+        val previewVerticalMargin = pairVerticalMargin ?: pairedPreview?.takeIf { previewAspect >= 1f }?.let {
+            // Keep the saved top or bottom position on its side of centre.
+            ((safeHeight - it.height) / 3f).coerceAtLeast(CALL_PREVIEW_MARGIN)
+        }
         val previewBottomPadding = 4.dp
         // Keep the avatar and its message in the part of the stage beside the
         // preview in landscape, or above or below it on an upright phone.
@@ -240,30 +333,68 @@ internal fun CallView(
             }
             CallLayoutMode.ONE_TO_ONE ->
                 arrangement.stage?.let {
-                    Tile(it, Modifier.fillMaxSize(), large = true, fullBleed = true,
-                        placeholderPadding = placeholderPadding)
+                    val stage = if (pairMargin != null) (if (pairVerticalMargin != null) {
+                        Modifier.windowInsetsPadding(insets).padding(vertical = pairVerticalMargin)
+                    } else Modifier.windowInsetsPadding(horizontalInsets))
+                        .absolutePadding(
+                            left = if (previewCorner.left) previewReserve else 0.dp,
+                            right = if (previewCorner.left) 0.dp else previewReserve,
+                        ) else Modifier
+                    Tile(it, stage.fillMaxSize(), large = true, fullBleed = true,
+                        placeholderPadding = placeholderPadding,
+                        onCameraAspectChanged = { stageAspect = it ?: 0f }, fitCamera = pairMargin != null)
                 }
-            CallLayoutMode.GRID -> EqualGrid(arrangement.grid, landscape, Modifier.fillMaxSize().windowInsetsPadding(insets).padding(6.dp)) { item, tileModifier ->
-                Tile(item, tileModifier)
+            CallLayoutMode.GRID -> Gallery(
+                state, arrangement.grid, galleryPages, galleryPage, { galleryPage = it }, gallerySpeakers,
+                Modifier.fillMaxSize().windowInsetsPadding(insets).padding(8.dp),
+            ) { item, tileModifier, size, onAspectChanged ->
+                Tile(item, tileModifier, cardSize = size, onCameraAspectChanged = onAspectChanged)
             }
             CallLayoutMode.SPEAKER, CallLayoutMode.SHARE -> {
                 val stage = arrangement.stage
                 // In a large call a strip tile is pinned to the stage by a
                 // tap; beside a share, a tap is just a tap on the call.
-                val stripTap: (CallItem) -> (() -> Unit) = { item ->
-                    if (arrangement.mode == CallLayoutMode.SPEAKER) ({ pinned = item.participant }) else chrome::toggle
+                @Composable
+                fun Thumbnail(item: CallItem) {
+                    val canPin = arrangement.mode == CallLayoutMode.SPEAKER && item.participant != state.selfParticipant
+                    Tile(
+                        item, Modifier.testTag("call-thumbnail-${item.participant}"),
+                        onTap = if (canPin) ({ pinned = item.participant }) else chrome::toggle,
+                        tapLabel = if (canPin) "Show large" else "Show or hide call controls",
+                        cardSize = DpSize(STRIP_WIDTH, STRIP_HEIGHT),
+                        thumbnail = true,
+                    )
                 }
-                val stripLabel = if (arrangement.mode == CallLayoutMode.SPEAKER) "Show large" else "Show or hide call controls"
                 val stageTap: () -> Unit = if (pin != null) ({ pinned = null; chrome.show() }) else chrome::toggle
-                if (landscape) Row(Modifier.fillMaxSize().windowInsetsPadding(insets).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    stage?.let { Tile(it, Modifier.weight(1f).fillMaxHeight(), large = true, onTap = stageTap) }
-                    Column(Modifier.width(STRIP_LONG).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        arrangement.strip.forEach { key(it.participant, it.screen?.device, it.screen?.role) { Tile(it, Modifier.size(STRIP_LONG, STRIP_SHORT), onTap = stripTap(it), tapLabel = stripLabel) } }
+                val hasStrip = arrangement.strip.isNotEmpty()
+                val gap = 8.dp
+                Box(Modifier.fillMaxSize().windowInsetsPadding(insets).padding(8.dp)) {
+                    // Keep the stage in the same composition slot when the
+                    // strip moves, so a turn doesn't release its live surface.
+                    stage?.let {
+                        Tile(
+                            it,
+                            Modifier.fillMaxSize().padding(
+                                end = if (hasStrip && landscape) STRIP_WIDTH + gap else 0.dp,
+                                bottom = if (hasStrip && !landscape) STRIP_HEIGHT + gap else 0.dp,
+                            ),
+                            large = true,
+                            onTap = stageTap,
+                        )
                     }
-                } else Column(Modifier.fillMaxSize().windowInsetsPadding(insets).padding(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    stage?.let { Tile(it, Modifier.weight(1f).fillMaxWidth(), large = true, onTap = stageTap) }
-                    if (arrangement.strip.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        arrangement.strip.forEach { key(it.participant, it.screen?.device, it.screen?.role) { Tile(it, Modifier.size(STRIP_SHORT, STRIP_LONG), onTap = stripTap(it), tapLabel = stripLabel) } }
+                    if (hasStrip) {
+                        if (landscape) LazyColumn(
+                            Modifier.align(Alignment.CenterEnd).width(STRIP_WIDTH).fillMaxHeight(),
+                            verticalArrangement = Arrangement.spacedBy(gap),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            items(arrangement.strip, key = { it.participant }) { Thumbnail(it) }
+                        } else LazyRow(
+                            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(STRIP_HEIGHT),
+                            horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
+                        ) {
+                            items(arrangement.strip, key = { it.participant }) { Thumbnail(it) }
+                        }
                     }
                 }
             }
@@ -277,18 +408,23 @@ internal fun CallView(
                     previewCorner = it
                     displayPreferences.edit().putString(PREVIEW_CORNER_KEY, it.name).apply()
                 },
-                modifier = Modifier.windowInsetsPadding(insets).padding(bottom = previewBottomPadding),
+                modifier = Modifier.windowInsetsPadding(insets)
+                    .padding(horizontal = pairMargin?.minus(CALL_PREVIEW_MARGIN) ?: 0.dp)
+                    .then(if (previewVerticalMargin != null) Modifier.padding(vertical = previewVerticalMargin - CALL_PREVIEW_MARGIN)
+                        else Modifier.padding(bottom = previewBottomPadding)),
             ) { placed ->
                 CallTile(
                     tile = tile,
                     item = item,
                     context = context,
-                    modifier = placed,
+                    modifier = placed.onGloballyPositioned { previewBounds.value = it.boundsInRoot() }
+                        .testTag("call-floating-picture"),
                     overlay = true,
                     // Only a one-to-one call has two pictures to swap.
                     onTap = if (arrangement.mode == CallLayoutMode.ONE_TO_ONE) onSwap else chrome::toggle,
                     onTapLabel = if (arrangement.mode == CallLayoutMode.ONE_TO_ONE) "Swap pictures" else "Show or hide call controls",
                     onSetVolume = onSetVolume,
+                    onCameraAspectChanged = { previewAspect = it ?: 0f },
                 )
             }
         }
@@ -317,36 +453,122 @@ internal fun CallView(
     }
 }
 
-/** Equal tiles that share the space, or scroll once there are too many to share it. */
+/** Larger galleries keep pictures readable by showing a bounded set at a time. */
 @Composable
-private fun EqualGrid(
+private fun Gallery(
+    state: RoomState,
     items: List<CallItem>,
-    landscape: Boolean,
+    pages: CallGalleryPages,
+    selection: Int,
+    onSelect: (Int) -> Unit,
+    speakers: List<String>,
     modifier: Modifier,
-    tile: @Composable (CallItem, Modifier) -> Unit,
+    tile: @Composable (CallItem, Modifier, DpSize, ((Float?) -> Unit)?) -> Unit,
 ) {
-    val (columns, rows) = gridShape(items.size, landscape)
-    if (items.size > MAX_SHARED_GRID) {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(columns.coerceAtMost(if (landscape) 4 else 2)),
-            modifier = modifier,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            items(items, key = { it.participant }) { tile(it, Modifier.fillMaxWidth().aspectRatio(if (landscape) 16f / 10f else 3f / 4f)) }
-        }
-        return
+    if (items.isEmpty()) return
+    val cameraAspects = if (items.size in 3..MAX_GALLERY_PAGE_SIZE) {
+        remember(state.roomId, items.map { it.participant }) { mutableStateMapOf<String, Float?>() }
+    } else null
+    val pageStyle = MaterialTheme.typography.labelMedium
+    val speakerStyle = MaterialTheme.typography.bodySmall
+    // Reserve both lines once, so a speaker appearing never resizes the pictures.
+    val pagerHeight = with(LocalDensity.current) {
+        maxOf(CALL_GALLERY_PAGER_HEIGHT.dp, pageStyle.lineHeight.toDp() + speakerStyle.lineHeight.toDp() + 8.dp)
     }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (row in 0 until rows) {
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (column in 0 until columns) {
-                    val index = row * columns + column
-                    // Keyed, so a reordered roster moves a tile and its surface
-                    // rather than handing the surface to somebody else.
-                    if (index < items.size) key(items[index].participant) { tile(items[index], Modifier.weight(1f).fillMaxHeight()) }
-                    else Spacer(Modifier.weight(1f))
+    BoxWithConstraints(modifier) {
+        val grid = callGalleryGrid(maxWidth.value, maxHeight.value, items.size, pagerHeight.value)
+        val page = remember(items, grid.capacity, selection, speakers) {
+            pages.update(items.map { it.participant }, grid.capacity, selection, speakers)
+        }
+        SideEffect { if (page.index != selection) onSelect(page.index) }
+        val byId = items.associateBy { it.participant }
+        Column(Modifier.fillMaxSize()) {
+            GalleryRows(
+                page.visible.mapNotNull(byId::get), grid, cameraAspects.takeIf { page.count == 1 },
+                Modifier.weight(1f).fillMaxWidth(),
+            ) { item, modifier, size ->
+                val onAspectChanged = cameraAspects?.let { aspects ->
+                    { ratio: Float? -> aspects[item.participant] = ratio }
                 }
+                tile(item, modifier, size, onAspectChanged)
+            }
+            if (page.count > 1) {
+                val pagerColors = IconButtonDefaults.iconButtonColors(
+                    contentColor = Color.White,
+                    disabledContentColor = Color.LightGray.copy(alpha = 0.65f),
+                )
+                Row(
+                    Modifier.fillMaxWidth().height(pagerHeight),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { onSelect(page.index - 1) }, enabled = page.index > 0, colors = pagerColors) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Previous page")
+                    }
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Page ${page.index + 1} of ${page.count}", color = Color.White, style = pageStyle, maxLines = 1)
+                        SpeakingLine(state, offPage = byId.keys - page.visible)
+                    }
+                    IconButton(onClick = { onSelect(page.index + 1) }, enabled = page.index + 1 < page.count, colors = pagerColors) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Next page")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryRows(
+    items: List<CallItem>,
+    grid: CallGalleryGrid,
+    cameraAspects: Map<String, Float?>?,
+    modifier: Modifier,
+    tile: @Composable (CallItem, Modifier, DpSize) -> Unit,
+) {
+    val cardSize = DpSize(grid.width.dp, grid.height.dp)
+    // All tiles share a parent, so moving between rows preserves the live video view.
+    Layout(
+        modifier = modifier,
+        content = {
+            for (item in items) key(item.participant) {
+                tile(item, Modifier.testTag("gallery-${item.participant}"), cardSize)
+            }
+        },
+    ) { measurables, constraints ->
+        val gap = CALL_GALLERY_GAP.dp.roundToPx()
+        val columns = grid.columns
+        val rowsPerPage = (grid.capacity + columns - 1) / columns
+        val cardConstraints = Constraints(
+            maxWidth = ((constraints.maxWidth - gap * (columns - 1)) / columns).coerceAtLeast(0),
+            maxHeight = ((constraints.maxHeight - gap * (rowsPerPage - 1)) / rowsPerPage).coerceAtLeast(0),
+        )
+        val fitted = cameraAspects?.let { aspects ->
+            fittedGalleryRows(constraints.maxWidth, constraints.maxHeight, gap, FITTED_GALLERY_MIN_CARD_WIDTH.dp.roundToPx(),
+                items.map { aspects.getOrDefault(it.participant, 0f) })
+        }
+        val rows = if (fitted != null) {
+            var index = 0
+            fitted.map { row ->
+                row.widths.map { width -> measurables[index++].measure(Constraints.fixed(width, row.height)) }
+            }
+        } else {
+            measurables.map { it.measure(cardConstraints) }.chunked(columns)
+        }
+        val rowHeights = fitted?.map { it.height }
+            ?: List(rows.size) { minOf(cardSize.height.roundToPx(), cardConstraints.maxHeight) }
+        val galleryHeight = rowHeights.sum() + gap * (rows.size - 1).coerceAtLeast(0)
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            var top = (constraints.maxHeight - galleryHeight) / 2
+            for ((index, row) in rows.withIndex()) {
+                val rowHeight = rowHeights[index]
+                val rowWidth = row.sumOf { it.width } + gap * (row.size - 1)
+                var start = (constraints.maxWidth - rowWidth) / 2
+                for (card in row) {
+                    card.placeRelative(start, top + (rowHeight - card.height) / 2)
+                    start += card.width + gap
+                }
+                top += rowHeight + gap
             }
         }
     }
@@ -380,8 +602,5 @@ internal fun PipCall(state: RoomState, videos: Map<String, VideoTrack>, eglBase:
     }
 }
 
-private val STRIP_SHORT = 104.dp
-private val STRIP_LONG = 140.dp
-
-/** Past this many equal tiles, they get a fixed shape and scroll. */
-private const val MAX_SHARED_GRID = 6
+private val STRIP_WIDTH = 132.dp
+private val STRIP_HEIGHT = 88.dp

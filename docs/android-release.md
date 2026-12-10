@@ -1,3 +1,15 @@
+## 0.6.224 (247) — Clearer calls and quicker microphone setup
+
+Two-person calls give you a larger self-view. Gallery pages give sustained
+speakers priority, and portrait cameras fit closer to their tile edges.
+
+Open **Mic setup** beside the call controls. Stay quiet for automatic
+calibration, set the threshold yourself or reset it. The setting follows you
+between rooms on this phone.
+
+Choose **Moderated call** in **New room** to give guests a listening role and
+a way to ask to speak.
+
 ## 0.6.223 (246) — New donkey GIFs and emoji collections
 
 Chat adds Donkey Side-eye and Belly Laugh alongside the three original GIFs.

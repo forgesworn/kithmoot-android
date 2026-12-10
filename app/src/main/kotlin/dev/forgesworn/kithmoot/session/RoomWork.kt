@@ -30,6 +30,7 @@ import dev.forgesworn.kithmoot.protocol.encodeRoomStorageOp
 import dev.forgesworn.kithmoot.protocol.roomStorageFromOp
 import dev.forgesworn.kithmoot.protocol.encodeHandOp
 import dev.forgesworn.kithmoot.protocol.encodeMeetingOp
+import dev.forgesworn.kithmoot.protocol.signAudioMeeting
 import dev.forgesworn.kithmoot.protocol.MEETING_REPOST_SECONDS
 import dev.forgesworn.kithmoot.protocol.MeetingPolicy
 import dev.forgesworn.kithmoot.protocol.SignedMeetingPolicy
@@ -63,7 +64,6 @@ import dev.forgesworn.kithmoot.protocol.encodeCallStudioMixChange
 import dev.forgesworn.kithmoot.protocol.encodeCallStudioRolePolicy
 import dev.forgesworn.kithmoot.protocol.encodeCallStudioStageRequest
 import dev.forgesworn.kithmoot.protocol.permitsMix
-import dev.forgesworn.kithmoot.protocol.signAudioMeeting
 import dev.forgesworn.kithmoot.protocol.signInitialCallStudioRolePolicy
 import dev.forgesworn.kithmoot.protocol.verifyCallStudioRolePolicy
 import dev.forgesworn.kithmoot.relay.Filter
@@ -946,6 +946,14 @@ class RoomWork(
             } catch (_: Exception) {
                 if (allowed()) mutableError.value = "The stage change could not be confirmed."
             }
+        }
+    }
+
+    /** Reuse the creation version after an uncertain acknowledgement. A newer
+     * stage policy always wins over a retried initial setup. */
+    internal suspend fun publishInitialModeration(version: Long, audio: Boolean) = stageMutex.withLock {
+        if (stagePolicy().version < version) {
+            publishMeeting(MeetingPolicy(true, listOf(identity.participant.lowercase()), version), audio = audio)
         }
     }
 

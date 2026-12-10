@@ -98,7 +98,9 @@ class SpeakingLineTest {
     fun `a brief drop is still held just under the hold window`() {
         val held = HeldSpeakers(holdMs = 1_000)
         held.update(setOf("p1"), setOf("p1"), now = 0)
-        val stillHeld = held.update(emptySet(), setOf("p1"), now = 999)
+        // A long uninterrupted sentence still gets the full hold on silence.
+        held.update(emptySet(), setOf("p1"), now = 2_000)
+        val stillHeld = held.update(emptySet(), setOf("p1"), now = 2_999)
         assertEquals(setOf("p1"), stillHeld)
         assertTrue(held.pending)
     }
@@ -107,7 +109,8 @@ class SpeakingLineTest {
     fun `a name drops once the hold window has fully elapsed`() {
         val held = HeldSpeakers(holdMs = 1_000)
         held.update(setOf("p1"), setOf("p1"), now = 0)
-        val dropped = held.update(emptySet(), setOf("p1"), now = 1_001)
+        held.update(emptySet(), setOf("p1"), now = 200)
+        val dropped = held.update(emptySet(), setOf("p1"), now = 1_200)
         assertEquals(emptySet(), dropped)
         assertFalse(held.pending)
     }

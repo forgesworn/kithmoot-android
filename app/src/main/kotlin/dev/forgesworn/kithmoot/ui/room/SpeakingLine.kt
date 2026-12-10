@@ -1,7 +1,5 @@
 package dev.forgesworn.kithmoot.ui.room
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -10,12 +8,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import dev.forgesworn.kithmoot.account.shortNpub
 import dev.forgesworn.kithmoot.ui.RoomState
 import kotlinx.coroutines.delay
 
@@ -24,37 +18,36 @@ import kotlinx.coroutines.delay
  * out between syllables.
  *
  * Entry is immediate - the moment somebody is in `speaking` they are held -
- * but a name is only dropped [holdMs] after it last appeared, which is what
- * the flicker is: a person mid-sentence going in and out of `speaking` as
- * their level dips below the threshold for a moment.
+ * and the hold begins when somebody falls out of `speaking`.
  */
 internal class HeldSpeakers(private val holdMs: Long = 1_000) {
-    private val lastSpoken = mutableMapOf<String, Long>()
+    private var previous = emptySet<String>()
+    private val expiresAt = mutableMapOf<String, Long>()
 
     /** True while somebody is being held past their actual speaking state,
      *  which is the only time a caller need tick this again on a timer. */
-    var pending: Boolean = false
-        private set
+    val pending: Boolean get() = expiresAt.isNotEmpty()
 
     fun update(speaking: Set<String>, present: Set<String>, now: Long): Set<String> {
-        lastSpoken.keys.retainAll { it in present }
-        for (id in speaking) lastSpoken[id] = now
-        val held = lastSpoken.filterValues { now - it <= holdMs }.keys.toSet()
-        lastSpoken.keys.retainAll(held)
-        pending = held.any { it !in speaking }
-        return held
+        val current = speaking.intersect(present)
+        expiresAt.keys.retainAll(present)
+        for (id in (previous - current).intersect(present)) expiresAt[id] = now + holdMs
+        expiresAt.keys.removeAll(current)
+        expiresAt.values.removeAll { now >= it }
+        previous = current
+        return current + expiresAt.keys
     }
 }
 
 /** [HeldSpeakers.update], reread on a timer only while somebody is held past
  *  their actual speaking state - a quiet call ticks nothing. */
 @Composable
-internal fun rememberHeldSpeaking(speaking: Set<String>, present: Set<String>): Set<String> {
-    val tracker = remember { HeldSpeakers() }
-    var held by remember {
+private fun rememberHeldSpeaking(roomId: String, speaking: Set<String>, present: Set<String>): Set<String> {
+    val tracker = remember(roomId) { HeldSpeakers() }
+    var held by remember(tracker) {
         mutableStateOf(tracker.update(speaking, present, android.os.SystemClock.elapsedRealtime()))
     }
-    LaunchedEffect(speaking, present) {
+    LaunchedEffect(tracker, speaking, present) {
         held = tracker.update(speaking, present, android.os.SystemClock.elapsedRealtime())
         while (tracker.pending) {
             delay(200)
@@ -96,18 +89,15 @@ internal fun speakingLine(names: List<String>): String =
  * the screen rather than interrupting to announce every change of speaker.
  */
 @Composable
-internal fun SpeakingLine(state: RoomState, modifier: Modifier = Modifier) {
+internal fun SpeakingLine(state: RoomState, offPage: Set<String>) {
     val present = state.tiles.map { it.participant }.toSet()
-    val held = rememberHeldSpeaking(state.speaking, present)
+    val held = rememberHeldSpeaking(state.roomId, state.speaking, present)
     val profiles = if (state.profilesEnabled) state.profiles else emptyMap()
-    val line = speakingLine(speakingNames(held, state.tiles, profiles))
+    val line = speakingLine(speakingNames(held.intersect(offPage), state.tiles, profiles))
     if (line.isNotEmpty()) Text(
         line,
-        modifier = modifier
-            .background(Color.Black.copy(alpha = 0.55f), RectangleShape)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
         style = MaterialTheme.typography.bodySmall,
-        color = Color.White,
+        color = Color.White.copy(alpha = 0.85f),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )

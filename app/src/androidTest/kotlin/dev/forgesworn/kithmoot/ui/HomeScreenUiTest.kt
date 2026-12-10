@@ -459,7 +459,7 @@ class HomeScreenUiTest {
     @Test fun storage_error_shows_the_error_and_disables_start() {
         setHome(StartState(loadingRooms = false, storageError = true))
         compose.onNodeWithText("Saved rooms are unavailable").assertIsDisplayed()
-        compose.onNodeWithText("Start a room").assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithText("Start a room").performScrollTo().assertIsDisplayed().assertIsNotEnabled()
     }
 
     // AC 27
@@ -488,13 +488,17 @@ class HomeScreenUiTest {
         compose.onNodeWithText("Display").assertIsDisplayed()
         compose.onNodeWithText("Privacy").assertIsDisplayed()
         compose.onNodeWithText("Calls").assertIsDisplayed()
-        compose.onNodeWithText("Relays").assertIsDisplayed()
+        compose.onNodeWithText("Relays").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Connections").assertDoesNotExist()
-        compose.onNodeWithText("Display").performClick()
+        compose.onNodeWithText("Microphone & background noise").performScrollTo().performClick()
+        compose.onNodeWithText("Your noise gate applies in every room on this phone. This microphone test is private.").assertIsDisplayed()
+        compose.onNodeWithText("Test microphone").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Display").performScrollTo().performClick()
         compose.onNodeWithText("Text size").assertIsDisplayed()
         compose.onNodeWithText("Large").assertIsNotSelected()
         compose.onNodeWithContentDescription("Back").performClick()
-        compose.onNodeWithText("Relays").performClick()
+        compose.onNodeWithText("Relays").performScrollTo().performClick()
         compose.onNodeWithText("Nostr relays").assertIsDisplayed()
         compose.onNodeWithText("KithMoot site").assertIsDisplayed()
         compose.onNodeWithText("Nostr inbox relays").assertDoesNotExist()

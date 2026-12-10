@@ -14,8 +14,12 @@ import dev.forgesworn.kithmoot.protocol.decodeCallStudioStageRequest
 import dev.forgesworn.kithmoot.protocol.MEETING_REPOST_SECONDS
 import dev.forgesworn.kithmoot.protocol.MeetingPolicy
 import dev.forgesworn.kithmoot.protocol.NostrEvent
+import dev.forgesworn.kithmoot.protocol.SignedMeetingPolicy
 import dev.forgesworn.kithmoot.protocol.decodeMeetingOp
 import dev.forgesworn.kithmoot.protocol.encodeHandOp
+import dev.forgesworn.kithmoot.protocol.encodeMeetingOp
+import dev.forgesworn.kithmoot.protocol.signAudioMeeting
+import dev.forgesworn.kithmoot.protocol.signMeetingPolicy
 import dev.forgesworn.kithmoot.protocol.verifyMeetingPolicy
 import dev.forgesworn.kithmoot.protocol.verifyCallStudioRolePolicy
 import dev.forgesworn.kithmoot.relay.Filter
@@ -77,6 +81,35 @@ class RoomWorkMeetingTest {
         return signed.policy
     }
 
+    @Test fun live_audio_controls_arrive_while_assignment_history_is_pending_and_after_it_fails() = runTest {
+        val history = CompletableDeferred<List<NostrEvent>>()
+        val f = fixture(stored = { history.await() }, available = { emptyList() })
+        val work = RoomWork(room, key, guest, f.transport, storage, backgroundScope, now = { 200 }, authority = authority)
+        val opening = async { assertFailsWith<IllegalStateException> { work.open() } }
+        runCurrent()
+
+        suspend fun broadcast(policy: MeetingPolicy): SignedMeetingPolicy {
+            val audio = signAudioMeeting(room, policy.version, authoritySk)
+            val signed = SignedMeetingPolicy(policy, signMeetingPolicy(room, policy, authoritySk), audio)
+            f.incoming.emit(encodeChatEvent(encodeMeetingOp(signed), host.participant, host.credential, room, key,
+                host.deviceSecretKey, 200, channel = "control", credentialRoomId = room))
+            runCurrent()
+            return signed
+        }
+
+        val audience = MeetingPolicy(true, listOf(host.participant), 200_000)
+        assertEquals(broadcast(audience), work.meeting.state.value.policy)
+        assertFalse(opening.isCompleted)
+
+        history.completeExceptionally(IllegalStateException("Assignment replay unavailable"))
+        assertEquals("Assignment replay unavailable", opening.await().message)
+        assertFalse(work.journal.state.value.ready)
+
+        val stage = MeetingPolicy(true, listOf(host.participant, guest.participant).sorted(), 200_001)
+        assertEquals(broadcast(stage), work.meeting.state.value.policy)
+        work.close()
+    }
+
     @Test fun only_the_device_holding_the_authority_key_can_run_a_meeting() = runTest {
         for (sk in listOf(null, ByteArray(32) { 6 })) {
             val f = fixture()
@@ -112,6 +145,25 @@ class RoomWorkMeetingTest {
         work.setMeetingMode(false)
         assertEquals(MeetingPolicy(false, listOf(host.participant), 200_004), work.meeting.state.value.meeting)
         work.close()
+    }
+
+    @Test fun retrying_room_creation_keeps_the_newer_stage_policy() = runTest {
+        val relay = fixture()
+        val version = 199_000L
+        val work = work(relay)
+        try {
+            work.publishInitialModeration(version, audio = true)
+            assertEquals(MeetingPolicy(true, listOf(host.participant), version), work.meeting.state.value.meeting)
+            assertTrue(work.meeting.state.value.liveAudio)
+            work.setSpeaker(guest.participant, true)
+            val updated = work.meeting.state.value.policy
+            val published = relay.sent.size
+            work.publishInitialModeration(version, audio = true)
+            assertEquals(updated, work.meeting.state.value.policy)
+            assertEquals(published, relay.sent.size)
+        } finally {
+            work.close()
+        }
     }
 
     private fun roleRoster(member: RoomIdentity, role: String?, revision: Long): NostrEvent {

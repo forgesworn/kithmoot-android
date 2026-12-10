@@ -1,6 +1,8 @@
 package dev.forgesworn.kithmoot.session
 
 import dev.forgesworn.kithmoot.account.LocalSigner
+import dev.forgesworn.kithmoot.crypto.Entropy
+import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.protocol.CALL_STUDIO_CHANNEL
 import dev.forgesworn.kithmoot.protocol.NodeRoomRecord
 import dev.forgesworn.kithmoot.protocol.NodeRooms
@@ -103,6 +105,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -641,6 +644,8 @@ class RoomSession(
      * a kind of its own, and it ends when the last device stops saying it.
      */
     private var call: CallMembership? = null
+    private var callJoin: String? = null
+    private val rosterSessionId = Entropy.bytes(4).toHex()
 
     private data class RecordingCaptureState(val callId: String?, val incompatibleCalls: Set<String>, val incompatibleMemberCalls: Set<String>)
     @Volatile private var recordingCaptureState = RecordingCaptureState(null, emptySet(), emptySet())
@@ -1172,6 +1177,7 @@ class RoomSession(
             val leaving = call
             if (leaving != null && !othersOnCallLocked(leaving.id)) offCall = leaving
             call = null
+            callJoin = null
             refreshRecordingCaptureStateLocked()
             cancelling = jobs.toList()
             jobs.clear()
@@ -1388,11 +1394,13 @@ class RoomSession(
                 // rule in media/SpryRoomRegistrar.kt depends on it.
                 spryKey = spryPublicKey,
                 recordingProfile = 4,
+                sid = rosterSessionId,
                 liveRecording = if (left) null else live,
                 // Omitted on a farewell, as the web client omits it: a device
                 // on its way out is not on the call either, and the last thing
                 // it publishes should not say it is.
                 call = if (left) null else call,
+                callJoin = if (left) null else callJoin,
             )
 
     private fun clearOutgoingLiveRecordingLocked() {
@@ -1549,6 +1557,7 @@ class RoomSession(
         val bells = lock.withStateLock {
             val previous = call
             val next = membership?.let { CallMembership(it.id.lowercase(), it.since) }
+            if (next?.id != previous?.id) callJoin = next?.let { Entropy.bytes(16).toHex() }
             call = next
             refreshRecordingCaptureStateLocked()
             bellsFor(previous, next).filter { announceStart || it.first == CallBellState.END }
@@ -1556,6 +1565,78 @@ class RoomSession(
         if (nodeRoom != null) recompute()
         announce(reply = true)
         for ((state, on) in bells) ringBell(state, on)
+    }
+
+    internal fun broadcastGuest(meeting: StateFlow<MeetingSnapshot>, visible: () -> Boolean): RoomBroadcastGuest? {
+        val trusted = authority ?: return null
+        if (policy?.quiet == true) return null
+
+        fun attendance(): BroadcastAttendance? {
+            if (!visible()) return null
+            val moderated = meeting.value.meeting?.takeIf { it.on && it.version > 0 } ?: return null
+            return lock.withStateLock {
+                val on = call ?: return@withStateLock null
+                val join = callJoin ?: return@withStateLock null
+                if (!joined || !trafficAllowed() || heldForMove || now() >= (ends ?: Long.MAX_VALUE)) return@withStateLock null
+                BroadcastAttendance(activeEpoch.id, activeEpoch.epoch, on.id, moderated.version,
+                    BroadcastEndpoint(identity.participant, identity.devicePubkey, join))
+            }
+        }
+
+        return RoomBroadcastGuest(room.roomId, trusted,
+            readRoom = {
+                val here = attendance()
+                if (here == null || !transport.reachable()) null else {
+                    val (remote, names) = lock.withStateLock {
+                        val entries = roster.values.filter {
+                            it.device != here.me.device && !it.left && it.call?.id == here.call && it.callJoin != null &&
+                                it.participant !in removedParticipants && heardRecentlyLocked(it)
+                        }
+                        entries to roster.values.mapNotNull { row -> row.name?.let { row.participant to it } }.toMap()
+                    }
+                    val endpoints = remote.filterNot { blockedParticipant(it.participant) }.associate {
+                        it.device to BroadcastEndpoint(it.participant, it.device, checkNotNull(it.callJoin))
+                    } + (here.me.device to here.me)
+                    if (attendance() == here) BroadcastRoom(here, endpoints, names) else null
+                }
+            },
+            subscribe = { here ->
+                val epoch = epochKeys()
+                check(here.epochId == epoch.id && here.epoch == epoch.epoch)
+                val channels = BroadcastChannel.entries.associateBy { deriveChatChannel(epoch.id, epoch.key, it.wire).id }
+                val filters = channels.map { (id, channel) ->
+                    Filter(kinds = listOf(KIND_CHAT), tags = mapOf("#d" to listOf(id)),
+                        since = channel.ttl?.let { now() - it }, limit = 256)
+                }
+                transport.subscribe(filters).mapNotNull { event ->
+                    val channel = channels[event.tagValue("d")] ?: return@mapNotNull null
+                    val message = decodeChatEvent(event, epoch.id, epoch.key, now(), policy, channel.wire, room.roomId)
+                        ?: return@mapNotNull null
+                    if (blockedParticipant(message.participant) || message.participant in removedParticipants()) null
+                    else channel to message
+                }
+            },
+            publish = { here, channel, body, permit ->
+                val at = now()
+                val epoch = epochKeys()
+                val credential = identity.credential
+                val credentialEnd = credential.tagValue("expiration")?.toLongOrNull() ?: 0
+                val accessEnd = policy?.takeIf { it.tier != KindredTier.OPEN }?.let { proof?.expiresAt ?: 0 } ?: Long.MAX_VALUE
+                val deadline = minOf(signingEnd() ?: Long.MAX_VALUE, at + checkNotNull(channel.ttl), credentialEnd, accessEnd)
+                val allowed = { permit() && attendance() == here && now() < deadline }
+                if (epoch.id != here.epochId || !allowed() || !transport.reachable() ||
+                    verifyDeviceCredential(credential, room.roomId, at) !is CredentialCheck.Valid ||
+                    policy?.let { !evaluateAccess(it, identity.participant, proof, at, room.roomId).admitted } == true) false
+                else {
+                    val event = encodeChatEvent(body, identity.participant, credential, epoch.id, epoch.key,
+                        identity.deviceSecretKey, at, proof, channel = channel.wire, credentialRoomId = room.roomId,
+                        roomEnds = deadline, sentAtMs = millisWithin(at))
+                    transport.publishConfirmedBounded(event, transport.publicationGeneration(), deadline, allowed,
+                        minOf(3_000, (deadline - at) * 1_000))
+                }
+            },
+            nowMs = nowMs,
+        )
     }
 
     /** The call this device says it is on, if any. */

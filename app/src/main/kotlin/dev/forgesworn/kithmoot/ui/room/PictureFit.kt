@@ -16,12 +16,19 @@ fun fitPicture(maxWidth: Float, maxHeight: Float, aspect: Float): Pair<Float, Fl
     return width to width / ratio
 }
 
-/** Match the web call's 40% crop limit. Close shapes fill the tile; a wide
- * camera on an upright stage keeps enough of the frame to show its context. */
-internal fun frameCamera(maxWidth: Float, maxHeight: Float, aspect: Float): Pair<Float, Float> {
+/** Match the web call's crop limits, keeping more of the upright cameras beside other pictures. */
+internal fun frameCamera(maxWidth: Float, maxHeight: Float, aspect: Float, compactCamera: Boolean = false): Pair<Float, Float> {
     if (!aspect.isFinite() || aspect <= 0f || maxWidth <= 0f || maxHeight <= 0f) return maxWidth to maxHeight
-    val minimumVisible = 0.6f
+    val minimumVisible = if (compactCamera && aspect < 1f) 0.75f else 0.6f
     val tileAspect = maxWidth / maxHeight
     val framedAspect = tileAspect.coerceIn(aspect * minimumVisible, aspect / minimumVisible)
     return fitPicture(maxWidth, maxHeight, framedAspect)
+}
+
+/** Keep the whole extra-tall picture when its gallery card can still carry a readable name. */
+internal fun frameGalleryCamera(maxWidth: Float, maxHeight: Float, aspect: Float): Pair<Float, Float> {
+    if (aspect > 0f && aspect < 9f / 16f && minOf(maxWidth, maxHeight * aspect) >= FITTED_GALLERY_MIN_CARD_WIDTH) {
+        return fitPicture(maxWidth, maxHeight, aspect)
+    }
+    return frameCamera(maxWidth, maxHeight, aspect, compactCamera = true)
 }

@@ -1,12 +1,17 @@
 package dev.forgesworn.kithmoot.ui.start
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -19,11 +24,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.session.ConferenceLength
+import dev.forgesworn.kithmoot.session.NewRoomCallMode
 
 /**
- * The name field, the Tor row, when the room ends and the Start button: the whole of "starting
- * a room" in one reusable shape, used inline on the cold screen and the
- * expanded pane, and inside the New room sheet everywhere else.
+ * The new-room form used on the first-run screen, expanded pane and New room sheet.
  */
 @Composable
 internal fun NewRoomForm(
@@ -34,7 +38,7 @@ internal fun NewRoomForm(
     enabled: Boolean,
     busy: Boolean,
     error: String?,
-    onStartRoom: () -> Unit,
+    onStartRoom: (NewRoomCallMode) -> Unit,
     onCancel: (() -> Unit)? = null,
     onStartNearby: ((dev.forgesworn.kithmoot.relay.RoomRoute) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -47,6 +51,9 @@ internal fun NewRoomForm(
     onRoomDestructChanged: ((Boolean) -> Unit)? = null,
     durationSeconds: Int = 7200, onDurationChanged: (Int) -> Unit = {},
 ) {
+    var callMode by rememberSaveable { mutableStateOf(NewRoomCallMode.OPEN) }
+    val canStart = enabled && !busy && (conferenceLength != ConferenceLength.CUSTOM || durationSeconds >= 60)
+    val start = { onStartRoom(if (anonymousMode) NewRoomCallMode.OPEN else callMode) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedTextField(
             value = roomName, onValueChange = onRoomNameChanged,
@@ -54,8 +61,19 @@ internal fun NewRoomForm(
             label = { Text("Room name (optional)") }, placeholder = { Text("e.g. Saturday workshop") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { if (enabled && (conferenceLength != ConferenceLength.CUSTOM || durationSeconds >= 60)) onStartRoom() }),
+            keyboardActions = KeyboardActions(onGo = { if (canStart) start() }),
         )
+        if (!anonymousMode) {
+            Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Call mode", style = MaterialTheme.typography.titleSmall)
+                CallModeOption("Open call", "Everyone can use their microphone, camera and screen share.",
+                    selected = callMode == NewRoomCallMode.OPEN, enabled = enabled) { callMode = NewRoomCallMode.OPEN }
+                CallModeOption("Moderated call", "People join as audience. You choose who can use their microphone, camera and screen share.",
+                    selected = callMode == NewRoomCallMode.MODERATED, enabled = enabled) { callMode = NewRoomCallMode.MODERATED }
+                CallModeOption("Live audio", "Start a moderated call with the camera gallery collapsed.",
+                    selected = callMode == NewRoomCallMode.LIVE_AUDIO, enabled = enabled) { callMode = NewRoomCallMode.LIVE_AUDIO }
+            }
+        }
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp)
                 .toggleable(value = anonymousMode, enabled = enabled, role = Role.Switch, onValueChange = onAnonymousModeChanged),
@@ -79,15 +97,31 @@ internal fun NewRoomForm(
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onStartRoom, enabled = enabled && !busy && (conferenceLength != ConferenceLength.CUSTOM || durationSeconds >= 60), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Start a room") }
+            Button(start, enabled = canStart, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Start a room") }
             if (onCancel != null) TextButton(onCancel, Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
         }
-        if (onStartNearby != null && !anonymousMode && conferenceLength == ConferenceLength.NEVER) {
+        if (onStartNearby != null && !anonymousMode && callMode == NewRoomCallMode.OPEN && conferenceLength == ConferenceLength.NEVER) {
             Text("Nearby chat uses Bluetooth while KithMoot is on screen. Send both the invitation link and nearby code.", style = MaterialTheme.typography.bodySmall)
             TextButton({ onStartNearby(dev.forgesworn.kithmoot.relay.RoomRoute.NEARBY) }, enabled = enabled && !busy) { Text("Start nearby chat") }
             TextButton({ onStartNearby(dev.forgesworn.kithmoot.relay.RoomRoute.MIXED) }, enabled = enabled && !busy) { Text("Start nearby + Internet chat") }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+    }
+}
+
+@Composable
+private fun CallModeOption(title: String, detail: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        RadioButton(selected, onClick = null, enabled = enabled)
+        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

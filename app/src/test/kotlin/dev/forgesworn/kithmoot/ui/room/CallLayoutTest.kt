@@ -9,6 +9,43 @@ import kotlin.test.assertTrue
 
 class CallLayoutTest {
 
+    @Test
+    fun `a narrow mixed gallery fits both portraits and the landscape camera`() {
+        val portrait = 9f / 16f
+        val landscape = 16f / 9f
+        val rows = requireNotNull(fittedGalleryRows(322, 380, 8, FITTED_GALLERY_MIN_CARD_WIDTH,
+            listOf(portrait, landscape, portrait)))
+        assertEquals(2, rows.size)
+        assertTrue(rows.sumOf { it.height } + 8 <= 380)
+        val boxes = rows.flatMap { row ->
+            assertTrue(row.widths.sum() + (row.widths.size - 1) * 8 <= 322)
+            row.widths.map { width ->
+                assertTrue(width >= FITTED_GALLERY_MIN_CARD_WIDTH)
+                width.toFloat() / row.height
+            }
+        }
+        assertEquals(5f / 8f, boxes[0], .01f)
+        assertEquals(1.5f, boxes[1], .01f)
+        assertEquals(5f / 8f, boxes[2], .01f)
+    }
+
+    @Test
+    fun `a gallery of portrait cameras fits the full pictures`() {
+        val aspects = listOf(null, 9f / 20f, 9f / 16f, 9f / 20f)
+        for ((width, height) in listOf(360 to 520, 720 to 360)) {
+            val rows = requireNotNull(fittedGalleryRows(width, height, 8, FITTED_GALLERY_MIN_CARD_WIDTH, aspects))
+            assertEquals(aspects.size, rows.sumOf { it.widths.size })
+            assertTrue(rows.sumOf { it.height } + (rows.size - 1) * 8 <= height)
+            assertTrue(rows.all { row -> row.widths.sum() + (row.widths.size - 1) * 8 <= width })
+            for ((aspect, tile) in aspects.zip(rows.flatMap { row -> row.widths.map { it to row.height } })) {
+                if (aspect != null) {
+                    assertTrue(tile.first >= 88)
+                    assertEquals(aspect, tile.first.toFloat() / tile.second, .01f)
+                }
+            }
+        }
+    }
+
     private fun person(id: String, self: Boolean = false, vararg roles: String) =
         ParticipantTile(id, self, 1, roles.map { TileTrack("$id-device", "$it-$id", it) }, null, false)
 
@@ -48,13 +85,13 @@ class CallLayoutTest {
     }
 
     @Test
-    fun `three and four people are an equal grid with you floating`() {
+    fun `three and four people are an equal grid including your own tile`() {
         for (count in 2..3) {
             val arrangement = arrangeCall(listOf(me) + others(count))
             assertEquals(CallLayoutMode.GRID, arrangement.mode, "$count others")
-            assertEquals(count, arrangement.grid.size)
-            assertTrue(arrangement.grid.none { it.participant == "me" })
-            assertEquals("me", arrangement.floating?.participant)
+            assertEquals(count + 1, arrangement.grid.size)
+            assertEquals("me", arrangement.grid.first().participant)
+            assertNull(arrangement.floating)
         }
     }
 
@@ -63,8 +100,8 @@ class CallLayoutTest {
         val arrangement = arrangeCall(listOf(me) + others(4), activeSpeaker = "p3")
         assertEquals(CallLayoutMode.SPEAKER, arrangement.mode)
         assertEquals("p3", arrangement.stage?.participant)
-        assertEquals(listOf("p1", "p2", "p4"), arrangement.strip.map { it.participant })
-        assertEquals("me", arrangement.floating?.participant)
+        assertEquals(listOf("p1", "p2", "p4", "me"), arrangement.strip.map { it.participant })
+        assertNull(arrangement.floating)
     }
 
     @Test
@@ -74,9 +111,12 @@ class CallLayoutTest {
 
     @Test
     fun `a large call can ask for the grid instead`() {
-        val arrangement = arrangeCall(listOf(me) + others(6), activeSpeaker = "p2", preferGrid = true)
+        val arrangement = arrangeCall(listOf(me) + others(6), activeSpeaker = "p2", layout = CallLayoutChoice.GALLERY)
         assertEquals(CallLayoutMode.GRID, arrangement.mode)
-        assertEquals(6, arrangement.grid.size)
+        assertEquals(7, arrangement.grid.size)
+        val hidden = arrangeCall(listOf(me) + others(6), layout = CallLayoutChoice.GALLERY, hideSelf = true)
+        assertEquals(6, hidden.grid.size)
+        assertTrue(hidden.grid.none { it.participant == "me" })
     }
 
     @Test
@@ -138,16 +178,112 @@ class CallLayoutTest {
     }
 
     @Test
-    fun `grid shapes stay two across upright`() {
-        assertEquals(1 to 1, gridShape(1, landscape = false))
-        assertEquals(1 to 2, gridShape(2, landscape = false))
-        assertEquals(2 to 2, gridShape(3, landscape = false))
-        assertEquals(2 to 2, gridShape(4, landscape = false))
-        assertEquals(2 to 3, gridShape(6, landscape = false))
-        assertEquals(2 to 1, gridShape(2, landscape = true))
-        assertEquals(3 to 1, gridShape(3, landscape = true))
-        assertEquals(2 to 2, gridShape(4, landscape = true))
-        assertEquals(0 to 0, gridShape(0, landscape = true))
+    fun `every gallery fits its page and keeps natural card proportions`() {
+        for ((width, height) in listOf(320f to 510f, 390f to 680f, 710f to 300f, 1280f to 710f)) {
+            for (count in 1..32) {
+                val grid = callGalleryGrid(width, height, count)
+                val rows = (grid.capacity + grid.columns - 1) / grid.columns
+                val pager = if (count > grid.capacity) CALL_GALLERY_PAGER_HEIGHT else 0
+                assertTrue(grid.capacity in 1..minOf(9, count))
+                assertTrue(grid.width * grid.columns + CALL_GALLERY_GAP * (grid.columns - 1) <= width + .01f)
+                assertTrue(grid.height * rows + CALL_GALLERY_GAP * (rows - 1) + pager <= height + .01f)
+                assertEquals(if (width > height) 1.5f else .8f, grid.width / grid.height, .01f)
+                assertTrue(grid.width >= if (width > height) 128 else 118)
+            }
+        }
+        assertEquals(2, callGalleryGrid(390f, 680f, 3).columns)
+        assertEquals(2, callGalleryGrid(710f, 300f, 4).columns)
+        val crowdedPhone = callGalleryGrid(390f, 650f, 32)
+        assertEquals(6, crowdedPhone.capacity)
+        assertTrue(crowdedPhone.width >= 152f)
+        val largeText = callGalleryGrid(390f, 650f, 32, pagerHeight = 72f)
+        assertEquals(4, largeText.capacity)
+        assertTrue(largeText.width >= crowdedPhone.width)
+    }
+
+    @Test
+    fun `every layout keeps all people reachable at every size from one to 32`() {
+        for (count in 1..32) {
+            val tiles = listOf(me) + others(count - 1)
+            for (layout in CallLayoutChoice.entries) {
+                val active = tiles.last().participant
+                val result = arrangeCall(tiles, activeSpeaker = active, layout = layout)
+                val shown = result.grid + result.strip + listOfNotNull(result.stage, result.floating)
+                assertEquals(tiles.size, shown.size, "$count people in $layout")
+                assertEquals(tiles.map { it.participant }.toSet(), shown.map { it.participant }.toSet())
+                if (count >= 3 && layout == CallLayoutChoice.SPEAKER) {
+                    assertEquals(active, result.stage?.participant, "$count people in Speaker")
+                }
+                if (count >= 3 && layout == CallLayoutChoice.GALLERY) {
+                    assertEquals(CallLayoutMode.GRID, result.mode)
+                    assertEquals(tiles.map { it.participant }, result.grid.map { it.participant })
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `the speaker gets the first thumbnail while the presentation keeps the stage`() {
+        val tiles = listOf(me, person("presenter", false, Roles.SCREEN)) + others(30)
+        val result = arrangeCall(tiles, activeSpeaker = "p30", layout = CallLayoutChoice.GALLERY)
+
+        assertEquals(CallLayoutMode.SHARE, result.mode)
+        assertEquals("presenter", result.stage?.participant)
+        assertEquals("p30", result.strip.first().participant)
+        assertEquals(32, result.strip.map { it.participant }.distinct().size)
+    }
+
+    @Test
+    fun `gallery pages keep every person reachable and bring the active speaker onto page one`() {
+        val roster = (1..32).map { "p$it" }
+        for ((width, height) in listOf(320f to 510f, 710f to 300f)) {
+            val capacity = callGalleryGrid(width, height, roster.size).capacity
+            val pages = CallGalleryPages()
+            val first = pages.update(roster, capacity, 0, emptyList())
+            val last = pages.update(roster, capacity, first.count - 1, listOf("p32"))
+            assertTrue("p32" in last.visible)
+            assertTrue("p32" in pages.update(roster, capacity, 0, listOf("p32")).visible)
+            val shown = (0 until first.count).flatMap { pages.update(roster, capacity, it, listOf("p32")).visible }
+            assertEquals(32, shown.size)
+            assertEquals(roster.toSet(), shown.toSet())
+        }
+    }
+
+    @Test
+    fun `the gallery promotes sustained overlapping speakers and remembers recent turns`() {
+        val roster = (1..32).map { "p$it" }
+        val talkers = GallerySpeakerPriority()
+        val pages = CallGalleryPages()
+        val first = pages.update(roster, 6, 0, emptyList())
+        val second = pages.update(roster, 6, 1, emptyList())
+        val speaking = setOf("p31", "p32")
+
+        assertEquals(emptyList<String>(), talkers.update(speaking, roster, 0))
+        assertEquals(1_500L, talkers.recheckAt)
+        assertEquals(emptyList<String>(), talkers.update(speaking + "p30", roster, 1_499))
+        val priority = talkers.update(speaking, roster, 1_500)
+        assertEquals(listOf("p31", "p32"), priority)
+        assertNull(talkers.recheckAt)
+        assertEquals(second, pages.update(roster, 6, 1, priority))
+        val promoted = pages.update(roster, 6, 0, priority)
+        assertEquals(first.visible.take(4), promoted.visible.take(4))
+        assertEquals(speaking, promoted.visible.takeLast(2).toSet())
+
+        assertEquals(listOf("p32", "p31"), talkers.update(setOf("p32"), roster, 2_000))
+        assertEquals(listOf("p32"), talkers.update(emptySet(), roster - "p31", 3_000))
+    }
+
+    @Test
+    fun `rotation and departures keep a visible tile on a deliberately selected page`() {
+        val roster = (1..32).map { "p$it" }
+        val pages = CallGalleryPages()
+        val upright = pages.update(roster, 6, 3, emptyList())
+        assertEquals("p19", upright.visible.first())
+        val wide = pages.update(roster - "p19", 4, upright.index, listOf("p32"))
+        assertTrue("p20" in wide.visible)
+        assertFalse("p32" in wide.visible)
+        val chosen = pages.update(roster - "p19", 4, 0, listOf("p32"))
+        assertTrue("p32" in chosen.visible)
     }
 
     // --- active speaker ------------------------------------------------------

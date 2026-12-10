@@ -17,6 +17,7 @@ class SoloMicrophoneActivityTest {
         check(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
+        val audio = context.getSystemService(AudioManager::class.java)
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val events = MutableSharedFlow<NostrEvent>(extraBufferCapacity = 256)
@@ -34,24 +35,38 @@ class SoloMicrophoneActivityTest {
         val peerIdentity = PrimaryIdentity.create(room.roomId, now + 3600, now, ByteArray(32) { 9 }, ByteArray(32) { 10 })
         val peerSession = RoomSession(room, peerIdentity, transport, scope)
         val peerEngine = WebRtcEngine(context, peerSession, scope, emptyList())
-        suspend fun samples() = withTimeout(5_000) { engine.audioActivity.first { it.microphone != null && it.microphoneWaveform.isNotEmpty() } }
+        suspend fun samples(phase: String) = checkNotNull(withTimeoutOrNull(5_000) {
+            engine.audioActivity.first { it.microphone != null && it.microphoneWaveform.isNotEmpty() }
+        }) { "No microphone PCM $phase" }
         suspend fun noSamples() = withTimeout(5_000) { engine.audioActivity.first { it.microphone == null && it.microphoneWaveform.isEmpty() } }
         try {
             session.join(); session.claim(Roles.MIC); engine.start(); engine.audioRouting.setActive(true)
             assertNotNull(engine.localMedia.startMicrophone())
             assertTrue(engine.connections.value.isEmpty())
-            assertNotNull("A solo call must receive actual microphone PCM", samples().microphone)
+            assertNotNull("A solo call must receive actual microphone PCM", samples("before the peer joined").microphone)
             engine.localMedia.setMicrophoneMuted(true)
             noSamples()
             delay(200)
             assertNull(engine.audioActivity.value.microphone)
             engine.localMedia.setMicrophoneMuted(false)
-            samples()
+            samples("after solo unmute")
             // A native sender takes over the same ADM, then releases it.
             // Neither transition may strand the solo preview or mic packets.
             peerSession.join(); peerEngine.start()
             withTimeout(15_000) { engine.connections.first { it.values.any { state -> state == "connected" } } }
             withTimeout(10_000) { peerEngine.audioActivity.first { it.microphones[identity.devicePubkey]?.waveform?.isNotEmpty() == true } }
+            engine.localMedia.setMicrophoneMuted(true)
+            val muted = checkNotNull(withTimeoutOrNull(5_000) {
+                engine.audioActivity.first {
+                    it.microphone == null && (it.privateMicrophone?.peak != null ||
+                        it.privateMicrophone == null && audio.activeRecordingConfigurations.isEmpty())
+                }
+            }) { "Muting left an active recorder without a private meter" }
+            assertNull("The call meter stays muted during private readings", muted.microphone)
+            assertTrue(muted.microphoneWaveform.isEmpty())
+            assertTrue(engine.localMedia.micMuted)
+            engine.localMedia.setMicrophoneMuted(false)
+            assertNull(samples("after unmuting with a connected peer").privateMicrophone)
             peerEngine.stop(); peerSession.leave()
             withTimeout(10_000) { engine.connections.first { it.isEmpty() } }
             val afterPeerLeft = engine.audioActivity.value.sample
@@ -59,13 +74,13 @@ class SoloMicrophoneActivityTest {
             engine.localMedia.stopMicrophone()
             noSamples()
             engine.localMedia.startMicrophone()
-            samples()
+            samples("after stopping and restarting the solo microphone")
             engine.stop()
             noSamples()
             assertTrue(engine.localMedia.tracks.value.isEmpty())
-            assertEquals(AudioManager.MODE_NORMAL, context.getSystemService(AudioManager::class.java).mode)
+            assertEquals(AudioManager.MODE_NORMAL, audio.mode)
             assertTrue("Leaving must release the microphone recorder",
-                context.getSystemService(AudioManager::class.java).activeRecordingConfigurations.isEmpty())
+                audio.activeRecordingConfigurations.isEmpty())
         } finally {
             engine.stop(); peerEngine.stop(); session.leave(); peerSession.leave(); scope.cancel(); engine.dispose(); peerEngine.dispose()
         }

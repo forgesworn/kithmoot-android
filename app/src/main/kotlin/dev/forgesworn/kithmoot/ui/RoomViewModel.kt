@@ -42,6 +42,8 @@ import dev.forgesworn.kithmoot.storage.ConversationHistory
 import dev.forgesworn.kithmoot.storage.SavedConversation
 import dev.forgesworn.kithmoot.storage.keepsConversation
 import dev.forgesworn.kithmoot.session.MessageRef
+import dev.forgesworn.kithmoot.session.BroadcastGuestNotice
+import dev.forgesworn.kithmoot.session.RoomBroadcastGuest
 import dev.forgesworn.kithmoot.storage.NativeRoomCreation
 import dev.forgesworn.kithmoot.storage.RoomRekeyVault
 
@@ -162,7 +164,6 @@ import dev.forgesworn.kithmoot.account.SignerException
 import dev.forgesworn.kithmoot.account.npubOf
 import dev.forgesworn.kithmoot.account.SignetSignIn
 import dev.forgesworn.kithmoot.account.installedSigners
-import dev.forgesworn.kithmoot.account.npubOf
 import dev.forgesworn.kithmoot.account.openAccount
 import dev.forgesworn.kithmoot.account.requireSameRetainedAccount
 import dev.forgesworn.kithmoot.account.shortNpub
@@ -304,6 +305,7 @@ import dev.forgesworn.kithmoot.session.EpochGateResult
 import dev.forgesworn.kithmoot.session.observeCircleGuestDevices
 import dev.forgesworn.kithmoot.session.QuietTransport
 import dev.forgesworn.kithmoot.session.ConferenceLength
+import dev.forgesworn.kithmoot.session.NewRoomCallMode
 import dev.forgesworn.kithmoot.session.conferenceEndedMessage
 import dev.forgesworn.kithmoot.protocol.conferenceEnded
 import dev.forgesworn.kithmoot.protocol.NostrEvent
@@ -359,7 +361,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -815,6 +816,7 @@ data class RoomState(
     /** The room's authority has the call in meeting mode: only its speakers
      *  can talk or show video. See protocol/Meeting.kt. */
     val meetingOn: Boolean = false,
+    val broadcastNotice: BroadcastGuestNotice? = null,
     /** This person may use a microphone, camera or screen share: always,
      *  outside meeting mode. */
     val meetingSpeaker: Boolean = true,
@@ -1933,7 +1935,11 @@ class RoomViewModel @JvmOverloads constructor(
     private val _nodeHostChoice = MutableStateFlow<dev.forgesworn.kithmoot.node.NodeHostChoice?>(null)
     internal val nodeHostChoice = _nodeHostChoice.asStateFlow()
     internal fun cancelNodeHostChoice() { _nodeHostChoice.value = null }
-    internal fun chooseRelayRoom() { _nodeHostChoice.value = null; startRelayRoom() }
+    internal fun chooseRelayRoom() {
+        val choice = _nodeHostChoice.value ?: return
+        _nodeHostChoice.value = null
+        startRelayRoom(choice.mode)
+    }
     /** Deciding whether a node link names the account's own room, before it is offered. */
     private var nodeOfferCheck: Job? = null
     internal fun cancelNodeJoin() {
@@ -2130,14 +2136,16 @@ class RoomViewModel @JvmOverloads constructor(
         val name = _start.value.roomName
         val length = _start.value.conferenceLength
         val duration = _start.value.roomDurationSeconds
-        if (length == ConferenceLength.CUSTOM && duration < 60) { _start.update { it.copy(error = "Choose at least one minute for the room lifetime.") }; return }
+        if (choice.pendingRoom == null && length == ConferenceLength.CUSTOM && duration < 60) { _start.update { it.copy(error = "Choose at least one minute for the room lifetime.") }; return }
         enter(opening = if (choice.pendingRoom == null) "Starting a room on your node…" else "Resuming your node room…") {
             fun current() = accountSigner === actor
             val pair = requireNotNull(nodeStore.pair(actor.pubkey))
             require(pair.origin == choice.origin)
             val creator = dev.forgesworn.kithmoot.node.NodeRoomCreator(nodeStore, nodeJoinIdentities,
                 dev.forgesworn.kithmoot.node.NodeClient(now = ::epochSeconds, allowed = ::current), ::current, ::epochSeconds)
-            val room = choice.pendingRoom ?: creator.prepare(pair, actor, length.endsFrom(epochSeconds(), duration)).node.room
+            val room = choice.pendingRoom ?: creator.prepare(pair, actor, length.endsFrom(epochSeconds(), duration),
+                pendingModerationAt = System.currentTimeMillis().takeIf { choice.mode.moderated },
+                pendingLiveAudio = choice.mode == NewRoomCallMode.LIVE_AUDIO).node.room
             val created = creator.complete(room, actor)
             check(current())
             val saved = created.saved(selectedWebApp.joinBase, name, epochSeconds())
@@ -2464,6 +2472,7 @@ class RoomViewModel @JvmOverloads constructor(
     private var sharingOwner: RoomChatForwarder? = null
     private var sharingWatch: Job? = null
     private var roomWork: RoomWork? = null
+    @Volatile private var broadcastGuest: RoomBroadcastGuest? = null
     /** The open room's own board, kept while the room is open, shown or not (board/RoomBoard.kt). */
     private val _roomBoard = MutableStateFlow<dev.forgesworn.kithmoot.board.RoomBoard?>(null)
     val roomBoard: StateFlow<dev.forgesworn.kithmoot.board.RoomBoard?> = _roomBoard.asStateFlow()
@@ -6338,22 +6347,27 @@ class RoomViewModel @JvmOverloads constructor(
      * cold, busy device is comfortably long enough for the platform to call the
      * application unresponsive.
      */
-    fun startRoom() {
+    fun startRoom(mode: NewRoomCallMode = NewRoomCallMode.OPEN) {
         if (!nostrActionAllowed()) return
         val actor = accountSigner
-        if (actor == null || _start.value.anonymousMode) { startRelayRoom(); return }
+        if (actor == null || _start.value.anonymousMode) { startRelayRoom(mode); return }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val pair = nodeStore.pair(actor.pubkey)
                 if (accountSigner !== actor) return@launch
-                if (pair == null) { startRelayRoom(); return@launch }
+                if (pair == null) { startRelayRoom(mode); return@launch }
                 val pending = nodeStore.recoverableCreations(actor.pubkey).firstOrNull { savedRooms.get(it.node.room) == null && it.node.origin == pair.origin && it.node.serviceKey == pair.serviceKey }
-                _nodeHostChoice.value = dev.forgesworn.kithmoot.node.NodeHostChoice(pair.origin, pending?.node?.room)
+                val pendingMode = when {
+                    pending?.pendingLiveAudio == true -> NewRoomCallMode.LIVE_AUDIO
+                    pending?.pendingModerationAt != null -> NewRoomCallMode.MODERATED
+                    else -> NewRoomCallMode.OPEN
+                }
+                _nodeHostChoice.value = dev.forgesworn.kithmoot.node.NodeHostChoice(pair.origin, pending?.node?.room, mode, pendingMode)
             } catch (_: Exception) { _start.update { it.copy(error = "The saved node pairing could not be read. Check Settings › Calls › Your KithMoot node.") } }
         }
     }
 
-    private fun startRelayRoom() {
+    private fun startRelayRoom(mode: NewRoomCallMode) {
         if (!nostrActionAllowed()) return
         val anonymous = _start.value.anonymousMode
         val relays = try {
@@ -6414,6 +6428,7 @@ class RoomViewModel @JvmOverloads constructor(
                 roomRelays = roomRelays,
                 roomRelaysSigned = true,
                 destruct = destruct,
+                initialCallMode = if (anonymous) NewRoomCallMode.OPEN else mode,
             )
         }
     }
@@ -7298,6 +7313,7 @@ class RoomViewModel @JvmOverloads constructor(
         projectContext: ProjectReference? = null,
         guest: GuestAdmissionAttempt? = null,
         ownerApprovedEpoch: OwnerApprovedRoomEpoch? = null,
+        initialCallMode: NewRoomCallMode = NewRoomCallMode.OPEN,
     ) = gate.withLock {
         currentCoroutineContext().ensureActive()
         ensureGuestAdmissionCurrent(guest)
@@ -7365,7 +7381,9 @@ class RoomViewModel @JvmOverloads constructor(
             // rekey; pin the one its link names, as a fresh join would.
             .withInvitationAuthority()
             .withEpochHint(expectedEpoch)
-        var record = preparedRecord
+        var record = if (initialCallMode.moderated) {
+            preparedRecord.withPendingModeration(System.currentTimeMillis(), initialCallMode == NewRoomCallMode.LIVE_AUDIO)
+        } else preparedRecord
         // A fresh device must not overwrite its own synced label while opening the link.
         roomBookmarks?.takeIf { it.identity == record.participant && it.state.value.ready && isDmPolicy(record.policy) }
             ?.state?.value?.rooms?.firstOrNull { it.roomId == record.id }?.let { bookmark ->
@@ -8176,7 +8194,7 @@ class RoomViewModel @JvmOverloads constructor(
                     onMeetingNews={ news -> if (session === live) onMeetingNews(news) },
                     // The room's own key, only on the device that made it: the
                     // one device that may run its calls as meetings.
-                    authoritySecretKey=epochAuthorityHost?.inviterSecretKey,
+                    authoritySecretKey=epochAuthorityHost?.inviterSecretKey ?: nodeCustody?.rootKey,
                     recordingStops=recordingApplication.recordingStops,
                     participantRecordingCall={live.currentCall()?.id},
                     stageCall = { live.currentCall()?.id },
@@ -8189,6 +8207,22 @@ class RoomViewModel @JvmOverloads constructor(
                         }
                     })
                 roomWork=work
+                record.pendingModerationAt?.let { version ->
+                    try {
+                        work.publishInitialModeration(version, record.pendingLiveAudio)
+                        if (nodeCustody?.pendingModerationAt == version) {
+                            nodeStore.update(who.participant, record.id) { current ->
+                                if (current.pendingModerationAt == version) current.without("pendingModerationAt", "pendingLiveAudio") else current
+                            }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        throw RoomRecoveryException("Moderation could not be confirmed. Reopen this room to retry.")
+                    }
+                    savedRooms.update(record.id) { it.withPendingModeration(null) }?.let { savedRoom = it }
+                    withContext(Dispatchers.Main.immediate) { adoptMeeting(work.meeting.state.value) }
+                }
                 // Every room has its board, as on the web, except a quiet one, which says why (as decided for the
                 // web), and those whose route this app cannot yet give one: a Bothy or other single-box route, which
                 // grants the board's stream at activation, and nearby rooms.
@@ -8242,6 +8276,15 @@ class RoomViewModel @JvmOverloads constructor(
                             )
                         }
                     }
+                }
+                if (!chatOnly && route.internet) live.broadcastGuest(work.meeting.state) {
+                    appVisible && session === live && !callHeld.value
+                }?.let { guest ->
+                    broadcastGuest = guest
+                    scope.launch(Dispatchers.IO) { guest.watch() }
+                    scope.launch { guest.notice.collect { notice ->
+                        _room.update { if (broadcastGuest === guest) it.copy(broadcastNotice = notice) else it }
+                    } }
                 }
                 // A notice that stops being reposted turns unconfirmed, then
                 // goes, with nothing arriving to say so: the clock does.
@@ -8415,9 +8458,21 @@ class RoomViewModel @JvmOverloads constructor(
                 }
             }
 
-            if (!anonymousProfile && !chatOnly && standaloneConsent == null) startMedia(live, scope, who)
+            if (!anonymousProfile && !chatOnly && standaloneConsent == null) {
+                startMedia(live, scope, who)
+                if (record.pendingLiveAudio && _room.value.liveAudio) scope.launch {
+                    stage.first { it == Stage.ROOM }
+                    if (session === live) {
+                        showCallView()
+                        joinCall(expectedRoom = record.id)
+                    }
+                }
+            }
         }
         val epochAtOpen = live.epochState.value
+        if (record.pendingModerationAt != null && epochAtOpen !is dev.forgesworn.kithmoot.session.RoomEpochState.Active) {
+            throw RoomRecoveryException("Moderation is waiting for the secure room update. Reopen this room to retry.")
+        }
         if (epochAtOpen is dev.forgesworn.kithmoot.session.RoomEpochState.Active) {
             Log.i(JOIN_LOG, "epoch active at open epoch=${epochAtOpen.epoch}")
             activate()
@@ -8770,6 +8825,7 @@ class RoomViewModel @JvmOverloads constructor(
                         roomId = live.room.roomId,
                         microphoneHearsOthers = levels.microphoneHearsOthers && !held,
                         microphoneSample = levels.sample.takeIf { !held && levels.microphoneWaveform.isNotEmpty() } ?: 0,
+                        privateMicrophone = levels.privateMicrophone,
                     )
                 }.collect { if (session === live) _audioActivity.value = it }
             }
@@ -9354,6 +9410,9 @@ class RoomViewModel @JvmOverloads constructor(
         stopGroupFiles()
         roomWork?.close()
         roomWork = null
+        broadcastGuest?.retire()
+        broadcastGuest = null
+        _room.update { it.copy(broadcastNotice = null) }
         stopRoomBoard()
         meetingState.value = MeetingSnapshot()
         consentedRecording = null
@@ -10329,6 +10388,16 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
+    fun answerBroadcast(offer: String, allow: Boolean) {
+        val guest = broadcastGuest ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!guest.answer(offer, allow) && broadcastGuest === guest) {
+                note(if (allow) "Broadcast permission could not be confirmed. Check the request and try again."
+                    else "Permission has stopped renewing. The host could not confirm your withdrawal.")
+            }
+        }
+    }
+
     /** Raise or lower this person's hand, for the room's authority to see. */
     fun raiseHand(up: Boolean) {
         val work = roomWork ?: return note("Wait for the room to finish connecting, then raise your hand.")
@@ -10653,6 +10722,7 @@ class RoomViewModel @JvmOverloads constructor(
         if (!_room.value.onCall || callHeld.value) return@act
         recordingHoldRevision.incrementAndGet()
         callHeld.value = true
+        broadcastGuest?.retire()
         engine?.revokeRecordingVideo(reason = "The call is on hold")
         val state = _room.value
         if (dev.forgesworn.kithmoot.telecom.holdMutesMic(state.micOn, state.micMuted)) {
@@ -10823,6 +10893,7 @@ class RoomViewModel @JvmOverloads constructor(
             if (appVisible != visible) recordingVisibilityRevision.incrementAndGet()
             appVisible = visible
         }
+        if (!visible) broadcastGuest?.retire()
         roomTrace?.record(RelayTraceEvent.VISIBILITY, if (visible) 1 else 0)
         // Back in front of the person, perhaps after a night: renew this
         // device's credential now if the wall clock says it is due.

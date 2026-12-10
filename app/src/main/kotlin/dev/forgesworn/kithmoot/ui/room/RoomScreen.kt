@@ -246,6 +246,7 @@ fun RoomScreen(
     onRetryRecordingStop: () -> Unit = {},
     /** The host turns meeting mode on or off. */
     onSetMeetingMode: (Boolean, Boolean) -> Unit = { _, _ -> },
+    onAnswerBroadcast: (String, Boolean) -> Unit = { _, _ -> },
     /** The host puts somebody on the meeting's stage, or takes them off it. */
     onSetSpeaker: (String, Boolean) -> Unit = { _, _ -> },
     onEditRoomMix: (dev.forgesworn.kithmoot.protocol.CallStudioMixScope, String, dev.forgesworn.kithmoot.protocol.CallStudioControl, Int) -> Unit = { _, _, _, _ -> },
@@ -280,13 +281,14 @@ fun RoomScreen(
     onMintOwnInvitation: () -> Unit = {},
     audioActivity: kotlinx.coroutines.flow.StateFlow<dev.forgesworn.kithmoot.media.CallAudioActivity>? = null,
     microphoneGate: dev.forgesworn.kithmoot.media.MicrophoneGateSettings? = null,
+    privateMicTestAvailable: Boolean = !state.callJoinPending && !state.callChanging,
     onRecoverExposedLink: () -> Unit = {},
     onRenewRoomAccess: () -> Unit = {},
     /** The room's own board, shown in place of the chat from the ⋮ menu, or null where the room has none here.
      *  Given the way back to the chat and the room's invitation. */
     roomBoard: (@Composable (onBack: () -> Unit, onInvite: () -> Unit) -> Unit)? = null,
 ) {
-    RoomScreenContent(state, videos, eglBase, audioActivity, microphoneGate, modifier, RoomScreenActions(
+    RoomScreenContent(state, videos, eglBase, audioActivity, microphoneGate, privateMicTestAvailable, modifier, RoomScreenActions(
         onToggleMic = onToggleMic,
         onToggleAgentsMayHear = onToggleAgentsMayHear,
         onToggleCamera = onToggleCamera,
@@ -345,6 +347,7 @@ fun RoomScreen(
         onToggleRecordingPause = onToggleRecordingPause,
         onRetryRecordingStop = onRetryRecordingStop,
         onSetMeetingMode = onSetMeetingMode,
+        onAnswerBroadcast = onAnswerBroadcast,
         onSetSpeaker = onSetSpeaker,
         onEditRoomMix = onEditRoomMix,
         onSelectSharingParticipant = onSelectSharingParticipant,
@@ -431,6 +434,7 @@ private class RoomScreenActions(
     val onToggleRecordingPause: () -> Unit,
     val onRetryRecordingStop: () -> Unit,
     val onSetMeetingMode: (Boolean, Boolean) -> Unit,
+    val onAnswerBroadcast: (String, Boolean) -> Unit,
     val onSetSpeaker: (String, Boolean) -> Unit,
     val onEditRoomMix: (dev.forgesworn.kithmoot.protocol.CallStudioMixScope, String, dev.forgesworn.kithmoot.protocol.CallStudioControl, Int) -> Unit,
     val onSelectSharingParticipant: (String, Boolean) -> Unit,
@@ -478,6 +482,7 @@ private fun RoomScreenContent(
     eglBase: EglBase?,
     audioActivity: kotlinx.coroutines.flow.StateFlow<dev.forgesworn.kithmoot.media.CallAudioActivity>?,
     microphoneGate: dev.forgesworn.kithmoot.media.MicrophoneGateSettings?,
+    privateMicTestAvailable: Boolean,
     modifier: Modifier,
     actions: RoomScreenActions,
 ) {
@@ -494,7 +499,7 @@ private fun RoomScreenContent(
     var callOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
     var moreOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
     var connectionsOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
-    var preferGrid by rememberSaveable(state.roomId) { mutableStateOf(false) }
+    var callLayout by rememberSaveable(state.roomId) { mutableStateOf(CallLayoutChoice.AUTOMATIC) }
     var swapped by rememberSaveable(state.roomId) { mutableStateOf(false) }
     var selfHidden by rememberSaveable(state.roomId) { mutableStateOf(false) }
     var workOpen by rememberSaveable(state.roomId, state.selfParticipant) { mutableStateOf(false) }
@@ -599,15 +604,15 @@ private fun RoomScreenContent(
         val others = state.tiles.count { !it.isSelf }
         MoreCallSheet(
             state = state,
-            layoutToggle = others >= SPEAKER_LAYOUT_FROM,
-            preferGrid = preferGrid,
+            layoutToggle = others >= 2,
+            layout = callLayout,
             selfHidden = selfHidden,
             canHideSelf = others > 0,
             onDismiss = { moreOpen = false },
             onOpenEffects = { backgroundOpen = true },
             onOpenConnections = { connectionsOpen = true },
             onToggleScreenShare = actions.onToggleScreenShare,
-            onSetGrid = { preferGrid = it },
+            onSetLayout = { callLayout = it },
             onToggleSelfHidden = { selfHidden = !selfHidden; swapped = false },
             onToggleAgentsMayHear = actions.onToggleAgentsMayHear,
             onMirrorSelf = actions.onMirrorSelf,
@@ -666,6 +671,13 @@ private fun RoomScreenContent(
         leaving = state.callChanging,
     )
     val callable = !state.route.nearby && !state.anonymous && !state.chatOnly && !state.conferenceEnded && state.movedOn == null
+    var micSetupOpen by remember(state.roomId, actions.lockedCallOnly) { mutableStateOf(false) }
+    val openMicSetup: (() -> Unit)? = microphoneGate?.takeIf { callable && !actions.lockedCallOnly }?.let {
+        { micSetupOpen = true }
+    }
+    if (micSetupOpen && openMicSetup != null) {
+        MicrophoneSetupDialog(state, microphoneGate, audioActivity, privateMicTestAvailable) { micSetupOpen = false }
+    }
     // Joining opens the call: there is no Call tab to go to afterwards.
     fun startOrJoin() { callOpen = true; workOpen = false; actions.onJoinCall() }
     val workAvailable = state.route.internet && !state.anonymous
@@ -844,6 +856,9 @@ private fun RoomScreenContent(
         if (!actions.lockedCallOnly) Header(state, actions.onBack.takeIf { actions.showBack && !showBoard }, { infoPage = RoomInfoPage.MAIN; detailsOpen = true }) {
             // Start call, Search and ⋮, as the web's room bar has them (design-calm-shell 5.2).
             // On the call view the call bar carries Leave.
+            if (!state.onCall && !showCall && openMicSetup != null) TextButton(onClick = openMicSetup, enabled = privateMicTestAvailable) {
+                Text("Mic setup", maxLines = 1)
+            }
             if (callable && !showCall) IconButton(
                 onClick = { if (state.onCall) { actions.onLeaveCall(); callOpen = false; workOpen = false } else startOrJoin() },
                 enabled = !state.callChanging && !state.callJoinPending,
@@ -897,6 +912,7 @@ private fun RoomScreenContent(
                         mic = microphoneAction(state.micOn, state.micMuted),
                         leaving = state.callChanging,
                         onMic = toggleMic,
+                        onMicSetup = openMicSetup,
                         onReturn = { callOpen = true; workOpen = false },
                         onLeave = { actions.onLeaveCall(); callOpen = false; workOpen = false },
                     )
@@ -979,7 +995,7 @@ private fun RoomScreenContent(
             val shareInsets = if (showCall && !chromeVisible && !landscapeCall)
                 Modifier.windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout)) else Modifier
             CallSharingStatus(state, actions.onToggleScreenShare.takeUnless { actions.lockedCallOnly },
-                shareInsets, includeRemote = !showCall)
+                shareInsets, includeRemote = !showCall || audioStage)
         }
         // Outside the controls that hide on a call: a recording, and why a
         // microphone is locked, are said for as long as they are true.
@@ -1032,9 +1048,14 @@ private fun RoomScreenContent(
                         Text(if (state.recordingStopRetrying) "Confirming stop…" else "Retry stop notice")
                     }
                 }
-                MeetingNotice(state, actions.onRaiseHand, onOpenMeeting =
-                    if (!actions.lockedCallOnly && !actions.inPictureInPicture) ({ meetingOpen = true }) else null,
-                    onOpenMixer = mix?.let { { mixerOpen = true } })
+                MeetingNotice(
+                    state, actions.onRaiseHand,
+                    onOpenMeeting = if (!actions.lockedCallOnly && !actions.inPictureInPicture) ({ meetingOpen = true }) else null,
+                    onOpenMixer = mix?.let { { mixerOpen = true } },
+                )
+                if (state.onCall && !actions.lockedCallOnly && !actions.inPictureInPicture) {
+                    BroadcastNotice(state.broadcastNotice, actions.onAnswerBroadcast)
+                }
             }
         }
 
@@ -1118,6 +1139,7 @@ private fun RoomScreenContent(
                 CallControlsBar(
                     state = state,
                     onToggleMic = toggleMic,
+                    onMicSetup = openMicSetup,
                     onToggleCamera = {
                         if (state.liveAudio && !state.cameraOn) showLiveAudioGallery = true
                         actions.onToggleCamera()
@@ -1143,7 +1165,7 @@ private fun RoomScreenContent(
                         videos = videos,
                         eglBase = eglBase,
                         chrome = chrome,
-                        preferGrid = preferGrid,
+                        layout = callLayout,
                         swapped = swapped,
                         onSwap = { swapped = !swapped },
                         hideSelf = selfHidden,

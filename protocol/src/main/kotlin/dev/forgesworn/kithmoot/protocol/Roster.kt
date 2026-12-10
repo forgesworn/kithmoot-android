@@ -198,6 +198,9 @@ data class RosterEntry(
      * wire stays byte-identical for a client that has never heard of calls.
      */
     val call: CallMembership? = null,
+    /** Random for each uninterrupted attendance on this device. Broadcast
+     * consent belongs to this attendance, even when rejoining the same call. */
+    val callJoin: String? = null,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("participant", participant)
@@ -233,59 +236,70 @@ data class RosterEntry(
         if (recordingProfile in listOf(3, 4)) liveRecording?.let { put("liveRecording", it.toJson()) }
         if (sid != null) put("sid", sid)
         if (call != null) put("call", call.toJson())
+        if (call != null && !left) sanitiseCallJoin(callJoin)?.let { put("callJoin", it) }
     }
 
     companion object {
-        fun fromJson(json: JsonObject): RosterEntry = RosterEntry(
-            participant = json.getValue("participant").jsonPrimitive.content,
-            device = json.getValue("device").jsonPrimitive.content,
-            credential = NostrEvent.fromJson(json.getValue("credential").jsonObject),
-            proof = (json["proof"] as? JsonObject)?.let { KindredProof.fromJson(it) },
-            tracks = (json["tracks"] as? JsonArray).orEmptyArray().map {
-                val track = it.jsonObject
-                TrackRef(
-                    trackId = track.getValue("trackId").jsonPrimitive.content,
-                    role = track.getValue("role").jsonPrimitive.content,
-                    // Preserved as written, so a published entry re-encodes
-                    // to the same bytes. It is `decodeRosterEvent` that
-                    // decides a non-`true` value is not a mute claim.
-                    muted = (track["muted"] as? JsonPrimitive)
-                        ?.takeIf { !it.isString }
-                        ?.content
-                        ?.toBooleanStrictOrNull(),
-                )
-            },
-            claims = (json["claims"] as? JsonObject)?.mapValues { it.value.jsonPrimitive.long }.orEmpty(),
-            name = DisplayName.sanitise((json["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content),
-            updatedAt = json.getValue("updatedAt").jsonPrimitive.long,
-            reply = json["reply"].isHonestTrue(),
-            // Only an honest `true` declares an agent, for the same reason
-            // only an honest `true` is a farewell: the flag decides what a
-            // member sends this device, so a looser client's `1` or `"yes"`
-            // is a person.
-            agent = json["agent"].isHonestTrue(),
-            left = json["left"].isHonestTrue(),
-            // Only the exact number 2 is the profile claim - anything else
-            // (a string, a float, a future 3) is treated as absent rather
-            // than guessed at.
-            callProfile = (json["callProfile"] as? JsonPrimitive)
-                ?.takeIf { !it.isString }
-                ?.content
-                ?.toIntOrNull()
-                ?.takeIf { it == 2 },
-            // A curve point in 64 hex, or nothing: a malformed claim costs the
-            // claim, never the entry, as for the call profile.
-            spryKey = SpryKey.sanitise(json["spryKey"]),
-            sid = (json["sid"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
-            recordingProfile = (json["recordingProfile"] as? JsonPrimitive)
-                ?.takeIf { !it.isString }?.doubleOrNull?.takeIf { it == 2.0 || it == 3.0 || it == 4.0 }?.toInt(),
-            liveRecording = if ((json["recordingProfile"] as? JsonPrimitive)
-                ?.takeIf { !it.isString }?.doubleOrNull in listOf(3.0, 4.0)) LiveRecordingState.fromJson(json["liveRecording"]) else null,
-            // Sanitised on the way in, as the web client does: only a
-            // well-formed membership counts, and a malformed one is dropped
-            // rather than carried around as a value nothing can read.
-            call = CallMembership.sanitise(json["call"]),
-        )
+        fun fromJson(json: JsonObject): RosterEntry {
+            val call = CallMembership.sanitise(json["call"])
+            val left = json["left"].isHonestTrue()
+            return RosterEntry(
+                participant = json.getValue("participant").jsonPrimitive.content,
+                device = json.getValue("device").jsonPrimitive.content,
+                credential = NostrEvent.fromJson(json.getValue("credential").jsonObject),
+                proof = (json["proof"] as? JsonObject)?.let { KindredProof.fromJson(it) },
+                tracks = (json["tracks"] as? JsonArray).orEmptyArray().map {
+                    val track = it.jsonObject
+                    TrackRef(
+                        trackId = track.getValue("trackId").jsonPrimitive.content,
+                        role = track.getValue("role").jsonPrimitive.content,
+                        // Preserved as written, so a published entry re-encodes
+                        // to the same bytes. It is `decodeRosterEvent` that
+                        // decides a non-`true` value is not a mute claim.
+                        muted = (track["muted"] as? JsonPrimitive)
+                            ?.takeIf { !it.isString }
+                            ?.content
+                            ?.toBooleanStrictOrNull(),
+                    )
+                },
+                claims = (json["claims"] as? JsonObject)?.mapValues { it.value.jsonPrimitive.long }.orEmpty(),
+                name = DisplayName.sanitise((json["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content),
+                updatedAt = json.getValue("updatedAt").jsonPrimitive.long,
+                reply = json["reply"].isHonestTrue(),
+                // Only an honest `true` declares an agent, for the same reason
+                // only an honest `true` is a farewell: the flag decides what a
+                // member sends this device, so a looser client's `1` or `"yes"`
+                // is a person.
+                agent = json["agent"].isHonestTrue(),
+                left = left,
+                // Only the exact number 2 is the profile claim - anything else
+                // (a string, a float, a future 3) is treated as absent rather
+                // than guessed at.
+                callProfile = (json["callProfile"] as? JsonPrimitive)
+                    ?.takeIf { !it.isString }
+                    ?.content
+                    ?.toIntOrNull()
+                    ?.takeIf { it == 2 },
+                // A curve point in 64 hex, or nothing: a malformed claim costs the
+                // claim, never the entry, as for the call profile.
+                spryKey = SpryKey.sanitise(json["spryKey"]),
+                sid = (json["sid"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+                recordingProfile = (json["recordingProfile"] as? JsonPrimitive)
+                    ?.takeIf { !it.isString }?.doubleOrNull?.takeIf { it == 2.0 || it == 3.0 || it == 4.0 }?.toInt(),
+                liveRecording = if ((json["recordingProfile"] as? JsonPrimitive)
+                    ?.takeIf { !it.isString }?.doubleOrNull in listOf(3.0, 4.0)) LiveRecordingState.fromJson(json["liveRecording"]) else null,
+                // Sanitised on the way in, as the web client does: only a
+                // well-formed membership counts, and a malformed one is dropped
+                // rather than carried around as a value nothing can read.
+                call = call,
+                callJoin = if (call != null && !left) sanitiseCallJoin(
+                    (json["callJoin"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+                ) else null,
+            )
+        }
+
+        private val CALL_JOIN = Regex("[0-9a-f]{32}")
+        private fun sanitiseCallJoin(value: String?): String? = value?.takeIf(CALL_JOIN::matches)
 
         /** A JSON `true` and nothing else: not `"true"`, not `1`, not `"yes"`. */
         internal fun JsonElement?.isHonestTrue(): Boolean =
