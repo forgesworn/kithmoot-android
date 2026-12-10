@@ -81,6 +81,10 @@ data class AvailableAssignmentAction(val owner:String,val agentName:String,val d
     val description get()=definition.assignmentText("description")!!
 }
 
+data class RoomAgentOffer(val host: String, val hostName: String, val id: String, val name: String, val running: Boolean)
+
+private val agentId = Regex("[a-z0-9][a-z0-9_-]{0,31}")
+
 /** Discovery describes capabilities. The signed assignment and executor enforce authority. */
 class RoomWork(
     private val roomId:String,private val roomKey:ByteArray,private val identity:RoomIdentity,
@@ -203,7 +207,10 @@ class RoomWork(
     val actions=mutableActions.asStateFlow()
     private val mutableError=MutableStateFlow<String?>(null)
     val error=mutableError.asStateFlow()
-    private val catalogues=linkedMapOf<String,Pair<Long,List<AvailableAssignmentAction>>>()
+    private data class Catalogue(val sentAt: Long, val actions: List<AvailableAssignmentAction>, val agents: List<RoomAgentOffer>)
+    private val catalogues = linkedMapOf<String, Catalogue>()
+    private val mutableAgentOffers = MutableStateFlow<List<RoomAgentOffer>>(emptyList())
+    val agentOffers = mutableAgentOffers.asStateFlow()
     private var collector:Job?=null
     private var studioCollector: Job? = null
     private val mutableStudioRoles = MutableStateFlow<CallStudioRolePolicy?>(null)
@@ -294,11 +301,18 @@ class RoomWork(
         val running=control["running"] as? JsonArray?:return
         if(entries.size>32||running.size>32)return
         val actions=mutableListOf<AvailableAssignmentAction>()
+        val offers = mutableListOf<RoomAgentOffer>()
+        val hostName = DisplayName.sanitise(control.assignmentText("name")) ?: "Agent host"
         for(value in entries) {
             val entry=value as? JsonObject?:continue
             val id=entry.assignmentText("id")?:continue
-            val definitions=validateAssignmentActions(entry["actions"])?:continue
+            if (!id.matches(agentId)) continue
+            val definitions = if (entry["actions"] == null) emptyList() else validateAssignmentActions(entry["actions"]) ?: continue
             val name=DisplayName.sanitise(entry.assignmentText("name"))?:"Agent"
+            if (nodeRoom == null && !isDmPolicy(policy)) {
+                val active = running.any { (it as? JsonObject)?.assignmentText("id") == id }
+                offers.add(RoomAgentOffer(message.participant, hostName, id, name, active))
+            }
             for(item in running) {
                 val run=item as? JsonObject?:continue
                 val owner=run.assignmentText("participant")?:continue
@@ -307,11 +321,35 @@ class RoomWork(
             }
         }
         synchronized(catalogues) {
-            if(closed||catalogues[message.participant]?.first?.let{it>message.sentAt}==true)return
+            if(closed||catalogues[message.participant]?.sentAt?.let{it>message.sentAt}==true)return
             if(message.participant !in catalogues&&catalogues.size>=64)return
-            catalogues[message.participant]=message.sentAt to actions
-            mutableActions.value=catalogues.values.flatMap{it.second}.distinctBy{it.owner to it.id}.take(128)
+            catalogues[message.participant] = Catalogue(message.sentAt, actions, offers.distinctBy { it.id })
+            mutableActions.value = catalogues.values.flatMap { it.actions }.distinctBy { it.owner to it.id }.take(128)
+            mutableAgentOffers.value = catalogues.values.flatMap { it.agents }.take(128)
         }
+    }
+
+    suspend fun requestAgent(offer: RoomAgentOffer, hostPresent: () -> Boolean) {
+        check(nodeRoom == null && !isDmPolicy(policy)) { "Agent invitations are unavailable in this room." }
+        val generation = transport.publicationGeneration()
+        val (id, key) = synchronized(recordingTrafficLock) { trafficRoomId to trafficRoomKey }
+        fun current(): Boolean = !closed && trafficRoomId == id && hostPresent() &&
+            synchronized(catalogues) { offer in catalogues[offer.host]?.agents.orEmpty() }
+        check(current()) { "The agent host or its offer changed. Refresh agents and try again." }
+        val sentAt = now()
+        val deadline = identity.credential.tagValue("expiration")?.toLongOrNull() ?: 0L
+        check(verifyDeviceCredential(identity.credential, roomId, sentAt) is CredentialCheck.Valid &&
+            (ends == null || sentAt < ends)) { "This room access is no longer current." }
+        val body = buildJsonObject {
+            put("op", if (offer.running) "dismiss" else "invite")
+            put("host", offer.host)
+            put("agent", offer.id)
+        }
+        val event = encodeChatEvent(body.toString(), identity.participant, identity.credential, id, key,
+            identity.deviceSecretKey, sentAt, channel = "control", credentialRoomId = roomId, roomEnds = signingEnd())
+        check(transport.publishConfirmedGuarded(event, generation, {
+            current() && now() < deadline && (ends == null || now() < ends)
+        }, transport.guardedConfirmationTimeoutMs(event.kind))) { "No relay confirmed the request to the agent host." }
     }
     /** Any member may repost a `relays` record - the signature, not the
      *  sender, is what a device believes - so this is not gated on
@@ -1114,7 +1152,11 @@ class RoomWork(
         settleLogo()
         scheduleNameCarry(3_000L,12_000L)
         scheduleLogoCarry(3_000L,12_000L)
-        synchronized(catalogues){catalogues.clear();mutableActions.value=emptyList()}
+        synchronized(catalogues) {
+            catalogues.clear()
+            mutableActions.value = emptyList()
+            mutableAgentOffers.value = emptyList()
+        }
         try { journal.rekey(id,key) }
         catch (_:StoredHistoryUnavailableException) {
             // The journal already moved its traffic key and refused readiness.
@@ -1131,5 +1173,5 @@ class RoomWork(
             catch(_:Exception){mutableError.value="Agent discovery disconnected. Refresh when the room reconnects."}
         }
     }
-    fun close() {closed=true;journal.close();collector?.cancel();studioCollector?.cancel();liveRecordingCollector?.cancel();participantRecordingCollector?.cancel();recordingRepost?.cancel();synchronized(names){nameCarry?.cancel()};synchronized(logos){logoCarry?.cancel()};synchronized(this){meetingRepost?.cancel()};mutableActions.value=emptyList()}
+    fun close() {closed=true;journal.close();collector?.cancel();studioCollector?.cancel();liveRecordingCollector?.cancel();participantRecordingCollector?.cancel();recordingRepost?.cancel();synchronized(names){nameCarry?.cancel()};synchronized(logos){logoCarry?.cancel()};synchronized(this){meetingRepost?.cancel()};mutableActions.value=emptyList();mutableAgentOffers.value=emptyList()}
 }

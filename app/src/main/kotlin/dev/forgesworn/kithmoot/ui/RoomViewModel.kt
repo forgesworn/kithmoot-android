@@ -917,6 +917,7 @@ data class RoomState(
     val invitationAdmissions: List<dev.forgesworn.kithmoot.session.PendingInvitationAdmission> = emptyList(),
     val work: AssignmentSnapshot = AssignmentSnapshot(),
     val workActions: List<AvailableAssignmentAction> = emptyList(),
+    val agentOffers: List<dev.forgesworn.kithmoot.session.RoomAgentOffer> = emptyList(),
     val workBusy: Boolean = false,
     val workError: String? = null,
     val workCompleted: Long = 0,
@@ -8412,6 +8413,9 @@ class RoomViewModel @JvmOverloads constructor(
                 scope.launch { while (isActive) { delay(30_000); if (roomWork === work) showRecording() } }
                 scope.launch { work.journal.state.collect { snapshot -> _room.update { if(roomWork===work)it.copy(work=snapshot)else it } } }
                 scope.launch { work.actions.collect { actions -> _room.update { if(roomWork===work)it.copy(workActions=actions)else it } } }
+                scope.launch { work.agentOffers.collect { offers ->
+                    _room.update { if (roomWork === work) it.copy(agentOffers = offers) else it }
+                } }
                 scope.launch { work.error.collect { error -> if(error!=null)_room.update{if(roomWork===work)it.copy(workError=error)else it} } }
                 scope.launch(Dispatchers.IO) {
                     try {work.open()} catch(cancelled:CancellationException){throw cancelled}
@@ -9678,6 +9682,24 @@ class RoomViewModel @JvmOverloads constructor(
         sessionScope?.launch(Dispatchers.IO){try{if(!work.journal.state.value.ready)work.journal.refreshHistory();work.refreshActions();_room.update{if(roomWork===work)it.copy(workError=null)else it}}
             catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){_room.update{if(roomWork===work)it.copy(workError="Agent discovery could not be refreshed")else it}}}
+    }
+
+    suspend fun refreshRoomAgentOffers(roomId: String) {
+        val work = roomWork?.takeIf { _room.value.roomId == roomId }
+            ?: error("The room is still connecting.")
+        withContext(Dispatchers.IO) { work.refreshActions() }
+    }
+
+    suspend fun requestRoomAgent(roomId: String, offer: dev.forgesworn.kithmoot.session.RoomAgentOffer) {
+        val live = session?.takeIf { _room.value.roomId == roomId }
+            ?: error("The room changed.")
+        val work = roomWork ?: error("The room is still connecting.")
+        withContext(Dispatchers.IO) {
+            work.requestAgent(offer) {
+                session === live && roomWork === work && _room.value.movedOn == null &&
+                    live.participants.value.any { it.participant == offer.host }
+            }
+        }
     }
 
     // --- controls ------------------------------------------------------------
@@ -11986,6 +12008,10 @@ class RoomViewModel @JvmOverloads constructor(
     private fun currentRoomStorage(): dev.forgesworn.kithmoot.protocol.RoomStorageRecord? =
         savedRoom?.takeIf { it.id == _room.value.roomId && !it.anonymous }?.roomStorageRecord
 
+    private fun roomIsShelteredForFiles(roomId: String): Boolean =
+        linkConsents.all().any { it.roomId == roomId } ||
+            savedRoom?.takeIf { it.id == roomId }?.relays.orEmpty().any(LinkRelayAddress::looksLikeLink)
+
     /** Load this device's grants for the room off the main thread, then follow its storage. */
     private fun startGroupFiles(record: SavedRoom, who: dev.forgesworn.kithmoot.session.RoomIdentity, work: RoomWork, scope: CoroutineScope) {
         val authority = record.authority ?: return
@@ -12108,8 +12134,14 @@ class RoomViewModel @JvmOverloads constructor(
             ensureActive()
             if (!canUse()) refuse("File sharing needs an active room and an Internet connection.")
         }
-        fun location() = dev.forgesworn.kithmoot.session.resolveRoomFiles(currentRoomStorage()) {
-            dev.forgesworn.kithmoot.session.resolveFileDestination(filePreferences)
+        fun location(): dev.forgesworn.kithmoot.session.RoomFiles {
+            val roomStorage = currentRoomStorage()
+            if (roomStorage == null && roomIsShelteredForFiles(roomId)) {
+                refuse("This room uses Bothy. Board files through its private route are unavailable on this device.")
+            }
+            return dev.forgesworn.kithmoot.session.resolveRoomFiles(roomStorage) {
+                dev.forgesworn.kithmoot.session.resolveFileDestination(filePreferences)
+            }
         }
         checkRoom()
         val ask = (location() as? dev.forgesworn.kithmoot.session.RoomFiles.Device)
@@ -12152,6 +12184,7 @@ class RoomViewModel @JvmOverloads constructor(
                 origin != null -> {
                     runInterruptible {
                         uploadSealedChatFile(live, roomId, origin, ledger, file.hash, "Add the file again.") { auth ->
+                            if (roomIsShelteredForFiles(roomId)) refuse("This room now uses Bothy. Nothing was attached.")
                             uploadFileMedia(file, origin, auth, fileTransferHttp)
                         }
                     }
