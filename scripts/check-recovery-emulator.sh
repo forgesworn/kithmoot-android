@@ -157,7 +157,7 @@ run_tests box-discovery-consent 1 -e class dev.forgesworn.kithmoot.ui.BoxDiscove
 pull_proof "/sdcard/Android/data/dev.forgesworn.kithmoot/files/ui-proof/box-discovery.png"
 run_tests cadence-ui 1 -e class dev.forgesworn.kithmoot.ui.CadenceUiTest
 run_tests room-epoch-ui 1 -e class dev.forgesworn.kithmoot.ui.RoomEpochUiTest
-run_tests shared-work-ui 2 -e class dev.forgesworn.kithmoot.ui.SharedWorkUiTest
+run_tests shared-work-ui 3 -e class dev.forgesworn.kithmoot.ui.SharedWorkUiTest
 run_tests workspace-inbox-ui 5 -e class dev.forgesworn.kithmoot.ui.WorkspaceInboxUiTest
 run_tests workspace-inbox-relay 1 -e class dev.forgesworn.kithmoot.ui.WorkspaceInboxRelayUiTest
 run_tests shared-work-relay 1 -e class dev.forgesworn.kithmoot.ui.RoomWorkRelayTest
