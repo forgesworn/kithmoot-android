@@ -55,7 +55,7 @@ class FamiliarEmojiTest {
         val manifest = Json.parseToJsonElement(File("src/main/assets/emoji/room-art.json").readText()).jsonObject
         val icons = manifest.getValue("icons").jsonArray
         assertEquals(ROOM_ART.map { it.emoji }, icons.map { it.jsonObject.getValue("emoji").jsonPrimitive.content })
-        for ((section, count) in listOf(EmojiSection.RABBIT_HOLE to 8, EmojiSection.AVAILABILITY to 10, EmojiSection.NEURODIVERSITY to 30, EmojiSection.PRIDE to 32)) {
+        for ((section, count) in listOf(EmojiSection.RABBIT_HOLE to 8, EmojiSection.AVAILABILITY to 10, EmojiSection.NEURODIVERSITY to 51, EmojiSection.PRIDE to 32)) {
             val choices = emojiPickerEntries(section, "", 0, false)
             assertEquals(count, choices.size)
             assertTrue(choices.all { (code, _) -> EmojiCatalog.accepts(code) && familiarArtworkDrawable(code) != null })
@@ -63,7 +63,13 @@ class FamiliarEmojiTest {
         val busy = ":fs_room_signals_busy:"
         assertEquals("Busy", familiarEmojiTitle(busy))
         assertEquals(listOf(busy), artworkMatches("I am $busy.").map { it.value })
-        assertTrue(emojiPickerEntries(EmojiSection.NEURODIVERSITY, "", 0, false).none { it.first == busy })
+        val availability = setOf(busy, ":fs_room_signals_on_hold:")
+        assertTrue(emojiPickerEntries(EmojiSection.NEURODIVERSITY, "", 0, false).none { it.first in availability })
+        val aac = ":fs_neurodiversity_use_aac:"
+        assertEquals(listOf(aac), emojiPickerEntries(EmojiSection.NEURODIVERSITY, "augmentative", 0, false).map { it.first })
+        assertEquals("I use AAC", familiarEmojiTitle(aac))
+        assertEquals("I use augmentative and alternative communication, such as a device, symbols or a board.", emojiMeaning(aac))
+        assertEquals(listOf(aac), artworkMatches("I use $aac").map { it.value })
         assertEquals(listOf("🏳️‍🌈"), artworkMatches("Pride 🏳️‍🌈").map { it.value })
         val face = emojiForSkinTone("😄", 3)
         assertEquals(":fs_face_happy_medium:", face)

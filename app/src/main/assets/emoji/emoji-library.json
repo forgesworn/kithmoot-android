@@ -3123,6 +3123,237 @@
       "tone": 5,
       "bytes": 19788,
       "sha256": "3c2fdf9d366da89217154bb0001bc3148cc417b52d0237d02ede378003a58ffd"
+    },
+    {
+      "emoji": ":fs_neurodiversity_neurodiversity_infinity:",
+      "slug": "neurodiversity-infinity",
+      "title": "Neurodiversity infinity",
+      "keywords": "neurodivergent rainbow infinity neurodiversity pride",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_neurodiversity_infinity.webp",
+      "description": "Celebrates the diversity of how people think and experience the world.",
+      "bytes": 13484,
+      "sha256": "1ef07a4f26fc6fa720b6ce6c3e8219455fd93d2b2436a86b7a7492243e5bfa40"
+    },
+    {
+      "emoji": ":fs_neurodiversity_autistic_infinity:",
+      "slug": "autistic-infinity",
+      "title": "Autistic gold infinity",
+      "keywords": "autistic autism acceptance Au infinity",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_autistic_infinity.webp",
+      "description": "Gold infinity symbol for autistic acceptance and pride.",
+      "bytes": 7778,
+      "sha256": "65f8a8f5f64937dfbef10b493e248a597c58678226c00402c9c51701ab6d113d"
+    },
+    {
+      "emoji": ":fs_neurodiversity_adhd_butterfly:",
+      "slug": "adhd-butterfly",
+      "title": "ADHD butterfly",
+      "keywords": "ADHD attention deficit hyperactivity butterfly community",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_adhd_butterfly.webp",
+      "description": "A butterfly motif used by some people to express ADHD pride.",
+      "bytes": 11706,
+      "sha256": "944202ed6f9ca91247b1c9750c2ee266c10b36a9ae55bca686dddf9afcd39e15"
+    },
+    {
+      "emoji": ":fs_neurodiversity_text_please:",
+      "slug": "text-please",
+      "title": "Text please",
+      "keywords": "writing written instructions access preference communication",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_text_please.webp",
+      "description": "Writing is easier for me right now.",
+      "bytes": 3320,
+      "sha256": "576937148ab5106f35a99b40583cb6d8035c403e0e7fe9dce7d6f592aacd5b39"
+    },
+    {
+      "emoji": ":fs_neurodiversity_low_sensory:",
+      "slug": "low-sensory",
+      "title": "Low-sensory support",
+      "keywords": "headphones sensory access quieter space accommodation",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_low_sensory.webp",
+      "description": "A quieter, lower-stimulation space would help.",
+      "bytes": 5808,
+      "sha256": "f511bb4169e7fea55500199f6bc86f02c0847542cfe91cfda84004db08f43ff8"
+    },
+    {
+      "emoji": ":fs_neurodiversity_dim_the_lights:",
+      "slug": "dim-the-lights",
+      "title": "Dim the lights, please",
+      "keywords": "sensory lighting glare brightness low light lamp",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_dim_the_lights.webp",
+      "description": "Bright light is hard for me right now. Please lower it if you can.",
+      "bytes": 5606,
+      "sha256": "29f6977880a04e729bf1000be06426e56065b9cb70b9e4e0adb11aaf7350a0c8"
+    },
+    {
+      "emoji": ":fs_neurodiversity_no_flashing:",
+      "slug": "no-flashing",
+      "title": "No flashing, please",
+      "keywords": "sensory flashing flicker strobe animation visual",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_no_flashing.webp",
+      "description": "Please keep flashing or flickering visuals off.",
+      "bytes": 8762,
+      "sha256": "e389dd4f3958b867a027659c9e1d89bac608ef6bdbbc33db94a464009ce859cb"
+    },
+    {
+      "emoji": ":fs_neurodiversity_one_speaker:",
+      "slug": "one-speaker",
+      "title": "One speaker, please",
+      "keywords": "voices crosstalk conversation turn-taking listening auditory processing",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_one_speaker.webp",
+      "description": "I can follow more easily if one person speaks at a time.",
+      "bytes": 5806,
+      "sha256": "b7882fe212b74d813026c13cc3e27f8e1d3a4cc75ab52c56bb8cf8485ae2bc00"
+    },
+    {
+      "emoji": ":fs_neurodiversity_use_aac:",
+      "slug": "use-aac",
+      "title": "I use AAC",
+      "keywords": "augmentative alternative communication speech device talker board symbols nonspeaking",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_use_aac.webp",
+      "description": "I use augmentative and alternative communication, such as a device, symbols or a board.",
+      "bytes": 4364,
+      "sha256": "1c6e533a0135cafcd01f903da43b481ae388f647917a2664e9434842641200a6"
+    },
+    {
+      "emoji": ":fs_neurodiversity_read_aloud:",
+      "slug": "read-aloud",
+      "title": "Read it aloud, please",
+      "keywords": "reading dyslexia audio audiobook text to speech spoken words",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_read_aloud.webp",
+      "description": "Hearing the words would help me take them in.",
+      "bytes": 9588,
+      "sha256": "7a4792d225607c46a883e1b341bec5cd3507a467f3fd47c2ced3ba2e746e716f"
+    },
+    {
+      "emoji": ":fs_neurodiversity_rephrase_please:",
+      "slug": "rephrase-please",
+      "title": "Rephrase that, please",
+      "keywords": "understanding language different words explain clarify",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_rephrase_please.webp",
+      "description": "I might understand better if you say it a different way.",
+      "bytes": 4274,
+      "sha256": "dd87cd128938801808e14326601d67d17a5f48bbfc6ef0952d5cffdd95793243"
+    },
+    {
+      "emoji": ":fs_neurodiversity_show_me_an_example:",
+      "slug": "show-me-an-example",
+      "title": "Show me an example",
+      "keywords": "visual instructions model demonstrate sample learning",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_show_me_an_example.webp",
+      "description": "An example or demonstration would help me understand.",
+      "bytes": 3958,
+      "sha256": "f4ad17d056ca986d97919f78dffbf95385c2a16c6dbbad0f669006fbe92da796"
+    },
+    {
+      "emoji": ":fs_neurodiversity_no_rush_to_reply:",
+      "slug": "no-rush-to-reply",
+      "title": "No rush to reply",
+      "keywords": "asynchronous low pressure response time message",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_no_rush_to_reply.webp",
+      "description": "Take your time. You can reply when you’re ready.",
+      "bytes": 4732,
+      "sha256": "ae7bebff190694b3f5fac7465deb96b83de7781eedb42f715b73ed6991542a45"
+    },
+    {
+      "emoji": ":fs_neurodiversity_quiet_company:",
+      "slug": "quiet-company",
+      "title": "Quiet company",
+      "keywords": "companionship silent together social parallel play presence",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_quiet_company.webp",
+      "description": "I’d like someone nearby without needing to talk or do anything together.",
+      "bytes": 5020,
+      "sha256": "ee265ed3b4898f20f091188313cb0bd82ad63ee59babfe9c89212b0489e19bb6"
+    },
+    {
+      "emoji": ":fs_neurodiversity_help_me_start:",
+      "slug": "help-me-start",
+      "title": "Help me get started",
+      "keywords": "first step initiation executive function stuck momentum",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_help_me_start.webp",
+      "description": "Please help me find the first step.",
+      "bytes": 3032,
+      "sha256": "337b94ebe2456bf988a8f53d74678f412b7ca5edfea42f2d14ac8c6c9fb9ae4d"
+    },
+    {
+      "emoji": ":fs_neurodiversity_time_got_away:",
+      "slug": "time-got-away",
+      "title": "Time got away from me",
+      "keywords": "time blindness time perception clock late tracking ADHD",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_time_got_away.webp",
+      "description": "I lost track of how much time had passed.",
+      "bytes": 7746,
+      "sha256": "89645c2857bea32aa6b43ab5716a96196047cb6f7f6bf2584cd90eae159be710"
+    },
+    {
+      "emoji": ":fs_neurodiversity_heads_up_please:",
+      "slug": "heads-up-please",
+      "title": "Give me a heads-up",
+      "keywords": "advance notice routine change warning transition schedule",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_heads_up_please.webp",
+      "description": "Please tell me in advance when a plan is likely to change.",
+      "bytes": 3868,
+      "sha256": "3851e4349f89a3a33fb6939e38b87eaebaa6a2dbdf0a25ece981bf9bdd019e0e"
+    },
+    {
+      "emoji": ":fs_neurodiversity_task_switching:",
+      "slug": "task-switching",
+      "title": "Task switching is hard",
+      "keywords": "transition context switching change topic activity",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_task_switching.webp",
+      "description": "I need a little time to move from one task or topic to another.",
+      "bytes": 5092,
+      "sha256": "09ed3ca697c32a80aff5a1e7a8cb1c58c313b39fcc73b929ef3e14c5d0736426"
+    },
+    {
+      "emoji": ":fs_neurodiversity_tics_happen:",
+      "slug": "tics-happen",
+      "title": "Tics happen",
+      "keywords": "tic Tourette involuntary movement vocal sounds",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_tics_happen.webp",
+      "description": "I may make movements or sounds involuntarily. You can carry on as usual.",
+      "bytes": 5634,
+      "sha256": "241037d1fb2a7685aedef69bba2f421f1db0f2d631cd06f5678c0e562b0831f4"
+    },
+    {
+      "emoji": ":fs_neurodiversity_written_steps:",
+      "slug": "written-steps",
+      "title": "Write the steps, please",
+      "keywords": "written instructions sequence checklist memory order",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_written_steps.webp",
+      "description": "Written steps would help me follow the instructions in order.",
+      "bytes": 3156,
+      "sha256": "e5701f27b3183dd76e8ccd620a6244990c013a8ac45805a913dba1fc196e4282"
+    },
+    {
+      "emoji": ":fs_neurodiversity_narrow_the_options:",
+      "slug": "narrow-the-options",
+      "title": "Help me narrow the options",
+      "keywords": "choice overload decisions overwhelm shortlist",
+      "category": "Neurodiversity",
+      "file": "emoji_library_neurodiversity_narrow_the_options.webp",
+      "description": "Fewer choices would make it easier for me to decide.",
+      "bytes": 3936,
+      "sha256": "36192780f534dbfb7ce8db199e760d2bf6521b3f0b3bbf28d4fcb9bd7484e419"
     }
   ]
 }

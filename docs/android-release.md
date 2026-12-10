@@ -1,3 +1,8 @@
+## 0.6.236 (259) — More Neurodiversity emoji
+
+Choose from 51 emoji in Neurodiversity, including I use AAC, Quiet company
+and Help me get started. Each emoji has a name and a plain-language meaning.
+
 ## 0.6.234 (257) — Private Bothy files
 
 In a room with a paired Bothy, open **Room info → Privacy and connection**
