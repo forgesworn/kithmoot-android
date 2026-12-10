@@ -1363,7 +1363,14 @@ class RoomViewModel @JvmOverloads constructor(
             else -> DiagnosticFinding(DiagnosticStage.MEDIA, DiagnosticOutcome.UNKNOWN, DiagnosticCode.CALL_NEEDS_ANOTHER_PERSON,
                 "Two-way audio and video need another person.", "Join the same call and check audio and video in both directions.")
         }
-        return listOf(routeResult, relay, media)
+        val incomingAudio = engine?.incomingAudioWindows().orEmpty().map { (device, window) ->
+            val person = live.participants.value.firstOrNull { p -> p.devices.any { it.device == device } }
+            val tile = current.tiles.firstOrNull { it.participant == person?.participant }
+            val name = if (tile?.isSelf == true) "your other device" else tile?.cardName?.takeIf { it.isNotBlank() }
+                ?: tile?.name?.takeIf { it.isNotBlank() }
+            name to window
+        }
+        return listOfNotNull(routeResult, relay, media, incomingAudioFinding(incomingAudio))
     }
 
     private fun checkRoomList(): DiagnosticFinding {

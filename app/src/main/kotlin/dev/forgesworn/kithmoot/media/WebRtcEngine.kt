@@ -170,6 +170,16 @@ class WebRtcEngine(
         result
     }
 
+    internal fun incomingAudioWindows(): Map<String, IncomingAudioWindow> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        return synchronized(lock) {
+            if (!callActive) emptyMap()
+            else links.snapshot().mapNotNull { (device, link) ->
+                link.incomingAudioWindow(now)?.let { device to it }
+            }.toMap()
+        }
+    }
+
     /** Node TURN allocations must be replaced, not restarted under an old
      * username. A scoped repair leaves healthy peers on their original lease. */
     internal suspend fun replaceNodePeers(fresh: List<PeerConnection.IceServer>, peers: Set<String>?, graceMillis: Long,
@@ -948,6 +958,9 @@ class WebRtcEngine(
         /** This pair's ladder. Fed one sample every two seconds; owns no timer
          *  and no connection of its own. */
         private val health = PairHealth()
+        private val incomingAudio = IncomingAudioHealth()
+
+        fun incomingAudioWindow(now: Long) = if (closed) null else incomingAudio.window(now)
 
         @Volatile private var closed = false
         private var connection: PeerConnection? = null
@@ -1295,8 +1308,11 @@ class WebRtcEngine(
             val started = synchronized(statsLock) {
                 val pc = connection
                 !closed && pc != null && runCatching {
+                    val requestedAt = android.os.SystemClock.elapsedRealtime()
                     pc.getStats { report ->
                         val reading = runCatching {
+                            if (!closed && continuation.isActive) incomingAudio.update(requestedAt,
+                                report.statsMap.values.asSequence().map { CallRouteStat(it.id, it.type, it.members) })
                             val (speech, playing) = incomingLevelsFrom(report)
                             SpeechReading(speech, localLevelFrom(report), playing)
                         }.getOrNull()

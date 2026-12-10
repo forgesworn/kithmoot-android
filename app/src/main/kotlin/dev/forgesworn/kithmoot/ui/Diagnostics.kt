@@ -2,10 +2,13 @@ package dev.forgesworn.kithmoot.ui
 
 import dev.forgesworn.kithmoot.BuildConfig
 import dev.forgesworn.kithmoot.account.SignerException
+import dev.forgesworn.kithmoot.media.IncomingAudioWindow
 import dev.forgesworn.kithmoot.node.NodeRequestException
 import dev.forgesworn.kithmoot.session.MissingGroupInvitationException
 import dev.forgesworn.kithmoot.session.PendingChatState
 import dev.forgesworn.kithmoot.session.TickState
+import java.util.Locale
+import kotlin.math.roundToInt
 
 internal enum class DiagnosticSymptom(val words: String) {
     ROOMS("I can’t see my rooms"),
@@ -19,6 +22,7 @@ internal enum class DiagnosticStage(val words: String) {
     ACCOUNT("Account connection"), ROOM_LIST("Room list"), INVITATION("Invitation"), ACCESS("Device access"), NODE("Room node"),
     ROOM("Room access"), ROUTE("Message route"), ACCEPTANCE("Relay acceptance"), RECEIPT("Receipt on another device"),
     MICROPHONE("Microphone"), CAMERA("Camera"), SOUND("Sound"), SIGNALLING("Call signalling"), TURN("Call relay"), MEDIA("Call media"),
+    INCOMING_AUDIO("Incoming audio"),
 }
 
 internal enum class DiagnosticOutcome(val words: String) {
@@ -45,11 +49,13 @@ internal enum class DiagnosticCode {
     MIC_DETECTED, MIC_NO_SIGNAL, CAMERA_PREVIEW, CAMERA_CONFIRMED, SOUND_PLAYED, SOUND_HEARD, SOUND_NOT_HEARD,
     CALL_NO_ROUTE, CALL_RELAY_UNVERIFIED, CALL_RELAY_REQUIRED, CALL_RELAY_NOT_CONFIGURED, CALL_RELAY_CONFIG_UNREADABLE, CALL_RELAY_ALLOCATION_CONFIRMED,
     CALL_RELAY_NO_ALLOCATION, CALL_MEDIA_UNCONFIRMED, CALL_NEEDS_ANOTHER_PERSON, CALL_MEDIA_CONFIRMED,
+    CALL_AUDIO_CLEAN, CALL_AUDIO_PATCHY,
 }
 
 internal data class DiagnosticFinding(
     val stage: DiagnosticStage, val outcome: DiagnosticOutcome, val code: DiagnosticCode,
     val happened: String, val next: String? = null, val action: DiagnosticAction? = null,
+    val audio: IncomingAudioWindow? = null,
 )
 
 internal data class DiagnosticTarget(
@@ -73,7 +79,37 @@ internal fun diagnosticsSummary(findings: List<DiagnosticFinding>): String = bui
     append("Platform: Android")
     findings.filter { it.outcome in setOf(DiagnosticOutcome.PROBLEM, DiagnosticOutcome.UNKNOWN) }.forEach {
         append("\n${it.stage.words}: ${it.outcome.words} (${it.code.name})")
+        it.audio?.let { audio ->
+            append(String.format(Locale.ROOT, " · %.1f%% filled in · %d concealment events", audio.filled * 100, audio.events))
+            audio.loss?.let { loss -> append(String.format(Locale.ROOT, " · %.1f%% packet loss", loss * 100)) }
+            audio.jitterBufferMs?.let { delay -> append(" · ${delay.roundToInt()} ms jitter buffer") }
+        }
     }
+}
+
+internal fun incomingAudioFinding(sources: List<Pair<String?, IncomingAudioWindow>>): DiagnosticFinding? {
+    if (sources.isEmpty()) return null
+    fun names(list: List<Pair<String?, IncomingAudioWindow>>) =
+        list.map { it.first ?: "an unnamed participant’s device" }.distinct().joinToString(", ")
+
+    val affected = sources.filter { it.second.patchy }
+    if (affected.isEmpty()) return DiagnosticFinding(DiagnosticStage.INCOMING_AUDIO, DiagnosticOutcome.PASS,
+        DiagnosticCode.CALL_AUDIO_CLEAN, "Recent audio from ${names(sources)} arrived cleanly.")
+
+    val worst = affected.maxBy { it.second.filled }.second
+    val reciprocal = (1 / worst.filled).roundToInt().coerceAtLeast(2)
+    val share = when {
+        worst.filled >= 0.5 -> "at least half"
+        reciprocal <= 10 -> "about 1 in $reciprocal"
+        else -> "about 1 in ${(reciprocal / 5.0).roundToInt() * 5}"
+    }
+    return DiagnosticFinding(DiagnosticStage.INCOMING_AUDIO, DiagnosticOutcome.PROBLEM,
+        DiagnosticCode.CALL_AUDIO_PATCHY,
+        "Audio from ${names(affected)} sounds patchy. KithMoot filled in $share of the recent audio.",
+        if (affected.size == sources.size && sources.size > 1)
+            "Check this device’s connection and any call relay. Compare your results with someone else in the call."
+        else "Run this check on both devices while sound is breaking up. Compare results and check both connections and any call relay.",
+        audio = worst)
 }
 
 internal val signerDiagnostic = DiagnosticFinding(DiagnosticStage.ACCOUNT, DiagnosticOutcome.PROBLEM,
