@@ -9817,7 +9817,7 @@ class RoomViewModel @JvmOverloads constructor(
         val startup = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             var file: java.io.File? = null
             var noticeId: String? = null
-            var installed = false
+            val installed = AtomicBoolean(false)
             var preparedCapture: dev.forgesworn.kithmoot.media.recording.CallAudioCapture? = null
             try {
                 val source = recordingApplication.recordings.begin(
@@ -9826,7 +9826,10 @@ class RoomViewModel @JvmOverloads constructor(
                     discardAt = originalState.endsAt?.takeIf { originalState.destruct })
                 file = source
                 val recordingNotice = work.startRecording(layout?.wire ?: "audio",
-                    stillAllowed = { nativeRecordingGeneration == ticket && (layout == null || appVisible) &&
+                    // A gallery recording can only start in the foreground.
+                    // Once capture is installed, its warning stays active while
+                    // visibility pauses the capture and until the owner stops it.
+                    stillAllowed = { nativeRecordingGeneration == ticket && (layout == null || appVisible || installed.get()) &&
                         originalSession.currentCall()?.id == origin.call &&
                         (originalSession.epochState.value as? dev.forgesworn.kithmoot.session.RoomEpochState.Active)?.epoch == originalEpoch &&
                         (!liveWarnings || originalSession.liveRecordingCompatible(origin.call)) },
@@ -9884,7 +9887,7 @@ class RoomViewModel @JvmOverloads constructor(
                     nativeRecordingOwner = NativeRecordingOwner(recordingId, media, work, source, capture, origin, layout, captureKey, captureName, speaker)
                     nativeRecordingStarting = false
                     nativeRecordingStartJob = null
-                    installed = true
+                    installed.set(true)
                     _room.update { it.copy(nativeRecording = true, nativeRecordingPaused = false, nativeRecordingBusy = false, nativeRecordingPreparing = false) }
                     capture
                 }
@@ -9908,7 +9911,7 @@ class RoomViewModel @JvmOverloads constructor(
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { if (engine === media && nativeRecordingGeneration == ticket) note(error.message ?: "Recording could not start.") }
             finally {
-                if (!installed) withContext(NonCancellable) {
+                if (!installed.get()) withContext(NonCancellable) {
                     preparedCapture?.let { runCatching { it.discard() } }
                     file?.let { runCatching { recordingApplication.recordings.abandon(it) } }
                     noticeId?.let { runCatching { work.stopRecording(it) } }
