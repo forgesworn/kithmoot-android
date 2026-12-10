@@ -1487,8 +1487,14 @@ class NativeKeeperControllerTest {
     @Test fun closureRetirementLeavesViaTheGuardedControlPathAndNoNewAuthorityOperationCanRun() = runTest {
         val r = Rig(this, RoomRoute.NEARBY)
         try {
-            r.start(); r.controller!!.rekey(emptyList(), closed = true); runCurrent()
-            assertEquals(NativeKeeperController.State.Closed(1), r.controller!!.state.value)
+            r.start()
+            val controller = requireNotNull(r.controller)
+            val expected = controller.hosting.value
+            assertFails { controller.rekeyObservedMembers(expected.copy(invitationGeneration = 1), closed = true) }
+            assertIs<NativeKeeperController.State.Ready>(controller.state.value)
+            controller.rekeyObservedMembers(expected, closed = true)
+            runCurrent()
+            assertEquals(NativeKeeperController.State.Closed(1), controller.state.value)
             assertEquals(RoomEpochState.Closed(1), r.live.epochState.value)
             assertEquals(1, r.events(RekeyLane.NEARBY).count { it.kind == KIND_INVITATION_RETIREMENT })
             assertEquals(1, r.events(RekeyLane.NEARBY).count { it.kind == KIND_ROOM_REKEY })

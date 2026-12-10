@@ -38,11 +38,13 @@ internal fun NativeHostingPanel(hosting: NativeHostingState, busy: Boolean = fal
     onRetireInvitation: ((NativeHostingState) -> Unit)? = null,
     onResendRetirement: ((NativeHostingState, String) -> Unit)? = null,
     onRecoverPending: ((NativeHostingState) -> Unit)? = null,
-    onReplaceInvitation: ((NativeHostingState) -> Unit)? = null) {
+    onReplaceInvitation: ((NativeHostingState) -> Unit)? = null,
+    onEndRoom: ((NativeHostingState) -> Unit)? = null) {
     var confirmation by remember(hosting.binding.pin) { mutableStateOf<NativeMemberConfirmation?>(null) }
     var invitationConfirmation by remember(hosting.binding.pin) { mutableStateOf<NativeInvitationConfirmation?>(null) }
     var recoveryConfirmation by remember(hosting.binding.pin) { mutableStateOf<NativeHostingState?>(null) }
     var replacementConfirmation by remember(hosting.binding.pin) { mutableStateOf<NativeHostingState?>(null) }
+    var endConfirmation by remember(hosting.binding.pin) { mutableStateOf<NativeHostingState?>(null) }
     val enabled = hosting.canChangeMembers && !busy
     Column {
         Text(nativeHostingLine(hosting), style = MaterialTheme.typography.titleSmall)
@@ -81,6 +83,9 @@ internal fun NativeHostingPanel(hosting: NativeHostingState, busy: Boolean = fal
                 Text(if (hosting.retirementOriginals.size == 1) "Resend invitation notice" else "Resend invitation notice ${index + 1}")
             }
         }
+        if (onEndRoom != null && hosting.lifecycle in setOf(NativeHostingLifecycle.ACTIVE, NativeHostingLifecycle.RETIRED)) {
+            TextButton(onClick = { endConfirmation = hosting }, enabled = enabled) { Text("End room for everyone…") }
+        }
         if (onChangeKey != null) {
             TextButton(onClick = { confirmation = NativeMemberConfirmation(hosting, null) }, enabled = enabled) {
                 Text("Change room key")
@@ -92,6 +97,21 @@ internal fun NativeHostingPanel(hosting: NativeHostingState, busy: Boolean = fal
                 Text("Remove ${shortId(participant)}")
             }
         }
+    }
+    endConfirmation?.let { expected ->
+        val current = enabled && hosting == expected
+        AlertDialog(onDismissRequest = { endConfirmation = null },
+            title = { Text("End this room for everyone?") },
+            text = { Column {
+                Text("The invitation will stop working and members will leave when they receive the update. You cannot reopen the room.")
+                if (!current && !busy) Text("Room hosting changed. Close this confirmation and try again.")
+            } },
+            confirmButton = { TextButton(enabled = current, onClick = {
+                endConfirmation = null
+                onEndRoom?.invoke(expected)
+            }) { Text("End room", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { endConfirmation = null }) { Text("Cancel") } },
+        )
     }
     replacementConfirmation?.let { expected ->
         val current = !busy && expected.canReplaceInvitation && hosting.canReplaceInvitation &&

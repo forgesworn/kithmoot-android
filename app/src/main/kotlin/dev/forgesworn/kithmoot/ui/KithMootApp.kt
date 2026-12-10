@@ -1494,6 +1494,7 @@ fun KithMootApp(
                     onChangeNativeRoomKey = model::changeNativeRoomKey,
                     onRemoveNativeRoomMember = model::removeNativeRoomMember,
                     onRetireNativeInvitation = model::retireNativeInvitation,
+                    onEndNativeRoom = model::endNativeRoom,
                     onReplaceNativeInvitation = model::replaceNativeInvitation,
                     onResendNativeRetirement = model::resendNativeRetirement,
                     onRecoverNativePending = model::recoverNativePendingUpdate,

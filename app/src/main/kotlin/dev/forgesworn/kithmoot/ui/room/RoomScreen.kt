@@ -267,6 +267,7 @@ fun RoomScreen(
     introductionHints: Map<String, Boolean> = emptyMap(),
     onMoveRoomToNode: () -> Unit = {},
     onRetireNativeInvitation: ((NativeHostingState) -> Unit)? = null,
+    onEndNativeRoom: ((NativeHostingState) -> Unit)? = null,
     onResendNativeRetirement: ((NativeHostingState, String) -> Unit)? = null,
     onRecoverNativePending: ((NativeHostingState) -> Unit)? = null,
     onCanShareInvitation: (NativeHostingState?) -> Boolean = { it == null },
@@ -374,6 +375,7 @@ fun RoomScreen(
         introductionHints = introductionHints,
         onMoveRoomToNode = onMoveRoomToNode,
         onRetireNativeInvitation = onRetireNativeInvitation,
+        onEndNativeRoom = onEndNativeRoom,
         onResendNativeRetirement = onResendNativeRetirement,
         onRecoverNativePending = onRecoverNativePending,
         onCanShareInvitation = onCanShareInvitation,
@@ -468,6 +470,7 @@ private class RoomScreenActions(
     val introductionHints: Map<String, Boolean>,
     val onMoveRoomToNode: () -> Unit,
     val onRetireNativeInvitation: ((NativeHostingState) -> Unit)?,
+    val onEndNativeRoom: ((NativeHostingState) -> Unit)?,
     val onResendNativeRetirement: ((NativeHostingState, String) -> Unit)?,
     val onRecoverNativePending: ((NativeHostingState) -> Unit)?,
     val onCanShareInvitation: (NativeHostingState?) -> Boolean,
@@ -872,7 +875,7 @@ private fun RoomScreenContent(
                 }
                 state.nativeHosting?.let { NativeHostingPanel(it, state.nativeHostingBusy,
                     actions.onChangeNativeRoomKey, actions.onRemoveNativeRoomMember, actions.onRetireNativeInvitation, actions.onResendNativeRetirement,
-                    actions.onRecoverNativePending, actions.onReplaceNativeInvitation) }
+                    actions.onRecoverNativePending, actions.onReplaceNativeInvitation, actions.onEndNativeRoom) }
             },
             modifier = modifier,
         )

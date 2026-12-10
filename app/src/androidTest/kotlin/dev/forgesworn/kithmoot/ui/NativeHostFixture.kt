@@ -374,6 +374,7 @@ internal fun ComposeContentTestRule.showNativeHost(f: NativeHostFixture) = setCo
             onChangeNativeRoomKey = f.model::changeNativeRoomKey,
             onRemoveNativeRoomMember = f.model::removeNativeRoomMember,
             onRetireNativeInvitation = f.model::retireNativeInvitation,
+            onEndNativeRoom = f.model::endNativeRoom,
             onReplaceNativeInvitation = f.model::replaceNativeInvitation,
             onResendNativeRetirement = f.model::resendNativeRetirement,
             onRecoverNativePending = f.model::recoverNativePendingUpdate,

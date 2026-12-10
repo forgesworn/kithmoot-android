@@ -184,7 +184,7 @@ internal class NativeKeeperController private constructor(private val source: Na
     }
     /** A rendered confirmation is only an expectation. The real selected
      * owner checks it in the serialized worker before holding or signing. */
-    suspend fun rekeyObservedMembers(expected: NativeHostingState, removed: List<String> = emptyList()) {
+    suspend fun rekeyObservedMembers(expected: NativeHostingState, removed: List<String> = emptyList(), closed: Boolean = false) {
         val gone = removed.toList()
         command {
             source.verifyReceiver(receiver, live)
@@ -192,10 +192,11 @@ internal class NativeKeeperController private constructor(private val source: Na
             require(expected.canChangeMembers && expected.binding == mutableHosting.value.binding &&
                 expected.ownerGeneration == mutableHosting.value.ownerGeneration &&
                 expected.epoch == current.epoch && expected.revision == current.revision &&
-                expected.lifecycle?.name == current.phase.name && current.pending.isEmpty()) {
+                expected.lifecycle?.name == current.phase.name && current.pending.isEmpty() &&
+                expected.invitationGeneration == current.invitationGeneration && current.replacement == null) {
                 "Room hosting changed. Open the confirmation again."
             }
-            submitRekey(source.preflightMembers(gone))
+            submitRekey(source.preflightMembers(gone, closed = closed))
         }
     }
     private suspend fun submitRekey(proposal: NativeKeeperJournal.RekeyProposal) {

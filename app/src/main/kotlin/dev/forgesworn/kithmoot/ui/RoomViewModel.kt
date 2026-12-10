@@ -13736,6 +13736,12 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
+    fun endNativeRoom(expected: NativeHostingState) = runNativeCommand(expected, { it.canChangeMembers }) {
+        it.rekeyObservedMembers(expected, closed = true)
+        if (it.hosting.value.status == NativeHostingStatus.CLOSED) "Room ended."
+        else "Room closure saved. Delivery will retry when the room route is available."
+    }
+
     fun retireNativeInvitation(expected: NativeHostingState) = runNativeCommand(expected,
         { it.canRetireInvitation }) {
         it.retireObservedInvitation(expected)
