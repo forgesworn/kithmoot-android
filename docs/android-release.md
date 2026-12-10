@@ -1,3 +1,15 @@
+## 0.6.231 (254) — Private room tools and board files
+
+Save a Veil enrolment key and keep reusable groups for private rooms and
+polls. A paired node can start a Veil-gated meeting from a saved group.
+
+Use Room introductions to seal a signed introduction or a short-lived bot
+sponsorship. A keeper can approve sponsors, review replies and check matching
+requests to join.
+
+Share and open room file attachments from the board. Weekly meetings can
+also download a calendar file from the browser.
+
 ## 0.6.230 (253) — Room polls and weekly meetings
 
 In a room you keep on your KithMoot node, open **More → Veil polls** to open a
