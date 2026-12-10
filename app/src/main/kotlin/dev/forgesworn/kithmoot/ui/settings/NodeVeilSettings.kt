@@ -105,17 +105,20 @@ internal fun NodeVeilGroupsDialog(pair: NodePair, isCurrent: () -> Boolean, onDi
         keys = group?.members?.joinToString("\n").orEmpty()
         included = group?.groups?.toSet().orEmpty()
     }
-    fun run(defaultError: String, operation: suspend () -> Unit) {
-        if (busy || !current()) return
+    fun run(defaultError: String, showValidation: Boolean = false, operation: suspend () -> Unit): Boolean {
+        if (busy || !current()) return false
         busy = true
         status = null
         scope.launch {
             try { operation() }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: IllegalArgumentException) { status = error.message ?: defaultError }
+            catch (error: IllegalArgumentException) {
+                status = if (showValidation) error.message ?: defaultError else defaultError
+            }
             catch (_: Exception) { status = defaultError }
             finally { busy = false }
         }
+        return true
     }
     suspend fun replace(next: List<NodeVeilGroup>) {
         val expected = checkNotNull(groups)
@@ -128,7 +131,7 @@ internal fun NodeVeilGroupsDialog(pair: NodePair, isCurrent: () -> Boolean, onDi
         val secret = takePassphrase()
         val snapshot = groups
         if (uri == null || snapshot == null || !current()) secret.fill('\u0000')
-        else run("The group backup could not be saved.") {
+        else if (!run("The group backup could not be saved.") {
             try {
                 withContext(Dispatchers.IO) {
                     val backup = NodeVeilGroupBackup.encrypt(pair, snapshot, secret)
@@ -139,12 +142,12 @@ internal fun NodeVeilGroupsDialog(pair: NodePair, isCurrent: () -> Boolean, onDi
                 }
                 status = "Encrypted group backup saved."
             } finally { secret.fill('\u0000') }
-        }
+        }) secret.fill('\u0000')
     }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         val secret = takePassphrase()
         if (uri == null || !current()) secret.fill('\u0000')
-        else run("Could not unlock this backup. Check the passphrase and the paired account and node.") {
+        else if (!run("Could not unlock this backup. Check the passphrase and the paired account and node.") {
             try {
                 restored = withContext(Dispatchers.IO) {
                     val bytes = checkNotNull(context.contentResolver.openInputStream(uri)).use {
@@ -153,7 +156,7 @@ internal fun NodeVeilGroupsDialog(pair: NodePair, isCurrent: () -> Boolean, onDi
                     try { NodeVeilGroupBackup.decrypt(pair, bytes, secret) } finally { bytes.fill(0) }
                 }
             } finally { secret.fill('\u0000') }
-        }
+        }) secret.fill('\u0000')
     }
     LaunchedEffect(store) {
         run("The saved groups could not be read.") { groups = withContext(Dispatchers.IO) { store.read() } }
@@ -196,7 +199,7 @@ internal fun NodeVeilGroupsDialog(pair: NodePair, isCurrent: () -> Boolean, onDi
         confirmButton = {
             TextButton(enabled = snapshot != null && name.isNotBlank() && !busy, onClick = {
                 val id = selected.ifEmpty { UUID.randomUUID().toString() }
-                run("The group could not be saved.") {
+                run("The group could not be saved.", showValidation = true) {
                     val inputs = keys.lineSequence().map(String::trim).filter(String::isNotEmpty).take(4097).toList()
                     val group = NodeVeilGroup(id, name, inputs, included.toList())
                     replace(checkNotNull(groups).filter { it.id != id } + group)
