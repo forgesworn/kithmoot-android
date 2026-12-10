@@ -262,6 +262,7 @@ fun RoomScreen(
     onReadVeilRoster: suspend (String) -> String? = { null },
     onOpenVeilPolls: (() -> Unit)? = null,
     onOpenIntroductions: (() -> Unit)? = null,
+    onOpenModeratorEndorsements: (() -> Unit)? = null,
     onRefreshAgentOffers: (suspend (String) -> Unit)? = null,
     onRequestAgent: (suspend (String, dev.forgesworn.kithmoot.session.RoomAgentOffer) -> Unit)? = null,
     introductionHints: Map<String, Boolean> = emptyMap(),
@@ -371,6 +372,7 @@ fun RoomScreen(
         onReadVeilRoster = onReadVeilRoster,
         onOpenVeilPolls = onOpenVeilPolls,
         onOpenIntroductions = onOpenIntroductions,
+        onOpenModeratorEndorsements = onOpenModeratorEndorsements,
         onRefreshAgentOffers = onRefreshAgentOffers,
         onRequestAgent = onRequestAgent,
         introductionHints = introductionHints,
@@ -467,6 +469,7 @@ private class RoomScreenActions(
     val onReadVeilRoster: suspend (String) -> String?,
     val onOpenVeilPolls: (() -> Unit)?,
     val onOpenIntroductions: (() -> Unit)?,
+    val onOpenModeratorEndorsements: (() -> Unit)?,
     val onRefreshAgentOffers: (suspend (String) -> Unit)?,
     val onRequestAgent: (suspend (String, dev.forgesworn.kithmoot.session.RoomAgentOffer) -> Unit)?,
     val introductionHints: Map<String, Boolean>,
@@ -742,6 +745,7 @@ private fun RoomScreenContent(
         account = actions.accountMenu != null,
         veilPolls = actions.onOpenVeilPolls != null,
         introductions = actions.onOpenIntroductions != null,
+        moderatorEndorsements = actions.onOpenModeratorEndorsements != null,
         agents = agentRoom != null,
     )
     var accountOpen by remember(state.roomId) { mutableStateOf(false) }
@@ -936,6 +940,7 @@ private fun RoomScreenContent(
                         RoomMenuItem.AGENTS -> agentInvitesOpen = true
                         RoomMenuItem.VEIL_POLLS -> actions.onOpenVeilPolls?.invoke()
                         RoomMenuItem.INTRODUCTIONS -> actions.onOpenIntroductions?.invoke()
+                        RoomMenuItem.MODERATOR_ENDORSEMENTS -> actions.onOpenModeratorEndorsements?.invoke()
                         RoomMenuItem.NEW_TASK -> { callOpen = false; workOpen = true }
                         RoomMenuItem.PIN -> actions.onPin(true)
                         RoomMenuItem.UNPIN -> actions.onPin(false)

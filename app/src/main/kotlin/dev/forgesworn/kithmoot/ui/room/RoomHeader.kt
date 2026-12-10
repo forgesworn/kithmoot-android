@@ -75,7 +75,7 @@ internal fun presenceLine(participants: Collection<String>, agents: Set<String>)
 
 /** The ⋮ menu's items, in its three groups, as the web's room menu has them. */
 internal enum class RoomMenuItem(val label: String) {
-    ROOM_INFO("Room info"), SEARCH("Search in room"), ACCOUNT("Account…"), INVITE("Invite people…"), AGENTS("Add an agent…"), VEIL_POLLS("Veil polls…"), INTRODUCTIONS("Room introductions…"),
+    ROOM_INFO("Room info"), SEARCH("Search in room"), ACCOUNT("Account…"), INVITE("Invite people…"), AGENTS("Add an agent…"), VEIL_POLLS("Veil polls…"), INTRODUCTIONS("Room introductions…"), MODERATOR_ENDORSEMENTS("Moderator endorsements…"),
     NOTIFICATIONS("Notifications"), NEW_TASK("New task…"), PIN("Pin"), UNPIN("Unpin"), ADD_TO_PROJECT("Add to project…"),
     LEAVE_ROOM("Leave room…"), LEAVE_PRIVATE("Leave private chat…"),
 }
@@ -99,6 +99,7 @@ internal fun roomMenuGroups(
     veilPolls: Boolean = false,
     introductions: Boolean = false,
     agents: Boolean = false,
+    moderatorEndorsements: Boolean = false,
 ): List<List<RoomMenuItem>> = listOf(
     buildList {
         add(RoomMenuItem.ROOM_INFO)
@@ -108,6 +109,7 @@ internal fun roomMenuGroups(
         if (agents && !privateChat) add(RoomMenuItem.AGENTS)
         if (veilPolls && !privateChat) add(RoomMenuItem.VEIL_POLLS)
         if (introductions && !privateChat) add(RoomMenuItem.INTRODUCTIONS)
+        if (moderatorEndorsements && !privateChat) add(RoomMenuItem.MODERATOR_ENDORSEMENTS)
     },
     buildList {
         if (notifications) add(RoomMenuItem.NOTIFICATIONS)
@@ -124,7 +126,7 @@ private fun RoomMenuItem.icon(muted: Boolean): ImageVector = when (this) {
     RoomMenuItem.NOTIFICATIONS -> if (muted) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications
     RoomMenuItem.SEARCH -> Icons.Filled.Search
     RoomMenuItem.INVITE, RoomMenuItem.AGENTS, RoomMenuItem.INTRODUCTIONS -> Icons.Filled.PersonAdd
-    RoomMenuItem.VEIL_POLLS -> Icons.Outlined.HowToVote
+    RoomMenuItem.VEIL_POLLS, RoomMenuItem.MODERATOR_ENDORSEMENTS -> Icons.Outlined.HowToVote
     RoomMenuItem.NEW_TASK -> Icons.Outlined.TaskAlt
     RoomMenuItem.PIN, RoomMenuItem.UNPIN -> Icons.Outlined.PushPin
     RoomMenuItem.ADD_TO_PROJECT -> Icons.Outlined.CreateNewFolder
