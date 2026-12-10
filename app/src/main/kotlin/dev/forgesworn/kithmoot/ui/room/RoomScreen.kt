@@ -5,6 +5,7 @@ import android.webkit.WebView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.ViewKanban
 import androidx.compose.material3.Badge
 import androidx.compose.ui.platform.testTag
@@ -297,6 +298,7 @@ fun RoomScreen(
     /** The room's own board, shown in place of the chat from the ⋮ menu, or null where the room has none here.
      *  Given the way back to the chat and the room's invitation. */
     roomBoard: (@Composable (onBack: () -> Unit, onInvite: () -> Unit) -> Unit)? = null,
+    onOpenBoardWindow: (() -> Boolean)? = null,
 ) {
     RoomScreenContent(state, videos, eglBase, audioActivity, microphoneGate, privateMicTestAvailable, modifier, RoomScreenActions(
         onToggleMic = onToggleMic,
@@ -393,6 +395,7 @@ fun RoomScreen(
         bothyFiles = bothyFiles,
         onSpryShare = onSpryShare,
         roomBoard = roomBoard,
+        onOpenBoardWindow = onOpenBoardWindow,
     ))
 }
 
@@ -492,6 +495,7 @@ private class RoomScreenActions(
     val onSpryShare: (Boolean) -> Unit = {},
     val onAnswerMemberRelay: (Boolean) -> Unit = {},
     val roomBoard: (@Composable (onBack: () -> Unit, onInvite: () -> Unit) -> Unit)? = null,
+    val onOpenBoardWindow: (() -> Boolean)? = null,
 )
 
 /** True while the room screen shows its empty-room block over the chat, so
@@ -1168,6 +1172,11 @@ private fun RoomScreenContent(
                                 boardPreferences.edit().putBoolean("boardChatVisible", boardChatVisible).apply()
                             }, contentPadding = PaddingValues(horizontal = 8.dp)) {
                                 Text(if (boardChatVisible) "Hide chat" else "Show chat")
+                            }
+                            actions.onOpenBoardWindow?.let { open ->
+                                IconButton(onClick = { if (open()) boardOpen = false }) {
+                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = "Open board in a window")
+                                }
                             }
                         }
                         HorizontalDivider()

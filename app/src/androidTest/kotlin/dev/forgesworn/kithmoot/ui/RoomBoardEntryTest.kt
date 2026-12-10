@@ -23,6 +23,32 @@ import org.junit.Test
 class RoomBoardEntryTest {
     @get:Rule val compose = createEmptyComposeRule()
 
+    @Test fun closingTheInlineBoardRequiresAWindowLaunch() {
+        val room = RoomState(roomId = "12".repeat(32), selfParticipant = "ab".repeat(32), name = "Workshop")
+        var launched = false
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    KithMootTheme {
+                        RoomScreen(
+                            room, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {},
+                            chat = { Text("Workshop conversation") },
+                            roomBoard = { _, _ -> Text("Workshop board") },
+                            onOpenBoardWindow = { launched },
+                        )
+                    }
+                }
+            }
+            compose.onNodeWithContentDescription("Room board").performClick()
+            compose.onNodeWithContentDescription("Open board in a window").performClick()
+            compose.onNodeWithText("Workshop board").assertIsDisplayed()
+            compose.runOnIdle { launched = true }
+            compose.onNodeWithContentDescription("Open board in a window").performClick()
+            compose.onNodeWithText("Workshop board").assertDoesNotExist()
+            compose.onNodeWithText("Workshop conversation").assertIsDisplayed()
+        }
+    }
+
     @Test fun roomHeaderOpensItsBoardAndBackReturnsToTheSameChat() {
         val group = RoomState(roomId = "12".repeat(32), selfParticipant = "ab".repeat(32), name = "Workshop")
         val privateChat = group.copy(roomId = "34".repeat(32), name = "Rowan", privateConversation = true)

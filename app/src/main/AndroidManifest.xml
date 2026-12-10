@@ -81,6 +81,12 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/drawing_window_service" />
         </service>
 
+        <activity
+            android:name=".ui.room.RoomBoardWindowActivity"
+            android:exported="false"
+            android:label="Room board"
+            android:taskAffinity="${applicationId}.board"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".MainActivity"
