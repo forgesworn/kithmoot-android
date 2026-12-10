@@ -1,3 +1,9 @@
+## 0.6.239 (262) — End an invitation room from Android
+
+If the invitation room's keeper has made you an admin, open **Room info**
+and choose **End room for everyone**. The keeper must be present to close
+the room and retire its invitation.
+
 ## 0.6.236 (259) — More Neurodiversity emoji
 
 Choose from 51 emoji in Neurodiversity, including I use AAC, Quiet company
