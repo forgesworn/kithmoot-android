@@ -11,6 +11,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.forgesworn.kithmoot.MainActivity
+import dev.forgesworn.kithmoot.board.RoomBoardCard
 import dev.forgesworn.kithmoot.session.*
 import dev.forgesworn.kithmoot.ui.room.*
 import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
@@ -82,6 +83,39 @@ class SharedWorkUiTest {
             ui.onNode(hasScrollAction()).performScrollToNode(hasText("Retry saved update"))
             ui.onNodeWithText("Retry saved update").performClick()
             ui.runOnIdle{assertEquals(1,retries)}
+        }
+    }
+    @Test fun boardCardPrefillsOnlyTheDraftUntilAnActionIsSelectedAndShared() {
+        val action = AvailableAssignmentAction(agent, "Rowan", buildJsonObject {
+            put("id", "project-brief")
+            put("label", "Prepare a brief")
+            put("description", "Review the supplied objective")
+            put("inputs", JsonArray(emptyList()))
+        })
+        val state = RoomState(roomId = "3".repeat(64), selfParticipant = human,
+            work = AssignmentSnapshot(ready = true), workActions = listOf(action),
+            tiles = listOf(ParticipantTile(agent, false, 1, emptyList(), null, false)))
+        val card = RoomBoardCard("card-1", "Prepare a release brief", "Explain the verified checks")
+        val submissions = mutableListOf<JsonObject>()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    KithMootTheme { RoomBoardAssignmentDialog(state, card, { submissions.add(it) }, {}) }
+                }
+            }
+            ui.onNodeWithText(card.title).assertExists()
+            ui.onNodeWithText(card.description).assertExists()
+            ui.onNodeWithText("Share task").assertIsNotEnabled()
+            ui.runOnIdle { assertTrue(submissions.isEmpty()) }
+            ui.onNodeWithText("Choose an agent action").performClick()
+            ui.onNodeWithText("Rowan · Prepare a brief").performClick()
+            ui.onNode(hasScrollAction()).performScrollToNode(hasText("Share task"))
+            ui.onNodeWithText("Share task").performClick()
+            ui.runOnIdle {
+                assertEquals(JsonPrimitive(card.title), submissions.single()["objective"])
+                assertEquals(JsonPrimitive(card.description), submissions.single()["criteria"])
+                assertEquals(JsonPrimitive(action.id), submissions.single()["action"])
+            }
         }
     }
 }
