@@ -1,3 +1,9 @@
+## 0.6.228 (251) — Call declines and Away status
+
+An explicit decline gives the caller feedback, including when you decline a
+call from another room. Switching apps marks you as Away. An enabled microphone
+uses an Android foreground service during an internet call.
+
 ## 0.6.227 (250) — Recover stalled call connections
 
 If a call connection stalls after both devices answer, Android can try
