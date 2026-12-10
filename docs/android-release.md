@@ -1,3 +1,15 @@
+## 0.6.230 (253) — Room polls and weekly meetings
+
+In a room you keep on your KithMoot node, open **More → Veil polls** to open a
+poll, share ballots and publish the verified result. Ballots and results open
+in the browser.
+
+Schedule a weekly meeting from a standing room and add its recurrence to your
+calendar. Private joining links are optional in your calendar.
+
+Use **Assign** on a board card to start an agent task draft. If someone’s
+incoming audio breaks up, their connection details can show it.
+
 ## 0.6.229 (252) — Pride emoji and face skin tones
 
 Choose from Pride, Neurodiversity and Availability in the emoji picker.
