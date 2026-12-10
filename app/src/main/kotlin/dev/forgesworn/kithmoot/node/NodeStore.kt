@@ -21,6 +21,7 @@ internal class NodeCustody private constructor(val wire: JsonObject, val node: N
     val epochHint get() = wire["epochHint"]?.jsonPrimitive?.int ?: 0
     val receiver get() = wire["receiver"] as? JsonObject
     val keeper get() = wire["keeper"] as? JsonObject
+    val veil get() = (wire["veil"] as? JsonObject)?.let { NodeVeilPolicy.read(it, node.endsAt) }
     val pendingClose get() = wire["pendingClose"] as? JsonObject
     val pendingRekey get() = wire["pendingRekey"]?.let(NostrEvent::fromJson)
     val pendingRemoval get() = wire["pendingRemoval"]?.jsonPrimitive?.content
@@ -33,7 +34,7 @@ internal class NodeCustody private constructor(val wire: JsonObject, val node: N
         fun read(raw: JsonElement): NodeCustody {
             val value = raw.jsonObject
             require(value.keys.containsAll(setOf("v", "node", "participant", "deviceKey", "credential", "secret", "phase"))
-                && value.keys.all { it in setOf("v", "node", "participant", "deviceKey", "credential", "secret", "phase", "rootKey", "grant", "epochHint", "receiver", "keeper", "pendingClose", "pendingRekey", "rekeyJournal", "pendingRemoval", "pendingModerationAt", "pendingLiveAudio") }
+                && value.keys.all { it in setOf("v", "node", "participant", "deviceKey", "credential", "secret", "phase", "rootKey", "grant", "epochHint", "receiver", "keeper", "pendingClose", "pendingRekey", "rekeyJournal", "pendingRemoval", "pendingModerationAt", "pendingLiveAudio", "veil") }
                 && NodeEvidence.number(value, "v") == 1L && NodeEvidence.string(value, "phase") in listOf("creating", "admitted"))
             val record = NostrEvent.fromJson(value.getValue("node"))
             val node = requireNotNull(NodeRooms.read(value["node"], record.createdAt))
@@ -56,6 +57,10 @@ internal class NodeCustody private constructor(val wire: JsonObject, val node: N
             value["rekeyJournal"]?.let { require(value["rootKey"] != null && NodeEvidence.bool(value, "rekeyJournal")) }
             value["pendingModerationAt"]?.let { require(value["rootKey"] != null && NodeEvidence.number(value, "pendingModerationAt") > 0) }
             value["pendingLiveAudio"]?.let { require(value["pendingModerationAt"] != null && it == JsonPrimitive(true)) }
+            value["veil"]?.let {
+                require(it is JsonObject && value["rootKey"] != null && node.existing == null)
+                require(NodeVeilPolicy.read(it, node.endsAt).toJson() == it)
+            }
             value["pendingRemoval"]?.let { require(value["rootKey"] != null && NodeEvidence.key.matches(NodeEvidence.string(value, "pendingRemoval")) && NodeEvidence.string(value, "pendingRemoval") != participant) }
             value["pendingRekey"]?.let {
                 val event = NostrEvent.fromJson(it)
@@ -135,6 +140,7 @@ internal class NodeStore(private val pairs: RoomStorage, private val rooms: Room
             require(old.phase != "admitted" || custody.phase == "admitted")
             require(old.wire["secret"] == custody.wire["secret"])
             old.wire["rootKey"]?.let { require(it == custody.wire["rootKey"]) }
+            require(old.wire["veil"] == custody.wire["veil"])
             old.wire["rekeyJournal"]?.let { require(it == custody.wire["rekeyJournal"]) }
             // Pending closure retries retain the exact signed body, even after lost ACKs.
             old.pendingClose?.let { require(it == custody.pendingClose) }

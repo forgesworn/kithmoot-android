@@ -7,7 +7,11 @@ import dev.forgesworn.kithmoot.storage.SavedRoom
 internal data class NodeJoinView(val node: NodeRoomRecord, val url: String, val busy: Boolean = false,
     val waitingUntil: Long? = null, val message: String? = null, val contactAccount: String? = null, val contactPeer: String? = null)
 internal data class NodeHostChoice(val origin: String, val pendingRoom: String?, val mode: NewRoomCallMode,
-    val pendingMode: NewRoomCallMode)
+    val pendingMode: NewRoomCallMode, val finite: Boolean = false, val groups: List<NodeVeilChoice> = emptyList())
+
+internal data class NodeVeilChoice(val id: String, val name: String, val members: List<String>) {
+    override fun toString() = "NodeVeilChoice(redacted)"
+}
 
 /**
  * Whether the signed-in [account] already keeps the room a node link names:

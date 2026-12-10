@@ -29,15 +29,22 @@ internal class NodeRoomCreator(
     private val client: NodeClient,
     private val allowed: () -> Boolean,
     private val now: () -> Long = { System.currentTimeMillis() / 1000 },
+    private val veilController: NodeVeilController? = null,
 ) {
     suspend fun prepare(pair: NodePair, owner: ParticipantSigner, endsAt: Long? = null, membersPolicy: JsonObject? = null,
-        pendingModerationAt: Long? = null, pendingLiveAudio: Boolean = false): NodeCustody {
+        pendingModerationAt: Long? = null, pendingLiveAudio: Boolean = false,
+        veilMembers: List<String>? = null): NodeCustody {
         check(allowed()); require(pair.owner == owner.pubkey)
         require(!pendingLiveAudio || pendingModerationAt != null)
+        val at = now()
+        val veil = veilMembers?.let {
+            require(membersPolicy == null && veilController != null)
+            NodeVeilPolicy.create(at, endsAt, it)
+        }
         val secret = Entropy.bytes(32); val key = Entropy.bytes(32)
         try {
             val derived = deriveRoom(secret)
-            val record = try { NodeRooms.sign(key, derived.roomId, pair.origin, pair.serviceKey, now(), endsAt,
+            val record = try { NodeRooms.sign(key, derived.roomId, pair.origin, pair.serviceKey, at, endsAt,
                 turnPorts = pair.turnPorts, existing = membersPolicy?.let { NodeExistingRoomPolicy(false, it) }) }
             finally { derived.roomKey.fill(0) }
             val node = requireNotNull(NodeRooms.read(record.toJson(), now()))
@@ -47,6 +54,7 @@ internal class NodeRoomCreator(
                 put("deviceKey", identity.deviceSecretKey.toHex()); put("credential", identity.credential.toJson()); put("secret", secret.toHex()); put("rootKey", key.toHex()); put("phase", "creating")
                 pendingModerationAt?.let { put("pendingModerationAt", it) }
                 if (pendingLiveAudio) put("pendingLiveAudio", true)
+                veil?.let { put("veil", it.toJson()) }
             })
             store.save(custody); return custody
         } finally { secret.fill(0); key.fill(0) }
@@ -66,7 +74,12 @@ internal class NodeRoomCreator(
             saved = store.update(owner.pubkey, room) { current -> current.changed { put("credential", identity.credential.toJson()) } }
             if (saved.phase == "creating") {
                 val pair = NodePair(saved.node.origin, saved.node.serviceKey, owner.pubkey, saved.node.turnPorts)
-                client.enrol(pair, saved.node, owner); check(allowed())
+                val veil = saved.veil
+                val proof = veil?.let { requireNotNull(veilController) }
+                client.enrol(pair, saved.node, owner, veil)
+                check(allowed())
+                if (proof != null) proof.authoriseRoomDevice(saved.node, identity, client, allowed, now, veil)
+                check(allowed())
                 val keeper = NodeKeeperAdmissions(saved.node, owner.pubkey, store, { event, authority -> client.postGrant(saved.node, event, authority) }, allowed, now)
                 val admitted = requireNotNull(keeper.admit(identity.credential.toJson(), manuallyApproved = true))
                 check(allowed())

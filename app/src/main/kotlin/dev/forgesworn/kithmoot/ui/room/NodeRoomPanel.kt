@@ -78,7 +78,8 @@ internal fun NodeJoinDialog(waiting: Boolean, busy: Boolean, host: String, messa
 }
 
 @Composable
-internal fun NodeRoomPanel(view: NodeHostedRoomView, onRemove: (String) -> Unit, onClose: () -> Unit) {
+internal fun NodeRoomPanel(view: NodeHostedRoomView, onRemove: (String) -> Unit, onClose: () -> Unit,
+    onReadVeilRoster: suspend () -> String? = { null }) {
     var removing by remember { mutableStateOf<Pair<String, String>?>(null) }
     var closing by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -87,6 +88,7 @@ internal fun NodeRoomPanel(view: NodeHostedRoomView, onRemove: (String) -> Unit,
         Text(if(view.existingRoom)"Messages and calls go through this node. This room keeps its existing file settings. Room keys stay on the devices." else "Messages and calls go through this node. Files are off. Room keys stay on the devices.", style = MaterialTheme.typography.bodySmall)
         view.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         if (view.keeper) {
+            if (view.hasVeilRoster && !view.pendingClose) CopyVeilRosterButton(onReadVeilRoster)
             for ((participant, label) in view.members) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(label, Modifier.weight(1f))
                 TextButton(onClick = { removing = participant to label }, enabled = !view.busy && !view.pendingClose) { Text("Remove") }

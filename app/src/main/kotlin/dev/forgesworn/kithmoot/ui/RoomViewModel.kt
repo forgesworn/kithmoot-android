@@ -4,6 +4,9 @@ import dev.forgesworn.kithmoot.protocol.DisplayName
 import dev.forgesworn.kithmoot.protocol.VeilDeviceRequest
 import dev.forgesworn.kithmoot.node.NodeVeilCancelled
 import dev.forgesworn.kithmoot.node.NodeVeilController
+import dev.forgesworn.kithmoot.node.NodeVeilChoice
+import dev.forgesworn.kithmoot.node.NodeVeilGroups
+import dev.forgesworn.kithmoot.node.NodeVeilPolicy
 import dev.forgesworn.kithmoot.node.NodePollHost
 import dev.forgesworn.kithmoot.node.authoriseRoomDevice
 import dev.forgesworn.kithmoot.session.dmPeer
@@ -1890,7 +1893,8 @@ class RoomViewModel @JvmOverloads constructor(
                 busy = nodeActionBusy.get(), pendingClose = held?.pendingClose != null,
                 message = if (runtime.inbox?.trouble?.value == true) "The node has not confirmed this action. Retry while the keeper is online." else null,
                 members = state?.members.orEmpty().filter { it != current.selfParticipant }.map { it to letInLabel(it) },
-                requests = runtime.inbox?.requests?.value.orEmpty(), existingRoom=runtime.node.existing!=null, destruct=runtime.node.existing?.destruct?:true)) }
+                requests = runtime.inbox?.requests?.value.orEmpty(), existingRoom=runtime.node.existing!=null, destruct=runtime.node.existing?.destruct?:true,
+                hasVeilRoster = runtime.keeper != null && held?.wire?.containsKey("veil") == true)) }
     }
     internal fun answerNodeAdmission(id: String, admit: Boolean) = runNodeAction { runtime, _ ->
         if (admit) runtime.inbox?.admit(id) else runtime.inbox?.decline(id)
@@ -1899,6 +1903,21 @@ class RoomViewModel @JvmOverloads constructor(
         requireNotNull(runtime.rekeys).remove(person, live)
         // The account's other devices keep this room too: they hear of the removal at once.
         changeRoomBookmarks { shareOwners(it) }
+    }
+    internal suspend fun privateNodeVeilRoster(room: String): String? {
+        val runtime = nodeLiveRoom ?: return null
+        val live = session ?: return null
+        val actor = accountSigner ?: return null
+        fun current() = runtime.node.room == room && nodeLiveRoom === runtime && session === live &&
+            accountSigner === actor && runtime.keeper != null && runtime.permitted() &&
+            _room.value.nodeHosted?.pendingClose == false &&
+            (runtime.node.endsAt ?: Long.MIN_VALUE) > epochSeconds()
+        if (!current()) return null
+        val roster = withContext(Dispatchers.IO) {
+            val held = nodeStore.custody(live.identity.participant, room)
+            held?.takeIf { it.pendingClose == null && it.node.event.id == runtime.node.event.id }?.veil?.roster(runtime.node)
+        }
+        return roster?.takeIf { current() }?.toString()
     }
     internal fun openNodePollHost(): NodePollHost? {
         val runtime = nodeLiveRoom ?: return null
@@ -2071,7 +2090,7 @@ class RoomViewModel @JvmOverloads constructor(
                     if (roomBookmarks?.takeIf { it.identity == keeper.pubkey }?.forgotten(offer.node.room) == true)
                         throw RoomRecoveryException("This room was removed from your account's room list.")
                     val creator = dev.forgesworn.kithmoot.node.NodeRoomCreator(nodeStore, nodeJoinIdentities,
-                        dev.forgesworn.kithmoot.node.NodeClient(now = ::epochSeconds, allowed = current), current, ::epochSeconds)
+                        dev.forgesworn.kithmoot.node.NodeClient(now = ::epochSeconds, allowed = current), current, ::epochSeconds, nodeVeilController)
                     val created = creator.complete(offer.node.room, keeper)
                     require(created.custody.node.event.id == offer.node.event.id && created.custody.device == heldAdmission.device)
                     val restored = created.saved(selectedWebApp.joinBase, accountListedName(offer.node.room, keeper.pubkey).orEmpty(), epochSeconds())
@@ -2147,23 +2166,34 @@ class RoomViewModel @JvmOverloads constructor(
             failed(dev.forgesworn.kithmoot.node.ownAdmissionFailure(error)); null
         }
     }
-    internal fun chooseNodeRoom() {
+    internal fun chooseNodeRoom(groupId: String? = null) {
         val choice = _nodeHostChoice.value ?: return
         val actor = accountSigner ?: return
+        val group = groupId?.let { id -> choice.groups.firstOrNull { it.id == id } ?: return }
+        val networkToken = networkPolicy.token()
         _nodeHostChoice.value = null
         val name = _start.value.roomName
         val length = _start.value.conferenceLength
         val duration = _start.value.roomDurationSeconds
         if (choice.pendingRoom == null && length == ConferenceLength.CUSTOM && duration < 60) { _start.update { it.copy(error = "Choose at least one minute for the room lifetime.") }; return }
         enter(opening = if (choice.pendingRoom == null) "Starting a room on your node…" else "Resuming your node room…") {
-            fun current() = accountSigner === actor
             val pair = requireNotNull(nodeStore.pair(actor.pubkey))
-            require(pair.origin == choice.origin)
+            fun current() = accountSigner === actor && networkPolicy.current(networkToken)
+            check(current() && pair.origin == choice.origin)
+            if (group != null) {
+                val groups = NodeVeilGroups.android(getApplication<Application>(), pair).read()
+                val currentGroup = groups.firstOrNull { it.id == group.id }
+                if (currentGroup?.name != group.name || NodeVeilGroups.members(groups, group.id) != group.members) {
+                    throw RoomRecoveryException("The saved Veil group changed. Open New room and choose the group again.")
+                }
+            }
             val creator = dev.forgesworn.kithmoot.node.NodeRoomCreator(nodeStore, nodeJoinIdentities,
-                dev.forgesworn.kithmoot.node.NodeClient(now = ::epochSeconds, allowed = ::current), ::current, ::epochSeconds)
-            val room = choice.pendingRoom ?: creator.prepare(pair, actor, length.endsFrom(epochSeconds(), duration),
+                dev.forgesworn.kithmoot.node.NodeClient(now = ::epochSeconds, allowed = ::current), ::current, ::epochSeconds, nodeVeilController)
+            val at = epochSeconds()
+            val ends = length.endsFrom(at, duration) ?: (at + 3600).takeIf { group != null }
+            val room = choice.pendingRoom ?: creator.prepare(pair, actor, ends,
                 pendingModerationAt = System.currentTimeMillis().takeIf { choice.mode.moderated },
-                pendingLiveAudio = choice.mode == NewRoomCallMode.LIVE_AUDIO).node.room
+                pendingLiveAudio = choice.mode == NewRoomCallMode.LIVE_AUDIO, veilMembers = group?.members).node.room
             val created = creator.complete(room, actor)
             check(current())
             val saved = created.saved(selectedWebApp.joinBase, name, epochSeconds())
@@ -6380,7 +6410,19 @@ class RoomViewModel @JvmOverloads constructor(
                     pending?.pendingModerationAt != null -> NewRoomCallMode.MODERATED
                     else -> NewRoomCallMode.OPEN
                 }
-                _nodeHostChoice.value = dev.forgesworn.kithmoot.node.NodeHostChoice(pair.origin, pending?.node?.room, mode, pendingMode)
+                val groups = if (pending != null) emptyList() else try {
+                    val saved = NodeVeilGroups.android(getApplication<Application>(), pair).read()
+                    saved.mapNotNull { group ->
+                        val members = NodeVeilGroups.members(saved, group.id)
+                        if (members.size in NodeVeilPolicy.memberCount) NodeVeilChoice(group.id, group.name, members) else null
+                    }
+                } catch (_: Exception) {
+                    showNotice("The saved Veil groups could not be read. Check Settings before starting a Veil room.")
+                    emptyList()
+                }
+                if (accountSigner !== actor) return@launch
+                _nodeHostChoice.value = dev.forgesworn.kithmoot.node.NodeHostChoice(pair.origin, pending?.node?.room, mode, pendingMode,
+                    finite = _start.value.conferenceLength != ConferenceLength.NEVER, groups = groups)
             } catch (_: Exception) { _start.update { it.copy(error = "The saved node pairing could not be read. Check Settings › Calls › Your KithMoot node.") } }
         }
     }
