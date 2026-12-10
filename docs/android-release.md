@@ -3,9 +3,9 @@
 - A host can end an ordinary room created with Android's native room authority.
   Open the room settings and choose **End room for everyone**. Android retires
   the invitation and publishes the signed closure through the saved room route.
-- Chat attachments, long messages that need a file and recording uploads no
-  longer use a general file server in a room connected to Bothy. Rooms that
-  name their own group storage retain the existing group file flow.
+- Chat attachments and long messages that need a file use the room's own
+  group storage when the room is connected to Bothy and has a signed file
+  destination.
 
 ## 0.6.232 (255) — Room agent invitations and board file routes
 

@@ -10367,13 +10367,11 @@ class RoomViewModel @JvmOverloads constructor(
     fun prepareRecordingStorage(id: String, chosen: String) {
         val room = _room.value.roomId
         if (currentRoomStorage() != null) return note(dev.forgesworn.kithmoot.session.GROUP_ROOM_RECORDINGS)
-        if (roomHasLinkFileRoute(room)) return note(BOTHY_UPLOAD_UNAVAILABLE)
         if (_room.value.mediaBusy) return
         val scope = sessionScope ?: return
         _room.update { it.copy(mediaBusy = true, chatSendError = null, recordingStorageChoice = null) }
         scope.launch(Dispatchers.IO) {
             try {
-                check(!roomIsShelteredForFiles(room)) { BOTHY_UPLOAD_UNAVAILABLE }
                 val draft = recordingApplication.recordingShareDrafts.selected(id, room)
                 val origin = chosenMediaStorage(chosen)
                 check(draft.storageOrigin == null || draft.storageOrigin == origin) { "This draft is already bound to its chosen storage server" }
@@ -10395,9 +10393,8 @@ class RoomViewModel @JvmOverloads constructor(
             return note("Choose and authorise this recording's storage server before Upload.")
         // A room that keeps its files on its own storage never sends a recording to this device's server.
         if (currentRoomStorage() != null) return note(dev.forgesworn.kithmoot.session.GROUP_ROOM_RECORDINGS)
-        if (roomHasLinkFileRoute(room)) return note(BOTHY_UPLOAD_UNAVAILABLE)
         fun permitted(): Boolean = session === live && _room.value.roomId == room && currentRoomStorage() == null &&
-            !roomHasLinkFileRoute(room) && _room.value.route.internet && !_room.value.anonymous &&
+            _room.value.route.internet && !_room.value.anonymous &&
             !dev.forgesworn.kithmoot.protocol.conferenceEnded(_room.value.endsAt, epochSeconds())
         if (!permitted()) return note("Recording uploads need an active original room with Internet enabled.")
         if (_room.value.mediaBusy) return
@@ -10410,7 +10407,7 @@ class RoomViewModel @JvmOverloads constructor(
                     val ownerJob = currentCoroutineContext().get(Job)!!
                     val owned = dev.forgesworn.kithmoot.media.recording.RecordingUploadRequest(
                         recordingApplication.recordingShareDrafts, recordingApplication.recordingUploadJournal,
-                        id, room, origin, { ownerJob.isActive && permitted() && !roomIsShelteredForFiles(room) },
+                        id, room, origin, { ownerJob.isActive && permitted() },
                         client = recordingUploadClient,
                     )
                     // Install cancellation cleanup before the blocking PUT.
