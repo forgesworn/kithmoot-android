@@ -1294,6 +1294,7 @@ fun KithMootApp(
                     onAnswerNodeAdmission = model::answerNodeAdmission,
                     onRemoveNodeMember = model::removeNodeMember,
                     onCloseNodeRoom = model::closeNodeRoom,
+                    onReadVeilRoster = model::privateNodeVeilRoster,
                     onOpenVeilPolls = if (canManagePolls) ({ pollHost = model.openNodePollHost() }) else null,
                     onMoveRoomToNode = model::moveCurrentRoomToNode,
                     filesLine = roomState.roomFilesLine ?: startState.files.roomLine(),

@@ -259,6 +259,7 @@ fun RoomScreen(
     onAnswerNodeAdmission: (String, Boolean) -> Unit = { _, _ -> },
     onRemoveNodeMember: (String) -> Unit = {},
     onCloseNodeRoom: () -> Unit = {},
+    onReadVeilRoster: suspend (String) -> String? = { null },
     onOpenVeilPolls: (() -> Unit)? = null,
     onMoveRoomToNode: () -> Unit = {},
     onRetireNativeInvitation: ((NativeHostingState) -> Unit)? = null,
@@ -361,6 +362,7 @@ fun RoomScreen(
         onAnswerNodeAdmission = onAnswerNodeAdmission,
         onRemoveNodeMember = onRemoveNodeMember,
         onCloseNodeRoom = onCloseNodeRoom,
+        onReadVeilRoster = onReadVeilRoster,
         onOpenVeilPolls = onOpenVeilPolls,
         onMoveRoomToNode = onMoveRoomToNode,
         onRetireNativeInvitation = onRetireNativeInvitation,
@@ -450,6 +452,7 @@ private class RoomScreenActions(
     val onAnswerNodeAdmission: (String, Boolean) -> Unit,
     val onRemoveNodeMember: (String) -> Unit,
     val onCloseNodeRoom: () -> Unit,
+    val onReadVeilRoster: suspend (String) -> String?,
     val onOpenVeilPolls: (() -> Unit)?,
     val onMoveRoomToNode: () -> Unit,
     val onRetireNativeInvitation: ((NativeHostingState) -> Unit)?,
@@ -830,7 +833,11 @@ private fun RoomScreenContent(
                 if (state.privateConversation && state.chatLabel != null) TextButton(onClick = { actions.onRenameRoom("") }) { Text("Use their name") }
             },
             authority = {
-                state.nodeHosted?.let { NodeRoomPanel(it, actions.onRemoveNodeMember, actions.onCloseNodeRoom) }
+                state.nodeHosted?.let { node ->
+                    NodeRoomPanel(node, actions.onRemoveNodeMember, actions.onCloseNodeRoom) {
+                        state.roomId?.let { actions.onReadVeilRoster(it) }
+                    }
+                }
                 state.nativeHosting?.let { NativeHostingPanel(it, state.nativeHostingBusy,
                     actions.onChangeNativeRoomKey, actions.onRemoveNativeRoomMember, actions.onRetireNativeInvitation, actions.onResendNativeRetirement,
                     actions.onRecoverNativePending, actions.onReplaceNativeInvitation) }

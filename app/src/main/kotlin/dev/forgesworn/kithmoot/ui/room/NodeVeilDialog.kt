@@ -24,7 +24,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.node.NodeVeilView
 import dev.forgesworn.kithmoot.protocol.VeilDeviceRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun NodeVeilDialog(view: NodeVeilView, onSubmit: (String) -> Unit, onRefresh: () -> Unit, onCancel: () -> Unit) {
@@ -42,6 +44,10 @@ internal fun NodeVeilDialog(view: NodeVeilView, onSubmit: (String) -> Unit, onRe
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Give the signed request to your Veil enrolment signer, then paste the completed proof here.")
+                view.roster?.let { roster ->
+                    Text("Use this private roster to prove membership. Share it privately with people you want to invite.")
+                    key(view.request) { CopyVeilRosterButton { roster.toString() } }
+                }
                 if (remaining > 0) {
                     TextButton(enabled = !view.busy, onClick = {
                         val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return@TextButton
@@ -65,4 +71,36 @@ internal fun NodeVeilDialog(view: NodeVeilView, onSubmit: (String) -> Unit, onRe
         },
         dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
     )
+}
+
+@Composable
+internal fun CopyVeilRosterButton(read: suspend () -> String?) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var feedback by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    TextButton(enabled = !busy, onClick = {
+        busy = true
+        scope.launch {
+            try {
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                val roster = read()
+                if (clipboard == null || roster == null) {
+                    feedback = "The private roster is unavailable."
+                } else {
+                    val clip = ClipData.newPlainText("Private Veil roster", roster)
+                    clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+                    clipboard.setPrimaryClip(clip)
+                    feedback = "Private roster copied"
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                feedback = "The private roster could not be copied."
+            } finally {
+                busy = false
+            }
+        }
+    }) { Text("Copy private roster") }
+    feedback?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
 }
