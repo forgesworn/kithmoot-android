@@ -1,3 +1,14 @@
+## 0.6.234 (257) — Private Bothy files
+
+In a room with a paired Bothy, open **Room info → Privacy and connection**
+and choose **Allow Bothy files** to send and open encrypted chat attachments,
+long messages shared as documents, and board files. If the room has signed
+group storage, its own storage policy still determines where uploads go.
+
+**Manage private uploads** shows files this account uploaded on this route,
+including uploads that may have reached Bothy before their replies were lost.
+Choose an upload to remove this account's copy from the paired Bothy.
+
 ## 0.6.233 (256) — End an ordinary room for everyone
 
 - A host can end an ordinary room created with Android's native room authority.
