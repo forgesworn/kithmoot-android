@@ -242,6 +242,7 @@ class RecordingShareDraftStore(
         put("id", draft.id); put("room", draft.origin.room); put("call", draft.origin.call); put("roomName", draft.origin.name)
         put("sourceName", draft.sourceName); draft.discardAt?.let { put("discardAt", it) }
         put("hash", draft.sealed.hash); put("key", draft.sealed.key); put("name", draft.sealed.name); put("type", draft.sealed.type)
+        draft.sealed.contentSize?.let { put("contentSize", it) }
         draft.storageOrigin?.let { put("storageOrigin", it) }; draft.uploaded?.let { put("uploaded", it.toJson()) }
         draft.preparedSend?.let { put("preparedSend", it.toJson()) }
     }
@@ -253,6 +254,7 @@ class RecordingShareDraftStore(
         val hash = string("hash"); val key = string("key"); require(hash.matches(HEX) && key.matches(HEX))
         val type = string("type"); require(type in setOf("audio/mp4", "video/mp4", "audio/wav"))
         val name = string("name"); require(name.length in 1..180)
+        val contentSize = obj["contentSize"]?.jsonPrimitive?.long?.also { require(it in 0..MAX_BYTES) }
         val origin = RecordingOrigin(string("room"), string("call"), string("roomName"))
         val deadline = obj["discardAt"]?.jsonPrimitive?.long.also { require(it == null || it > 0) }
         val storage = obj["storageOrigin"]?.jsonPrimitive?.content?.also { require(mediaStorageOrigin(it) == it) }
@@ -261,7 +263,8 @@ class RecordingShareDraftStore(
         require(upload == null || storage != null)
         require(prepared == null || (upload != null && prepared.room == origin.room &&
             !prepared.pending.editable && prepared.pending.text == name))
-        return RecordingShareDraft(id, origin, source, deadline, SealedFile(File(directory, "$id.enc"), hash, key, name, type), storage, upload, prepared).also {
+        val sealed = SealedFile(File(directory, "$id.enc"), hash, key, name, type, contentSize)
+        return RecordingShareDraft(id, origin, source, deadline, sealed, storage, upload, prepared).also {
             if (upload != null) validateReceipt(it, checkNotNull(storage), upload)
         }
     }
