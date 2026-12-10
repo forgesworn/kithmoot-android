@@ -124,6 +124,7 @@ internal object SpryClient {
     internal val client = MetadataHttp.builder().callTimeout(6, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false)
         .dns(PublicOnlyDns()).build()
     private val KEY = Regex("^[0-9a-f]{64}$")
+    private val HTTPS_TURN_ADDRESS = Regex("""(turns?):([a-z0-9.-]+):([1-9][0-9]{0,4})\?transport=(udp|tcp)""")
     private const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
 
     internal fun httpsRequest(url: String, body: ByteArray, key: ByteArray): Request {
@@ -215,6 +216,13 @@ internal object SpryClient {
             throw SpryRequestException(403, if (shared) SHARED_RELAY_UNAVAILABLE else "Spry call access has expired.")
         val answer = try { request(offer.endpoint, "/v1/credentials", buildJsonObject { put("grant", offer.token) }, key) }
             catch (refused: SpryRequestException) { if (shared) throw SpryRequestException(refused.status, SHARED_RELAY_UNAVAILABLE) else throw refused }
+        return parseCredentialAnswer(offer, answer, now, shared, localTurn)
+    }
+
+    internal fun parseCredentialAnswer(
+        offer: SpryOffer, answer: JsonObject, now: Long, shared: Boolean, localTurn: LocalTurn? = null,
+    ): SpryCallCredential {
+        val control = offer.endpoint.startsWith("spry:")
         // A `spry:` answer carries the node's card, signed by the endpoint's key:
         // a standard card from a standard node (its URL rule below), or a peer
         // card from this device's own private node.
@@ -222,18 +230,29 @@ internal object SpryClient {
         val standard = if (control && peer == null) SpryLink.standardCard(answer["node"], now) else null
         val node = peer ?: standard
         require(!control || node != null && node.pubkey == SpryControlEndpoint.parse(offer.endpoint).publicKey && (!shared || standard != null)) { "Invalid Spry node answer." }
-        val host = URI(offer.endpoint).host
-        val allowed = setOf("turn:$host:3478?transport=udp", "turn:$host:3478?transport=tcp", "turns:$host:5349?transport=tcp")
         val urls = answer.getValue("urls").jsonArray.map { require(it.jsonPrimitive.isString); it.jsonPrimitive.content }
+        val validUrls = if (control) {
+            urls.size in 1..3 && (standard == null || isSpryStandardTurnUrls(urls))
+        } else {
+            val host = requireNotNull(URI(offer.endpoint).host)
+            urls.size in 1..4 && urls.all { isHttpsNodeTurnUrl(it, host) }
+        }
         val username = answer.getValue("username").jsonPrimitive.content
         val credential = answer.getValue("credential").jsonPrimitive.content
         val expires = answer.getValue("expiresAt").jsonPrimitive.long
         val accessExpires = answer.getValue("accessExpiresAt").jsonPrimitive.long
-        require(urls.isNotEmpty() && urls.size <= 3 && (if (standard != null) isSpryStandardTurnUrls(urls) else urls.all { control || it in allowed }) && expires > now && expires <= now + 360 &&
+        require(validUrls && expires > now && expires <= now + 360 &&
             Regex("^[0-9]{1,12}:[a-f0-9]{24}$").matches(username) && username.substringBefore(':').toLong() == expires && Regex("^[A-Za-z0-9+/]{27}=$").matches(credential) &&
             accessExpires >= expires && accessExpires <= now + SPRY_GRANT_SECONDS + 60)
         val used = credentialUrls(urls, shared, standard != null, localTurn)
         return SpryCallCredential(requireNotNull(CallRelayConfig.parse(used.joinToString(","), username, credential)), expires, accessExpires, node)
+    }
+
+    /** An HTTPS node can choose its listener ports and front TLS with turn.<host>:443. */
+    private fun isHttpsNodeTurnUrl(url: String, host: String): Boolean {
+        if (url == "turns:turn.$host:443?transport=tcp") return true
+        val (scheme, address, port, transport) = HTTPS_TURN_ADDRESS.matchEntire(url)?.destructured ?: return false
+        return address == host && port.toInt() <= 65535 && (scheme == "turn" || transport == "tcp")
     }
 
     /** The URLs a checked answer gives this device: its own built-in relay's
