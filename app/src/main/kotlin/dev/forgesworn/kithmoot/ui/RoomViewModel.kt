@@ -2600,6 +2600,12 @@ class RoomViewModel @JvmOverloads constructor(
     /** The open room's own board, kept while the room is open, shown or not (board/RoomBoard.kt). */
     private val _roomBoard = MutableStateFlow<dev.forgesworn.kithmoot.board.RoomBoard?>(null)
     val roomBoard: StateFlow<dev.forgesworn.kithmoot.board.RoomBoard?> = _roomBoard.asStateFlow()
+    private var visibleBoardWindow: dev.forgesworn.kithmoot.board.RoomBoard? = null
+
+    internal fun setBoardWindowVisible(board: dev.forgesworn.kithmoot.board.RoomBoard, visible: Boolean) {
+        if (visible && _roomBoard.value === board) visibleBoardWindow = board
+        else if (!visible && visibleBoardWindow === board) visibleBoardWindow = null
+    }
     private val _boardDiscuss = MutableStateFlow<String?>(null)
     /** A card's title on its way into the chat composer, from the board's Discuss in chat. */
     val boardDiscuss: StateFlow<String?> = _boardDiscuss.asStateFlow()
@@ -11237,7 +11243,7 @@ class RoomViewModel @JvmOverloads constructor(
             while (!appVisible) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (_stage.value != Stage.ROOM) return@launch
-                if (!shouldParkHiddenRoom(parkCheck())) idleSince = null
+                if (visibleBoardWindow != null || !shouldParkHiddenRoom(parkCheck())) idleSince = null
                 else if (idleSince == null) idleSince = now
                 else if (now - idleSince >= PARK_HIDDEN_ROOM_AFTER_MS) {
                     val id = savedRoom?.id ?: return@launch
@@ -12284,6 +12290,7 @@ class RoomViewModel @JvmOverloads constructor(
         val board = _roomBoard.value ?: return
         val boardScope = roomBoardScope
         _roomBoard.value = null
+        visibleBoardWindow = null
         roomBoardScope = null
         _boardDiscuss.value = null
         dismissBoardFiles()

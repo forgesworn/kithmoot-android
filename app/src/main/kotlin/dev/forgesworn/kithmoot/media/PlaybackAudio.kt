@@ -17,6 +17,7 @@ class PlaybackAudio {
     @Volatile var microphone = false
     private var recorder: AudioRecord? = null
     private val playback = ByteBuffer.allocateDirect(960).order(ByteOrder.LITTLE_ENDIAN)
+    private val voiceMask = PcmVoiceMask()
     val active: Boolean @Synchronized get() = recorder != null
 
     @SuppressLint("MissingPermission") // Caller checks RECORD_AUDIO before starting.
@@ -47,10 +48,18 @@ class PlaybackAudio {
 
     /** Always overwrite the input when the microphone is off, even on failure. */
     @Synchronized
-    fun fill(buffer: ByteBuffer, format: Int, channels: Int, rate: Int, bytes: Int) {
+    fun fill(
+        buffer: ByteBuffer,
+        format: Int,
+        channels: Int,
+        rate: Int,
+        bytes: Int,
+        preset: VoiceMaskPreset = VoiceMaskPreset.OFF,
+    ) {
         val length = minOf(bytes, buffer.capacity())
         val input = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         val mic = microphone
+        voiceMask.apply(input, format, channels, rate, bytes, if (mic) preset else VoiceMaskPreset.OFF)
         if (!mic) for (i in 0 until length) input.put(i, 0)
         if (format != AudioFormat.ENCODING_PCM_16BIT || channels != 1 || rate != 48_000 || length > playback.capacity()) return
         val record = recorder ?: return

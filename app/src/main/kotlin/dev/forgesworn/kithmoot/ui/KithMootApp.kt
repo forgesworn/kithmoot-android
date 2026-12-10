@@ -70,6 +70,9 @@ import dev.forgesworn.kithmoot.ui.room.ChatPane
 import dev.forgesworn.kithmoot.ui.room.ContactCardsSheet
 import dev.forgesworn.kithmoot.ui.room.NodePollDialog
 import dev.forgesworn.kithmoot.ui.room.RoomScreen
+import dev.forgesworn.kithmoot.ui.room.RoomBoardEditor
+import dev.forgesworn.kithmoot.ui.room.RoomBoardSaveLauncher
+import dev.forgesworn.kithmoot.ui.room.RoomBoardWindowActivity
 import dev.forgesworn.kithmoot.ui.room.callRoleNeedsMicrophone
 import dev.forgesworn.kithmoot.ui.start.ProjectsScreen
 import dev.forgesworn.kithmoot.ui.start.SettingsScreen
@@ -201,19 +204,9 @@ fun KithMootApp(
         savingRecordingName = null
         if (uri != null && original != null) recordingModel.saveRecording(original, uri)
     }
-    // Export board's file: the board's page has no downloads, so the system's save screen asks where it goes. Asked
-    // once per export, and kept here rather than on the board, so the answer still lands if the screen is made again.
-    val boardSave by model.boardSave.collectAsState()
-    var askedBoardSave by rememberSaveable { mutableStateOf<String?>(null) }
-    val saveBoardExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(dev.forgesworn.kithmoot.board.RoomBoardBridge.SAVE_TYPE)) { uri ->
-        model.boardSaveChosen(uri)
-    }
-    LaunchedEffect(boardSave?.id) {
-        val save = boardSave ?: return@LaunchedEffect
-        if (askedBoardSave == save.id) return@LaunchedEffect
-        askedBoardSave = save.id
-        try { saveBoardExport.launch(save.name) } catch (_: android.content.ActivityNotFoundException) { model.boardSaveUnavailable() }
-    }
+    val currentBoard by model.roomBoard.collectAsState()
+    val separateBoardWindow = currentBoard?.separateWindow?.collectAsState()?.value == true
+    RoomBoardSaveLauncher(model, active = !separateBoardWindow)
     if (recordingExport != null && deferredRecordingName != recordingExport?.name && recordingPromptAllowed) {
         AlertDialog(
             onDismissRequest = { if (!recordingExportBusy) deferredRecordingName = recordingExport?.name },
@@ -1320,6 +1313,9 @@ fun KithMootApp(
                 moderatorHost?.let {
                     dev.forgesworn.kithmoot.ui.room.ModeratorEndorsementsDialog(it, roomState.onCall, roomState.meetingOn) { moderatorHost = null }
                 }
+                val inlineBoard = currentBoard?.takeIf {
+                    !separateBoardWindow && it.roomId == roomState.roomId && it.participant == roomState.selfParticipant
+                }
                 RoomScreen(
                     onCallDiagnostics = { model.launchDiagnostics(DiagnosticSymptom.CALL) },
                     onAnswerNodeAdmission = model::answerNodeAdmission,
@@ -1478,27 +1474,14 @@ fun KithMootApp(
                     onRetryRecordingStop = model::retryRecordingStop,
                     onRotateInvitation = model::rotateInvitation,
                     onRecoverExposedLink = model::recoverExposedRoomLink,
-                    roomBoard = model.roomBoard.collectAsState().value?.takeIf {
-                        it.roomId == roomState.roomId && it.participant == roomState.selfParticipant
-                    }?.let { board ->
+                    roomBoard = inlineBoard?.let { board ->
                         @Composable { onBack: () -> Unit, onInvite: () -> Unit ->
-                            var card by remember(board) { mutableStateOf<dev.forgesworn.kithmoot.board.RoomBoardCard?>(null) }
-                            LaunchedEffect(board) { model.boardAssignment.collect { card = it } }
-                            dev.forgesworn.kithmoot.ui.room.RoomBoardPane(board, {
-                                model.dismissBoardFiles()
-                                onBack()
-                            }, onInvite, model.boardInvite,
-                                discussed = model.boardDiscuss)
-                            dev.forgesworn.kithmoot.ui.room.RoomBoardFileDialogs(model, startState.files, fileChoiceActions)
-                            card?.let { selected ->
-                                dev.forgesworn.kithmoot.ui.room.RoomBoardAssignmentDialog(roomState, selected,
-                                    onSubmit = { operation ->
-                                        if (model.roomBoard.value === board) model.submitWork(null, operation, null)
-                                        else card = null
-                                    },
-                                    onDismiss = { card = null },
-                                )
-                            }
+                            RoomBoardEditor(board, model, roomState, startState.files, fileChoiceActions, onBack, onInvite)
+                        }
+                    },
+                    onOpenBoardWindow = inlineBoard?.let { board ->
+                        (context as? Activity)?.let { activity ->
+                            { RoomBoardWindowActivity.open(activity, model, board) }
                         }
                     },
                     onMintOwnInvitation = model::mintOwnInvitation,

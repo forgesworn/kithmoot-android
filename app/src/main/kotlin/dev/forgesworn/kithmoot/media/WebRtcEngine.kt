@@ -336,7 +336,8 @@ class WebRtcEngine(
                     val threshold = if (playbackAudio.microphone) microphoneGate?.thresholdDb?.value else null
                     captureGate.apply(buffer, channels, rate, bytes, threshold)
                 }
-                playbackAudio.fill(buffer, format, channels, rate, bytes)
+                playbackAudio.fill(buffer, format, channels, rate, bytes,
+                    microphoneGate?.voiceMask?.value ?: VoiceMaskPreset.OFF)
                 // The buffer now contains exactly the outgoing, post-mute
                 // microphone/app mix. Never tap the raw microphone above.
                 val bits = if (format == android.media.AudioFormat.ENCODING_PCM_16BIT) 16 else 0

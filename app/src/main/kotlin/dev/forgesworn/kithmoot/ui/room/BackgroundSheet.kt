@@ -1,6 +1,7 @@
 package dev.forgesworn.kithmoot.ui.room
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
@@ -15,14 +16,23 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.forgesworn.kithmoot.media.MicrophoneGateSettings
+import dev.forgesworn.kithmoot.media.VoiceMaskPreset
 import dev.forgesworn.kithmoot.media.effects.BackgroundChoice
 import dev.forgesworn.kithmoot.media.effects.FacePrivacyMode
 import dev.forgesworn.kithmoot.media.effects.SeaScene
@@ -54,6 +64,7 @@ fun BackgroundSheet(
     /** Flip camera sits with the effects on a phone (design-calm-shell 5.5). */
     cameraOn: Boolean = false,
     onSwitchCamera: () -> Unit = {},
+    microphoneSettings: MicrophoneGateSettings? = null,
 ) {
     Column(
         modifier = Modifier
@@ -64,6 +75,7 @@ fun BackgroundSheet(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text("Effects", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+        if (microphoneSettings != null) VoiceMaskControl(microphoneSettings)
         if (cameraOn) androidx.compose.material3.OutlinedButton(onClick = onSwitchCamera, modifier = Modifier.heightIn(min = 48.dp)) {
             androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Cameraswitch, null)
             androidx.compose.foundation.layout.Spacer(Modifier.width(8.dp))
@@ -116,6 +128,30 @@ fun BackgroundSheet(
 
         TextButton(onClick = onDone, modifier = Modifier.padding(top = 4.dp)) { Text("Done") }
     }
+}
+
+@Composable
+private fun VoiceMaskControl(settings: MicrophoneGateSettings) {
+    val preset by settings.voiceMask.collectAsStateWithLifecycle()
+    var choosing by remember { mutableStateOf(false) }
+    Text("Voice masking", style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.padding(top = 8.dp).semantics { heading() })
+    Box {
+        OutlinedButton(onClick = { choosing = true }) { Text("Voice masking · ${preset.label}") }
+        DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
+            for (option in VoiceMaskPreset.entries) {
+                SceneRow(option.label, selected = preset == option) {
+                    settings.setVoiceMask(option)
+                    choosing = false
+                }
+            }
+        }
+    }
+    Text(
+        "Changes the pitch and resonance of your microphone on this device. A voiceprint can still identify you.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable

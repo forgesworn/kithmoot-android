@@ -39,11 +39,15 @@ class RoomBoard(
     @Volatile private var closed = false
     private val _status = MutableStateFlow<RoomBoardStatus?>(null)
     private val _view = MutableStateFlow<WebView?>(null)
+    private val _separateWindow = MutableStateFlow(false)
 
     /** Where the board stands, as its page last said; null until it has. */
     val status: StateFlow<RoomBoardStatus?> = _status
     /** The page to show when the board is on screen, or null while there is none. Main thread. */
     val view: StateFlow<WebView?> = _view
+    internal val separateWindow: StateFlow<Boolean> = _separateWindow
+
+    internal fun setSeparateWindow(open: Boolean) { _separateWindow.value = open }
 
     fun open() = main.post { start() }
 

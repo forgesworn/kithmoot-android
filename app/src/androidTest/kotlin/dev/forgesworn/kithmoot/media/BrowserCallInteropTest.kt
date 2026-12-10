@@ -43,6 +43,8 @@ class BrowserCallInteropTest {
 
     @Test fun nativeRecordingExportsBothSidesOfTheBrowserCall() = exchange(true, captureAudio = true)
     @Test fun nativeVideoRecordingExportsBothSidesOfTheBrowserCall() = exchange(true, captureAudio = true, captureVideo = true)
+    @Test fun browserDecodesTheMaskedNativeMicrophone() =
+        exchange(true, browserPeer = BrowserPeer.RELEASED, maskVoice = true)
 
     @Test fun nativeVideoContinuesAfterBrowserReoffer() = exchange(true, videoCase = VideoCase.BROWSER_REOFFER)
     @Test fun nativeReceivesVideoWithoutSdpSsrc() = exchange(true, videoCase = VideoCase.UNSIGNALLED)
@@ -255,6 +257,7 @@ class BrowserCallInteropTest {
         captureVideo: Boolean = false, soakSeconds: Int = 0, activityProbe: Boolean = false,
         videoCase: VideoCase? = null,
         browserPeer: BrowserPeer = if (videoCase == null) BrowserPeer.LEGACY else BrowserPeer.RELEASED,
+        maskVoice: Boolean = false,
     ) {
         assertTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -296,6 +299,7 @@ class BrowserCallInteropTest {
         val nativeEncodedVideo = AtomicInteger(); val nativeSentVideoPackets = AtomicInteger()
         val expectedCamera = AtomicReference(""); val receivedCamera = AtomicReference("")
         val nativeAudio = AtomicInteger(); val nativeEnergy = AtomicReference(0.0)
+        val maskedVoice = AtomicReference<List<Double>?>(null)
         val incoming = Channel<JsonObject>(Channel.UNLIMITED)
         val scheduler = Executors.newSingleThreadScheduledExecutor()
         // Explicit diagnostic runs only: sampling can affect timing and must
@@ -314,7 +318,8 @@ class BrowserCallInteropTest {
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
         val egl = EglBase.create()
         var syntheticSample = 0L
-        val audioModule = if (captureAudio || soakSeconds > 0) JavaAudioDeviceModule.builder(context).setSampleRate(48_000)
+        val microphone = if (maskVoice) PlaybackAudio().apply { microphone = true } else null
+        val audioModule = if (captureAudio || soakSeconds > 0 || maskVoice) JavaAudioDeviceModule.builder(context).setSampleRate(48_000)
             .setAudioBufferCallback { buffer, format, channels, rate, bytes, timestamp ->
                 if (format != android.media.AudioFormat.ENCODING_PCM_16BIT || channels != 1 || rate != 48_000) {
                     failure.set("Unexpected synthetic capture format")
@@ -324,6 +329,7 @@ class BrowserCallInteropTest {
                         samples.putShort((kotlin.math.sin(syntheticSample++ * 2 * Math.PI * 660 / rate) * 4000).toInt().toShort())
                     }
                     samples.flip()
+                    microphone?.fill(samples, format, channels, rate, bytes, VoiceMaskPreset.HIGHER)
                     recording.get()?.localSamples(samples, 16, rate, channels, bytes / 2)
                 }
                 timestamp
@@ -390,7 +396,15 @@ class BrowserCallInteropTest {
             RecordingVideoLayout.GALLERY, listOf(
                 RecordingVideoEndpoint(localEndpoint, "Synthetic native", 2, true, true, false),
                 RecordingVideoEndpoint(remoteEndpoint, "Synthetic browser", 2, true, true, false)))
-        val audioSource = factory.createAudioSource(MediaConstraints())
+        val audioSource = factory.createAudioSource(MediaConstraints().apply {
+            if (maskVoice) {
+                // Keep the oscillator audible. This probe isolates the outgoing
+                // mask and codec from speech enhancement tuned for human voice.
+                for (setting in listOf("googEchoCancellation", "googNoiseSuppression", "googAutoGainControl")) {
+                    mandatory.add(MediaConstraints.KeyValuePair(setting, "false"))
+                }
+            }
+        })
         val audio = factory.createAudioTrack("synthetic-native-audio", audioSource)
         val routing = CallAudioRouting(context)
         var monitoredVideo: VideoTrack? = null
@@ -450,6 +464,9 @@ class BrowserCallInteropTest {
             @JavascriptInterface fun ready() { ready.set(true); scope.launch { runCatching { link.onNegotiationNeeded() }.onFailure { failure.set(it.toString()) } } }
             @JavascriptInterface fun camera(id: String) { expectedCamera.set(id) }
             @JavascriptInterface fun stats(video: Int, audio: Int, state: String) { browserVideo.set(video); browserAudio.set(audio) }
+            @JavascriptInterface fun maskedVoice(shifted: Double, raw: Double, peakHz: Double, peak: Double) {
+                maskedVoice.set(listOf(shifted, raw, peakHz, peak))
+            }
         }
         try {
             pc.addTrack(video, listOf("native")); pc.addTrack(audio, listOf("native"))
@@ -524,6 +541,44 @@ class BrowserCallInteropTest {
             assertTrue("Native received audio packets: ${nativeAudio.get()}", nativeAudio.get() > 10)
             assertTrue("Browser received native audio packets: ${browserAudio.get()}", browserAudio.get() > 10)
             assertTrue("Native decoded audible synthetic browser tone: ${nativeEnergy.get()}", nativeEnergy.get() > 0)
+            if (maskVoice) {
+                js("""
+                    (() => {
+                      const audio = document.querySelector('audio');
+                      if (!audio?.srcObject) return Native.failure('Missing browser audio track');
+                      const context = new AudioContext();
+                      const analyser = context.createAnalyser();
+                      analyser.fftSize = 8192;
+                      analyser.smoothingTimeConstant = 0;
+                      const source = context.createMediaStreamSource(audio.srcObject);
+                      source.connect(analyser);
+                      const silent = context.createGain();
+                      silent.gain.value = 0;
+                      analyser.connect(silent).connect(context.destination);
+                      const bins = new Float32Array(analyser.frequencyBinCount);
+                      const hzPerBin = context.sampleRate / analyser.fftSize;
+                      const peak = hz => {
+                        const bin = Math.round(hz / hzPerBin);
+                        return Math.max(...bins.subarray(bin - 1, bin + 2));
+                      };
+                      context.resume().then(() => setTimeout(() => {
+                        analyser.getFloatFrequencyData(bins);
+                        let strongest = 1;
+                        for (let i = 2; i < bins.length; i++) if (bins[i] > bins[strongest]) strongest = i;
+                        Native.maskedVoice(peak(660 * Math.pow(2, 4 / 12)), peak(660), strongest * hzPerBin, bins[strongest]);
+                        context.close();
+                      }, 800)).catch(e => Native.failure(String(e)));
+                    })()
+                """.trimIndent())
+                val spectrumDeadline = SystemClock.elapsedRealtime() + 6_000
+                while (maskedVoice.get() == null && SystemClock.elapsedRealtime() < spectrumDeadline) {
+                    failure.get()?.let { fail(it) }
+                    SystemClock.sleep(50)
+                }
+                val (shifted, raw, peakHz, peakDb) = checkNotNull(maskedVoice.get()) { "Browser did not analyse the decoded audio." }
+                assertTrue("Expected audible masked voice and at least 12 dB rejection of the original. shifted=$shifted raw=$raw peak=$peakHz Hz at $peakDb dB",
+                    shifted > -65 && shifted - raw > 12)
+            }
             if (videoCase == VideoCase.UNSIGNALLED) return
             if (videoCase == VideoCase.BROWSER_REOFFER) {
                 fun observeMedia(durationMs: Long) {
