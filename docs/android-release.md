@@ -1,3 +1,12 @@
+## 0.6.232 (255) — Room agent invitations and board file routes
+
+Open **More → Add an agent** in a shared room to invite or dismiss an agent
+offered by a participant who is present. The host handles the request.
+
+Rooms using Bothy keep board uploads on their signed group file servers.
+If the room has no such server, the board holds the upload until its private
+Bothy file route is available on Android.
+
 ## 0.6.231 (254) — Private room tools and board files
 
 Save a Veil enrolment key and keep reusable groups for private rooms and
