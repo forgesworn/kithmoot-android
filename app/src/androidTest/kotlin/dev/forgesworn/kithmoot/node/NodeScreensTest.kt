@@ -159,7 +159,7 @@ class NodeScreensTest {
         val view = NodeHostedRoomView("node.example", true, members = listOf("d".repeat(64) to "Admitted guest"), requests = listOf(request))
         compose.setContent { MaterialTheme { Surface { Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(16.dp)) {
             Text("Room details", style = MaterialTheme.typography.headlineSmall)
-            NodeAdmissionPanel(view) { id, allow -> answers += id to allow }
+            NodeAdmissionPanel(view, onAnswer = { id, allow -> answers += id to allow }, introductionHints = mapOf(request.id to true))
             NodeRoomPanel(view, { removed += it }, { closes++ })
         } } } }
         compose.onNodeWithText("Hosted on").assertIsDisplayed()
