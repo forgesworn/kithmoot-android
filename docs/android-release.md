@@ -1,3 +1,9 @@
+## 0.6.229 (252) — Pride emoji and face skin tones
+
+Choose from Pride, Neurodiversity and Availability in the emoji picker.
+The skin tone setting now includes 46 faces. Send one emoji on its own
+to show it at a larger size with its name.
+
 ## 0.6.228 (251) — Call declines and Away status
 
 An explicit decline gives the caller feedback, including when you decline a
