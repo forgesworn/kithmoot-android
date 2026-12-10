@@ -1936,6 +1936,29 @@ class RoomViewModel @JvmOverloads constructor(
             }?.rootKey
         }
     }
+    internal fun openNodeIntroductions(): dev.forgesworn.kithmoot.node.NodeIntroductionHost? {
+        val runtime = nodeLiveRoom ?: return null
+        val live = session ?: return null
+        val actor = accountSigner?.takeIf { it.pubkey == live.identity.participant } ?: return null
+        fun current(): Boolean = nodeLiveRoom === runtime && session === live && accountSigner === actor && runtime.permitted() &&
+            _room.value.nodeHosted?.pendingClose == false && (runtime.node.endsAt?.let { it > epochSeconds() } ?: true)
+        if (!current()) return null
+        val node = runtime.node
+        val pair = nodeStore.pair(actor.pubkey)?.takeIf { it.origin == node.origin && it.serviceKey == node.serviceKey }
+        val keeper = runtime.keeper != null
+        val groups = pair?.let { dev.forgesworn.kithmoot.node.NodeVeilGroups.android(getApplication<Application>(), it, sponsorship = true) }
+        val store = if (keeper) dev.forgesworn.kithmoot.node.NodeIntroductions.android(getApplication<Application>(), actor.pubkey, node, { id ->
+            dev.forgesworn.kithmoot.node.NodeVeilGroups.members(groups?.read().orEmpty(), id)
+        }) else null
+        return dev.forgesworn.kithmoot.node.NodeIntroductionHost(node, actor, store, pair, groups, ::epochSeconds, ::current,
+            root = {
+                if (!keeper) null else nodeStore.custody(actor.pubkey, node.room)?.takeIf {
+                    it.node.event.id == node.event.id && it.pendingClose == null && it.pendingRekey == null
+                }?.rootKey
+            }, blocked = { key ->
+                deviceBlocks?.contains(key) == true || signetContacts?.state?.value?.blocked?.contains(key) == true
+            })
+    }
     internal fun closeNodeRoom() = runNodeAction { runtime, live ->
         val actor = accountSigner
         fun current() = nodeLiveRoom === runtime && session === live && accountSigner === actor
@@ -5383,6 +5406,7 @@ class RoomViewModel @JvmOverloads constructor(
                 if (nodeJoin.value?.node?.room == id) cancelNodeJoin()
                 dev.forgesworn.kithmoot.storage.RoomRekeyVault(getApplication(), dev.forgesworn.kithmoot.epoch.RoomRekeyBinding(
                     node.room, node.authority, it.devicePubkey, null, listOf(node.relay), RoomRoute.INTERNET)).forget()
+                dev.forgesworn.kithmoot.node.NodeIntroductions.android(getApplication<Application>(), it.participant, node) { emptyList() }.forget()
                 nodeStore.forgetRoom(id)
                 nodeJoinIdentities.forgetRoom(id)
             }
