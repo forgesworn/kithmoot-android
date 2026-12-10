@@ -1908,7 +1908,10 @@ class RoomViewModel @JvmOverloads constructor(
         fun current(): Boolean = nodeLiveRoom === runtime && session === live && accountSigner === actor && runtime.permitted() &&
             _room.value.nodeHosted?.pendingClose == false && (runtime.node.endsAt?.let { it > epochSeconds() } ?: true)
         if (runtime.keeper == null || !current()) return null
-        return NodePollHost(runtime.node, selectedWebApp.joinBase, ::epochSeconds, ::current) {
+        return NodePollHost(runtime.node, selectedWebApp.joinBase, ::epochSeconds, ::current, loadGroups = {
+            nodeStore.pair(participant)?.takeIf { it.origin == runtime.node.origin && it.serviceKey == runtime.node.serviceKey }
+                ?.let { dev.forgesworn.kithmoot.node.NodeVeilGroups.android(getApplication<Application>(), it).read() }.orEmpty()
+        }) {
             nodeStore.custody(participant, runtime.node.room)?.takeIf {
                 it.node.event.id == runtime.node.event.id && it.pendingClose == null && it.pendingRekey == null
             }?.rootKey
