@@ -44,17 +44,17 @@ no media. ForgeSworn runs none for the public (23 October 2026).
 
 Calls ask, in order:
 
-1. the STUN servers set under **Settings → Connections → STUN server**, for
+1. the STUN servers set under **Settings › Calls › Advanced**, for
    example `stun:stun.example:3478` (plain `stun:` only, as on the web, since
    Safari refuses `stuns:`);
 2. with none set and a call relay saved, the relay's own STUN listener (the
    host and port of each `turn:` address; none for a `turns:`-only relay);
-3. otherwise the build's default, Google's `stun:stun.l.google.com:19302` and Cloudflare's `stun:stun.cloudflare.com:3478`.
+3. otherwise a STUN server configured by the build operator. Stock builds
+   use no public STUN server.
 
-A call with no relay of its own also asks ForgeSworn's default relay for a
-short-lived login (`https://kithmoot.forgesworn.dev/turn`), which also
-satisfies "Hide my IP address on calls". It is used after a relay server,
-Spry node or chosen public relay, and a failed request leaves STUN alone.
+ForgeSworn's former public TURN endpoint
+(`https://kithmoot.forgesworn.dev/turn`) returns 404. If the call needs a
+relay, use a saved relay server, a Spry node or a relay you choose.
 
 "Hide my IP address on calls" asks no STUN server at all. The setting is
 kept per device in the same Keystore-encrypted, no-backup way as the relay,

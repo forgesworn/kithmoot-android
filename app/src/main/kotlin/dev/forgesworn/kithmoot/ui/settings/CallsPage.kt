@@ -93,11 +93,7 @@ private fun readStored(context: android.content.Context, account: String?): Stor
     return try {
         val own = CallStunStore(context).read()
         val defaults = CallIceServers.DEFAULT_STUN_URLS
-        val host = when {
-            own != null -> own.urls.firstOrNull()?.let(CallPathWords::hostOf)
-            defaults == CallIceServers.STOCK_STUN -> null
-            else -> defaults.firstOrNull()?.let(CallPathWords::hostOf) ?: "none"
-        }
+        val host = (own?.urls ?: defaults).firstOrNull()?.let(CallPathWords::hostOf)
         facts.copy(stunHost = host)
     } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { facts.copy(stunUnreadable = true) }
 }

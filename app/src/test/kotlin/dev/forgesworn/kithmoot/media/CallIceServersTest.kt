@@ -31,17 +31,16 @@ class CallIceServersTest {
         assertEquals("test-secret", servers.single().password)
         assertNull(CallIceServers.resolveRelayOnly())
     }
-    @Test fun `a call names Google's STUN then Cloudflare's, and no relay of its own`() {
-        assertEquals(listOf("stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"), CallIceServers.DEFAULT_STUN_URLS)
-        assertEquals(CallIceServers.STOCK_STUN, CallIceServers.DEFAULT_STUN_URLS)
-        assertEquals(listOf(listOf("stun:stun.l.google.com:19302"), listOf("stun:stun.cloudflare.com:3478")), CallIceServers.resolve().map { it.urls })
+    @Test fun `a stock call uses no public STUN or TURN server when nothing is configured`() {
+        assertEquals(emptyList<String>(), CallIceServers.DEFAULT_STUN_URLS)
+        assertTrue(CallIceServers.resolve().isEmpty())
         assertNull(CallIceServers.resolveRelayOnly())
     }
 
     @Test fun `the default relay follows the person's STUN, or the build's, and relay-only is the login alone`() {
         val login = CallRelayConfig.parse("turn:kithmoot.forgesworn.dev:3478,turns:kithmoot.forgesworn.dev:5349", "user", "test-secret")!!
         val servers = CallIceServers.resolveDefaultTurn(login, null, relayOnly = false)
-        assertEquals(listOf(listOf("stun:stun.l.google.com:19302"), listOf("stun:stun.cloudflare.com:3478"), login.urls), servers.map { it.urls })
+        assertEquals(listOf(login.urls), servers.map { it.urls })
         assertEquals("user", servers.last().username)
         assertEquals("test-secret", servers.last().password)
         assertTrue(CallIceServers.hasRelay(servers))
@@ -71,8 +70,6 @@ class CallIceServersTest {
         assertEquals(emptyList(), CallIceServers.defaultStunUrls(""))
         assertEquals(listOf("stun:a.example:3478", "stun:b.example"), CallIceServers.defaultStunUrls("stun:a.example:3478, nonsense, stun:b.example"))
         assertEquals(emptyList(), CallIceServers.resolve(defaults = emptyList()))
-        assertEquals("Google’s and Cloudflare’s unless you set your own", CallIceServers.defaultStunWords())
-        assertEquals("Cloudflare’s unless you set your own", CallIceServers.defaultStunWords(listOf(CallIceServers.CLOUDFLARE_STUN)))
         assertEquals("No STUN server unless you set one", CallIceServers.defaultStunWords(emptyList()))
         assertEquals("a.example, b.example unless you set your own", CallIceServers.defaultStunWords(listOf("stun:a.example:3478", "stun:b.example")))
     }
