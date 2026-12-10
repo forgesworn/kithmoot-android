@@ -1,8 +1,11 @@
-## 0.6.239 (262) — End an invitation room from Android
+## 0.6.239 (262) — Board window, voice masking and invitation-room controls
 
-If the invitation room's keeper has made you an admin, open **Room info**
-and choose **End room for everyone**. The keeper must be present to close
-the room and retire its invitation.
+- Tap the Board and choose **Open board in a window** to keep editing alongside
+  chat on a device that supports split screen.
+- Open **More → Effects** in a call to change the pitch of your microphone.
+- Admins of an invitation room can choose **Close room for everyone** in
+  **Room info** while the keeper is present. The keeper closes the room and
+  retires its invitation.
 
 ## 0.6.236 (259) — More Neurodiversity emoji
 
