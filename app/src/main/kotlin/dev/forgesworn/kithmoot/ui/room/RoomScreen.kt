@@ -261,6 +261,8 @@ fun RoomScreen(
     onCloseNodeRoom: () -> Unit = {},
     onReadVeilRoster: suspend (String) -> String? = { null },
     onOpenVeilPolls: (() -> Unit)? = null,
+    onOpenIntroductions: (() -> Unit)? = null,
+    introductionHints: Map<String, Boolean> = emptyMap(),
     onMoveRoomToNode: () -> Unit = {},
     onRetireNativeInvitation: ((NativeHostingState) -> Unit)? = null,
     onResendNativeRetirement: ((NativeHostingState, String) -> Unit)? = null,
@@ -364,6 +366,8 @@ fun RoomScreen(
         onCloseNodeRoom = onCloseNodeRoom,
         onReadVeilRoster = onReadVeilRoster,
         onOpenVeilPolls = onOpenVeilPolls,
+        onOpenIntroductions = onOpenIntroductions,
+        introductionHints = introductionHints,
         onMoveRoomToNode = onMoveRoomToNode,
         onRetireNativeInvitation = onRetireNativeInvitation,
         onResendNativeRetirement = onResendNativeRetirement,
@@ -454,6 +458,8 @@ private class RoomScreenActions(
     val onCloseNodeRoom: () -> Unit,
     val onReadVeilRoster: suspend (String) -> String?,
     val onOpenVeilPolls: (() -> Unit)?,
+    val onOpenIntroductions: (() -> Unit)?,
+    val introductionHints: Map<String, Boolean>,
     val onMoveRoomToNode: () -> Unit,
     val onRetireNativeInvitation: ((NativeHostingState) -> Unit)?,
     val onResendNativeRetirement: ((NativeHostingState, String) -> Unit)?,
@@ -705,6 +711,7 @@ private fun RoomScreenContent(
         notifications = actions.notify != null,
         account = actions.accountMenu != null,
         veilPolls = actions.onOpenVeilPolls != null,
+        introductions = actions.onOpenIntroductions != null,
     )
     var accountOpen by remember(state.roomId) { mutableStateOf(false) }
     var notifyOpen by rememberSaveable(state.roomId) { mutableStateOf(false) }
@@ -895,6 +902,7 @@ private fun RoomScreenContent(
                         RoomMenuItem.SEARCH -> { callOpen = false; workOpen = false; boardOpen = false; actions.onSearch() }
                         RoomMenuItem.INVITE -> if (shareAllowed()) inviteOpen = true
                         RoomMenuItem.VEIL_POLLS -> actions.onOpenVeilPolls?.invoke()
+                        RoomMenuItem.INTRODUCTIONS -> actions.onOpenIntroductions?.invoke()
                         RoomMenuItem.NEW_TASK -> { callOpen = false; workOpen = true }
                         RoomMenuItem.PIN -> actions.onPin(true)
                         RoomMenuItem.UNPIN -> actions.onPin(false)
@@ -1009,7 +1017,7 @@ private fun RoomScreenContent(
             val insets = if (chromeVisible || landscapeCall) Modifier
                 else Modifier.windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
             NodeAdmissionPanel(it, modifier = insets, maxHeight = if (landscapeCall) 144.dp else 260.dp,
-                onAnswer = actions.onAnswerNodeAdmission)
+                onAnswer = actions.onAnswerNodeAdmission, introductionHints = actions.introductionHints)
         }
         // The final minute of a room that self-destructs, across the chat or the call.
         if (state.destruct && !state.conferenceEnded && state.movedOn == null) state.endsAt?.let { FinalMinuteBanner(it) }
