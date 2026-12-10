@@ -1986,6 +1986,28 @@ class RoomViewModel @JvmOverloads constructor(
                 deviceBlocks?.contains(key) == true || signetContacts?.state?.value?.blocked?.contains(key) == true
             })
     }
+    internal fun openNodeModeratorEndorsements(): dev.forgesworn.kithmoot.node.NodeModeratorHost? {
+        val runtime = nodeLiveRoom ?: return null
+        val live = session ?: return null
+        val work = roomWork ?: return null
+        val actor = accountSigner
+        val participant = live.identity.participant
+        val node = runtime.node
+        fun current() = nodeLiveRoom === runtime && session === live && roomWork === work && accountSigner === actor &&
+            runtime.permitted() && _room.value.nodeHosted?.pendingClose == false &&
+            (node.endsAt?.let { it > epochSeconds() } ?: true)
+        if (!current()) return null
+        val store = if (runtime.keeper != null && work.moderator) {
+            dev.forgesworn.kithmoot.node.NodeModeratorEndorsements.android(getApplication<Application>(), participant, node)
+        } else null
+        return dev.forgesworn.kithmoot.node.NodeModeratorHost(node, store, {
+            nodeStore.custody(participant, node.room)?.takeIf {
+                it.node.event.id == node.event.id && it.pendingClose == null && it.pendingRekey == null
+            }?.rootKey?.copyOf()
+        }, ::epochSeconds, ::current, work::moderatorEndorsementCall, {
+            work.moderatorCandidates().map { it to letInLabel(it) }
+        }, work::appointEndorsedModerator)
+    }
     internal fun closeNodeRoom() = runNodeAction { runtime, live ->
         val actor = accountSigner
         fun current() = nodeLiveRoom === runtime && session === live && accountSigner === actor
@@ -5442,6 +5464,7 @@ class RoomViewModel @JvmOverloads constructor(
                 dev.forgesworn.kithmoot.storage.RoomRekeyVault(getApplication(), dev.forgesworn.kithmoot.epoch.RoomRekeyBinding(
                     node.room, node.authority, it.devicePubkey, null, listOf(node.relay), RoomRoute.INTERNET)).forget()
                 dev.forgesworn.kithmoot.node.NodeIntroductions.android(getApplication<Application>(), it.participant, node) { emptyList() }.forget()
+                dev.forgesworn.kithmoot.node.NodeModeratorEndorsements.android(getApplication<Application>(), it.participant, node).forget()
                 nodeStore.forgetRoom(id)
                 nodeJoinIdentities.forgetRoom(id)
             }

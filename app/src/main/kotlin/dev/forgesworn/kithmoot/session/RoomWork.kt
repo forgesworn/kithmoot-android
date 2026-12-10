@@ -55,7 +55,10 @@ import dev.forgesworn.kithmoot.protocol.CALL_STUDIO_CHANNEL
 import dev.forgesworn.kithmoot.protocol.CallStudioControl
 import dev.forgesworn.kithmoot.protocol.CallStudioMixChange
 import dev.forgesworn.kithmoot.protocol.CallStudioMixScope
+import dev.forgesworn.kithmoot.protocol.CallStudioRole
 import dev.forgesworn.kithmoot.protocol.CallStudioRolePolicy
+import dev.forgesworn.kithmoot.protocol.ModeratorEndorsements
+import dev.forgesworn.kithmoot.protocol.signCallStudioRolePolicy
 import dev.forgesworn.kithmoot.protocol.CallStudioStageRequest
 import dev.forgesworn.kithmoot.protocol.decodeCallStudioMixChange
 import dev.forgesworn.kithmoot.protocol.decodeCallStudioRolePolicy
@@ -931,6 +934,42 @@ class RoomWork(
         val epoch = trafficEpoch.toLong()
         val revision = studioRoles.value?.takeIf { it.epoch == epoch }?.revision ?: 0
         return CallStudioMixScope(call, epoch, stagePolicy().on, revision)
+    }
+
+    internal fun moderatorEndorsementCall(): ModeratorEndorsements.Call? =
+        mixScope()?.takeIf { it.moderated && nodeRoom != null }?.let {
+            ModeratorEndorsements.Call(it.call, it.epoch, it.roleRevision)
+        }
+
+    internal fun moderatorCandidates(): List<String> {
+        val active = moderatorEndorsementCall() ?: return emptyList()
+        val previous = studioRoles.value?.takeIf { it.epoch == active.epoch }
+        return stageParticipants?.invoke().orEmpty().filter {
+            val assigned = previous?.roles?.get(it.participant)
+            it.call?.id == active.id && it.participant != identity.participant &&
+                assigned != CallStudioRole.MODERATOR && assigned != CallStudioRole.ADMIN
+        }.map { it.participant }
+    }
+
+    internal suspend fun appointEndorsedModerator(
+        expected: ModeratorEndorsements.Call,
+        candidate: String,
+        evidenceStillCurrent: () -> Boolean,
+    ): Unit = mixMutex.withLock {
+        val key = authoritySecretKey
+        val previous = studioRoles.value?.takeIf { it.epoch == expected.epoch }
+        fun allowed() = moderator && nodeRoom != null && evidenceStillCurrent() &&
+            moderatorEndorsementCall() == expected && candidate in moderatorCandidates()
+        check(key != null && allowed()) { "The room, call, roles or endorsements changed." }
+        val next = signCallStudioRolePolicy(roomId, expected.epoch, identity.participant,
+            maxOf(nowMs(), expected.revision + 1), previous?.roles.orEmpty() + (candidate to CallStudioRole.MODERATOR), key)
+        publishStudioChange(encodeCallStudioRolePolicy(next)) {
+            allowed() || studioRoles.value == next && moderatorEndorsementCall()?.let {
+                it.id == expected.id && it.epoch == expected.epoch && it.revision == next.revision
+            } == true && evidenceStillCurrent()
+        }
+        receiveStudioRoles(next)
+        check(studioRoles.value == next) { "The room roles changed. Review the current moderator list." }
     }
 
     internal fun currentMix(): RoomMix? = mixScope()?.let {

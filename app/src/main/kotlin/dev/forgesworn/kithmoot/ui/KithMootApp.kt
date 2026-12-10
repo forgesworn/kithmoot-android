@@ -1312,6 +1312,14 @@ fun KithMootApp(
                     introductionHints = emptyMap()
                 }
                 introductionHost?.let { dev.forgesworn.kithmoot.ui.room.NodeIntroductionsDialog(it) { introductionHost = null } }
+                val canOpenEndorsements = roomState.nodeHosted?.pendingClose == false && !roomState.privateConversation &&
+                    !roomState.conferenceEnded && !lockedCallOnly && !inPictureInPicture && !callAnswering
+                var moderatorHost by remember(model, roomState.roomId, roomState.selfParticipant, canOpenEndorsements) {
+                    mutableStateOf<dev.forgesworn.kithmoot.node.NodeModeratorHost?>(null)
+                }
+                moderatorHost?.let {
+                    dev.forgesworn.kithmoot.ui.room.ModeratorEndorsementsDialog(it, roomState.onCall, roomState.meetingOn) { moderatorHost = null }
+                }
                 RoomScreen(
                     onCallDiagnostics = { model.launchDiagnostics(DiagnosticSymptom.CALL) },
                     onAnswerNodeAdmission = model::answerNodeAdmission,
@@ -1319,6 +1327,7 @@ fun KithMootApp(
                     onCloseNodeRoom = model::closeNodeRoom,
                     onReadVeilRoster = model::privateNodeVeilRoster,
                     onOpenVeilPolls = if (canManagePolls) ({ pollHost = model.openNodePollHost() }) else null,
+                    onOpenModeratorEndorsements = if (canOpenEndorsements) ({ moderatorHost = model.openNodeModeratorEndorsements() }) else null,
                     onOpenIntroductions = if (canIntroduce) ({ introductionHost = model.openNodeIntroductions() }) else null,
                     onRefreshAgentOffers = model::refreshRoomAgentOffers,
                     onRequestAgent = model::requestRoomAgent,

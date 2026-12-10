@@ -77,10 +77,16 @@ fun verifyCallStudioRolePolicy(roomId: String, policy: CallStudioRolePolicy, aut
     }.getOrDefault(false)
 }
 
-fun signInitialCallStudioRolePolicy(roomId: String, epoch: Long, owner: String, revision: Long, authorityKey: ByteArray): CallStudioRolePolicy {
+fun signInitialCallStudioRolePolicy(roomId: String, epoch: Long, owner: String, revision: Long, authorityKey: ByteArray): CallStudioRolePolicy =
+    signCallStudioRolePolicy(roomId, epoch, owner, revision, emptyMap(), authorityKey)
+
+fun signCallStudioRolePolicy(
+    roomId: String, epoch: Long, owner: String, revision: Long, roles: Map<String, CallStudioRole>, authorityKey: ByteArray,
+): CallStudioRolePolicy {
     require(PUBLIC_KEY.matches(roomId) && PUBLIC_KEY.matches(owner))
     require(epoch in 0..STUDIO_MAX_SAFE_INTEGER && revision in 0..STUDIO_MAX_SAFE_INTEGER)
-    val unsigned = CallStudioRolePolicy(epoch, owner, revision, emptyMap(), "")
+    require(roles.size <= 20 && roles.keys.all { it != owner && PUBLIC_KEY.matches(it) })
+    val unsigned = CallStudioRolePolicy(epoch, owner, revision, roles.toMap(), "")
     return unsigned.copy(signature = Schnorr.sign(studioRoleDigest(roomId, unsigned), authorityKey).toHex())
 }
 
