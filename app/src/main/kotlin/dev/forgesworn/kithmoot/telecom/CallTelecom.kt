@@ -323,7 +323,10 @@ object CallTelecom {
             HangUpStep.DECLINE -> {
                 if (ringing[connection.roomId] === connection) ringing.remove(connection.roomId)
                 // As the notification's Decline: this call does not ring again on this device.
-                connection.ring?.let { HandledCalls.add(it.roomId, it.callId) }
+                connection.ring?.let {
+                    HandledCalls.add(it.roomId, it.callId)
+                    IncomingCallRinger.decline(it.roomId, it.callId)
+                }
                 end(connection, EndReason.DECLINED)
                 appContext?.let { app -> IncomingCallRinger.stop(app, connection.roomId) }
             }

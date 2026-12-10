@@ -109,6 +109,7 @@ fun outcomeFor(bell: CallBell, watch: BackgroundRoomWatch, participant: String?)
         // the notification already names the room under it.
         CallBellState.START ->
             if (ownPerson) BellOutcome.Ignore else BellOutcome.Ring(watch, bell.call.id, participant ?: NAMELESS, bell.call.since)
+        CallBellState.DECLINE -> BellOutcome.Ignore
         CallBellState.END -> BellOutcome.Stop(watch, bell.call.id)
         CallBellState.ANSWER -> if (ownPerson) BellOutcome.AnsweredElsewhere(watch, bell.call.id) else BellOutcome.Ignore
     }

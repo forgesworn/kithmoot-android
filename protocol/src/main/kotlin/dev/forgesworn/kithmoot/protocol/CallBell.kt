@@ -51,6 +51,7 @@ enum class CallBellState(val wire: String) {
     /** A device going on a call another endpoint already carries, while it
      *  is young enough to be ringing. `since` is that device's own join time. */
     ANSWER("answer"),
+    DECLINE("decline"),
     ;
 
     companion object {

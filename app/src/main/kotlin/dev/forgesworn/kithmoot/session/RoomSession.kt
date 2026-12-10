@@ -50,6 +50,9 @@ import dev.forgesworn.kithmoot.protocol.CallBellState
 import dev.forgesworn.kithmoot.protocol.CallMembership
 import dev.forgesworn.kithmoot.protocol.EncodeCallBellOptions
 import dev.forgesworn.kithmoot.protocol.encodeCallBellEvent
+import dev.forgesworn.kithmoot.protocol.callBellListenTags
+import dev.forgesworn.kithmoot.protocol.decodeCallBellEvent
+import dev.forgesworn.kithmoot.protocol.KIND_CALL_BELL
 import dev.forgesworn.kithmoot.protocol.KindredProof
 import dev.forgesworn.kithmoot.protocol.Room
 import dev.forgesworn.kithmoot.protocol.RoomPolicy
@@ -108,6 +111,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -592,6 +596,9 @@ class RoomSession(
     private var responseJob: Job? = null
     private val jobs = mutableListOf<Job>()
     private val trafficJobs = mutableListOf<Job>()
+    private val watchedCall = MutableStateFlow<CallMembership?>(null)
+    private val _ringDeclines = MutableStateFlow<Map<String, String>>(emptyMap())
+    internal val ringDeclines: StateFlow<Map<String, String>> = _ringDeclines.asStateFlow()
     private var joined = false
     private var settled = false
     @Volatile private var publicationAllowed = false
@@ -645,6 +652,8 @@ class RoomSession(
      */
     private var call: CallMembership? = null
     private var callJoin: String? = null
+    private var callAway = false
+    private var callDeclined: CallView? = null
     private val rosterSessionId = Entropy.bytes(4).toHex()
 
     private data class RecordingCaptureState(val callId: String?, val incompatibleCalls: Set<String>, val incompatibleMemberCalls: Set<String>)
@@ -1115,6 +1124,37 @@ class RoomSession(
 
     private fun startTrafficJobs() {
         if (trafficJobs.isNotEmpty()) return
+        if (callBellEnabled) trafficJobs += scope.launch {
+            val epoch = epochKeys()
+            watchedCall.collectLatest { membership ->
+                if (membership == null) return@collectLatest
+                val at = now()
+                val remaining = membership.since + 60 - at
+                if (remaining <= 0) return@collectLatest
+                val filter = Filter(kinds = listOf(KIND_CALL_BELL), tags = mapOf("#d" to callBellListenTags(epoch.key, at)), since = at - CALL_BELL_TTL_SECONDS)
+                try {
+                    withTimeoutOrNull(remaining * 1000) {
+                        transport.subscribe(listOf(filter)).collect { event ->
+                            val now = now()
+                            val bell = decodeCallBellEvent(event, room.roomId, epoch.key, now) ?: return@collect
+                            val participant = bell.participant ?: return@collect
+                            if (bell.state != CallBellState.DECLINE || bell.call.id != membership.id ||
+                                participant == identity.participant || blockedParticipant(participant)) return@collect
+                            lock.withStateLock {
+                                if (joined && call?.id == membership.id && activeEpoch.id == epoch.id && participant !in removedParticipants &&
+                                    now - membership.since < 60 && now < (ends ?: Long.MAX_VALUE)) {
+                                    _ringDeclines.value = _ringDeclines.value + (participant to membership.id)
+                                }
+                            }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // This transport can still carry declines from open rooms in presence.
+                }
+            }
+        }
         trafficJobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             transport.subscribe(listOf(rosterFilter())).collect(::onRosterEvent)
         }
@@ -1167,6 +1207,8 @@ class RoomSession(
             if (!joined) return
             farewell = trafficAllowed()
             joined = false
+            watchedCall.value = null
+            _ringDeclines.value = emptyMap()
             publicationAllowed = false
             clearOutgoingLiveRecordingLocked()
             tracks = emptyList()
@@ -1401,6 +1443,8 @@ class RoomSession(
                 // it publishes should not say it is.
                 call = if (left) null else call,
                 callJoin = if (left) null else callJoin,
+                callAway = !left && call != null && callAway,
+                callDeclined = callDeclined?.takeIf { !left && now() - it.since < 60 }?.id,
             )
 
     private fun clearOutgoingLiveRecordingLocked() {
@@ -1545,6 +1589,25 @@ class RoomSession(
         updateCall(membership, announceStart = true)
     }
 
+    internal fun setCallAway(away: Boolean) {
+        val changed = lock.withStateLock {
+            if (callAway == away) return@withStateLock false
+            callAway = away
+            call != null
+        }
+        if (changed) announce(reply = true)
+    }
+
+    internal fun declineCall(id: String) {
+        val incoming = calls().firstOrNull { it.id == id && now() - it.since < 60 } ?: return
+        val changed = lock.withStateLock {
+            if (!joined || call?.id == id || callDeclined?.id == id) return@withStateLock false
+            callDeclined = incoming
+            true
+        }
+        if (changed) announce(reply = true)
+    }
+
     /** Recover membership after media/session recovery without announcing a
      * new incoming call. Missing peer presence is not a fresh Start press,
      * and this device was already on the call, so it answers nothing either:
@@ -1559,6 +1622,10 @@ class RoomSession(
             val next = membership?.let { CallMembership(it.id.lowercase(), it.since) }
             if (next?.id != previous?.id) callJoin = next?.let { Entropy.bytes(16).toHex() }
             call = next
+            if (next?.id != previous?.id) {
+                _ringDeclines.value = emptyMap()
+                watchedCall.value = next
+            }
             refreshRecordingCaptureStateLocked()
             bellsFor(previous, next).filter { announceStart || it.first == CallBellState.END }
         }

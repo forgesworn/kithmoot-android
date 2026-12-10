@@ -41,6 +41,7 @@ data class ParticipantTile(
      *  untouched. See media/CallVolume.kt. Meaningless for [isSelf]. */
     val callVolume: Float = 1.0f,
     val name: String? = null,
+    val callAway: Boolean = false,
 ) {
     val holdsCard: Boolean get() = cardName != null
     val hasVideo: Boolean get() = videos.isNotEmpty()
@@ -84,6 +85,8 @@ fun buildTiles(
             micDevice = person.micDevice,
             micIsThisDevice = isSelf && person.micDevice == selfDevice,
             micMuted = person.micMuted,
+            callAway = person.callDevices.isNotEmpty() &&
+                person.devices.filter { it.device in person.callDevices }.all { it.callAway },
             cardName = cards[person.participant],
             name = person.devices.firstNotNullOfOrNull { it.name?.takeIf(String::isNotBlank) },
             hasScreenAudio = person.liveTracks.any { it.role == Roles.SCREEN_AUDIO },

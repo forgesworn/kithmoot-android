@@ -929,6 +929,10 @@ private fun RoomScreenContent(
                 )
             }
         }
+        if (state.onCall && !actions.inPictureInPicture) state.callDeclineNotice?.let { decline ->
+            Text(decline, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium)
+        }
         // On the call view the control bar carries Leave, so this row is only
         // for joining from it, and for saying what is happening while it changes.
         val barLeaves = callShowing && state.onCall && !state.callChanging

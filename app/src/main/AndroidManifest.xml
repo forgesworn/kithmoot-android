@@ -168,6 +168,11 @@
             android:process="dev.forgesworn.kithmoot.recording.playback" />
 
         <service
+            android:name=".service.CallMicrophoneService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <service
             android:name=".service.ScreenShareService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection|camera|microphone" />

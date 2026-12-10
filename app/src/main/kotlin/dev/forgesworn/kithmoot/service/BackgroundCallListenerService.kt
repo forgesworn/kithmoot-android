@@ -50,7 +50,11 @@ import dev.forgesworn.kithmoot.epoch.activeEpochFor
 import dev.forgesworn.kithmoot.epoch.pastEpochsFor
 import dev.forgesworn.kithmoot.protocol.EpochKeys
 import dev.forgesworn.kithmoot.session.PastEpoch
+import dev.forgesworn.kithmoot.protocol.CallBellState
+import dev.forgesworn.kithmoot.protocol.CallMembership
+import dev.forgesworn.kithmoot.protocol.EncodeCallBellOptions
 import dev.forgesworn.kithmoot.protocol.decodeCallBellEvent
+import dev.forgesworn.kithmoot.protocol.encodeCallBellEvent
 import dev.forgesworn.kithmoot.relay.Filter
 import dev.forgesworn.kithmoot.relay.ActiveLinkRoute
 import dev.forgesworn.kithmoot.relay.OkHttpRelaySockets
@@ -299,7 +303,9 @@ class BackgroundCallListenerService : Service() {
         val wanted = candidates.filter { it.watch.stableRoomId in ringing || it.watch.stableRoomId in delivering }
 
         coordinators.keys.filterNot { it in ringing }.forEach { id -> coordinators.remove(id)?.end() }
-        for (id in ringing) coordinators.getOrPut(id) { IncomingCallRingCoordinator(applicationContext, source = "bell") }
+        for (id in ringing) coordinators.getOrPut(id) {
+            IncomingCallRingCoordinator(applicationContext, source = "bell", onDecline = ::declineWatchedCall)
+        }
 
         val wantedIds = wanted.map { it.watch.stableRoomId }.toSet()
         rooms.keys.filterNot { it in wantedIds }.forEach { id -> closeAndJoin(rooms.remove(id)) }
@@ -737,6 +743,41 @@ class BackgroundCallListenerService : Service() {
         val content = noticeContent(candidate.watch.roomName, privateChat, lines, settings.previews)
             .copy(unread = unread.size)
         MessageNotices.post(this, id, content, sound = false, replyable = noticeReplyAvailable(this, id))
+    }
+
+    private fun declineWatchedCall(roomId: String, callId: String, since: Long) {
+        val handle = rooms[roomId] ?: return
+        scope.launch {
+            try {
+                RoomRouteTransitions.stable {
+                    val at = now()
+                    if (at - since >= dev.forgesworn.kithmoot.notifications.RING_SECONDS ||
+                        rooms[roomId] !== handle || ActiveRoomRegistry.isOpen(roomId) ||
+                        handle.node?.permitted() == false) return@stable
+                    val application = application as KithMootApplication
+                    val saved = application.savedRooms.get(roomId)?.takeIf {
+                        it.participant == handle.watch.selfParticipant && it.devicePubkey == handle.watch.selfDevice
+                    } ?: return@stable
+                    val signing = receiptSigning(saved, { application.accounts.activePubkey.value }, at) ?: return@stable
+                    try {
+                        val event = encodeCallBellEvent(
+                            EncodeCallBellOptions(
+                                roomId = roomId, key = handle.epochKey, deviceSecretKey = signing.deviceSecretKey,
+                                state = CallBellState.DECLINE, call = CallMembership(callId, since), createdAt = at,
+                                roomEnds = saved.ends, credential = signing.credential,
+                            ),
+                        )
+                        (handle.node?.transport ?: handle.pool).publish(event)
+                    } finally {
+                        signing.deviceSecretKey.fill(0)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A decline closes the local ring even if its room is unreachable.
+            }
+        }
     }
 
     private fun onBell(watch: BackgroundRoomWatch, event: NostrEvent) {

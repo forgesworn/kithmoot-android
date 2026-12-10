@@ -4,6 +4,8 @@ import dev.forgesworn.kithmoot.protocol.CALL_BELL_TTL_SECONDS
 import dev.forgesworn.kithmoot.protocol.CallBell
 import dev.forgesworn.kithmoot.protocol.CallBellState
 import dev.forgesworn.kithmoot.protocol.CallMembership
+import dev.forgesworn.kithmoot.protocol.EncodeCallBellOptions
+import dev.forgesworn.kithmoot.protocol.encodeCallBellEvent
 import dev.forgesworn.kithmoot.protocol.KIND_CALL_BELL
 import dev.forgesworn.kithmoot.protocol.Room
 import dev.forgesworn.kithmoot.protocol.decodeCallBellEvent
@@ -48,6 +50,36 @@ class CallBellSessionTest {
         val bell = bellsFrom(relay, room, laptop.identity.devicePubkey).single()
         assertEquals(CallBellState.START, bell.state)
         assertEquals(laptop.identity.participant, bell.participant)
+    }
+
+    @Test
+    fun `the caller receives a notification decline independently of room presence`() = runTest {
+        val room = Fixtures.room()
+        val relay = FakeRelay()
+        val caller = session(room, Fixtures.primary(room, 1, 2), relay)
+        val phone = Fixtures.primary(room, 3, 4)
+        caller.join()
+        runCurrent()
+        val call = CallMembership(CALL, seconds())
+        caller.setCall(call)
+        runCurrent()
+        fun decline(call: CallMembership, signed: Boolean) {
+            relay.transport().publish(encodeCallBellEvent(EncodeCallBellOptions(
+                roomId = room.roomId, key = room.roomKey, deviceSecretKey = phone.deviceSecretKey,
+                state = CallBellState.DECLINE, call = call, createdAt = seconds(),
+                credential = if (signed) phone.credential else null,
+            )))
+            runCurrent()
+        }
+        decline(call.copy(id = "a".repeat(32)), true)
+        decline(call, false)
+        assertEquals(emptyMap(), caller.ringDeclines.value)
+        decline(call, true)
+        decline(call, true)
+        assertEquals(mapOf(phone.participant to call.id), caller.ringDeclines.value)
+        assertEquals(call, caller.currentCall())
+        caller.setCall(null)
+        assertEquals(emptyMap(), caller.ringDeclines.value)
     }
 
     @Test

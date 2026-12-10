@@ -94,7 +94,7 @@ internal fun AudioActivityPanel(activity: StateFlow<CallAudioActivity>?, call: R
                 val settings = if (tile.isSelf && microphoneGate != null)
                     Modifier.clickable(onClickLabel = "My microphone settings") { microphoneOpen = true } else Modifier
                 AudioSignal(label, signal.reading.level, signal.status, Modifier.width(width).then(settings),
-                    waveform = signal.reading.waveform, describeLocalMic = tile.isSelf && (tile.micDevice == null || tile.micDevice == call.selfDevice))
+                    waveform = signal.reading.waveform, away = tile.callAway, describeLocalMic = tile.isSelf && (tile.micDevice == null || tile.micDevice == call.selfDevice))
             }
         }
     }
@@ -104,9 +104,10 @@ internal fun AudioActivityPanel(activity: StateFlow<CallAudioActivity>?, call: R
 internal fun AudioSignal(label: String, level: Double?, status: String?, modifier: Modifier = Modifier,
     reducedMotion: Boolean = !ValueAnimator.areAnimatorsEnabled(), waveform: List<Float> = emptyList(),
     showLabel: Boolean = true, textColor: Color = Color.Unspecified, describeLocalMic: Boolean = false,
-    inlineMeter: Boolean = false, compactStatus: Boolean = false) {
+    inlineMeter: Boolean = false, compactStatus: Boolean = false, away: Boolean = false) {
     val value = level?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
     val state = status ?: when { value == null -> "Waiting"; value >= 0.005 -> "Speaking"; else -> "Quiet" }
+    val displayState = if (!away) state else if (state == "Quiet" || state == "Waiting") "Away" else "Away · $state"
     val speaking = state == "Speaking"
     val height = if (status == null && value != null) (sqrt(value) * 2).coerceAtMost(1.0).toFloat() else 0f
     val ink = if (speaking) Color(0xFF52D5FF) else Color.White
@@ -142,7 +143,7 @@ internal fun AudioSignal(label: String, level: Double?, status: String?, modifie
 
     Column(modifier.then(frame).semantics(mergeDescendants = true) {
         contentDescription = if (describeLocalMic) "Microphone on this device" else label
-        stateDescription = state
+        stateDescription = displayState
     }.testTag("audio-$label")) {
         if (compactStatus) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -153,6 +154,8 @@ internal fun AudioSignal(label: String, level: Double?, status: String?, modifie
                 }
                 Icon(icon, contentDescription = null, tint = textColor, modifier = Modifier.size(14.dp))
                 Meter(Modifier.weight(1f).height(8.dp))
+                if (away) Text("Away", Modifier.clearAndSetSemantics {},
+                    color = textColor, style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
             return@Column
         }
@@ -160,7 +163,7 @@ internal fun AudioSignal(label: String, level: Double?, status: String?, modifie
             if (showLabel) Text(label, Modifier.weight(1f).clearAndSetSemantics {}, style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val statusWidth = if (inlineMeter) Modifier.weight(.65f, fill = false) else Modifier
-            val visibleStatus = if ((showLabel || inlineMeter) && state == "Silenced for you") "Silenced" else state
+            val visibleStatus = if (!away && (showLabel || inlineMeter) && state == "Silenced for you") "Silenced" else displayState
             Text(visibleStatus, statusWidth.clearAndSetSemantics {},
                 style = MaterialTheme.typography.labelMedium,
                 color = if (showLabel) MaterialTheme.colorScheme.onSurfaceVariant else textColor,
