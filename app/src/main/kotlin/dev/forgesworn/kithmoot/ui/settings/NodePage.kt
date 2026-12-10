@@ -16,6 +16,8 @@ internal fun NodePage(view: NodeSettingsView, onRefresh: () -> Unit, onUnpair: (
     onCheckOperation: (NodeOperationRef) -> Unit, onForgetOperation: (NodeOperationRef) -> Unit) {
     var unpairing by rememberSaveable { mutableStateOf(false) }
     var forgetting by remember { mutableStateOf<NodeOperationRef?>(null) }
+    var veilGroups by remember(view.pair) { mutableStateOf(false) }
+    val currentPair by rememberUpdatedState(view.pair)
     SettingsSection(null) {
         SettingsNote("Node rooms use your server for messages and calls, with files off. The server holds no room keys.")
         when {
@@ -31,10 +33,15 @@ internal fun NodePage(view: NodeSettingsView, onRefresh: () -> Unit, onUnpair: (
                     SettingsStaticRow("Storage use", status.storeBytes?.let { String.format(Locale.ROOT, "%.1f MB", it / (1024.0 * 1024.0)) } ?: "Not reported")
                 }
                 SettingsActionRow(if (view.busy) "Checking…" else "Check node", enabled = !view.busy, onClick = onRefresh)
+                SettingsActionRow("Manage Veil groups", enabled = !view.busy) { veilGroups = true }
                 SettingsActionRow("Unpair on this device", destructive = true, enabled = !view.busy) { unpairing = true }
             }
         }
         view.message?.let { SettingsNote(it, live = true) }
+    }
+    VeilEnrolmentSettings()
+    view.pair?.takeIf { veilGroups }?.let { pair ->
+        NodeVeilGroupsDialog(pair, { currentPair == pair }, { veilGroups = false })
     }
     if (view.operations.isNotEmpty()) SettingsSection("Closures") {
         SettingsNote("These public operation references remain after the room's private data is deleted.")

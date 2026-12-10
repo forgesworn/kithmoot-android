@@ -20,6 +20,7 @@ internal class NodePollHost(
     private val joinBase: String,
     private val now: () -> Long,
     private val roomAllowed: () -> Boolean,
+    private val loadGroups: () -> List<NodeVeilGroup> = { emptyList() },
     private val loadRoot: () -> ByteArray?,
 ) {
     private val closed = AtomicBoolean(false)
@@ -37,11 +38,22 @@ internal class NodePollHost(
         list.polls
     }
 
-    suspend fun open(question: String, roster: String, seconds: Int, quorum: Int): String = withRoot { root, signer ->
+    suspend fun groups(): List<Pair<NodeVeilGroup, List<String>>> = withContext(Dispatchers.IO) {
+        check(permitted())
+        val groups = loadGroups()
+        check(permitted())
+        groups.map { it to NodeVeilGroups.members(groups, it.id) }
+            .filter { (_, keys) -> keys.size in 2..VeilRoomPoll.MAX_VOTERS }
+    }
+
+    suspend fun open(question: String, roster: String, seconds: Int, quorum: Int, expectedGroup: String? = null): String = withRoot { root, signer ->
         val members = roster.lineSequence().map(String::trim).filter(String::isNotEmpty).take(VeilRoomPoll.MAX_VOTERS + 1)
             .map { publicKeyFrom(it) ?: throw Input("Use one enrolment public key per line.") }.toList()
         val circle = try { VeilRoomPoll.Circle.from(members) }
             catch (_: IllegalArgumentException) { throw Input("Enter 2 to ${VeilRoomPoll.MAX_VOTERS} distinct enrolment public keys.") }
+        if (expectedGroup != null && groups().find { it.first.id == expectedGroup }?.second != circle.members) {
+            throw Input("This group changed. Choose it again to check who can vote.")
+        }
         if (quorum !in 1..members.size) throw Input("Minimum turnout must fit the eligible group.")
         val opening = Opening(question.trim(), circle.members, seconds, quorum)
         val motion = pending?.takeIf { it.first == opening }?.second ?: run {
