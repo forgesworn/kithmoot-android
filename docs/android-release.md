@@ -1,3 +1,12 @@
+## 0.6.233 (256) — End an ordinary room for everyone
+
+- A host can end an ordinary room created with Android's native room authority.
+  Open the room settings and choose **End room for everyone**. Android retires
+  the invitation and publishes the signed closure through the saved room route.
+- Chat attachments and long messages that need a file use the room's own
+  group storage when the room is connected to Bothy and has a signed file
+  destination.
+
 ## 0.6.232 (255) — Room agent invitations and board file routes
 
 Open **More → Add an agent** in a shared room to invite or dismiss an agent
