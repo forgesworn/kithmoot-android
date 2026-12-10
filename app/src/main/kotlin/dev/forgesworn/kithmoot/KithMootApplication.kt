@@ -125,6 +125,9 @@ class KithMootApplication : Application() {
 
     /** Account-and-room permissions are deliberately separate from Link route credentials. */
     val linkConsents: LinkConsentVault by lazy { LinkConsentVault(EncryptedRoomStorage(this, "kithmoot.link-consent.v1")) }
+    internal val bothyFileVault by lazy {
+        dev.forgesworn.kithmoot.storage.PrivateBothyFileVault(EncryptedRoomStorage(this, "kithmoot.bothy-files.v1"))
+    }
 
     val standaloneWokConsents: StandaloneWokConsentVault by lazy {
         StandaloneWokConsentVault(EncryptedRoomStorage(this, "kithmoot.standalone-wok-consent.v1"))

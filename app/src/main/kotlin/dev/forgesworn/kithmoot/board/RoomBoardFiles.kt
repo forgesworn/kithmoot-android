@@ -4,6 +4,7 @@ import dev.forgesworn.kithmoot.session.ChatAttachment
 import dev.forgesworn.kithmoot.session.GroupFileSource
 import dev.forgesworn.kithmoot.session.MAX_CLEAN_ATTACHMENT_BYTES
 import dev.forgesworn.kithmoot.session.parseAttachment
+import dev.forgesworn.kithmoot.session.privateBothyLocation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -154,11 +155,13 @@ internal fun boardChatFile(file: JsonObject, groupBases: List<String>?): Pair<Ch
     val hash = (file["hash"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: return null
     val servers = (file["servers"] as? JsonArray)?.takeIf { it.size in 1..12 } ?: return null
-    val origins = servers.mapNotNull { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content }
-        .filter { it == boardFileOrigin(it) }
+    val addresses = servers.mapNotNull { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content }
+    val origins = addresses.filter { it == boardFileOrigin(it) }
+    val paired = addresses.singleOrNull()?.takeIf { servers.size == 1 && privateBothyLocation("$it$hash", hash) != null }
     val listed = groupBases?.firstOrNull { boardFileOrigin(it) in origins }
     // A room with signed storage (including withdrawal) never falls back to an address on the card.
-    val url = if (groupBases != null) listed?.let { "$it/$hash" } else origins.firstOrNull()?.let { "$it$hash" }
+    val url = if (groupBases != null) listed?.let { "$it/$hash" }
+        else (paired ?: origins.firstOrNull())?.let { "$it$hash" }
     if (url == null) return null
     val fields = buildJsonObject {
         put("url", url); put("sha256", hash)

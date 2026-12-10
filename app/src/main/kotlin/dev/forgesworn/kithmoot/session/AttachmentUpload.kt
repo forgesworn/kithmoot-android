@@ -151,7 +151,8 @@ fun interface GroupFileSource {
 fun fetchFileAttachment(attachment: ChatAttachment, destination: File, client: OkHttpClient = recordingTransferHttp,
     groupSource: GroupFileSource? = null): OpenedFile {
     val uri = URI(attachment.url)
-    require(uri.scheme == "https" && uri.host != null && uri.rawUserInfo == null && uri.rawFragment == null)
+    val paired = privateBothyLocation(attachment.url, attachment.sha256) != null
+    require(paired || uri.scheme == "https" && uri.host != null && uri.rawUserInfo == null && uri.rawFragment == null)
     require(attachment.url.length <= 2048 && !destination.exists())
     val limit = 260L * 1024 * 1024
     attachment.size?.let { require(it in 73L..limit) }
@@ -161,6 +162,7 @@ fun fetchFileAttachment(attachment: ChatAttachment, destination: File, client: O
             require(encrypted.length() in 73L..limit && (attachment.size == null || encrypted.length() == attachment.size)) { "The download size does not match the message" }
             return openFileAttachment(encrypted, destination, attachment)
         }
+        check(!paired) { "Open the room using its paired Bothy to download this file." }
         client.newCall(Request.Builder().url(attachment.url).build()).execute().use { response ->
             check(response.code == 200) { goneFileNote(attachment.url, response.code) ?: "Storage refused this file (${response.code})." }
             val body = checkNotNull(response.body)

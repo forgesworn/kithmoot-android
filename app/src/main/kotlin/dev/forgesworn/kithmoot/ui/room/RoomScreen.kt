@@ -283,6 +283,7 @@ fun RoomScreen(
     notify: RoomNotifyActions? = null,
     /** Room info › Privacy and connection: where files sent here go (kithmoot #527); null says nothing. */
     filesLine: String? = null,
+    bothyFiles: (@Composable () -> Unit)? = null,
     /** Room info › Privacy and connection › Share my call relay here, shown where [RoomState.spryShare] is set. */
     onSpryShare: (Boolean) -> Unit = {},
     /** Invite › Make a link from this phone, for a member that cannot answer for the room's link. */
@@ -387,6 +388,7 @@ fun RoomScreen(
         onAddToProject = onAddToProject,
         notify = notify,
         filesLine = filesLine,
+        bothyFiles = bothyFiles,
         onSpryShare = onSpryShare,
         roomBoard = roomBoard,
     ))
@@ -482,6 +484,7 @@ private class RoomScreenActions(
     val onAddToProject: (() -> Unit)?,
     val notify: RoomNotifyActions?,
     val filesLine: String? = null,
+    val bothyFiles: (@Composable () -> Unit)? = null,
     val onMintOwnInvitation: () -> Unit = {},
     val onSpryShare: (Boolean) -> Unit = {},
     val onAnswerMemberRelay: (Boolean) -> Unit = {},
@@ -824,6 +827,7 @@ private fun RoomScreenContent(
                     Text("Keep this room and its history; move messages and calls.",style=MaterialTheme.typography.bodySmall)
                 }
                 actions.filesLine?.takeIf { !state.anonymous }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                actions.bothyFiles?.invoke()
                 // Only on a device paired with its own Spry, in a room it did not
                 // make: rooms it made share its call relay already, and its own
                 // calls use it everywhere. The web's words.

@@ -164,7 +164,7 @@ interface LinkTransportSession {
     fun stop()
 }
 
-/** Opaque JSON crossing the reviewed native bridge. Secrets are deliberately absent from toString. */
+/** A bounded HTTP request crossing the native bridge. Secrets are absent from toString. */
 data class LinkJsonRequest(
     val routeId: String,
     val method: String,
@@ -257,7 +257,7 @@ private class ReflectiveLinkTransportSession(private val engine: Any, private va
             request.method,
             request.path,
             request.authorization,
-            request.body.copyOf(),
+            request.body,
         )
         return MetadataObserver.nativeRequest(request) { linkJsonResponse(requireNotNull(invoke("requestJson", nativeRequest))) }
     }
@@ -311,7 +311,7 @@ internal fun linkJsonResponse(response: Any): LinkJsonResponse {
     check(status in 100..599) { "The Link bridge returned an invalid HTTP status" }
     return LinkJsonResponse(
         status,
-        (recordValue(response, "getBody") as? ByteArray)?.copyOf()
+        (recordValue(response, "getBody") as? ByteArray)
             ?: throw IllegalStateException("The Link bridge returned an invalid response body"),
         LinkPathState(
             recordValue(path, "getStatus") as? String
@@ -418,21 +418,32 @@ class LinkTransportManager(
     /** Send one bounded request on the same serial worker and pinned route as relay traffic. */
     override fun request(request: LinkJsonRequest): java.util.concurrent.CompletableFuture<LinkJsonResponse> {
         val result = java.util.concurrent.CompletableFuture<LinkJsonResponse>()
-        worker.execute {
+        val owned = request.copy(body = request.body.copyOf())
+        val privateUpload = owned.method == "PUT" && owned.path == "/upload"
+        val task = Runnable {
             try {
-                if (result.isDone) return@execute
+                if (result.isDone) return@Runnable
                 check(!closed) { "Link transport has stopped" }
-                check(vault.state().routes.any { it.routeId == request.routeId }) { "Unknown Link route" }
-                check(request.stillAllowed()) { "Link request is no longer authorised" }
+                check(vault.state().routes.any { it.routeId == owned.routeId }) { "Unknown Link route" }
+                check(owned.stillAllowed()) { "Link request is no longer authorised" }
                 val activeEngine = engine()
                 // Native startup can wait. Recheck after it, so cancellation
                 // or withdrawn consent during startup cannot offer the request.
-                if (result.isDone) return@execute
-                check(request.stillAllowed()) { "Link request is no longer authorised" }
-                result.complete(activeEngine.request(request.copy(body = request.body.copyOf())))
+                if (result.isDone) return@Runnable
+                check(owned.stillAllowed()) { "Link request is no longer authorised" }
+                val response = activeEngine.request(owned)
+                if (!result.complete(response)) response.body.fill(0)
             } catch (e: Exception) {
                 result.completeExceptionally(e)
+            } finally {
+                if (privateUpload) owned.body.fill(0)
             }
+        }
+        try {
+            worker.execute(task)
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            if (privateUpload) owned.body.fill(0)
+            result.completeExceptionally(e)
         }
         return result
     }
