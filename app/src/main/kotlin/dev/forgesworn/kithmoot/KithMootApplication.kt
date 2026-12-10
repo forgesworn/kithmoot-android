@@ -88,6 +88,13 @@ class KithMootApplication : Application() {
         }
         failure?.let { throw it }
     }
+    /** A new process clears board attachment files left by an interrupted upload. */
+    internal val roomBoardOutgoingCache by lazy {
+        java.io.File(cacheDir, "room-board-outgoing").apply {
+            check(!exists() || deleteRecursively()) { "Private board file cleanup failed" }
+            check(mkdirs()) { "Private board file storage is unavailable" }
+        }
+    }
     /** A new process removes abandoned private playback files before its first
      * viewer opens. This lazy owner is shared by all activities in the process. */
     val recordingPlaybackCache by lazy {
