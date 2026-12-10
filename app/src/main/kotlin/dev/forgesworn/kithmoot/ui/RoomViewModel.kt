@@ -917,6 +917,7 @@ data class RoomState(
     val invitationAdmissions: List<dev.forgesworn.kithmoot.session.PendingInvitationAdmission> = emptyList(),
     val work: AssignmentSnapshot = AssignmentSnapshot(),
     val workActions: List<AvailableAssignmentAction> = emptyList(),
+    val agentOffers: List<dev.forgesworn.kithmoot.session.RoomAgentOffer> = emptyList(),
     val workBusy: Boolean = false,
     val workError: String? = null,
     val workCompleted: Long = 0,
@@ -8412,6 +8413,9 @@ class RoomViewModel @JvmOverloads constructor(
                 scope.launch { while (isActive) { delay(30_000); if (roomWork === work) showRecording() } }
                 scope.launch { work.journal.state.collect { snapshot -> _room.update { if(roomWork===work)it.copy(work=snapshot)else it } } }
                 scope.launch { work.actions.collect { actions -> _room.update { if(roomWork===work)it.copy(workActions=actions)else it } } }
+                scope.launch { work.agentOffers.collect { offers ->
+                    _room.update { if (roomWork === work) it.copy(agentOffers = offers) else it }
+                } }
                 scope.launch { work.error.collect { error -> if(error!=null)_room.update{if(roomWork===work)it.copy(workError=error)else it} } }
                 scope.launch(Dispatchers.IO) {
                     try {work.open()} catch(cancelled:CancellationException){throw cancelled}
@@ -9678,6 +9682,24 @@ class RoomViewModel @JvmOverloads constructor(
         sessionScope?.launch(Dispatchers.IO){try{if(!work.journal.state.value.ready)work.journal.refreshHistory();work.refreshActions();_room.update{if(roomWork===work)it.copy(workError=null)else it}}
             catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){_room.update{if(roomWork===work)it.copy(workError="Agent discovery could not be refreshed")else it}}}
+    }
+
+    suspend fun refreshRoomAgentOffers(roomId: String) {
+        val work = roomWork?.takeIf { _room.value.roomId == roomId }
+            ?: error("The room is still connecting.")
+        withContext(Dispatchers.IO) { work.refreshActions() }
+    }
+
+    suspend fun requestRoomAgent(roomId: String, offer: dev.forgesworn.kithmoot.session.RoomAgentOffer) {
+        val live = session?.takeIf { _room.value.roomId == roomId }
+            ?: error("The room changed.")
+        val work = roomWork ?: error("The room is still connecting.")
+        withContext(Dispatchers.IO) {
+            work.requestAgent(offer) {
+                session === live && roomWork === work && _room.value.movedOn == null &&
+                    live.participants.value.any { it.participant == offer.host }
+            }
+        }
     }
 
     // --- controls ------------------------------------------------------------

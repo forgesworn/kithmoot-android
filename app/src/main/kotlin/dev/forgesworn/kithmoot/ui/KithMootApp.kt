@@ -1320,6 +1320,8 @@ fun KithMootApp(
                     onReadVeilRoster = model::privateNodeVeilRoster,
                     onOpenVeilPolls = if (canManagePolls) ({ pollHost = model.openNodePollHost() }) else null,
                     onOpenIntroductions = if (canIntroduce) ({ introductionHost = model.openNodeIntroductions() }) else null,
+                    onRefreshAgentOffers = model::refreshRoomAgentOffers,
+                    onRequestAgent = model::requestRoomAgent,
                     introductionHints = introductionHints,
                     onMoveRoomToNode = model::moveCurrentRoomToNode,
                     filesLine = roomState.roomFilesLine ?: startState.files.roomLine(),

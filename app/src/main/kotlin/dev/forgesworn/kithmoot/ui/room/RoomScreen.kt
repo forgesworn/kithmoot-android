@@ -262,6 +262,8 @@ fun RoomScreen(
     onReadVeilRoster: suspend (String) -> String? = { null },
     onOpenVeilPolls: (() -> Unit)? = null,
     onOpenIntroductions: (() -> Unit)? = null,
+    onRefreshAgentOffers: (suspend (String) -> Unit)? = null,
+    onRequestAgent: (suspend (String, dev.forgesworn.kithmoot.session.RoomAgentOffer) -> Unit)? = null,
     introductionHints: Map<String, Boolean> = emptyMap(),
     onMoveRoomToNode: () -> Unit = {},
     onRetireNativeInvitation: ((NativeHostingState) -> Unit)? = null,
@@ -367,6 +369,8 @@ fun RoomScreen(
         onReadVeilRoster = onReadVeilRoster,
         onOpenVeilPolls = onOpenVeilPolls,
         onOpenIntroductions = onOpenIntroductions,
+        onRefreshAgentOffers = onRefreshAgentOffers,
+        onRequestAgent = onRequestAgent,
         introductionHints = introductionHints,
         onMoveRoomToNode = onMoveRoomToNode,
         onRetireNativeInvitation = onRetireNativeInvitation,
@@ -459,6 +463,8 @@ private class RoomScreenActions(
     val onReadVeilRoster: suspend (String) -> String?,
     val onOpenVeilPolls: (() -> Unit)?,
     val onOpenIntroductions: (() -> Unit)?,
+    val onRefreshAgentOffers: (suspend (String) -> Unit)?,
+    val onRequestAgent: (suspend (String, dev.forgesworn.kithmoot.session.RoomAgentOffer) -> Unit)?,
     val introductionHints: Map<String, Boolean>,
     val onMoveRoomToNode: () -> Unit,
     val onRetireNativeInvitation: ((NativeHostingState) -> Unit)?,
@@ -699,6 +705,24 @@ private fun RoomScreenContent(
     // Joining opens the call: there is no Call tab to go to afterwards.
     fun startOrJoin() { callOpen = true; workOpen = false; actions.onJoinCall() }
     val workAvailable = state.route.internet && !state.anonymous
+    val agentRoom = state.roomId?.takeIf {
+        workAvailable && !state.chatOnly && !state.privateConversation && state.nodeHosted == null &&
+            state.movedOn == null && !state.conferenceEnded && !actions.lockedCallOnly && !actions.inPictureInPicture &&
+            actions.onRefreshAgentOffers != null && actions.onRequestAgent != null
+    }
+    var agentInvitesOpen by remember(agentRoom) { mutableStateOf(false) }
+    val refreshAgents = actions.onRefreshAgentOffers
+    val requestAgent = actions.onRequestAgent
+    if (agentInvitesOpen && agentRoom != null && refreshAgents != null && requestAgent != null) {
+        val present = state.tiles.mapTo(mutableSetOf()) { it.participant }
+        RoomAgentInvitesDialog(
+            offers = state.agentOffers.filter { it.host in present },
+            refresh = { refreshAgents(agentRoom) },
+            request = { requestAgent(agentRoom, it) },
+            onUseRoomLink = if (shareAllowed()) ({ agentInvitesOpen = false; inviteOpen = true }) else null,
+            onDismiss = { agentInvitesOpen = false },
+        )
+    }
     val boardShown = workAvailable && (state.work.assignments.isNotEmpty() || workOpen)
     val narrowHeader = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 600
     val menuGroups = roomMenuGroups(
@@ -712,6 +736,7 @@ private fun RoomScreenContent(
         account = actions.accountMenu != null,
         veilPolls = actions.onOpenVeilPolls != null,
         introductions = actions.onOpenIntroductions != null,
+        agents = agentRoom != null,
     )
     var accountOpen by remember(state.roomId) { mutableStateOf(false) }
     var notifyOpen by rememberSaveable(state.roomId) { mutableStateOf(false) }
@@ -901,6 +926,7 @@ private fun RoomScreenContent(
                         RoomMenuItem.NOTIFICATIONS -> notifyOpen = true
                         RoomMenuItem.SEARCH -> { callOpen = false; workOpen = false; boardOpen = false; actions.onSearch() }
                         RoomMenuItem.INVITE -> if (shareAllowed()) inviteOpen = true
+                        RoomMenuItem.AGENTS -> agentInvitesOpen = true
                         RoomMenuItem.VEIL_POLLS -> actions.onOpenVeilPolls?.invoke()
                         RoomMenuItem.INTRODUCTIONS -> actions.onOpenIntroductions?.invoke()
                         RoomMenuItem.NEW_TASK -> { callOpen = false; workOpen = true }

@@ -75,15 +75,14 @@ internal fun presenceLine(participants: Collection<String>, agents: Set<String>)
 
 /** The ⋮ menu's items, in its three groups, as the web's room menu has them. */
 internal enum class RoomMenuItem(val label: String) {
-    ROOM_INFO("Room info"), SEARCH("Search in room"), ACCOUNT("Account…"), INVITE("Invite people…"), VEIL_POLLS("Veil polls…"), INTRODUCTIONS("Room introductions…"),
+    ROOM_INFO("Room info"), SEARCH("Search in room"), ACCOUNT("Account…"), INVITE("Invite people…"), AGENTS("Add an agent…"), VEIL_POLLS("Veil polls…"), INTRODUCTIONS("Room introductions…"),
     NOTIFICATIONS("Notifications"), NEW_TASK("New task…"), PIN("Pin"), UNPIN("Unpin"), ADD_TO_PROJECT("Add to project…"),
     LEAVE_ROOM("Leave room…"), LEAVE_PRIVATE("Leave private chat…"),
 }
 
 /**
  * What the ⋮ menu offers here, grouped as the dividers fall. An item shows
- * only when it applies. Not yet on Android, so not shown: Add an agent… and
- * End room for everyone.
+ * only when it applies.
  *
  * @param pinned null when the room is not saved on this phone, so cannot be pinned.
  */
@@ -99,12 +98,14 @@ internal fun roomMenuGroups(
     account: Boolean = false,
     veilPolls: Boolean = false,
     introductions: Boolean = false,
+    agents: Boolean = false,
 ): List<List<RoomMenuItem>> = listOf(
     buildList {
         add(RoomMenuItem.ROOM_INFO)
         if (narrow) add(RoomMenuItem.SEARCH)
         if (account) add(RoomMenuItem.ACCOUNT)
         if (canInvite && !privateChat) add(RoomMenuItem.INVITE)
+        if (agents && !privateChat) add(RoomMenuItem.AGENTS)
         if (veilPolls && !privateChat) add(RoomMenuItem.VEIL_POLLS)
         if (introductions && !privateChat) add(RoomMenuItem.INTRODUCTIONS)
     },
@@ -122,7 +123,7 @@ private fun RoomMenuItem.icon(muted: Boolean): ImageVector = when (this) {
     RoomMenuItem.ACCOUNT -> Icons.Outlined.AccountCircle
     RoomMenuItem.NOTIFICATIONS -> if (muted) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications
     RoomMenuItem.SEARCH -> Icons.Filled.Search
-    RoomMenuItem.INVITE, RoomMenuItem.INTRODUCTIONS -> Icons.Filled.PersonAdd
+    RoomMenuItem.INVITE, RoomMenuItem.AGENTS, RoomMenuItem.INTRODUCTIONS -> Icons.Filled.PersonAdd
     RoomMenuItem.VEIL_POLLS -> Icons.Outlined.HowToVote
     RoomMenuItem.NEW_TASK -> Icons.Outlined.TaskAlt
     RoomMenuItem.PIN, RoomMenuItem.UNPIN -> Icons.Outlined.PushPin

@@ -21,20 +21,46 @@ class RoomWorkTest {
             override fun subscribe(filters:List<Filter>)=incoming
             override suspend fun queryStored(filters:List<Filter>,timeoutMs:Long)=emptyList<NostrEvent>()
             override suspend fun publishConfirmed(event:NostrEvent,timeoutMs:Long):Boolean{sent.add(event);return true}
+            override suspend fun publishConfirmedGuarded(event: NostrEvent, generation: Long, stillAllowed: () -> Boolean, timeoutMs: Long): Boolean =
+                stillAllowed() && sent.add(event)
         }
         val storage=object:AssignmentStorage{var value:String?=null;override suspend fun load()=value;override suspend fun save(encrypted:String){value=encrypted}}
         val work=RoomWork(room,key,person,transport,storage,backgroundScope,now={200});work.open()
         assertEquals("{\"op\":\"catalogue?\"}",decodeChatEvent(sent.single(),room,key,200,channel="control")!!.body)
         val action=buildJsonObject{put("id","brief");put("label","Prepare a brief");put("description","Use the supplied objective");put("inputs",JsonArray(emptyList()))}
-        suspend fun announce(host:String=agent.participant,actions:JsonArray=JsonArray(listOf(action))) {
-            val control=buildJsonObject{put("op","catalogue");put("host",host);put("name","Rowan");put("agents",buildJsonArray{add(buildJsonObject{put("id","oathrun");put("name","Rowan");put("actions",actions)})});put("running",buildJsonArray{add(buildJsonObject{put("id","oathrun");put("participant",agent.participant)})})}
+        suspend fun announce(host:String=agent.participant,actions:JsonArray=JsonArray(listOf(action)),running:Boolean=true) {
+            val control=buildJsonObject {
+                put("op","catalogue"); put("host",host); put("name","Rowan")
+                put("agents",buildJsonArray {
+                    add(buildJsonObject { put("id","oathrun"); put("name","Rowan"); put("actions",actions) })
+                    add(buildJsonObject { put("id","helper"); put("name","Helper") })
+                })
+                put("running",buildJsonArray {
+                    if (running) add(buildJsonObject { put("id","oathrun"); put("participant",agent.participant) })
+                })
+            }
             incoming.emit(encodeChatEvent(control.toString(),agent.participant,agent.credential,room,key,agent.deviceSecretKey,200,channel="control"));runCurrent()
         }
         announce();assertEquals("brief",work.actions.value.single().id);assertEquals(agent.participant,work.actions.value.single().owner)
+        val (active, idle) = work.agentOffers.value
+        assertTrue(active.running)
+        assertFalse(idle.running)
+        assertFailsWith<IllegalStateException> { work.requestAgent(idle) { false } }
         announce(host=person.participant,actions=JsonArray(emptyList()));assertEquals(1,work.actions.value.size,"Another host cannot withdraw this agent's catalogue")
         announce(actions=JsonArray(emptyList()));assertTrue(work.actions.value.isEmpty())
         assertTrue(work.journal.state.value.assignments.isEmpty());assertEquals(1,sent.size,"Discovery never publishes an assignment")
+        work.requestAgent(idle) { true }
+        work.requestAgent(active) { true }
+        val requests = sent.drop(1).map { event ->
+            Json.parseToJsonElement(decodeChatEvent(event,room,key,200,channel="control")!!.body).jsonObject
+        }
+        assertEquals(listOf("invite", "dismiss"), requests.map { it.assignmentText("op") })
+        assertEquals(listOf("helper", "oathrun"), requests.map { it.assignmentText("agent") })
+        assertTrue(requests.all { it.assignmentText("host") == agent.participant })
+        announce(running = false)
+        assertFailsWith<IllegalStateException> { work.requestAgent(active) { true } }
         work.close();announce();assertTrue(work.actions.value.isEmpty())
+        assertTrue(work.agentOffers.value.isEmpty())
         assertFailsWith<IllegalStateException>{work.refreshActions()}
     }
     @Test fun `node destination is delivered as authenticated encrypted room control with no room key in the descriptor`():Unit=runTest {
