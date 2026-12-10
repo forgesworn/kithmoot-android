@@ -24,16 +24,17 @@ import dev.forgesworn.kithmoot.R
 import dev.forgesworn.kithmoot.session.*
 
 @Composable
-fun PackEmoji(emoji: String, modifier: Modifier = Modifier) {
+fun PackEmoji(emoji: String, modifier: Modifier = Modifier, standardStyle: TextStyle = MaterialTheme.typography.bodyLarge) {
     familiarArtworkDrawable(emoji)?.let { drawable ->
-        Image(painterResource(drawable), familiarEmojiTitle(emoji) ?: emoji, modifier)
+        val name = familiarEmojiTitle(emoji) ?: emoji
+        Image(painterResource(drawable), emojiMeaning(emoji)?.let { "$name. $it" } ?: name, modifier)
         return
     }
     if (isOriginalEmoji(emoji)) {
         Image(painterResource(originalArtworkDrawable(emoji.removePrefix(":km_").removeSuffix(":"))), ORIGINAL_EMOJIS.first { it.first == emoji }.second, modifier)
         return
     }
-    if (!isCultEmoji(emoji)) { Text(emoji, modifier); return }
+    if (!isCultEmoji(emoji)) { Text(emoji, modifier, style = standardStyle); return }
     val id = when (emoji) { ":600_facepalm:" -> R.drawable.cult_600_facepalm; ":600_moon:" -> R.drawable.cult_600_moon; ":600_laser:" -> R.drawable.cult_600_laser; else -> R.drawable.cult_600 }
     val moving = emoji in setOf(":600_spin:", ":600_rainbow:") && ValueAnimator.areAnimatorsEnabled()
     val turn = if (moving) {
@@ -51,8 +52,18 @@ fun PackEmoji(emoji: String, modifier: Modifier = Modifier) {
 
 @Composable
 fun PackMessageText(body: String, modifier: Modifier = Modifier, style: TextStyle = MaterialTheme.typography.bodyLarge, color: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface,
-    linkColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary) {
-    if (isCultEmoji(body.trim()) || isOriginalEmoji(body.trim()) || (body.trim().startsWith(":fs_") && familiarArtworkDrawable(body.trim()) != null)) { PackEmoji(body.trim(), modifier.size(144.dp)); return }
+    linkColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary, allowStandaloneEmoji: Boolean = true) {
+    val trimmed = body.trim()
+    val sticker = isCultEmoji(trimmed) || isOriginalEmoji(trimmed)
+    val artwork = familiarArtworkDrawable(trimmed) != null
+    val unicode = EmojiCatalog.name(trimmed)
+    if (allowStandaloneEmoji && (sticker || artwork || unicode != null)) {
+        Column(modifier) {
+            PackEmoji(trimmed, Modifier.size(if (sticker) 144.dp else 80.dp), standardStyle = TextStyle(fontSize = 60.sp))
+            emojiDisplayName(trimmed)?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = color) }
+        }
+        return
+    }
     // Links are split before artwork so emoji inside a URL stays copyable and tappable.
     val text = AnnotatedString.Builder()
     val codes = mutableSetOf<String>()

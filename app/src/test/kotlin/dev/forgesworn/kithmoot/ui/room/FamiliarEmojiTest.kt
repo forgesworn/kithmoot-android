@@ -12,10 +12,11 @@ class FamiliarEmojiTest {
         val choices = emojiPickerEntries(EmojiSection.FAMILIAR, "", 3, false)
         assertEquals(listOf("👍🏽", "👎🏽"), choices.take(2).map { it.first })
         assertEquals("👍🏽", emojiForSkinTone("👍", 3))
-        assertEquals("😂", emojiForSkinTone("😂", 3))
+        assertEquals(":fs_face_tears_of_joy_medium:", emojiForSkinTone("😂", 3))
         assertTrue("👎" in REACTION_EMOJIS)
         assertTrue(choices.all { EmojiCatalog.accepts(it.first) })
-        assertTrue(choices.none { it.first.startsWith(":") })
+        assertTrue(choices.any { it.first == ":fs_face_tears_of_joy_medium:" })
+        assertTrue(choices.filter { it.first.startsWith(":") }.all { (code, _) -> code.startsWith(":fs_face_") })
         assertEquals(FAMILIAR_ART.filter { it.category != "forgesworn" }.map { it.emoji }.distinct().size, choices.size)
         val upDrawables = listOf(R.drawable.fm_thumbs_up, R.drawable.fm_thumbs_up_tone1, R.drawable.fm_thumbs_up_tone2, R.drawable.fm_thumbs_up_tone3, R.drawable.fm_thumbs_up_tone4, R.drawable.fm_thumbs_up_tone5)
         val downDrawables = listOf(R.drawable.fm_thumbs_down, R.drawable.fm_thumbs_down_tone1, R.drawable.fm_thumbs_down_tone2, R.drawable.fm_thumbs_down_tone3, R.drawable.fm_thumbs_down_tone4, R.drawable.fm_thumbs_down_tone5)
@@ -50,11 +51,11 @@ class FamiliarEmojiTest {
             assertEquals(art.getValue("sha256").jsonPrimitive.content, digest, slug)
         }
     }
-    @Test fun `room artwork is selectable and renderable locally in both collections`() {
+    @Test fun `room artwork is selectable and renderable in separate collections`() {
         val manifest = Json.parseToJsonElement(File("src/main/assets/emoji/room-art.json").readText()).jsonObject
         val icons = manifest.getValue("icons").jsonArray
         assertEquals(ROOM_ART.map { it.emoji }, icons.map { it.jsonObject.getValue("emoji").jsonPrimitive.content })
-        for ((section, count) in listOf(EmojiSection.RABBIT_HOLE to 8, EmojiSection.ROOM_SIGNALS to 39)) {
+        for ((section, count) in listOf(EmojiSection.RABBIT_HOLE to 8, EmojiSection.AVAILABILITY to 10, EmojiSection.NEURODIVERSITY to 30, EmojiSection.PRIDE to 32)) {
             val choices = emojiPickerEntries(section, "", 0, false)
             assertEquals(count, choices.size)
             assertTrue(choices.all { (code, _) -> EmojiCatalog.accepts(code) && familiarArtworkDrawable(code) != null })
@@ -62,8 +63,17 @@ class FamiliarEmojiTest {
         val busy = ":fs_room_signals_busy:"
         assertEquals("Busy", familiarEmojiTitle(busy))
         assertEquals(listOf(busy), artworkMatches("I am $busy.").map { it.value })
+        assertTrue(emojiPickerEntries(EmojiSection.NEURODIVERSITY, "", 0, false).none { it.first == busy })
+        assertEquals(listOf("🏳️‍🌈"), artworkMatches("Pride 🏳️‍🌈").map { it.value })
+        val face = emojiForSkinTone("😄", 3)
+        assertEquals(":fs_face_happy_medium:", face)
+        assertTrue(EmojiCatalog.accepts(face) && familiarArtworkDrawable(face) != null)
+        assertEquals(listOf(face), artworkMatches("Happy $face").map { it.value })
         assertTrue(emojiPickerEntries(EmojiSection.FAMILIAR, "happy stimming", 0, false).any { it.first == ":fs_room_signals_happy_stimming:" })
-        for (entry in icons) {
+        val library = Json.parseToJsonElement(File("src/main/assets/emoji/emoji-library.json").readText()).jsonObject
+        val libraryIcons = library.getValue("icons").jsonArray
+        assertEquals(EMOJI_LIBRARY.map { it.emoji }, libraryIcons.map { it.jsonObject.getValue("emoji").jsonPrimitive.content })
+        for (entry in icons + libraryIcons) {
             val art = entry.jsonObject
             val name = art.getValue("file").jsonPrimitive.content
             val bytes = File("src/main/res/drawable-nodpi/$name").readBytes()
@@ -119,8 +129,10 @@ class FamiliarEmojiTest {
         val link = splitLinks("https://example.test/:fs_kithmoot:/₿").single()
         assertTrue(link is MessageToken.Link)
     }
-    @Test fun `all Unicode remains searchable while flags are hidden and member picker stays locked`() {
-        assertTrue(emojiPickerEntries(EmojiSection.UNICODE, "flag", 0, false).isEmpty())
+    @Test fun `flag search finds the Pride pack and the member picker stays locked`() {
+        val flags = EMOJI_LIBRARY.filter { it.category == "Pride" && it.title.endsWith(" flag") }.map { it.emoji }
+        assertEquals(23, flags.size)
+        assertEquals(flags, emojiPickerEntries(EmojiSection.UNICODE, "flag", 0, false).map { it.first })
         val familiar = FAMILIAR_ART.map { it.emoji }.toSet()
         val unicode = emojiPickerEntries(EmojiSection.UNICODE, "", 0, false)
         assertTrue(unicode.size > 1_000)

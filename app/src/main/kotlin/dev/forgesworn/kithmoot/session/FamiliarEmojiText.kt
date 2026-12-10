@@ -4,12 +4,12 @@ package dev.forgesworn.kithmoot.session
 data class ArtworkMatch(val start: Int, val end: Int, val value: String)
 
 private val familiarUnicode: Set<String> by lazy {
-    FAMILIAR_ART.flatMap { art ->
+    (FAMILIAR_ART + EMOJI_LIBRARY.filterNot { it.emoji.startsWith(":") }).flatMap { art ->
         val variants = if (art.toneable) HUMAN_SKIN_TONES.indices.map { withSkinTone(art.emoji, it) } else listOf(art.emoji)
         variants.flatMap { listOf(it, it.replace("\uFE0F", "")) }
     }.toSet()
 }
-private val artworkShortcodes by lazy { ((CULT_EMOJIS + ORIGINAL_EMOJIS).map { it.first } + (FAMILIAR_ART + ROOM_ART).filter { it.emoji.startsWith(":") }.map { it.emoji }).toSet() }
+private val artworkShortcodes by lazy { ((CULT_EMOJIS + ORIGINAL_EMOJIS).map { it.first } + (FAMILIAR_ART + ROOM_ART + EMOJI_LIBRARY).filter { it.emoji.startsWith(":") }.map { it.emoji }).toSet() }
 
 /**
  * Only replace a whole Unicode sequence. In particular, a recognised hand in an
@@ -59,6 +59,15 @@ fun familiarEmojiTitle(emoji: String): String? {
     val base = buildString {
         emoji.codePoints().forEach { cp -> if (cp != 0xFE0F && cp !in 0x1F3FB..0x1F3FF) appendCodePoint(cp) }
     }
-    return FAMILIAR_ART.firstOrNull { it.emoji.replace("\uFE0F", "") == base }?.title
+    return libraryTitles[base] ?: FAMILIAR_ART.firstOrNull { it.emoji.replace("\uFE0F", "") == base }?.title
         ?: ROOM_ART.firstOrNull { it.emoji == base }?.title
 }
+
+private val libraryTitles by lazy { EMOJI_LIBRARY.associate { it.emoji.replace("\uFE0F", "") to it.title } }
+
+fun emojiMeaning(emoji: String): String? = roomEmojiDescriptions[emoji] ?: libraryEmojiDescriptions[emoji]
+
+fun emojiDisplayName(emoji: String): String? = familiarEmojiTitle(emoji)
+    ?: ORIGINAL_EMOJIS.firstOrNull { it.first == emoji }?.second
+    ?: CULT_EMOJIS.firstOrNull { it.first == emoji }?.second
+    ?: EmojiCatalog.name(emoji)

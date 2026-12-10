@@ -4,7 +4,8 @@ import dev.forgesworn.kithmoot.session.*
 
 internal enum class EmojiSection(val title: String) {
     FAMILIAR("Familiar"), FORGESWORN("ForgeSworn"), CHARACTERS("Characters"),
-    RABBIT_HOLE("Rabbit hole"), ROOM_SIGNALS("Room Signals"), MEMBER("600"), UNICODE("More emoji"),
+    RABBIT_HOLE("Rabbit hole"), PRIDE("Pride"), NEURODIVERSITY("Neurodiversity"),
+    AVAILABILITY("Availability"), MEMBER("600"), UNICODE("More emoji"),
 }
 internal val SKIN_TONE_NAMES = listOf("Classic yellow", "Light skin", "Medium-light skin", "Medium skin", "Medium-dark skin", "Dark skin")
 
@@ -12,10 +13,11 @@ internal val SKIN_TONE_NAMES = listOf("Classic yellow", "Light skin", "Medium-li
 internal fun emojiPickerEntries(section: EmojiSection, query: String, tone: Int, memberPack: Boolean): List<Pair<String, String>> {
     fun entries(artwork: List<FamiliarArt>) = artwork.sortedBy {
         when (it.emoji.replace("\uFE0F", "")) { "👍" -> -2; "👎" -> -1; else -> 0 }
-    }.map { (if (it.toneable) withSkinTone(it.emoji, tone) else it.emoji) to it.keywords }
+    }.map { emojiForSkinTone(it.emoji, tone) to "${it.title} ${it.keywords}" }
     val familiar = entries(FAMILIAR_ART.filter { it.category != "forgesworn" })
     val brands = entries(FAMILIAR_ART.filter { it.category == "forgesworn" })
-    val allFamiliar = familiar + brands + entries(ROOM_ART)
+    val sections = ROOM_ART + EMOJI_LIBRARY.filter { it.category != "Faces" }
+    val allFamiliar = familiar + brands + entries(sections)
     val characters = ORIGINAL_EMOJIS
     val memberChoices = if (memberPack) CULT_EMOJIS else emptyList()
     val standard = if (section == EmojiSection.UNICODE || query.isNotBlank()) EmojiCatalog.entries.filterNot { it.second.contains("flag", true) } else emptyList()
@@ -23,7 +25,8 @@ internal fun emojiPickerEntries(section: EmojiSection, query: String, tone: Int,
         EmojiSection.FAMILIAR -> familiar
         EmojiSection.FORGESWORN -> brands
         EmojiSection.CHARACTERS -> characters
-        EmojiSection.RABBIT_HOLE, EmojiSection.ROOM_SIGNALS -> entries(ROOM_ART.filter { it.category == section.title })
+        EmojiSection.RABBIT_HOLE, EmojiSection.PRIDE, EmojiSection.NEURODIVERSITY, EmojiSection.AVAILABILITY ->
+            entries(sections.filter { it.category == section.title })
         EmojiSection.MEMBER -> memberChoices
         EmojiSection.UNICODE -> standard
     }
@@ -32,7 +35,7 @@ internal fun emojiPickerEntries(section: EmojiSection, query: String, tone: Int,
 }
 
 internal fun emojiForSkinTone(emoji: String, tone: Int): String =
-    if (FAMILIAR_ART.any { it.emoji == emoji && it.toneable }) withSkinTone(emoji, tone) else emoji
+    faceToneArtwork[emoji.replace("\uFE0F", "") to tone] ?: withSkinTone(emoji, tone)
 
 internal fun emojiPickerDescription(emoji: String, keywords: String): String =
-    "$emoji ${familiarEmojiTitle(emoji) ?: keywords}"
+    "$emoji ${emojiDisplayName(emoji) ?: keywords}"

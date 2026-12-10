@@ -36,7 +36,7 @@ internal enum class ArtworkTab(val title: String) { EMOJI("Emoji"), STICKERS("St
 /** Only known local artwork can enter recents; membership controls the picker, not received messages. */
 internal fun visibleRecentEmoji(values: List<String>, memberPack: Boolean): List<String> = values
     .filter { value -> EmojiCatalog.accepts(value) && (memberPack || CULT_EMOJIS.none { it.first == value }) &&
-        EmojiCatalog.entries.none { it.first == value && it.second.contains("flag", true) } }
+        (familiarEmojiTitle(value) != null || !EmojiCatalog.name(value).orEmpty().contains("flag", true)) }
     .distinct().take(24)
 
 @Composable
@@ -136,7 +136,7 @@ internal fun ArtworkTray(
                         }
                     }
                     Box {
-                        IconButton(onClick = { toneOpen = true }, modifier = Modifier.semantics { contentDescription = "Hand colour: ${SKIN_TONE_NAMES[skinTone]}" }) { PackEmoji(withSkinTone("👍", skinTone), Modifier.size(28.dp)) }
+                        IconButton(onClick = { toneOpen = true }, modifier = Modifier.semantics { contentDescription = "Skin tone: ${SKIN_TONE_NAMES[skinTone]}" }) { PackEmoji(withSkinTone("👍", skinTone), Modifier.size(28.dp)) }
                         DropdownMenu(toneOpen, { toneOpen = false }) {
                             HUMAN_SKIN_TONES.indices.forEach { tone -> DropdownMenuItem(text = { Text(SKIN_TONE_NAMES[tone]) }, leadingIcon = { PackEmoji(withSkinTone("👍", tone), Modifier.size(28.dp)) }, onClick = { onSkinTone(tone); toneOpen = false }) }
                         }
@@ -148,13 +148,23 @@ internal fun ArtworkTray(
                 val choices = if (recentOpen && query.isBlank()) visibleRecentEmoji(recents, member).map { it to "" }
                     else emojiPickerEntries(section, query, skinTone, member)
                 if (choices.isEmpty()) Text(if (recentOpen && query.isBlank()) "Your recently used emoji appear here." else "No matching emoji.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
-                LazyVerticalGrid(GridCells.Adaptive(48.dp), Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(4.dp)) {
+                val named = section != EmojiSection.UNICODE || query.isNotBlank() || recentOpen
+                LazyVerticalGrid(GridCells.Adaptive(if (named) 76.dp else 48.dp), Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(4.dp)) {
                     items(choices, key = { it.first }) { (emoji, words) ->
-                        Box(Modifier.height(48.dp).clickable {
+                        Column(Modifier.heightIn(min = if (named) 74.dp else 48.dp).clickable {
                             chooseEmoji(emoji)
                             recents = (listOf(emoji) + recents).distinct().take(24)
                             preferences.edit().putString("emoji", recents.joinToString("|")).apply()
-                        }.semantics { contentDescription = emojiPickerDescription(emoji, words) }, contentAlignment = Alignment.Center) { PackEmoji(emoji, Modifier.size(36.dp)) }
+                        }.padding(4.dp).semantics { contentDescription = emojiPickerDescription(emoji, words) },
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            PackEmoji(emoji, Modifier.size(36.dp))
+                            if (named && (familiarArtworkDrawable(emoji) != null || isOriginalEmoji(emoji) || isCultEmoji(emoji))) {
+                                emojiDisplayName(emoji)?.let { name ->
+                                    Text(name.substringBefore(" ("), style = MaterialTheme.typography.labelSmall,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                }
+                            }
+                        }
                     }
                 }
             } else {
