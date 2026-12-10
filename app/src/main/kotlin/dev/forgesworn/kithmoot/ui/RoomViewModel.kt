@@ -1053,6 +1053,7 @@ private val nip77Writes = Dispatchers.IO.limitedParallelism(1)
 /** How long starting a private conversation waits for the two DM relay lists. */
 private const val DM_RELAY_LOOKUP_MS = 2_500L
 /** Said when the person pressed Stop upload, however the work in progress ended. */
+private const val BOTHY_UPLOAD_UNAVAILABLE = "This room uses Bothy. Private file uploads are unavailable on Android."
 private const val UPLOAD_STOPPED = "Upload stopped. Nothing was sent to the conversation."
 /** How long a contact card this phone hands out is good for. */
 private const val CARD_TTL_SECONDS = 7L * 24 * 60 * 60
@@ -10366,11 +10367,13 @@ class RoomViewModel @JvmOverloads constructor(
     fun prepareRecordingStorage(id: String, chosen: String) {
         val room = _room.value.roomId
         if (currentRoomStorage() != null) return note(dev.forgesworn.kithmoot.session.GROUP_ROOM_RECORDINGS)
+        if (roomHasLinkFileRoute(room)) return note(BOTHY_UPLOAD_UNAVAILABLE)
         if (_room.value.mediaBusy) return
         val scope = sessionScope ?: return
         _room.update { it.copy(mediaBusy = true, chatSendError = null, recordingStorageChoice = null) }
         scope.launch(Dispatchers.IO) {
             try {
+                check(!roomIsShelteredForFiles(room)) { BOTHY_UPLOAD_UNAVAILABLE }
                 val draft = recordingApplication.recordingShareDrafts.selected(id, room)
                 val origin = chosenMediaStorage(chosen)
                 check(draft.storageOrigin == null || draft.storageOrigin == origin) { "This draft is already bound to its chosen storage server" }
@@ -10392,8 +10395,9 @@ class RoomViewModel @JvmOverloads constructor(
             return note("Choose and authorise this recording's storage server before Upload.")
         // A room that keeps its files on its own storage never sends a recording to this device's server.
         if (currentRoomStorage() != null) return note(dev.forgesworn.kithmoot.session.GROUP_ROOM_RECORDINGS)
+        if (roomHasLinkFileRoute(room)) return note(BOTHY_UPLOAD_UNAVAILABLE)
         fun permitted(): Boolean = session === live && _room.value.roomId == room && currentRoomStorage() == null &&
-            _room.value.route.internet && !_room.value.anonymous &&
+            !roomHasLinkFileRoute(room) && _room.value.route.internet && !_room.value.anonymous &&
             !dev.forgesworn.kithmoot.protocol.conferenceEnded(_room.value.endsAt, epochSeconds())
         if (!permitted()) return note("Recording uploads need an active original room with Internet enabled.")
         if (_room.value.mediaBusy) return
@@ -10406,7 +10410,7 @@ class RoomViewModel @JvmOverloads constructor(
                     val ownerJob = currentCoroutineContext().get(Job)!!
                     val owned = dev.forgesworn.kithmoot.media.recording.RecordingUploadRequest(
                         recordingApplication.recordingShareDrafts, recordingApplication.recordingUploadJournal,
-                        id, room, origin, { ownerJob.isActive && permitted() },
+                        id, room, origin, { ownerJob.isActive && permitted() && !roomIsShelteredForFiles(room) },
                         client = recordingUploadClient,
                     )
                     // Install cancellation cleanup before the blocking PUT.
@@ -12008,9 +12012,11 @@ class RoomViewModel @JvmOverloads constructor(
     private fun currentRoomStorage(): dev.forgesworn.kithmoot.protocol.RoomStorageRecord? =
         savedRoom?.takeIf { it.id == _room.value.roomId && !it.anonymous }?.roomStorageRecord
 
+    private fun roomHasLinkFileRoute(roomId: String): Boolean =
+        savedRoom?.takeIf { it.id == roomId }?.relays.orEmpty().any(LinkRelayAddress::looksLikeLink)
+
     private fun roomIsShelteredForFiles(roomId: String): Boolean =
-        linkConsents.all().any { it.roomId == roomId } ||
-            savedRoom?.takeIf { it.id == roomId }?.relays.orEmpty().any(LinkRelayAddress::looksLikeLink)
+        roomHasLinkFileRoute(roomId) || linkConsents.all().any { it.roomId == roomId }
 
     /** Load this device's grants for the room off the main thread, then follow its storage. */
     private fun startGroupFiles(record: SavedRoom, who: dev.forgesworn.kithmoot.session.RoomIdentity, work: RoomWork, scope: CoroutineScope) {
@@ -12504,6 +12510,7 @@ class RoomViewModel @JvmOverloads constructor(
         check(session === live) { "The room changed. $again" }
         // The last word: a room that names its own storage never sends a file to this device's server.
         check(currentRoomStorage() == null) { "This room keeps its files on the group’s own storage. $again" }
+        check(!roomIsShelteredForFiles(roomId)) { BOTHY_UPLOAD_UNAVAILABLE }
         val at = epochSeconds(); val ends = _room.value.endsAt
         check(ends == null || ends > at) { "This room has ended." }
         val key = live.identity.deviceSecretKey
@@ -12511,6 +12518,9 @@ class RoomViewModel @JvmOverloads constructor(
         val deletion = mediaAuthorisation("delete", hash, origin, key, at, (ends ?: (at + 31_536_000)) + 2_592_000)
         ledger.begin(hash)
         ledger.record(roomId, origin, hash, deletion)
+        check(session === live && currentRoomStorage() == null && !roomIsShelteredForFiles(roomId)) {
+            "Where this room keeps files changed. $again"
+        }
         val attachment = send(auth)
         ensureActive()
         check(session === live && !dev.forgesworn.kithmoot.protocol.conferenceEnded(_room.value.endsAt, epochSeconds())) { "The room changed or ended while uploading. The file will be deleted." }
@@ -12554,6 +12564,7 @@ class RoomViewModel @JvmOverloads constructor(
                 return _room.update { it.copy(chatSendError = dev.forgesworn.kithmoot.session.GROUP_NO_STORAGE, fileNotice = null, filesOff = null) }
             is dev.forgesworn.kithmoot.session.RoomFiles.Device -> Unit
         }
+        if (roomHasLinkFileRoute(_room.value.roomId)) return note(BOTHY_UPLOAD_UNAVAILABLE)
         when (val destination = roomFiles.destination) {
             is dev.forgesworn.kithmoot.session.FileDestination.Server -> uploadChatFile(uri, destination.origin)
             is dev.forgesworn.kithmoot.session.FileDestination.Default ->
@@ -12758,6 +12769,10 @@ class RoomViewModel @JvmOverloads constructor(
             return
         }
         val toGroup = roomFiles is dev.forgesworn.kithmoot.session.RoomFiles.Group
+        if (asDocument && !toGroup && roomHasLinkFileRoute(_room.value.roomId)) {
+            _room.update { it.copy(chatSendError = "Shorten this message. $BOTHY_UPLOAD_UNAVAILABLE") }
+            return
+        }
         val destination = (roomFiles as? dev.forgesworn.kithmoot.session.RoomFiles.Device)?.destination
         val storage = (destination as? dev.forgesworn.kithmoot.session.FileDestination.Server)?.origin
         if (asDocument) {
