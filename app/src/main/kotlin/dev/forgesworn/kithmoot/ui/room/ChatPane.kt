@@ -619,8 +619,8 @@ fun ChatPane(
                             },
                             contentColor = bubbleInk,
                             border = when {
-                                poll != null && mine -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-                                poll != null || tokens.highContrast -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                tokens.highContrast -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                poll != null -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                 else -> null
                             },
                             // A followed quote's original is ringed just outside its bubble, clear of

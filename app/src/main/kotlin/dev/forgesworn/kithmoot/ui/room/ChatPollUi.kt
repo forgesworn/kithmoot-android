@@ -2,6 +2,7 @@ package dev.forgesworn.kithmoot.ui.room
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,16 +17,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,8 +41,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.session.ChatPoll
@@ -50,6 +52,7 @@ import dev.forgesworn.kithmoot.session.MAX_CHAT_POLL_OPTIONS
 import dev.forgesworn.kithmoot.session.MAX_CHAT_POLL_QUESTION_LENGTH
 import dev.forgesworn.kithmoot.session.trimPollText
 import dev.forgesworn.kithmoot.ui.share
+import dev.forgesworn.kithmoot.ui.theme.kithMoot
 
 @Composable
 internal fun CreateChatPollDialog(
@@ -105,9 +108,12 @@ internal fun InlineChatPoll(result: ChatPollResult, canVote: Boolean, onVote: ((
     val colours = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     val total = result.counts.sum()
-    val shape = RoundedCornerShape(10.dp)
+    val highContrast = MaterialTheme.kithMoot.highContrast
+    val outline = if (highContrast) colours.outline else colours.outlineVariant
+    val countStyle = type.labelMedium.copy(fontFeatureSettings = "tnum")
+    val shape = RoundedCornerShape(12.dp)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        Text(result.poll.question, style = type.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(result.poll.question, style = type.titleMedium, fontWeight = FontWeight.Bold)
         Column(
             if (onVote != null) Modifier.selectableGroup() else Modifier,
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -123,9 +129,9 @@ internal fun InlineChatPoll(result: ChatPollResult, canVote: Boolean, onVote: ((
                 )
                 Surface(
                     shape = shape,
-                    color = if (selected) lerp(colours.surfaceContainerHigh, colours.primary, 0.10f) else colours.surfaceContainerHigh,
+                    color = if (selected) lerp(colours.surface, colours.primary, 0.10f) else colours.surfaceContainer,
                     contentColor = colours.onSurface,
-                    border = BorderStroke(1.dp, if (selected) colours.primary else colours.outline),
+                    border = BorderStroke(1.dp, if (selected) colours.primary else outline),
                     modifier = Modifier.fillMaxWidth().clip(shape).then(interaction),
                 ) {
                     Row(
@@ -134,15 +140,35 @@ internal fun InlineChatPoll(result: ChatPollResult, canVote: Boolean, onVote: ((
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (onVote != null || selected) {
-                            RadioButton(selected = selected, onClick = null, enabled = canVote || onVote == null)
+                            Box(
+                                Modifier.size(19.dp).clip(CircleShape).then(
+                                    if (selected) Modifier.background(colours.primary)
+                                    else Modifier.border(1.dp, colours.outline, CircleShape),
+                                ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = colours.onPrimary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(option, Modifier.weight(1f), style = type.bodyMedium, fontWeight = FontWeight.Medium)
-                                Text(pollVoteCount(votes), style = type.labelMedium, color = colours.onSurfaceVariant)
+                                Text(pollVoteCount(votes), style = countStyle, color = colours.onSurfaceVariant)
                             }
-                            Box(Modifier.fillMaxWidth().height(4.dp).clip(shape).background(colours.outlineVariant)) {
-                                if (total > 0) Box(Modifier.fillMaxWidth(votes.toFloat() / total).height(4.dp).background(colours.primary))
+                            Box(Modifier.fillMaxWidth().height(4.dp).background(outline, CircleShape)) {
+                                if (votes > 0) {
+                                    Box(
+                                        Modifier.fillMaxWidth(votes.toFloat() / total).height(4.dp)
+                                            .background(colours.primary, CircleShape),
+                                    )
+                                }
                             }
                         }
                     }
