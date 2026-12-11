@@ -51,8 +51,8 @@ class CadenceUiTest {
             ui.onNodeWithText("Privacy and connection").performClick()
             ui.onNodeWithText("Show settings and privacy details").performScrollTo().performClick()
             ui.onNodeWithText("Quiet schedule · active").performScrollTo().assertIsDisplayed()
-            ui.onNodeWithText("2 queued · 1 sent · 0 failed", substring = true).assertIsDisplayed()
-            ui.onNodeWithText("Stop").performClick()
+            ui.onNodeWithText("2 queued · 1 sent · 0 failed", substring = true).performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("Stop").performScrollTo().performClick()
             ui.runOnIdle { assertEquals(1, stopped) }
         }
     }

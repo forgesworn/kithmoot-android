@@ -9,12 +9,12 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.espresso.Espresso
 import android.graphics.Bitmap
 import java.io.File
 import dev.forgesworn.kithmoot.MainActivity
@@ -105,7 +105,9 @@ class RoomWorkspaceUiTest {
                 assertEquals(0, mediaRequests)
             }
             ui.onNodeWithText("Clear").performClick()
-            Espresso.closeSoftKeyboard()
+            scenario.onActivity { activity ->
+                WindowCompat.getInsetsController(activity.window, activity.window.decorView).hide(WindowInsetsCompat.Type.ime())
+            }
             messageList.performScrollToNode(hasText("Update 5"))
             ui.onNodeWithText("Update 5").assertIsDisplayed()
             ui.onNodeWithText("Return").performClick()
@@ -122,7 +124,9 @@ class RoomWorkspaceUiTest {
             ui.onNodeWithText("Sounds good 👍").performTouchInput { longClick() }
             ui.onNodeWithText("Reply").performClick()
             ui.onNodeWithText("Say something").performTextInput("Only for this visit")
-            Espresso.closeSoftKeyboard()
+            scenario.onActivity { activity ->
+                WindowCompat.getInsetsController(activity.window, activity.window.decorView).hide(WindowInsetsCompat.Type.ime())
+            }
             ui.onNodeWithText("Return").performClick()
             ui.onNodeWithText("Chat").performClick()
             ui.onNodeWithContentDescription("Stop replying").assertIsDisplayed()
