@@ -17,6 +17,8 @@ coreKtx = "1.15.0"
 activityCompose = "1.9.3"
 lifecycle = "2.8.7"
 cameraX = "1.4.1"
+# 1.9.x exposes the writable-channel muxer and supports compileSdk 35.
+media3 = "1.9.3"
 # Reviewed bundled camera inference; transport telemetry is excluded.
 mediapipeTasksVision = "0.10.35"
 composeBom = "2024.12.01"
@@ -57,6 +59,7 @@ androidx-camera-core = { group = "androidx.camera", name = "camera-core", versio
 androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "cameraX" }
 androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "cameraX" }
 androidx-camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "cameraX" }
+androidx-media3-muxer = { group = "androidx.media3", name = "media3-muxer", version.ref = "media3" }
 mediapipe-tasks-vision = { group = "com.google.mediapipe", name = "tasks-vision", version.ref = "mediapipeTasksVision" }
 androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestExtJunit" }
 espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }

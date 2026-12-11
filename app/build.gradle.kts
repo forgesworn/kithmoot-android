@@ -438,6 +438,7 @@ dependencies {
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
+    implementation(libs.androidx.media3.muxer)
     // Bundled selfie model: on-device inference, without a Play service or
     // runtime model download. MediaPipe's tasks-core depends on
     // com.google.android.datatransport for usage telemetry; it is excluded and

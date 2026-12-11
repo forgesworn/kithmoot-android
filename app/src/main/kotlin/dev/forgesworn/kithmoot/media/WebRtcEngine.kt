@@ -8,6 +8,7 @@ import dev.forgesworn.kithmoot.session.CALL_PROFILE_2
 import dev.forgesworn.kithmoot.session.CALL_PROFILE_2_ENABLED
 import dev.forgesworn.kithmoot.session.Roles
 import dev.forgesworn.kithmoot.session.RoomSession
+import dev.forgesworn.kithmoot.media.broadcast.ProgrammeEncoder
 import dev.forgesworn.kithmoot.media.recording.CallAudioCapture
 import dev.forgesworn.kithmoot.media.recording.AacRecordingFile
 import dev.forgesworn.kithmoot.media.recording.ComposedAvRecordingFile
@@ -24,12 +25,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import org.webrtc.AudioTrack
 import org.webrtc.DefaultVideoDecoderFactory
@@ -230,6 +234,7 @@ class WebRtcEngine(
     @Volatile internal var microphoneGate: MicrophoneGateSettings? = null
     private val recordingLock = Any()
     @Volatile private var audioRecording: CallAudioCapture? = null
+    @Volatile private var programmeCapture: CallAudioCapture? = null
     private var recordingVideo: RecordingVideoScene? = null
     private var recordingInputs: Map<AudioTrack, Double> = emptyMap()
     private var recordingLocalAllowed = false
@@ -341,7 +346,9 @@ class WebRtcEngine(
                 // The buffer now contains exactly the outgoing, post-mute
                 // microphone/app mix. Never tap the raw microphone above.
                 val bits = if (format == android.media.AudioFormat.ENCODING_PCM_16BIT) 16 else 0
-                audioRecording?.localSamples(buffer, bits, rate, channels, if (channels > 0) bytes / (2 * channels) else 0)
+                val frames = if (channels > 0) bytes / (2 * channels) else 0
+                audioRecording?.localSamples(buffer, bits, rate, channels, frames)
+                programmeCapture?.localSamples(buffer, bits, rate, channels, frames)
                 timestamp
             }
             // WebRTC's own echo canceller (AEC3) and noise suppressor, not the
@@ -430,6 +437,72 @@ class WebRtcEngine(
     }
 
     fun audioRecordingError(): Throwable? = audioRecording?.error()
+
+    internal data class ProgrammeSources(
+        val plan: RecordingVideoPlan,
+        val video: Map<RecordingVideoKey, VideoTrack>,
+        val audio: Map<AudioTrack, Double>,
+        val localAudio: Boolean,
+    )
+
+    /** Collection starts after the receiver admits the ticket and ends before
+     * the call's track and EGL owners are released. */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    internal fun programmeFrames(
+        permitted: () -> Boolean,
+        sources: () -> ProgrammeSources,
+        audioGrant: (AudioTrack?) -> Any?,
+        videoGrant: (RecordingVideoKey, VideoTrack) -> Any?,
+    ) = channelFlow {
+        val allowed = { callActive && permitted() }
+        withContext(MediaDispatcher) {
+            val initial = sources()
+            val (capture, scene) = synchronized(recordingLock) {
+                check(allowed() && programmeCapture == null) { "This call's programme is unavailable." }
+                val scene = RecordingVideoScene(initial.plan, allowed, videoGrant)
+                val encoder = ProgrammeEncoder(eglBase.eglBaseContext, scene, allowed) { fragment ->
+                    check(trySend(fragment).isSuccess) { "The programme receiver is falling behind." }
+                }
+                CallAudioCapture(encoder, allowed, audioGrant).also { programmeCapture = it } to scene
+            }
+            fun renewSources(start: Boolean = false) {
+                val current = sources()
+                synchronized(recordingLock) {
+                    check(programmeCapture === capture && allowed()) { "Broadcast permission ended." }
+                    scene.setPlan(current.plan, current.video)
+                    capture.setInputs(current.audio, current.localAudio)
+                    if (start) capture.activate()
+                }
+            }
+            try {
+                val ready = withTimeoutOrNull(5_000) {
+                    while (!capture.prepared()) {
+                        capture.error()?.let { throw it }
+                        check(allowed()) { "Broadcast permission ended." }
+                        delay(25)
+                    }
+                    true
+                }
+                check(ready == true) { "The broadcast encoder did not start." }
+                renewSources(start = true)
+                while (isActive && allowed()) {
+                    delay(100)
+                    capture.error()?.let { throw it }
+                    renewSources()
+                }
+            } finally {
+                discardProgrammeCapture(capture)
+            }
+        }
+    }.buffer(4)
+
+    private fun discardProgrammeCapture(expected: CallAudioCapture? = null) = synchronized(recordingLock) {
+        val capture = programmeCapture ?: return@synchronized
+        if (expected != null && capture !== expected) return@synchronized
+        programmeCapture = null
+        runCatching { capture.discard() }.onFailure { Log.e("KithMootProgramme", "Discard failed", it) }
+        Unit
+    }
 
     private fun discardAudioRecording() {
         val capture = synchronized(recordingLock) {
@@ -573,6 +646,7 @@ class WebRtcEngine(
         synchronized(lock) { callActive = false }
         updateMicrophoneCapture(emptyList())
         _audioActivity.value = DeviceAudioActivity()
+        discardProgrammeCapture()
         discardAudioRecording()
         closeLinks()
         localMedia.releaseAll()
@@ -589,6 +663,7 @@ class WebRtcEngine(
     fun dispose() {
         synchronized(lock) { callActive = false }
         updateMicrophoneCapture(emptyList())
+        discardProgrammeCapture()
         discardAudioRecording()
         closeLinks()
         localMedia.releaseAll()
