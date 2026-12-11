@@ -78,9 +78,9 @@ What is *not* here:
   asks `https://kithmoot.forgesworn.dev/turn` for a short-lived login within
   four seconds, and goes on with STUN alone if that fails. Calls ask Google's
   and Cloudflare's public STUN servers (`stun:stun.l.google.com:19302`,
-  `stun:stun.cloudflare.com:3478`) unless the person sets their own
-  under Settings, Connections, STUN server. A build can
-  name other default STUN servers, or none, with `-Pkithmoot.defaultStun=`.
+  `stun:stun.cloudflare.com:3478`) as the stock fallback. In Settings › Calls ›
+  STUN settings, enter your own server or turn STUN off while keeping TURN.
+  A build can name other default STUN servers, or none, with `-Pkithmoot.defaultStun=`.
   Finding public call relays (Settings, Connections) is off by default; when
   on, adverts are read from your own Nostr relays, and KithMoot ships no list
   and runs no directory of call relays.

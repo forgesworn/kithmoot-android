@@ -64,7 +64,7 @@ class CallsPageUiTest {
         compose.setContent { MaterialTheme { CallsPage(view, hideIpOnCalls = false, onHideIpOnCalls = {}, publicShown = true, onOpen = { opened += it }) } }
         for ((title, page) in listOf("My microphone" to SettingsPage.MICROPHONE,
             "Call relay on this phone" to SettingsPage.CALL_RELAY, "Your Spry node" to SettingsPage.SPRY,
-            "Relay server" to SettingsPage.RELAY_SERVER, "Public call relays" to SettingsPage.PUBLIC_RELAYS, "Advanced" to SettingsPage.CALL_ADVANCED)) {
+            "Relay server" to SettingsPage.RELAY_SERVER, "Public call relays" to SettingsPage.PUBLIC_RELAYS, "STUN settings" to SettingsPage.CALL_ADVANCED)) {
             compose.onNodeWithText(title).assertHasClickAction().performSemanticsAction(SemanticsActions.OnClick)
             compose.waitForIdle()
             assertEquals(page, opened.lastOrNull())
