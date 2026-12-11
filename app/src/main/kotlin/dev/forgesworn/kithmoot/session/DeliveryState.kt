@@ -74,8 +74,7 @@ fun sentState(evidence: PublishEvidence?, trustRelayLoss: Boolean = true, since:
 /** A message that renders as a row of its own: not a reaction, an edit, a retraction, an
  *  invitation, a room logo or a shared-work operation. */
 fun isTickMessage(message: ChatMessage): Boolean =
-    message.reaction == null && message.replaces == null && message.retracts == null &&
-        message.invite == null && message.roomLogo == null && message.assignment == null
+    message.isConversation() && message.roomLogo == null && message.assignment == null
 
 data class DeliveryRecord(
     /** The message's own id, as the chat shows it. */

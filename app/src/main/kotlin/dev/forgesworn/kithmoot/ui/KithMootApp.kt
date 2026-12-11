@@ -1590,6 +1590,7 @@ fun KithMootApp(
                             latestRequest = roomState.notificationChatRequest,
                             selfParticipant = roomState.selfParticipant,
                             onSend = model::sendChat,
+                            onPoll = model::sendPoll,
                             onReply = model::sendReply,
                             onReact = model::react,
                             attachments = roomState.chatAttachments,

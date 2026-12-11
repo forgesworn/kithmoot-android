@@ -318,6 +318,7 @@ import dev.forgesworn.kithmoot.service.ScreenShareService
 import dev.forgesworn.kithmoot.session.ChatMessage
 import dev.forgesworn.kithmoot.session.KIND_CHAT
 import dev.forgesworn.kithmoot.session.deriveChatChannel
+import dev.forgesworn.kithmoot.session.ChatPoll
 import dev.forgesworn.kithmoot.session.ChatReaction
 import dev.forgesworn.kithmoot.session.OpenedInvitation
 import dev.forgesworn.kithmoot.session.classifyOpenedInvite
@@ -9990,14 +9991,13 @@ class RoomViewModel @JvmOverloads constructor(
         val signer = accountSigner ?: return@launch note("Sign in to stay reachable for calls.")
         if (!_renewingCalls.compareAndSet(false, true)) return@launch
         try {
-            val renewed = try {
+            val outcome = try {
                 dev.forgesworn.kithmoot.service.CredentialRenewal.renewWith(getApplication(), signer)
             } catch (e: SignerException) {
                 // The signer did not answer in time: say so, and the button is ready to try again.
                 return@launch note(e.message ?: "Your signer did not answer. Try again.")
             }
-            if (renewed > 0) showNotice("You can answer calls in your rooms again.")
-            else if (reachability.value.isNotEmpty()) showNotice("Your signer did not confirm this phone. Try again.")
+            dev.forgesworn.kithmoot.service.renewalNotice(outcome, reachability.value)?.let(::showNotice)
         } finally {
             _renewingCalls.value = false
         }
@@ -13278,15 +13278,18 @@ class RoomViewModel @JvmOverloads constructor(
     fun sendReply(body: String, to: ChatMessage, onRetained: () -> Unit) =
         sendChat(body, null, onRetained, replyTo = to, fromComposer = true)
 
+    fun sendPoll(poll: ChatPoll, onRetained: () -> Unit) =
+        sendChat(dev.forgesworn.kithmoot.session.chatPollFallback(poll), null, onRetained, poll = poll)
+
     private fun sendChat(body: String, reaction: ChatReaction?, onRetained: () -> Unit = {},
-        replyTo: ChatMessage? = null, fromComposer: Boolean = false) {
+        replyTo: ChatMessage? = null, fromComposer: Boolean = false, poll: ChatPoll? = null) {
         val live = session ?: return
         val scope = sessionScope ?: return
-        val attachments = if (reaction == null) _room.value.chatAttachments else emptyList()
-        val artwork = if (reaction == null) _room.value.chatArtwork else emptyList()
+        val attachments = if (reaction == null && poll == null) _room.value.chatAttachments else emptyList()
+        val artwork = if (reaction == null && poll == null) _room.value.chatArtwork else emptyList()
         // A paste over the chat limit goes as an encrypted text document with a
         // short preview, as the web client sends it, never cut and never dropped.
-        val asDocument = reaction == null && body.isNotBlank() && chatTextNeedsDocument(body)
+        val asDocument = reaction == null && poll == null && body.isNotBlank() && chatTextNeedsDocument(body)
         if (live.nodeRoom?.let {it.existing==null}==true && (asDocument || attachments.isNotEmpty() || artwork.isNotEmpty())) {
             _room.update { it.copy(chatSendError = if (asDocument) "Shorten this message. Files are off in this node room." else "Files are off in this node room.") }
             return
@@ -13303,7 +13306,7 @@ class RoomViewModel @JvmOverloads constructor(
         // it once kept locally, so the next draft need not wait for a relay.
         if (_room.value.chatSending) return
         // A file still waiting for the group's storage is never left behind: the message waits for it.
-        if (reaction == null && _room.value.waitingFiles.isNotEmpty()) {
+        if (reaction == null && poll == null && _room.value.waitingFiles.isNotEmpty()) {
             _room.update { it.copy(chatSendError = dev.forgesworn.kithmoot.session.GROUP_FILE_STILL_WAITING) }
             return
         }
@@ -13373,8 +13376,8 @@ class RoomViewModel @JvmOverloads constructor(
                 }
                 if (durable) composer?.flush()
                 val confirmed = if (durable) live.sendChatDurable(outgoingText, reaction, outgoing, artwork,
-                    replyTo = replyTo, submittedDraft = body.takeIf { composer != null }, onRetained = retainedOnMain)
-                    else live.sendChatConfirmed(outgoingText, reaction, outgoing, artwork, replyTo = replyTo).also { if (it) retainedOnMain() }
+                    replyTo = replyTo, submittedDraft = body.takeIf { composer != null }, poll = poll, onRetained = retainedOnMain)
+                    else live.sendChatConfirmed(outgoingText, reaction, outgoing, artwork, replyTo = replyTo, poll = poll).also { if (it) retainedOnMain() }
                 // A durable message that did not go is on the chat as pending, saying why.
                 if (!confirmed && !durable) _room.update { if (session === live) it.copy(chatSendError = "No relay confirmed this message.") else it }
             } catch (_: TimeoutCancellationException) {

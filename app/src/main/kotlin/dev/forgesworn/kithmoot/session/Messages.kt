@@ -136,7 +136,7 @@ fun mentionedBy(message: ChatMessage, self: String, roster: List<Named> = emptyL
 }
 
 /** Something somebody said, rather than a statement about another message. */
-fun ChatMessage.isConversation(): Boolean = reaction == null && replaces == null && retracts == null && invite == null
+fun ChatMessage.isConversation(): Boolean = reaction == null && replaces == null && retracts == null && invite == null && poll !is ChatPoll.Vote
 
 /** A message as it should be read, once every statement about it is applied. */
 data class ResolvedMessage(
@@ -202,6 +202,7 @@ fun resolveConversation(messages: List<ChatMessage>): Conversation {
         val latest = edits.reduce { best, e -> if (later(e, best)) e else best }
         val resolved = byKey[target]
         if (resolved != null) {
+            if (resolved.original.poll is ChatPoll.Open) continue
             resolved.edits = edits
             resolved.edited = true
             resolved.shown = shownFrom(resolved.original, latest)

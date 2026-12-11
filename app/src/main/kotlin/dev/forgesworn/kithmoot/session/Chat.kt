@@ -133,6 +133,7 @@ data class ChatMessage(
     val roomLogo: RoomLogoPayload? = null,
     /** One part of a change to the room's own board, in the board channel only. Not conversation: see RoomBoardPart.kt. */
     val board: BoardPart? = null,
+    val poll: ChatPoll? = null,
 )
 
 /** After authenticating an owned message, retain its original authority
@@ -182,8 +183,16 @@ fun encodeChatEvent(
     artwork: List<ChatArtwork> = emptyList(),
     roomLogo: RoomLogoPayload? = null,
     board: BoardPart? = null,
+    poll: ChatPoll? = null,
 ): NostrEvent {
     require(sentAtMs == null || Math.floorDiv(sentAtMs, 1000L) == sentAt) { "sentAtMs must fall within sentAt's second" }
+    if (poll != null) {
+        require(channel == null && parseChatPoll(poll.toJson()) == poll && body == chatPollFallback(poll)) {
+            "Invalid room poll message"
+        }
+        require(listOfNotNull(reaction, reply, thread, replaces, retracts, mentions, invite, assignment, roomLogo, board).isEmpty() &&
+            attachments.isEmpty() && artwork.isEmpty()) { "A poll is a single statement" }
+    }
     if (board != null) {
         require(channel == ROOM_BOARD_CHANNEL && parseBoardPart(board.toJson()) == board) { "Invalid board envelope" }
         require(listOfNotNull(reaction, reply, thread, replaces, retracts, mentions, invite, assignment, roomLogo).isEmpty() &&
@@ -232,6 +241,7 @@ fun encodeChatEvent(
         assignment?.let { put("assignment", it.toJson()) }
         roomLogo?.let { put("roomLogo", it.image?.toJson() ?: JsonNull) }
         board?.let { put("board", it.toJson()) }
+        poll?.let { put("poll", it.toJson()) }
     }
     return Events.sign(
         secretKey = deviceSecretKey,
@@ -435,9 +445,10 @@ fun decodeChatEvent(
             val rawArtwork = json["artwork"] as? JsonArray
             require(rawArtwork == null || rawArtwork.size <= MAX_CHAT_ARTWORK)
             val artwork = rawArtwork?.mapNotNull(::parseArtwork).orEmpty()
-            val statements = listOf("reaction", "replaces", "retracts", "invite", "assignment", "roomLogo", "board").count { json.containsKey(it) }
+            val statements = listOf("reaction", "replaces", "retracts", "invite", "assignment", "roomLogo", "board", "poll").count { json.containsKey(it) }
             val conversationKeys = listOf("kind", "attachments", "artwork", "reply", "thread", "mentions")
-            val hasStatementAlone = json.containsKey("reaction") || json.containsKey("retracts") || json.containsKey("invite") || json.containsKey("assignment") || json.containsKey("roomLogo") || json.containsKey("board")
+            val hasStatementAlone = json.containsKey("reaction") || json.containsKey("retracts") || json.containsKey("invite") || json.containsKey("assignment") || json.containsKey("roomLogo") || json.containsKey("board") || json.containsKey("poll")
+            val poll = parseChatPoll(json["poll"])
             val board = if (json.containsKey("board")) parseBoardPart(json["board"]) else null
             val roomLogo = if (json.containsKey("roomLogo")) roomLogoPayload(body, json["roomLogo"], channel) else null
             val assignment = (json["assignment"] as? JsonObject)?.let(NostrEvent::fromJson)
@@ -448,6 +459,7 @@ fun decodeChatEvent(
             val mentionsRaw = json["mentions"]
             val mentions = (mentionsRaw as? kotlinx.serialization.json.JsonArray)?.let(::normaliseMentions)?.takeIf { it.isNotEmpty() }
             when {
+                json.containsKey("poll") && (channel != null || poll == null || body != chatPollFallback(poll)) -> null
                 json.containsKey("roomLogo") && roomLogo == null -> null
                 // A board part outside the board channel, or out of shape, is not one to make the
                 // best of: shown as conversation it would be noise. Mirrors src/chat.ts.
@@ -499,6 +511,7 @@ fun decodeChatEvent(
                     artwork = artwork,
                     roomLogo = roomLogo,
                     board = board,
+                    poll = poll,
                 )
             }
         }

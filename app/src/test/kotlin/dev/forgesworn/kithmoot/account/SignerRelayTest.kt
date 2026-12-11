@@ -245,6 +245,14 @@ class SignerTimeoutTest {
         assertEquals("Your signer didn't answer. Open it, unlock it, then try again.", signerDidNotAnswer(" "))
     }
 
+    @Test fun `a refusal without a screen says where to look, not to try again`() {
+        assertEquals("My Signet refused without asking you. Check its settings for KithMoot, and that it still holds the key you signed in with.",
+            refusedWithoutAsking("My Signet"))
+        assertEquals("Your signer refused without asking you. Check its settings for KithMoot, and that it still holds the key you signed in with.",
+            refusedWithoutAsking(null))
+        assertEquals(refusedWithoutAsking(null), refusedWithoutAsking(" "))
+    }
+
     @Test fun `the silent query outlasts the signers' own caps and the screen gets a minute`() {
         assertEquals(20_000L, SIGNER_SILENT_TIMEOUT_MS)
         // Cambium answers "unavailable" at 15 s and My Signet's frozen page forwards after about 15 s:
