@@ -57,6 +57,7 @@ class CallAudioCapture private constructor(
     private var emitted = 0L
     private var nextSource = 0L
     private var localAllowed = false
+    private var localGain = 1.0
     private var finished = false
     private var failure: Throwable? = null
     private val ticker: ScheduledFuture<*>
@@ -108,13 +109,15 @@ class CallAudioCapture private constructor(
      * Revocation drops queued samples before returning. A replaced receiver
      * gets a fresh source; it cannot inherit the previous receiver's queue.
      */
-    fun setInputs(remote: Map<AudioTrack, Double>, local: Boolean) {
+    fun setInputs(remote: Map<AudioTrack, Double>, local: Boolean, localGain: Double = 1.0) {
         val removed = mutableListOf<Pair<AudioTrack, AudioTrackSink>>()
         val added = mutableListOf<Pair<AudioTrack, Input>>()
         synchronized(this) {
             check(!finished && stoppedAt == null); checkHealthy()
             require(remote.size + (if (local) 1 else 0) <= 32)
             require(remote.values.all { it.isFinite() && it in 0.0..10.0 })
+            require(localGain.isFinite() && localGain in 0.0..10.0)
+            this.localGain = localGain
             localAllowed = local
             if (local) sourceTracks[LOCAL] = null else {
                 sourceTracks.remove(LOCAL); sourceGrants.remove(LOCAL); mixer.revoke(LOCAL)
@@ -187,7 +190,7 @@ class CallAudioCapture private constructor(
 
     @Synchronized private fun receive(source: String, buffer: ByteBuffer, bits: Int, rate: Int, channels: Int, frames: Int) {
         if (began == null || finished || stoppedAt != null || failure != null || pausedAt != null || !captureAllowed()) return
-        val gain = if (source == LOCAL) { if (!localAllowed) return else 1.0 } else gains[source] ?: return
+        val gain = if (source == LOCAL) { if (!localAllowed) return else localGain } else gains[source] ?: return
         try {
             // A callback refreshes only its own source; the worker checks all
             // sources before draining. Do not rescan every receiver for every

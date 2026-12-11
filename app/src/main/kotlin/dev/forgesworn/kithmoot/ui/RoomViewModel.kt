@@ -62,6 +62,12 @@ import dev.forgesworn.kithmoot.storage.SavedConversation
 import dev.forgesworn.kithmoot.storage.keepsConversation
 import dev.forgesworn.kithmoot.session.MessageRef
 import dev.forgesworn.kithmoot.session.BroadcastGuestNotice
+import dev.forgesworn.kithmoot.session.BroadcastProducerNotice
+import dev.forgesworn.kithmoot.media.broadcast.ProgrammeReceiver
+import dev.forgesworn.kithmoot.media.recording.RecordingOrigin
+import dev.forgesworn.kithmoot.media.recording.RecordingVideoKey
+import dev.forgesworn.kithmoot.media.recording.RecordingVideoLayout
+import dev.forgesworn.kithmoot.media.recording.RecordingVideoPlan
 import dev.forgesworn.kithmoot.session.RoomBroadcastGuest
 import dev.forgesworn.kithmoot.storage.NativeRoomCreation
 import dev.forgesworn.kithmoot.storage.RoomRekeyVault
@@ -677,6 +683,8 @@ internal fun RoomState.withEpochProgress(state: dev.forgesworn.kithmoot.session.
 /** Somebody asking to be let into the room: their participant key, and how to name them. */
 data class LetInAsk(val participant: String, val label: String)
 
+enum class BroadcastOutputState { PREPARING, CONNECTING, SENDING }
+
 data class RoomState(
     val nodeHosted: dev.forgesworn.kithmoot.node.NodeHostedRoomView? = null,
     /** This room is muted on this phone: its header says until when. */
@@ -853,6 +861,10 @@ data class RoomState(
      *  can talk or show video. See protocol/Meeting.kt. */
     val meetingOn: Boolean = false,
     val broadcastNotice: BroadcastGuestNotice? = null,
+    val canProduceBroadcast: Boolean = false,
+    val broadcastProducerNotice: BroadcastProducerNotice? = null,
+    val broadcastOutput: BroadcastOutputState? = null,
+    val broadcastError: String? = null,
     val callDeclineNotice: String? = null,
     /** This person may use a microphone, camera or screen share: always,
      *  outside meeting mode. */
@@ -2628,6 +2640,7 @@ class RoomViewModel @JvmOverloads constructor(
     private var sharingWatch: Job? = null
     private var roomWork: RoomWork? = null
     @Volatile private var broadcastGuest: RoomBroadcastGuest? = null
+    private var broadcastOutputJob: Job? = null
     /** The open room's own board, kept while the room is open, shown or not (board/RoomBoard.kt). */
     private val _roomBoard = MutableStateFlow<dev.forgesworn.kithmoot.board.RoomBoard?>(null)
     val roomBoard: StateFlow<dev.forgesworn.kithmoot.board.RoomBoard?> = _roomBoard.asStateFlow()
@@ -8546,6 +8559,8 @@ class RoomViewModel @JvmOverloads constructor(
                             if (roomWork !== work) current
                             else current.copy(
                                 roomMix = mix,
+                                canProduceBroadcast = mix != null && route.internet && !anonymousProfile &&
+                                    policy?.quiet != true && work.canProduceBroadcast(mix.scope),
                                 mixError = current.mixError.takeIf { mix?.scope?.call == current.roomMix?.scope?.call },
                             )
                         }
@@ -8558,6 +8573,9 @@ class RoomViewModel @JvmOverloads constructor(
                     scope.launch(Dispatchers.IO) { guest.watch() }
                     scope.launch { guest.notice.collect { notice ->
                         _room.update { if (broadcastGuest === guest) it.copy(broadcastNotice = notice) else it }
+                    } }
+                    scope.launch { guest.producerNotice.collect { notice ->
+                        _room.update { if (broadcastGuest === guest) it.copy(broadcastProducerNotice = notice) else it }
                     } }
                 }
                 // A notice that stops being reposted turns unconfirmed, then
@@ -10300,14 +10318,16 @@ class RoomViewModel @JvmOverloads constructor(
     }
 
     private fun recordingVideoSnapshot(media: WebRtcEngine, live: RoomSession,
-        origin: dev.forgesworn.kithmoot.media.recording.RecordingOrigin): Pair<List<dev.forgesworn.kithmoot.media.recording.RecordingVideoEndpoint>,
+        origin: dev.forgesworn.kithmoot.media.recording.RecordingOrigin,
+        requireRecordingNotice: Boolean = true): Pair<List<dev.forgesworn.kithmoot.media.recording.RecordingVideoEndpoint>,
         Map<dev.forgesworn.kithmoot.media.recording.RecordingVideoKey, VideoTrack>> {
         val who = live.identity
         val local = media.localMedia.tracks.value
         val endpoints = dev.forgesworn.kithmoot.media.recording.recordingVideoEndpoints(origin, live.participants.value,
             dev.forgesworn.kithmoot.media.recording.RecordingEndpointKey(who.participant, who.devicePubkey), personName(who.participant).take(256),
             local.any { it.role == Roles.CAMERA }, local.any { it.role == Roles.SCREEN }, callHeld.value || !appVisible,
-            allowed = { (!live.requiresLiveRecordingWarnings || live.liveRecordingCompatible(origin.call)) && meetingAllows(meetingState.value.meeting, it) })
+            allowed = { (!requireRecordingNotice || !live.requiresLiveRecordingWarnings || live.liveRecordingCompatible(origin.call)) &&
+                meetingAllows(meetingState.value.meeting, it) })
         val tracks = buildMap {
             for (endpoint in endpoints) for (role in dev.forgesworn.kithmoot.media.recording.RecordingVideoRole.entries) {
                 val wire = if (role == dev.forgesworn.kithmoot.media.recording.RecordingVideoRole.CAMERA) Roles.CAMERA else Roles.SCREEN
@@ -10755,6 +10775,129 @@ class RoomViewModel @JvmOverloads constructor(
             if (!guest.answer(offer, allow) && broadcastGuest === guest) {
                 note(if (allow) "Broadcast permission could not be confirmed. Check the request and try again."
                     else "Permission has stopped renewing. The host could not confirm your withdrawal.")
+            }
+        }
+    }
+
+    fun prepareYouTubeBroadcast(channel: String) {
+        val work = roomWork ?: return
+        val mix = _room.value.roomMix ?: return
+        runBroadcastAction(BroadcastOutputState.PREPARING) { guest ->
+            val revision = work.prepareBroadcastRoles(mix.scope)
+            check(guest.awaitProducerRoles(revision)) { "The room could not confirm the producer role. Try again." }
+            guest.prepareYouTube(channel.trim())
+        }
+    }
+
+    fun cancelYouTubeBroadcast(offer: String) {
+        runBroadcastAction(BroadcastOutputState.PREPARING) { guest ->
+            check(guest.cancelYouTube(offer)) { "The room could not confirm cancellation. Try again." }
+        }
+    }
+
+    fun stopYouTubeBroadcast() {
+        if (_room.value.broadcastOutput in setOf(BroadcastOutputState.CONNECTING, BroadcastOutputState.SENDING)) {
+            broadcastOutputJob?.cancel()
+        }
+    }
+
+    fun startYouTubeBroadcast(offer: String, receiver: String, ticket: String) {
+        val live = session ?: return
+        val media = engine ?: return
+        val work = roomWork ?: return
+        val call = live.currentCall()?.id ?: return
+        val origin = RecordingOrigin(live.room.roomId, call, _room.value.name.take(256))
+        val route = _room.value.route
+        val network = networkPolicy.token()
+        runBroadcastAction(BroadcastOutputState.CONNECTING) { guest ->
+            guest.produceYouTube(offer) { channel, admitted, permission ->
+                val endpoints = admitted.associateBy { it.device }
+                val local = endpoints[live.identity.devicePubkey]?.participant == live.identity.participant
+                fun routeCurrent(): Boolean {
+                    val state = _room.value
+                    return session === live && engine === media && broadcastGuest === guest &&
+                        appVisible && !callHeld.value && media.callActive && state.route == route && state.route.internet &&
+                        !state.anonymous && state.onCall && state.movedOn == null && !state.conferenceEnded &&
+                        networkPolicy.token() == network
+                }
+                fun allowed() = routeCurrent() && permission.current()
+
+                fun gain(participant: String, role: String?): Double {
+                    val mix = _room.value.roomMix?.takeIf { it.scope.call == call && it.scope.moderated } ?: return 0.0
+                    return mix.playbackGain(role?.let { "$participant:$it" }, 1.0)
+                }
+
+                fun localGain(): Double {
+                    if (!local) return 0.0
+                    val source = media.localMedia.recordingSources.values.singleOrNull { it.track.track is AudioTrack }
+                        ?.track ?: return 0.0
+                    val roles = buildList {
+                        if (source.microphoneOn && !source.microphoneMuted) add(Roles.MIC)
+                        if (source.role == Roles.SCREEN_AUDIO) add(Roles.SCREEN_AUDIO)
+                    }
+                    // The local tap contains one post-mix buffer. Suppress it
+                    // if the shared mix assigns different gains to its components.
+                    return roles.map { gain(live.identity.participant, it) }.distinct().singleOrNull() ?: 0.0
+                }
+
+                fun audioGain(track: AudioTrack): Double {
+                    val remote = media.remoteTracks.value.singleOrNull { it.track === track && it.receiving } ?: return 0.0
+                    val endpoint = endpoints[remote.device] ?: return 0.0
+                    val source = live.recordingRosterAuthority.source(call, remote.device, remote.trackId, remote.role) ?: return 0.0
+                    if (source.meaning.participant != endpoint.participant) return 0.0
+                    return gain(endpoint.participant, source.key.role)
+                }
+
+                val frames = media.programmeFrames(::allowed, sources = {
+                    check(allowed()) { "Broadcast permission ended." }
+                    val (allDevices, videos) = recordingVideoSnapshot(media, live, origin, requireRecordingNotice = false)
+                    val approved = allDevices.filter { it.allowed && endpoints[it.key.device]?.participant == it.key.participant }
+                    val share = approved.firstOrNull { it.screenOn }
+                    val layout = if (share == null) RecordingVideoLayout.GALLERY else RecordingVideoLayout.SCREEN_CAMERA
+                    val plan = RecordingVideoPlan(origin, layout, approved, share?.key, share?.name ?: "Screen share")
+                    val audio = buildMap {
+                        for (remote in media.remoteTracks.value) {
+                            val track = remote.track as? AudioTrack ?: continue
+                            val gain = audioGain(track)
+                            if (gain > 0) put(track, gain)
+                        }
+                    }
+                    WebRtcEngine.ProgrammeSources(plan, videos.filterKeys { it in plan.inputs }, audio, localGain())
+                }, audioGrant = { track ->
+                    val gain = if (track == null) localGain() else audioGain(track)
+                    if (gain <= 0) null else recordingAudioGrant(media, live, work, call, track)?.let { it to gain }
+                }, videoGrant = { key: RecordingVideoKey, track: VideoTrack ->
+                    if (endpoints[key.endpoint.device]?.participant != key.endpoint.participant) null
+                    else recordingVideoGrant(media, live, work, call, key, track)
+                })
+                ProgrammeReceiver(MetadataHttp.client()).send(receiver.trim(), ticket.trim(), channel, "video/mp4",
+                    frames, requirePermission = {
+                        check(routeCurrent() && permission.validate()) { "Broadcast permission ended." }
+                    },
+                    onSending = { _room.update { if (session === live) it.copy(broadcastOutput = BroadcastOutputState.SENDING) else it } })
+            }
+        }
+    }
+
+    private fun runBroadcastAction(state: BroadcastOutputState, action: suspend (RoomBroadcastGuest) -> Unit) {
+        val guest = broadcastGuest ?: return
+        val scope = sessionScope ?: return
+        val room = _room.value
+        if (!room.onCall || !room.canProduceBroadcast || !appVisible || callHeld.value ||
+            room.broadcastOutput != null || broadcastOutputJob?.isActive == true) return
+        _room.update { it.copy(broadcastOutput = state, broadcastError = null) }
+        broadcastOutputJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var failure: String? = null
+            try {
+                withContext(Dispatchers.IO) { action(guest) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failure = error.message ?: "The broadcast stopped."
+            } finally {
+                _room.update {
+                    if (broadcastGuest === guest) it.copy(broadcastOutput = null, broadcastError = failure) else it
+                }
             }
         }
     }

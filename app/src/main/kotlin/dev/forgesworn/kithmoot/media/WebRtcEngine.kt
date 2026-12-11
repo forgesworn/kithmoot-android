@@ -442,7 +442,7 @@ class WebRtcEngine(
         val plan: RecordingVideoPlan,
         val video: Map<RecordingVideoKey, VideoTrack>,
         val audio: Map<AudioTrack, Double>,
-        val localAudio: Boolean,
+        val localAudioGain: Double,
     )
 
     /** Collection starts after the receiver admits the ticket and ends before
@@ -470,7 +470,7 @@ class WebRtcEngine(
                 synchronized(recordingLock) {
                     check(programmeCapture === capture && allowed()) { "Broadcast permission ended." }
                     scene.setPlan(current.plan, current.video)
-                    capture.setInputs(current.audio, current.localAudio)
+                    capture.setInputs(current.audio, current.localAudioGain > 0, current.localAudioGain)
                     if (start) capture.activate()
                 }
             }

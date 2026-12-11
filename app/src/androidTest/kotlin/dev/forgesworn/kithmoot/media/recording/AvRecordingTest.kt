@@ -151,7 +151,7 @@ class AvRecordingTest {
         "synthetic-av-${System.nanoTime()}").also { check(it.mkdirs()) }
 
     internal fun decode(file: File, mime: String, expectedDurationUs: Long? = 2_000_000, expectedTrackCount: Int = 2,
-        accept: (MediaCodec, Int, MediaCodec.BufferInfo) -> Unit) {
+        requireDuration: Boolean = true, accept: (MediaCodec, Int, MediaCodec.BufferInfo) -> Unit) {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         try {
@@ -159,9 +159,11 @@ class AvRecordingTest {
             assertEquals("Expected recording track count", expectedTrackCount, extractor.trackCount)
             val track = (0 until extractor.trackCount).single { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) == mime }
             val format = extractor.getTrackFormat(track)
-            val duration = playbackDurationUs(format)
-            if (expectedDurationUs != null) assertTrue("Expected duration for $mime: $format", abs(duration - expectedDurationUs) < 1000)
-            else assertTrue("Live recording duration for $mime", duration >= 1_000_000)
+            if (requireDuration) {
+                val duration = playbackDurationUs(format)
+                if (expectedDurationUs != null) assertTrue("Expected duration for $mime: $format", abs(duration - expectedDurationUs) < 1000)
+                else assertTrue("Live recording duration for $mime", duration >= 1_000_000)
+            }
             if (mime == MediaFormat.MIMETYPE_VIDEO_AVC) {
                 assertEquals(1280, format.getInteger(MediaFormat.KEY_WIDTH))
                 assertEquals(720, format.getInteger(MediaFormat.KEY_HEIGHT))

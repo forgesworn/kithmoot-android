@@ -1,7 +1,15 @@
 package dev.forgesworn.kithmoot.media.recording
 
 import android.graphics.Color
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import androidx.media3.common.util.UnstableApi
+import dev.forgesworn.kithmoot.media.broadcast.ProgrammeEncoder
+import java.io.ByteArrayOutputStream
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlin.math.sqrt
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -15,6 +23,61 @@ class RecordingVideoSceneTest {
     private val origin = RecordingOrigin("1".repeat(64), "2".repeat(32), "Synthetic original room")
     private val first = RecordingVideoEndpoint(RecordingEndpointKey("3".repeat(64), "4".repeat(64)), "First camera", 2, true, true, false)
     private val second = RecordingVideoEndpoint(RecordingEndpointKey("5".repeat(64), "6".repeat(64)), "Second camera", null, true, true, false)
+
+    @Test
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun a_programme_emits_decodable_consented_media_before_stop() {
+        withSources { directory, egl, sources, tracks ->
+            val clock = AtomicLong()
+            val permitted = AtomicBoolean(true)
+            val key = RecordingVideoKey(first.key, RecordingVideoRole.CAMERA)
+            val privateKey = RecordingVideoKey(second.key, RecordingVideoRole.CAMERA)
+            val plan = RecordingVideoPlan(origin, RecordingVideoLayout.GALLERY, listOf(first))
+            val scene = RecordingVideoScene(plan, permitted::get)
+            val fragments = ByteArrayOutputStream()
+            var writes = 0
+            val encoder = ProgrammeEncoder(egl.eglBaseContext, scene, permitted::get) { chunk ->
+                fragments.write(chunk)
+                writes++
+            }
+            try {
+                encoder.bindTimeline(clock::get)
+                encoder.prepare()
+                scene.setPlan(plan, mapOf(key to tracks[0], privateKey to tracks[1]))
+                repeat(84) { frame ->
+                    val samples = frame * 3200L
+                    feedUntil(scene, setOf(key), sources, samples, clock)
+                    encoder.write(ShortArray(3200) { offset ->
+                        (5000 * sin((samples + offset) * 2 * PI * 440 / 48_000)).toInt().toShort()
+                    })
+                }
+                assertFalse(scene.inputSamples().containsKey(privateKey))
+                assertTrue("The receiver gets data while the programme is live", writes >= 2)
+                val emitted = fragments.size()
+                permitted.set(false)
+                assertTrue(runCatching { encoder.write(ShortArray(480)) }.isFailure)
+                encoder.discard()
+                assertEquals("No more bytes on stop", emitted, fragments.size())
+
+                val received = File(directory, "received.mp4").apply { writeBytes(fragments.toByteArray()) }
+                assertRed(pixel(received, 500_000, plan.slots.single()))
+                var count = 0
+                var energy = 0.0
+                AvRecordingTest().decode(received, MediaFormat.MIMETYPE_AUDIO_AAC, expectedDurationUs = null,
+                    requireDuration = false) { codec, index, info ->
+                    val buffer = requireNotNull(codec.getOutputBuffer(index)).order(ByteOrder.LITTLE_ENDIAN)
+                    buffer.position(info.offset)
+                    buffer.limit(info.offset + info.size)
+                    while (buffer.remaining() >= 2) {
+                        val sample = buffer.short.toDouble()
+                        energy += sample * sample
+                        count++
+                    }
+                }
+                assertTrue("Committed fragments decode over a second of audible PCM", count > 48_000 && sqrt(energy / count) > 1000)
+            } finally { encoder.discard() }
+        }
+    }
 
     @Test fun delayed_export_keeps_the_last_picture_before_its_audio_sample() {
         withSources { directory, egl, sources, tracks ->

@@ -195,14 +195,16 @@ class RoomBroadcastTest {
         val offer = test.producer.prepareYouTube(YOUTUBE_CHANNEL)
         runCurrent()
         assertEquals(offer, test.guest.notice.value?.offer)
+        assertEquals(BroadcastProducerNotice(offer, 0), test.producer.producerNotice.value)
         var sourceOpened = false
         val refused = runCatching { test.producer.produceYouTube(offer) { _, _, _ -> sourceOpened = true } }
         assertFalse(sourceOpened)
         assertEquals("At least one device needs to allow its media before you go live.", refused.exceptionOrNull()?.message)
         assertTrue(test.guest.answer(offer, allow = true))
         runCurrent()
+        assertEquals(BroadcastProducerNotice(offer, 1), test.producer.producerNotice.value)
 
-        var permission: (() -> Boolean)? = null
+        var permission: BroadcastOutputPermit? = null
         val output = backgroundScope.async {
             runCatching {
                 test.producer.produceYouTube(offer) { channel, admitted, allowed ->
@@ -219,16 +221,36 @@ class RoomBroadcastTest {
         advanceTimeBy(500)
         runCurrent()
         val allowed = checkNotNull(permission)
-        assertTrue(allowed())
-        advanceTimeBy(17_000)
+        assertTrue(allowed.validate())
+        advanceTimeBy(306_000)
         runCurrent()
-        assertTrue(allowed())
+        assertTrue(allowed.validate())
         assertTrue(test.guest.answer(offer, allow = false))
         advanceTimeBy(500)
         runCurrent()
-        assertFalse(allowed())
+        assertFalse(allowed.validate())
+        assertFalse(allowed.current())
         assertTrue(output.await().isFailure)
         assertEquals("withdraw", test.liveWrites().last())
+    }
+
+    @Test
+    fun `the producer can cancel a preparation before starting`() = runTest {
+        val test = Fixture(this)
+        test.join()
+        test.roles()
+        runCurrent()
+
+        val offer = test.producer.prepareYouTube(YOUTUBE_CHANNEL)
+        runCurrent()
+        assertTrue(test.guest.answer(offer, allow = true))
+        runCurrent()
+        assertTrue(test.producer.cancelYouTube(offer))
+        runCurrent()
+        assertNull(test.producer.producerNotice.value)
+        assertNull(test.guest.notice.value)
+        val refusal = runCatching { test.producer.produceYouTube(offer) { _, _, _ -> error("Unexpected source opening") } }
+        assertEquals("This broadcast request changed.", refusal.exceptionOrNull()?.message)
     }
 
     private class Fixture(private val scope: TestScope) {
@@ -241,7 +263,7 @@ class RoomBroadcastTest {
         val meeting = MeetingPolicy(true, listOf(host.participant, phone.participant).sorted(), 1_000)
         val meetingState = MutableStateFlow(MeetingSnapshot(SignedMeetingPolicy(meeting,
             signMeetingPolicy(room.roomId, meeting, authorityKey))))
-        private val timing = Fixtures.QUIET.copy(announceJitterMs = 0, callHeardSeconds = 90)
+        private val timing = Fixtures.QUIET.copy(heartbeatIntervalMs = 30_000, announceJitterMs = 0, callHeardSeconds = 90)
         private val phoneSession = session(phone)
         private val hostSession = session(host)
         var guest = checkNotNull(phoneSession.broadcastGuest(meetingState) { true })

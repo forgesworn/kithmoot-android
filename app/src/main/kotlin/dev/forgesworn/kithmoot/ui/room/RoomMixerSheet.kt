@@ -15,6 +15,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -35,14 +38,23 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.protocol.CALL_STUDIO_MASTER
 import dev.forgesworn.kithmoot.protocol.CallStudioControl
 import dev.forgesworn.kithmoot.protocol.CallStudioMixScope
 import dev.forgesworn.kithmoot.session.Roles
 import dev.forgesworn.kithmoot.session.RoomMix
+import dev.forgesworn.kithmoot.ui.BroadcastOutputState
 import dev.forgesworn.kithmoot.ui.RoomState
 import kotlin.math.roundToInt
+
+data class BroadcastOutputActions(
+    val prepare: (String) -> Unit = {},
+    val start: (String, String, String) -> Unit = { _, _, _ -> },
+    val cancel: (String) -> Unit = {},
+    val stop: () -> Unit = {},
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,6 +63,8 @@ internal fun RoomMixerSheet(
     mix: RoomMix,
     close: () -> Unit,
     edit: (CallStudioMixScope, String, CallStudioControl, Int) -> Unit,
+    broadcast: BroadcastOutputActions,
+    answerBroadcast: (String, Boolean) -> Unit,
 ) {
     val people = state.currentCall?.participants.orEmpty()
     val sources = buildMap {
@@ -134,6 +148,63 @@ internal fun RoomMixerSheet(
                 color = if (state.mixSaving) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodyMedium,
             )
+            if (state.canProduceBroadcast || state.broadcastOutput != null || state.broadcastError != null) {
+                BroadcastProducerControls(state, mix.scope.call, broadcast, answerBroadcast)
+            }
         }
+    }
+}
+
+
+@Composable
+private fun BroadcastProducerControls(
+    state: RoomState,
+    call: String,
+    actions: BroadcastOutputActions,
+    answer: (String, Boolean) -> Unit,
+) {
+    val prepared = state.broadcastProducerNotice
+    val output = state.broadcastOutput
+    var channel by remember(call) { mutableStateOf("") }
+    var receiver by remember(call, prepared?.offer) { mutableStateOf("") }
+    var ticket by remember(call, prepared?.offer) { mutableStateOf("") }
+    HorizontalDivider()
+    Text("YouTube broadcast", style = MaterialTheme.typography.titleMedium)
+    when (output) {
+        BroadcastOutputState.PREPARING -> Text("Waiting for the room…")
+        BroadcastOutputState.CONNECTING, BroadcastOutputState.SENDING -> {
+            val status = if (output == BroadcastOutputState.SENDING) "Sending to the programme receiver"
+                else "Confirming permissions and connecting…"
+            Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            OutlinedButton(onClick = actions.stop) { Text("Stop sending") }
+        }
+        null -> if (state.canProduceBroadcast) {
+            if (prepared == null && state.broadcastNotice == null) {
+                OutlinedTextField(channel, { if (it.length <= 64) channel = it }, Modifier.fillMaxWidth(),
+                    label = { Text("YouTube channel ID") }, singleLine = true)
+                Button(onClick = { actions.prepare(channel) }, enabled = channel.isNotBlank()) {
+                    Text("Prepare YouTube broadcast")
+                }
+            } else if (prepared != null) {
+                val count = prepared.allowedDevices
+                Text(if (count == 1) "1 device has allowed its media" else "$count devices have allowed their media")
+                BroadcastNotice(state.broadcastNotice?.takeIf { it.offer == prepared.offer }, answer)
+                OutlinedTextField(receiver, { if (it.length <= 512) receiver = it }, Modifier.fillMaxWidth(),
+                    label = { Text("Programme receiver WebSocket URL") }, singleLine = true)
+                OutlinedTextField(ticket, { if (it.length <= 80) ticket = it }, Modifier.fillMaxWidth(),
+                    label = { Text("Receiver ticket") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation())
+                Button(onClick = { actions.start(prepared.offer, receiver, ticket); ticket = "" },
+                    enabled = count > 0 && receiver.isNotBlank() && ticket.trim().length == 64) {
+                    Text("Start sending to YouTube")
+                }
+                OutlinedButton(onClick = { actions.cancel(prepared.offer) }) { Text("Cancel broadcast request") }
+            } else {
+                BroadcastNotice(state.broadcastNotice, answer)
+            }
+        }
+    }
+    state.broadcastError?.let {
+        Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
     }
 }

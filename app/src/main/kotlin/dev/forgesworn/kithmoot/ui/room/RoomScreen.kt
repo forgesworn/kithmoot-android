@@ -248,6 +248,7 @@ fun RoomScreen(
     /** The host turns meeting mode on or off. */
     onSetMeetingMode: (Boolean, Boolean) -> Unit = { _, _ -> },
     onAnswerBroadcast: (String, Boolean) -> Unit = { _, _ -> },
+    broadcastOutput: BroadcastOutputActions = BroadcastOutputActions(),
     /** The host puts somebody on the meeting's stage, or takes them off it. */
     onSetSpeaker: (String, Boolean) -> Unit = { _, _ -> },
     onEditRoomMix: (dev.forgesworn.kithmoot.protocol.CallStudioMixScope, String, dev.forgesworn.kithmoot.protocol.CallStudioControl, Int) -> Unit = { _, _, _, _ -> },
@@ -361,6 +362,7 @@ fun RoomScreen(
         onRetryRecordingStop = onRetryRecordingStop,
         onSetMeetingMode = onSetMeetingMode,
         onAnswerBroadcast = onAnswerBroadcast,
+        broadcastOutput = broadcastOutput,
         onSetSpeaker = onSetSpeaker,
         onEditRoomMix = onEditRoomMix,
         onSelectSharingParticipant = onSelectSharingParticipant,
@@ -460,6 +462,7 @@ private class RoomScreenActions(
     val onRetryRecordingStop: () -> Unit,
     val onSetMeetingMode: (Boolean, Boolean) -> Unit,
     val onAnswerBroadcast: (String, Boolean) -> Unit,
+    val broadcastOutput: BroadcastOutputActions,
     val onSetSpeaker: (String, Boolean) -> Unit,
     val onEditRoomMix: (dev.forgesworn.kithmoot.protocol.CallStudioMixScope, String, dev.forgesworn.kithmoot.protocol.CallStudioControl, Int) -> Unit,
     val onSelectSharingParticipant: (String, Boolean) -> Unit,
@@ -590,7 +593,7 @@ private fun RoomScreenContent(
     val mix = state.roomMix.takeIf { state.onCall && !actions.lockedCallOnly && !actions.inPictureInPicture }
     var mixerOpen by remember(state.roomId, state.selfParticipant, mix?.scope?.call) { mutableStateOf(false) }
     if (mix != null && mixerOpen) {
-        RoomMixerSheet(state, mix, { mixerOpen = false }, actions.onEditRoomMix)
+        RoomMixerSheet(state, mix, { mixerOpen = false }, actions.onEditRoomMix, actions.broadcastOutput, actions.onAnswerBroadcast)
     }
     val chatState = rememberSaveableStateHolder()
     val chatVisit = remember(state.roomId, state.selfParticipant, state.selfDevice) { ChatVisitState() }
