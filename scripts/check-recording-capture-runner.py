@@ -54,7 +54,7 @@ class CaptureRunnerTest(unittest.TestCase):
         self.env = dict(os.environ, ANDROID_HOME=str(sdk), ANDROID_SERIAL='emulator-9998',
                         FAKE_CALLS=str(self.calls))
 
-    def run_driver(self, mode='ok', suite='full', count='34'):
+    def run_driver(self, mode='ok', suite='full', count='35'):
         return subprocess.run(['bash', str(self.root / 'scripts/check-recording-emulator.sh'), suite],
                               env=dict(self.env, FAKE_MODE=mode, FAKE_COUNT=count),
                               capture_output=True, text=True, timeout=30)
@@ -68,12 +68,12 @@ class CaptureRunnerTest(unittest.TestCase):
 
     def test_full_results_and_readiness_pass(self):
         result = self.run_driver()
-        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(0, result.returncode, result.stderr or result.stdout)
         self.assertTrue((self.root / 'app/build/reports/native-recording/launcher-readiness.json').exists())
 
     def test_fallback_home_hands_over_before_capture_can_start(self):
         result = self.run_driver('fallback-home')
-        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(0, result.returncode, result.stderr or result.stdout)
         reports = self.root / 'app/build/reports/native-recording'
         receipt = json.loads((reports / 'launcher-readiness.json').read_text())
         self.assertEqual('fixture.launcher/Home', receipt['home'])
@@ -92,7 +92,7 @@ class CaptureRunnerTest(unittest.TestCase):
         self.assertNotEqual(0, self.run_driver('skipped').returncode)
 
     def test_wrong_summary_count_is_refused(self):
-        for count in ['22', '25', '26', '27', '28', '32']:
+        for count in ['22', '25', '26', '27', '28', '32', '34']:
             with self.subTest(count=count):
                 self.assertNotEqual(0, self.run_driver(count=count).returncode)
 
