@@ -600,16 +600,28 @@ class BrowserCallInteropTest {
                           const canvas = document.createElement('canvas');
                           canvas.width = 32; canvas.height = 24;
                           const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                          const waitForVisible = $outerIsVisible;
+                          const deadline = performance.now() + 4500;
                           let count = 0, outerMin = 255, outerMax = 0, centreMax = 0;
                           const level = (x, y) => Math.max(...ctx.getImageData(x, y, 1, 1).data.subarray(0, 3));
                           const sample = () => {
                             ctx.drawImage(video, 0, 0, 32, 24);
                             const outer = level(4, 4);
-                            outerMin = Math.min(outerMin, outer);
-                            outerMax = Math.max(outerMax, outer);
                             centreMax = Math.max(centreMax, level(16, 12));
-                            if (++count < 6) video.requestVideoFrameCallback(sample);
-                            else Native.screenPixels(outerMin, outerMax, centreMax);
+                            // The decoder can still deliver covered frames after the
+                            // presenter approves the preview. Require six visible
+                            // frames in a row and check the centre throughout.
+                            if (waitForVisible && outer <= 100) {
+                              count = 0;
+                              outerMin = 255;
+                            } else {
+                              count++;
+                              outerMin = Math.min(outerMin, outer);
+                              outerMax = Math.max(outerMax, outer);
+                            }
+                            if (count === 6) Native.screenPixels(outerMin, outerMax, centreMax);
+                            else if (waitForVisible && performance.now() >= deadline) Native.screenPixels(0, outerMax, centreMax);
+                            else video.requestVideoFrameCallback(sample);
                           };
                           video.requestVideoFrameCallback(sample);
                         })()
@@ -636,7 +648,6 @@ class BrowserCallInteropTest {
                 val reference = checkNotNull(redaction.preview.value)
                 val mask = ScreenMask(.25f, .25f, .75f, .75f)
                 assertTrue(redaction.show(reference, listOf(mask)))
-                SystemClock.sleep(400) // Let the prior covered frame clear the receiver's jitter buffer.
                 assertBrowserPicture(outerIsVisible = true)
 
                 screenRotation.set(1)
