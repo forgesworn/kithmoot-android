@@ -1,6 +1,9 @@
 package dev.forgesworn.kithmoot.ui.settings
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -9,6 +12,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -19,6 +25,7 @@ import androidx.compose.ui.unit.dp
  *  phone, and what the app keeps private. Hide my IP address is a row that
  *  opens Calls, where its switch and its consequences are. [blocked] is (key, name) pairs,
  *  newest first; null hides the section (nobody signed in). */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PrivacyPage(publicProfiles: Boolean, onPublicProfiles: (Boolean) -> Unit,
     blocked: List<Pair<String, String>>? = null, onUnblock: (String) -> Unit = {},
@@ -28,8 +35,25 @@ internal fun PrivacyPage(publicProfiles: Boolean, onPublicProfiles: (Boolean) ->
     filesSummary: String? = null, onFiles: () -> Unit = {},
     accountNetworkError: String? = null,
     accountNetworkMode: dev.forgesworn.kithmoot.account.AccountNetworkMode = dev.forgesworn.kithmoot.account.AccountNetworkMode.NOSTR,
-    onAccountNetworkMode: (dev.forgesworn.kithmoot.account.AccountNetworkMode) -> Unit = {}) {
-    SettingsSection("Account networking") {
+    onAccountNetworkMode: (dev.forgesworn.kithmoot.account.AccountNetworkMode) -> Unit = {},
+    privacyChecks: List<PrivacyCheck>? = null, onStun: () -> Unit = {}, onRelays: () -> Unit = {},
+) {
+    val profiles = remember { BringIntoViewRequester() }
+    val delivery = remember { BringIntoViewRequester() }
+    val account = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    PrivacyScoreBreakdown(privacyChecks) { check ->
+        when (check) {
+            PrivacyCheckId.CALLS, PrivacyCheckId.TURN -> onCalls()
+            PrivacyCheckId.RELAYS -> onRelays()
+            PrivacyCheckId.NETWORK -> scope.launch { account.bringIntoView() }
+            PrivacyCheckId.STUN -> onStun()
+            PrivacyCheckId.PROFILES -> scope.launch { profiles.bringIntoView() }
+            PrivacyCheckId.FILES -> onFiles()
+            PrivacyCheckId.DELIVERY -> scope.launch { delivery.bringIntoView() }
+        }
+    }
+    SettingsSection("Account networking", Modifier.bringIntoViewRequester(account)) {
         accountNetworkError?.let { SettingsNote(it) }
         val nostr = accountNetworkMode == dev.forgesworn.kithmoot.account.AccountNetworkMode.NOSTR
         SettingsSwitchRow("Use Nostr account networking",
@@ -42,7 +66,7 @@ internal fun PrivacyPage(publicProfiles: Boolean, onPublicProfiles: (Boolean) ->
                 "Your keys, saved rooms and pending changes stay on this device. Private groups and paired nodes keep working. " +
                 "Signer connections and update checks are separate.")
     }
-    SettingsSection("Profiles") {
+    SettingsSection("Profiles", Modifier.bringIntoViewRequester(profiles)) {
         SettingsSwitchRow("Show other people’s profile names and pictures", PROFILES_SUMMARY, checked = publicProfiles, onCheckedChange = onPublicProfiles)
         SettingsNote("Your signed-in account’s own name and picture are loaded separately while Nostr account networking is enabled. Turning off other people’s profiles keeps your own account name. Private invitations pauses these lookups too.")
         SettingsNote("A name search in People asks relay.ditto.pub. Looking up a Nostr address asks the domain you entered, then the public profile relays.")
@@ -50,7 +74,7 @@ internal fun PrivacyPage(publicProfiles: Boolean, onPublicProfiles: (Boolean) ->
     if (filesSummary != null) SettingsSection("Files") {
         SettingsNavRow(dev.forgesworn.kithmoot.ui.room.WHERE_FILES_GO, filesSummary, onClick = onFiles)
     }
-    SettingsSection(dev.forgesworn.kithmoot.ui.DeliveryWords.SETTING_SECTION) {
+    SettingsSection(dev.forgesworn.kithmoot.ui.DeliveryWords.SETTING_SECTION, Modifier.bringIntoViewRequester(delivery)) {
         SettingsSwitchRow(dev.forgesworn.kithmoot.ui.DeliveryWords.SETTING_LABEL, dev.forgesworn.kithmoot.ui.DeliveryWords.SETTING_SUMMARY,
             checked = sendDeliveryReceipts, onCheckedChange = onSendDeliveryReceipts)
     }

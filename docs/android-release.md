@@ -1,3 +1,11 @@
+## 0.6.242 (265) — Device and room privacy scores
+
+Tap the score in navigation for the device breakdown, or tap the score
+in the room toolbar for that room. See how call servers, message relays,
+storage, public account activity and room settings affect the score.
+The device Privacy page links to the relevant settings and includes a
+prompt you can copy for help making changes.
+
 ## 0.6.241 (264) — YouTube broadcasts from a moderated call
 
 Open **Room mixer** in a moderated call and choose **Prepare YouTube
