@@ -1,16 +1,16 @@
 {
   "repository": "forgesworn/capacitor-mesh-ble",
-  "commit": "b739c927986518ec7d22bd573beca034156daedc",
-  "archiveSha256": "a35e6f4dafa2289049f1faf3e8f730da50ba1bf04454964e6cbfef56bc4fe4e8",
+  "commit": "4d7550a84c22285e0c77898b81cf127722c03078",
+  "archiveSha256": "d3d55d9daa5f43f954f345fc4971716d5163a5c6c847d2dd059f863bc189bda8",
   "files": {
     "LICENSE": "bb2e4384c35a051249cb323ac35d0d7f6fbc47388447f45f082e255329b85e4f",
     "android-radio/src/main/AndroidManifest.xml": "c90d40c963555f9c5c0425a291f3852d48e381818b6b1cbab5fc93642be7fd20",
     "android-radio/src/main/java/dev/forgesworn/meshble/MeshBleForegroundService.java": "e400c6fc28a40b5dcae974501560d501fd5e61406f8199eceb77b6f2f015cf10",
     "android-radio/src/main/java/dev/forgesworn/meshble/MeshBleObject.java": "751cead2ea969d39aa26b3b2df3ffc5cf3faf99c856cde7a1420966881ee04c8",
-    "android-radio/src/main/java/dev/forgesworn/meshble/MeshBleQueue.java": "398345dec232d6e45eab58d8b9cbbf0089de7e9b5da7eb911a96b485a49f003c",
-    "android-radio/src/main/java/dev/forgesworn/meshble/MeshBleRadio.java": "bfd3a2e31b16d3005b55db9d84d2b0edf7316c96d84c4fa7bc1d4d453de7e26b",
+    "android-radio/src/main/java/dev/forgesworn/meshble/MeshBleQueue.java": "4ea158301e08e556a9c0da3c9cd79db87d8ace56b857fc86e217bef15da85d13",
+    "android-radio/src/main/java/dev/forgesworn/meshble/MeshBleRadio.java": "948d45ac5d6934af1a4b786778a4479c98bc0f925f1cd203e2cf5e8000f75c6b",
     "android-radio/src/main/java/dev/forgesworn/meshble/MeshBleRequest.java": "ec4b6889b61cc00486e76f750297e2857bc96e8f62a3a3ef21ddafb4cb33b0e4",
     "android-radio/src/main/java/dev/forgesworn/meshble/MeshBleRssiBus.java": "d258310b4a9fe56fb7c7bf27a4db4ebd2b98a8f8a659da2e15d5465561a2d8b8",
-    "android-radio/src/main/java/dev/forgesworn/meshble/MeshBleWire.java": "f9a1b69e3de36a999c148f4360d3aa65976e052da9d709331e1854320515ace5"
+    "android-radio/src/main/java/dev/forgesworn/meshble/MeshBleWire.java": "1dd5cae9c5c219c9d921481471cbc6efa95f9844039ef9240e0f09554b974921"
   }
 }
