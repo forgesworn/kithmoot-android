@@ -3,6 +3,7 @@ package dev.forgesworn.kithmoot.media
 import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Color
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -15,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.forgesworn.kithmoot.MainActivity
+import dev.forgesworn.kithmoot.drawing.DrawingTargetActivity
 import dev.forgesworn.kithmoot.service.ScreenShareService
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -23,11 +25,13 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.webrtc.EglBase
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.VideoSink
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.sin
 
 /** Separate instrumentation-package UID: captured media, never a person's app. */
@@ -58,29 +62,8 @@ class PlaybackCaptureTest {
         val automation = instrumentation.uiAutomation
         automation.grantRuntimePermission(context.packageName, android.Manifest.permission.RECORD_AUDIO)
         automation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
-        var permission: Intent? = null
-        val returned = CountDownLatch(1)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            scenario.onActivity { activity ->
-                val launcher = activity.activityResultRegistry.register("synthetic-projection", ActivityResultContracts.StartActivityForResult()) { result ->
-                    if (result.resultCode == Activity.RESULT_OK) permission = result.data
-                    returned.countDown()
-                }
-                val manager = context.getSystemService(MediaProjectionManager::class.java)
-                launcher.launch(if (android.os.Build.VERSION.SDK_INT >= 34) manager.createScreenCaptureIntent(
-                    android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()) else manager.createScreenCaptureIntent())
-            }
-            val deadline = SystemClock.uptimeMillis() + 15_000
-            while (returned.count > 0 && SystemClock.uptimeMillis() < deadline) {
-                val root = automation.rootInActiveWindow
-                for (label in listOf("Entire screen", "Start now", "Start recording", "Share screen", "Start")) {
-                    root?.findAccessibilityNodeInfosByText(label)?.firstOrNull { it.isClickable }
-                        ?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                }
-                SystemClock.sleep(200)
-            }
-            assertTrue("Screen capture consent did not complete", returned.await(1, TimeUnit.SECONDS))
-            assertNotNull(permission)
+            val permission = scenario.requestDisplayCapture()
             instrumentation.runOnMainSync { ScreenShareService.start(context) }
             withTimeout(5_000) { ScreenShareService.running.first { it } }
             PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
@@ -98,7 +81,7 @@ class PlaybackCaptureTest {
             val egl = EglBase.create()
             val media = LocalMedia(context, factory, egl, playback)
             try {
-                media.startScreenShare(permission!!)
+                media.startScreenShare(permission)
                 assertTrue(playback.active)
                 assertFalse(playback.microphone)
                 val tone = Intent().setComponent(ComponentName(instrumentation.context.packageName, PlaybackToneActivity::class.java.name))
@@ -120,5 +103,93 @@ class PlaybackCaptureTest {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("stop", true))
             }
         }
+    }
+
+    @Test fun protectedProjectionCoversTheSourceAndLeavesPlaybackOff() = runBlocking {
+        assumeTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val automation = instrumentation.uiAutomation
+        automation.grantRuntimePermission(context.packageName, android.Manifest.permission.RECORD_AUDIO)
+        automation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val consent = scenario.requestDisplayCapture()
+            instrumentation.runOnMainSync { ScreenShareService.start(context) }
+            withTimeout(5_000) { ScreenShareService.running.first { it } }
+            PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
+            val factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
+            val egl = EglBase.create()
+            val playback = PlaybackAudio()
+            val media = LocalMedia(context, factory, egl, playback)
+            val target = ComponentName(instrumentation.context.packageName, DrawingTargetActivity::class.java.name)
+            try {
+                val track = checkNotNull(media.startScreenShare(consent, shareAudio = true, redact = true))
+                val controller = checkNotNull(media.screenRedaction)
+                val samples = AtomicReference<Pair<Int, Int>?>(null)
+                val sink = VideoSink { frame ->
+                    val yuv = frame.buffer.toI420() ?: return@VideoSink
+                    try {
+                        val y = yuv.dataY
+                        val row = (yuv.height * .25).toInt() * yuv.strideY
+                        samples.set((y.get(row + yuv.width / 4).toInt() and 255) to
+                            (y.get(row + 3 * yuv.width / 4).toInt() and 255))
+                    } finally { yuv.release() }
+                }
+                track.addSink(sink)
+                try {
+                    withTimeout(5_000) { controller.state.first { it.geometry != null } }
+                    assertEquals(listOf("screen"), media.tracks.value.map { it.role })
+                    assertFalse(playback.active)
+                    context.startActivity(Intent().setComponent(target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    withTimeout(5_000) {
+                        while (automation.rootInActiveWindow?.findAccessibilityNodeInfosByText("Target clicks: 0").isNullOrEmpty()) delay(50)
+                    }
+                    withTimeout(5_000) { while (samples.get() == null) delay(20) }
+                    assertEquals("Outgoing picture starts fully covered", 32 to 32, samples.get())
+                    controller.requestPreview(delayMillis = 500)
+                    val preview = withTimeout(5_000) { controller.preview.first { it != null } }!!
+                    assertTrue("The private preview shows the white target source",
+                        Color.red(preview.picture.getPixel(preview.picture.width / 4, preview.picture.height / 4)) > 200)
+                    assertTrue(controller.show(preview, listOf(ScreenMask(.10f, .10f, .45f, .45f))))
+                    withTimeout(5_000) { while ((samples.get()?.second ?: 0) < 170) delay(20) }
+                    assertEquals("The outgoing track still covers the chosen area", 32, samples.get()?.first)
+                    controller.hide()
+                    withTimeout(5_000) { while (samples.get() != (32 to 32)) delay(20) }
+                } finally {
+                    track.removeSink(sink)
+                }
+            } finally {
+                media.releaseAll(); factory.dispose(); egl.release(); ScreenShareService.stop(context)
+                context.startActivity(Intent().setComponent(target)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("stop", true))
+            }
+        }
+    }
+
+    private fun ActivityScenario<MainActivity>.requestDisplayCapture(): Intent {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        var permission: Intent? = null
+        val returned = CountDownLatch(1)
+        onActivity { activity ->
+            val launcher = activity.activityResultRegistry.register("synthetic-projection", ActivityResultContracts.StartActivityForResult()) { result ->
+                if (result.resultCode == Activity.RESULT_OK) permission = result.data
+                returned.countDown()
+            }
+            val manager = activity.getSystemService(MediaProjectionManager::class.java)
+            launcher.launch(if (android.os.Build.VERSION.SDK_INT >= 34) manager.createScreenCaptureIntent(
+                android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()) else manager.createScreenCaptureIntent())
+        }
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        while (returned.count > 0 && SystemClock.uptimeMillis() < deadline) {
+            val root = automation.rootInActiveWindow
+            for (label in listOf("Entire screen", "Start now", "Start recording", "Share screen", "Start")) {
+                root?.findAccessibilityNodeInfosByText(label)?.firstOrNull { it.isClickable }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+            SystemClock.sleep(200)
+        }
+        assertTrue("Screen capture consent did not complete", returned.await(1, TimeUnit.SECONDS))
+        return checkNotNull(permission) { "Android did not grant screen capture consent" }
     }
 }

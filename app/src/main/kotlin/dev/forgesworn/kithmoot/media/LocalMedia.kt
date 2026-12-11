@@ -2,8 +2,11 @@ package dev.forgesworn.kithmoot.media
 
 import android.content.Context
 import android.content.Intent
+import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjection
+import android.os.Build
 import android.util.DisplayMetrics
+import android.view.Display
 import android.view.WindowManager
 import dev.forgesworn.kithmoot.media.effects.BackgroundChoice
 import dev.forgesworn.kithmoot.media.effects.BackgroundPreference
@@ -119,6 +122,8 @@ class LocalMedia(
     private var screenSource: VideoSource? = null
     private var screenTrack: VideoTrack? = null
     private var screenHelper: SurfaceTextureHelper? = null
+    @Volatile internal var screenRedaction: ScreenShareRedaction? = null
+        private set
 
     /** Set when the screen capturer's projection is torn down by the system. */
     var onScreenShareStopped: (() -> Unit)? = null
@@ -347,17 +352,39 @@ class LocalMedia(
      * create the projection at all.
      */
     @Synchronized
-    fun startScreenShare(permission: Intent, shareAudio: Boolean = true): VideoTrack? {
+    fun startScreenShare(permission: Intent, shareAudio: Boolean = true, redact: Boolean = false): VideoTrack? {
         screenTrack?.let { return it }
         val generation = ++screenGeneration
         capturedWidth = 0; capturedHeight = 0; capturedVisible = true
+        // Screencast encoders favour text sharpness over frame rate.
+        val source = factory.createVideoSource(true)
+        val redaction = if (redact) {
+            val displays = context.getSystemService(DisplayManager::class.java)
+            ScreenShareRedaction(
+                source.capturerObserver,
+                readDisplayRotation = { displays?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation },
+                // An idle screen may have no new frames to paint. Ask WebRTC
+                // to refresh the cover or sample its current texture on cue.
+                refreshCapture = { delay ->
+                    screenCallbacks.postDelayed({
+                        synchronized(this) {
+                            if (generation == screenGeneration) screenHelper?.forceFrame()
+                        }
+                    }, delay)
+                },
+            )
+        } else null
+        screenSource = source
+        screenRedaction = redaction
         val callback = object : MediaProjection.Callback() {
             override fun onStop() {
+                redaction?.hide()
                 screenCallbacks.post { synchronized(this@LocalMedia) {
                     if (generation == screenGeneration) onScreenShareStopped?.invoke()
                 } }
             }
             override fun onCapturedContentResize(width: Int, height: Int) {
+                val revision = redaction?.sourceChanging()
                 screenCallbacks.post { synchronized(this@LocalMedia) {
                     if (generation != screenGeneration || width <= 0 || height <= 0) return@synchronized
                     capturedWidth = width; capturedHeight = height
@@ -365,6 +392,7 @@ class LocalMedia(
                     // Resize the existing virtual display and texture together:
                     // a one-app capture must not retain display-shaped bars.
                     runCatching { screenCapturer?.changeCaptureFormat(size.first, size.second, SCREEN_FPS) }
+                        .onSuccess { if (revision != null) redaction.sourceReady(revision, size) }
                         .onFailure { onScreenShareStopped?.invoke() }
                     onScreenContent?.invoke(width, height, capturedVisible)
                 } }
@@ -377,22 +405,18 @@ class LocalMedia(
                 } }
             }
         }
-        val capturer = ScreenCapturerAndroid(permission, callback)
-        val helper = SurfaceTextureHelper.create("screen-capture", eglBase.eglBaseContext)
-        // isScreencast = true, so the encoder favours sharpness over frame rate.
-        // Text on a shared slide is unreadable otherwise.
-        val source = factory.createVideoSource(true)
-        screenCapturer = capturer
-        screenHelper = helper
-        screenSource = source
+        val capturer = ScreenCapturerAndroid(permission, callback).also { screenCapturer = it }
         val track = try {
-            capturer.initialize(helper, context, source.capturerObserver)
+            val helper = SurfaceTextureHelper.create("screen-capture", eglBase.eglBaseContext).also { screenHelper = it }
+            capturer.initialize(helper, context, redaction ?: source.capturerObserver)
             val size = screenSize()
+            if (redaction != null && Build.VERSION.SDK_INT < 34) redaction.sourceReady(redaction.sourceChanging(), size)
             capturer.startCapture(size.first, size.second, SCREEN_FPS)
             RetainedVideoTrack.adopt(factory.createVideoTrack(trackId(Roles.SCREEN), source))
         } catch (failure: Exception) { stopScreenShare(); throw failure }
         screenTrack = track
-        if (shareAudio && androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+        val captureAudio = shareAudio && !redact
+        if (captureAudio && androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             try {
                 playbackAudio.start(checkNotNull(capturer.mediaProjection))
                 ensureAudioTrack().setEnabled(true)
@@ -400,7 +424,7 @@ class LocalMedia(
                 playbackAudio.stop()
                 onBackgroundTrouble?.invoke("Screen shared without sound: Android could not start app audio capture.")
             }
-        } else if (shareAudio) onBackgroundTrouble?.invoke("Screen shared without sound. Allow audio recording to share app sound.")
+        } else if (captureAudio) onBackgroundTrouble?.invoke("Screen shared without sound. Allow audio recording to share app sound.")
         publish()
         return track
     }
@@ -408,6 +432,8 @@ class LocalMedia(
     @Synchronized
     fun stopScreenShare() {
         ++screenGeneration
+        screenRedaction?.hide()
+        screenRedaction = null
         onScreenContent?.invoke(0, 0, false)
         playbackAudio.stop()
         if (!microphoneRequested) releaseAudioTrack() else audioTrack?.setEnabled(!micMuted)
