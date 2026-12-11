@@ -44,4 +44,12 @@ fun FileChoice.roomLine(): String? = when (val d = destination) {
  * names; [file] is the picked file it holds (a photo or any other), or null for
  * a long paste that goes as a document when the person presses Send.
  */
-data class FileNotice(val origin: String, val file: android.net.Uri?)
+data class FileNotice(val origin: String, val file: ChatFileInput?) {
+    constructor(origin: String, file: android.net.Uri) : this(origin, ChatFileInput.Document(file))
+}
+
+/** Only documents come from an external content provider. A recorded note stays private. */
+sealed interface ChatFileInput {
+    class Document(val uri: android.net.Uri) : ChatFileInput
+    class VoiceNote(val bytes: ByteArray) : ChatFileInput
+}

@@ -1620,6 +1620,11 @@ fun KithMootApp(
                                 actions = fileChoiceActions,
                                 roomLine = roomState.roomFilesLine, waiting = roomState.waitingFiles, onRemoveWaiting = model::removeWaitingFile,
                                 uploading = roomState.fileUploadRunning, onCancelUpload = model::cancelChatFileUpload,
+                                voiceNote = {
+                                    if (!callBusy && !roomState.voiceNoteBlocked()) {
+                                        VoiceNoteComposer(model, roomState.roomId) { model.attachVoiceNote(roomState.roomId, it) }
+                                    }
+                                },
                             ),
                             fetchGroupAttachment = model::fetchGroupAttachment,
                             groupFileSource = model.roomFileSource(roomState.roomId),

@@ -829,7 +829,7 @@ fun ChatPane(
         MediaComposer(canSend && !torOnly && internetAllowed, mediaBusy, attachments, files.onPick, onRemoveAttachment,
             showFiles = mediaOpen, showControls = !compactArtworkSearch, artworkEnabled = canSend && artwork.size < MAX_CHAT_ARTWORK, onOpenArtwork = { inputFocus.leaveField(); artworkStartTab = ArtworkTab.STICKERS; emojiOpen = true },
             waiting = files.waiting, onRemoveWaiting = files.onRemoveWaiting, roomLine = files.roomLine,
-            uploading = files.uploading, onCancelUpload = files.onCancelUpload)
+            uploading = files.uploading, onCancelUpload = files.onCancelUpload, voiceNote = files.voiceNote)
         if (!compactArtworkSearch && artwork.isNotEmpty()) FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             artwork.forEachIndexed { index, reference ->
                 InputChip(selected = true, onClick = { onRemoveArtwork(index) }, label = { Text("${reference.label} ×") },
