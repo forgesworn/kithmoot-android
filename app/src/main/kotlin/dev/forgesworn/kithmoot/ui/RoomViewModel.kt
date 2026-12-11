@@ -11739,7 +11739,7 @@ class RoomViewModel @JvmOverloads constructor(
         refreshFiles(retired = false)
         val held = _room.value.fileNotice?.file
         _room.update { it.copy(fileNotice = null, filesOff = null) }
-        held?.let { pickChatFile(it) }
+        held?.let { pickChatAttachment(it) }
     }
 
     /** Called with the installation accountGate held, including on final-Nostr
@@ -12784,7 +12784,11 @@ class RoomViewModel @JvmOverloads constructor(
     /** What the document picker says about a picked file. [size] is null when the provider does not say, or says 0. */
     private class PickedFile(val name: String?, val size: Long?, val type: String?)
 
-    private fun pickedFile(uri: android.net.Uri): PickedFile {
+    private fun pickedFile(input: ChatFileInput): PickedFile {
+        val uri = when (input) {
+            is ChatFileInput.VoiceNote -> return PickedFile("Voice note.m4a", input.bytes.size.toLong(), "audio/mp4")
+            is ChatFileInput.Document -> input.uri
+        }
         val resolver = getApplication<Application>().contentResolver
         var name: String? = null
         var declared: Long? = null
@@ -12809,10 +12813,15 @@ class RoomViewModel @JvmOverloads constructor(
      * The picked file, cleaned locally before its FSWNENC2 envelope is created in [work].
      * [limit] is the most it may be: a file of unknown size stops being copied once it passes it.
      */
-    private suspend fun sealPicked(uri: android.net.Uri, picked: PickedFile, work: java.io.File,
+    private suspend fun sealPicked(input: ChatFileInput, picked: PickedFile, work: java.io.File,
         limit: Long = dev.forgesworn.kithmoot.session.MAX_ATTACHMENT_SOURCE_BYTES): SealedFile {
         val resolver = getApplication<Application>().contentResolver
-        return sealPrivatePickedFile({ checkNotNull(resolver.openInputStream(uri)) { "The file could not be read." } },
+        return sealPrivatePickedFile({
+            when (input) {
+                is ChatFileInput.Document -> checkNotNull(resolver.openInputStream(input.uri)) { "The file could not be read." }
+                is ChatFileInput.VoiceNote -> input.bytes.inputStream()
+            }
+        },
             picked.size, work, picked.name ?: "file", picked.type, LocalAttachmentCleaner(getApplication<Application>()), limit)
     }
 
@@ -12829,7 +12838,7 @@ class RoomViewModel @JvmOverloads constructor(
      * in private cache as a chip and goes once one does; a wrong clock, a
      * lock-out or an open node say so instead, since nothing will change by itself.
      */
-    private fun uploadGroupFile(uri: android.net.Uri) {
+    private fun uploadGroupFile(input: ChatFileInput) {
         val live = session ?: return
         val roomId = _room.value.roomId
         val scope = sessionScope ?: return
@@ -12843,9 +12852,9 @@ class RoomViewModel @JvmOverloads constructor(
             var sealed: SealedFile? = null
             var held = false
             try {
-                val picked = pickedFile(uri)
+                val picked = pickedFile(input)
                 val work = heldFilesDirectory()
-                val file = sealPicked(uri, picked, work)
+                val file = sealPicked(input, picked, work)
                 sealed = file
                 ensureActive()
                 val result = files.storage.upload(file.file, file.hash)
@@ -13068,7 +13077,18 @@ class RoomViewModel @JvmOverloads constructor(
      * uploads off it waits with the line saying so. A room that names its own
      * storage keeps it there. Never sent anywhere the person did not act on.
      */
-    fun pickChatFile(uri: android.net.Uri) {
+    fun pickChatFile(uri: android.net.Uri) = pickChatAttachment(ChatFileInput.Document(uri))
+
+    internal fun attachVoiceNote(roomId: String, audio: ByteArray) {
+        val state = _room.value
+        if (session == null || _stage.value != Stage.ROOM || callRoomId != null || roomId != state.roomId ||
+            state.voiceNoteBlocked() || callRingBanner.value != null ||
+            microphoneGate.voiceMask.value != dev.forgesworn.kithmoot.media.VoiceMaskPreset.OFF ||
+            audio.size !in 1..VOICE_NOTE_MAX_BYTES) return
+        pickChatAttachment(ChatFileInput.VoiceNote(audio))
+    }
+
+    private fun pickChatAttachment(input: ChatFileInput) {
         if (session?.nodeRoom?.let { it.existing==null }==true) return note("Files are off in this node room.")
         if (!_room.value.route.internet) return note("Choose an Internet connection to share files.")
         if (_room.value.anonymous) return note("File sharing is unavailable in an anonymous room.")
@@ -13078,21 +13098,21 @@ class RoomViewModel @JvmOverloads constructor(
             dev.forgesworn.kithmoot.session.resolveFileDestination(filePreferences)
         }
         when (roomFiles) {
-            is dev.forgesworn.kithmoot.session.RoomFiles.Group -> return uploadGroupFile(uri)
+            is dev.forgesworn.kithmoot.session.RoomFiles.Group -> return uploadGroupFile(input)
             dev.forgesworn.kithmoot.session.RoomFiles.Withdrawn ->
                 return _room.update { it.copy(chatSendError = dev.forgesworn.kithmoot.session.GROUP_NO_STORAGE, fileNotice = null, filesOff = null) }
             is dev.forgesworn.kithmoot.session.RoomFiles.Device -> Unit
         }
-        if (roomIsShelteredForFiles(_room.value.roomId)) return uploadBothyChatFile(uri)
+        if (roomIsShelteredForFiles(_room.value.roomId)) return uploadBothyChatFile(input)
         when (val destination = roomFiles.destination) {
-            is dev.forgesworn.kithmoot.session.FileDestination.Server -> uploadChatFile(uri, destination.origin)
+            is dev.forgesworn.kithmoot.session.FileDestination.Server -> uploadChatFile(input, destination.origin)
             is dev.forgesworn.kithmoot.session.FileDestination.Default ->
-                _room.update { it.copy(fileNotice = FileNotice(destination.origin, uri), filesOff = null) }
+                _room.update { it.copy(fileNotice = FileNotice(destination.origin, input), filesOff = null) }
             is dev.forgesworn.kithmoot.session.FileDestination.Off -> _room.update { it.copy(filesOff = destination, fileNotice = null) }
         }
     }
 
-    private fun uploadBothyChatFile(uri: android.net.Uri) {
+    private fun uploadBothyChatFile(input: ChatFileInput) {
         val live = session ?: return
         val scope = sessionScope ?: return
         val roomId = _room.value.roomId
@@ -13103,7 +13123,7 @@ class RoomViewModel @JvmOverloads constructor(
                 val room = bothyUploadRoom(live, roomId)
                 check(currentRoomStorage() == null) { "Where this room keeps files changed. Choose the file again." }
                 val directory = java.io.File(getApplication<Application>().cacheDir, "outgoing-files").apply { mkdirs() }
-                val file = sealPicked(uri, pickedFile(uri), directory, bothyUploadLimit)
+                val file = sealPicked(input, pickedFile(input), directory, bothyUploadLimit)
                 sealed = file
                 val share = uploadPrivateRoomFile(room, file)
                 _room.update { if (session === live) it.copy(chatAttachments = it.chatAttachments + share) else it }
@@ -13119,11 +13139,11 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
-    private fun uploadChatFile(uri: android.net.Uri, chosen: String) {
+    private fun uploadChatFile(input: ChatFileInput, chosen: String) {
         if (session?.nodeRoom?.let { it.existing==null }==true) return note("Files are off in this node room.")
         // A choice made before the room's storage list arrived (a notice left open) does not send the file there.
         when (dev.forgesworn.kithmoot.session.resolveRoomFiles(currentRoomStorage()) { dev.forgesworn.kithmoot.session.FileDestination.Off(chosen = false) }) {
-            is dev.forgesworn.kithmoot.session.RoomFiles.Group -> return uploadGroupFile(uri)
+            is dev.forgesworn.kithmoot.session.RoomFiles.Group -> return uploadGroupFile(input)
             dev.forgesworn.kithmoot.session.RoomFiles.Withdrawn -> return _room.update { it.copy(chatSendError = dev.forgesworn.kithmoot.session.GROUP_NO_STORAGE) }
             is dev.forgesworn.kithmoot.session.RoomFiles.Device -> Unit
         }
@@ -13147,14 +13167,14 @@ class RoomViewModel @JvmOverloads constructor(
                 if (session === live) _room.update { it.copy(chatSendError = "$host takes files up to ${dev.forgesworn.kithmoot.session.formatLimit(checkNotNull(limit))}. $name is ${dev.forgesworn.kithmoot.session.formatFileSize(size)}.") }
             }
             try {
-                val picked = pickedFile(uri)
+                val picked = pickedFile(input)
                 pickedName = picked.name ?: "file"
                 // The sealed envelope is never smaller than the file, so a file of known size over the server's limit is
                 // refused before it is read; one of unknown size stops being copied once it passes the limit.
                 if (limit != null && picked.size != null && picked.size > limit) return@launch tooBig(pickedName, picked.size)
                 // Only this action writes here and mediaBusy serialises it, so anything left is from an interrupted earlier attempt.
                 val work = java.io.File(getApplication<Application>().cacheDir, "outgoing-files").apply { listFiles()?.forEach { it.delete() } }
-                val file = sealPicked(uri, picked, work, sealLimit)
+                val file = sealPicked(input, picked, work, sealLimit)
                 sealed = file
                 pickedSize = file.file.length()
                 if (limit != null && pickedSize > limit) return@launch tooBig(pickedName, pickedSize)

@@ -50,6 +50,7 @@ class ComposerFiles(
     /** A file is being sealed or uploaded, and this ends it. */
     val uploading: Boolean = false,
     val onCancelUpload: () -> Unit = {},
+    val voiceNote: @Composable () -> Unit = {},
 )
 
 /** Settings text for the page (spec 9.5, with section 16's added sentence). */
