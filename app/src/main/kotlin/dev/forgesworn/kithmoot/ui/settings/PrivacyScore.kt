@@ -16,10 +16,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -162,8 +162,9 @@ internal fun rememberCallPrivacy(state: StartState, path: CallPathView): CallPri
     val context = LocalContext.current.applicationContext
     val saves by CallStunStore.saves.collectAsState()
     val relaySaves by CallRelayStore.saves.collectAsState()
-    val stun by produceState<PrivacyRoute?>(null, context, saves, relaySaves) {
-        value = withContext(Dispatchers.IO) {
+    var stun by remember(context) { mutableStateOf<PrivacyRoute?>(null) }
+    LaunchedEffect(context, saves, relaySaves) {
+        stun = withContext(Dispatchers.IO) {
             try {
                 val own = CallStunStore(context).read()
                 val relay = if (own == null) CallRelayStore(context).read() else null
