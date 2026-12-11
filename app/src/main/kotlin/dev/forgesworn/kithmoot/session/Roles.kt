@@ -20,12 +20,8 @@ object Roles {
     /**
      * A screen share's own sound, as a separate track from the picture.
      *
-     * Matches the web client's `TrackRole` (`src/types.ts`). Heard exactly
-     * like a microphone once negotiated - see `shouldPlayRemoteAudio` in
-     * `media/WebRtcEngine.kt`, which does not distinguish audio roles at
-     * all - and never rendered as a video pane (it is audio-only), so it is
-     * deliberately absent from the `CAMERA`/`SCREEN` filter tiles build
-     * their video panes from.
+     * A device can keep sharing sound after another device takes its
+     * microphone. Only the microphone follows the singular role claim.
      */
     const val SCREEN_AUDIO: String = "screen-audio"
 
