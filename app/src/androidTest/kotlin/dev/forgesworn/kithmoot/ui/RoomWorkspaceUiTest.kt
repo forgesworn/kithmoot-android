@@ -69,11 +69,13 @@ class RoomWorkspaceUiTest {
             val viewport = messageList.fetchSemanticsNode().boundsInRoot
             val screen = ui.onRoot().fetchSemanticsNode().boundsInRoot
             assertTrue("Conversation should occupy most of the room screen", viewport.height > screen.height * 0.60f)
-            ui.onNodeWithContentDescription("Room privacy score 51 out of 100").performClick()
-            ui.onNodeWithText("Room privacy score · 51 / 100").assertIsDisplayed()
+            // Encrypted messages (30), restricted membership (15), hidden peer
+            // IP (6) and no separate STUN discovery (3) score 54 on this route.
+            ui.onNodeWithContentDescription("Room privacy score 54 out of 100").performClick()
+            ui.onNodeWithText("Room privacy score · 54 / 100").assertIsDisplayed()
             ui.onNodeWithText("Private history check").assertIsDisplayed()
             ui.onNodeWithContentDescription("Back").performClick()
-            ui.onNodeWithText("Room privacy score 51 / 100", substring = true).assertIsDisplayed()
+            ui.onNodeWithText("Room privacy score 54 / 100", substring = true).assertIsDisplayed()
             ui.onNodeWithContentDescription("Close room info").performClick()
             ui.onNodeWithTag(dev.forgesworn.kithmoot.ui.room.ROOM_TITLE_TAG).performClick()
             ui.onNodeWithText("Privacy and connection").performClick()
