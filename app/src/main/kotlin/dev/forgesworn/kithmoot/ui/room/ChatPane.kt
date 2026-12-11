@@ -581,8 +581,10 @@ fun ChatPane(
                     val nextShown = visible.getOrNull(index + 1)?.shown
                     val runEnd = nextShown == null || !joinsRun(message, nextShown)
                     val tokens = MaterialTheme.kithMoot
-                    val bubbleInk = if (mine) tokens.onMine else MaterialTheme.colorScheme.onSurface
-                    val metaInk = if (mine) tokens.onMine.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                    val poll = if (r.retracted) null else polls[refOf(r.original).key]
+                    val ownTextBubble = mine && poll == null
+                    val bubbleInk = if (ownTextBubble) tokens.onMine else MaterialTheme.colorScheme.onSurface
+                    val metaInk = if (ownTextBubble) tokens.onMine.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
                     if (index == 0 || messageDate(visible[index - 1].shown.sentAt) != messageDate(message.sentAt)) {
                         Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                             Text(messageDate(message.sentAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -610,8 +612,17 @@ fun ChatPane(
                         val actionsLabel = if (onReply != null && canSend) "Reply, react and more" else null
                         val markInk = MaterialTheme.colorScheme.primary
                         Surface(shape = RoundedCornerShape(12.dp),
-                            color = if (mine) tokens.mine else tokens.bubble, contentColor = bubbleInk,
-                            border = if (tokens.highContrast) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
+                            color = when {
+                                poll != null -> MaterialTheme.colorScheme.surface
+                                mine -> tokens.mine
+                                else -> tokens.bubble
+                            },
+                            contentColor = bubbleInk,
+                            border = when {
+                                poll != null && mine -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                                poll != null || tokens.highContrast -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                else -> null
+                            },
                             // A followed quote's original is ringed just outside its bubble, clear of
                             // its edge, so the ring shows whatever colour the bubble is.
                             modifier = Modifier.widthIn(max = 320.dp).drawWithContent {
@@ -642,9 +653,8 @@ fun ChatPane(
                                 if (addressed) Text("Mentioned you", style = MaterialTheme.typography.labelMedium, color = if (mine) tokens.onMine else MaterialTheme.colorScheme.primary)
                                 // A link takes its own tap; anywhere else the bubble's tap and hold still open reactions.
                                 val messageText = if (r.retracted) "Message retracted" else artworkMessageText(message.body, message.artwork)
-                                val result = if (r.retracted) null else polls[refOf(r.original).key]
-                                if (result != null) {
-                                    InlineChatPoll(result, mayPostPoll && !sending,
+                                if (poll != null) {
+                                    InlineChatPoll(poll, mayPostPoll && !sending,
                                         onPoll?.takeIf { !historyOnly }?.let { sendPoll ->
                                             { index -> sendPoll(ChatPoll.Vote(refOf(r.original), index)) {} }
                                         })
