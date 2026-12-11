@@ -159,6 +159,18 @@ interface RoomTransport {
 }
 
 /**
+ * What each asked relay did with one stored read: [answered] sent EOSE, [closed] sent CLOSED
+ * (auth-required or restricted: neither an answer nor a failure), and [failed] never opened,
+ * was held, dropped, or was still silent at the deadline. [events] are signature-checked.
+ */
+class StoredEvidence(
+    val events: List<NostrEvent>,
+    val answered: Set<String>,
+    val closed: Set<String>,
+    val failed: Set<String>,
+)
+
+/**
  * A pool of relays that behaves as one.
  *
  * The design rule is that **no single relay may be load-bearing**. Every
@@ -717,6 +729,43 @@ class RelayPool(
             val q = checkNotNull(query) { "No relay is connected" }
             synchronized(lock) { q.finish() }
             return q.result.await()
+        } finally {
+            synchronized(lock) { storedQueries.remove(id) }
+            forgetRead(id)
+            targets.forEach { it.sendIfOpen(RelayCodec.closeFrame(id)) }
+        }
+    }
+
+    /**
+     * A stored read that reports, for every relay it was meant to ask, whether it answered. It
+     * gives each relay up to [connectWaitMs] to open, asks those that did, and waits until each has
+     * answered or gone or [timeoutMs] is up. A relay that never opened, was held, dropped or stayed
+     * silent counts as failed, so an empty result is evidence only when [StoredEvidence.failed] is empty.
+     */
+    suspend fun queryWithEvidence(filters: List<Filter>, timeoutMs: Long, connectWaitMs: Long): StoredEvidence {
+        val asked = readRelays.toSet()
+        check(asked.isNotEmpty()) { "No read relay is selected" }
+        val id = "km-stored-${nextSubscriptionId.incrementAndGet()}"
+        var query: StoredQuery? = null
+        var targets = emptyList<RelayLink>()
+        try {
+            withTimeoutOrNull(timeoutMs) {
+                withTimeoutOrNull(connectWaitMs) { connected.first { open -> asked.all { it in open } } }
+                connected.first { open -> open.any { it in asked } }
+                val q = synchronized(lock) {
+                    targets = links.values.filter { it.isOpen && it.url in asked && !gate.isHeld(it.url, now()) }
+                    check(targets.isNotEmpty()) { "No relay is connected" }
+                    StoredQuery(targets.map { it.url }.toSet(), partial = true).also { query = it; storedQueries[id] = it }
+                }
+                targets.forEach { it.sendIfOpen(RelayCodec.requestFrame(id, filters)) }
+                try { q.result.await() } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) { }
+            }
+            return synchronized(lock) {
+                val q = query
+                val answered = q?.answeredRelays().orEmpty()
+                val closed = q?.closedRelays().orEmpty() - answered
+                StoredEvidence(q?.collected().orEmpty(), answered, closed, asked - answered - closed)
+            }
         } finally {
             synchronized(lock) { storedQueries.remove(id) }
             forgetRead(id)
@@ -1596,6 +1645,7 @@ class RelayPool(
         val firstEnd = CompletableDeferred<Unit>()
         private val ended = mutableSetOf<String>()
         private val gone = linkedMapOf<String, Exception>()
+        private val closed = linkedSetOf<String>()
         private val events = linkedMapOf<String, NostrEvent>()
         private var bytes = 0L
         fun event(url: String, event: NostrEvent) {
@@ -1613,7 +1663,13 @@ class RelayPool(
             else if (partial && (ended + gone.keys).containsAll(targets)) finish()
         }
         fun failed(url: String) = lost(url, IllegalStateException("Stored relay query was interrupted"))
-        fun refused(url: String, reason: String) = lost(url, RelayHistoryException(url, reason.contains("auth-required:", ignoreCase = true)))
+        fun refused(url: String, reason: String) {
+            if (url in targets && url !in ended) closed += url
+            lost(url, RelayHistoryException(url, reason.contains("auth-required:", ignoreCase = true)))
+        }
+        fun answeredRelays(): Set<String> = ended.toSet()
+        fun closedRelays(): Set<String> = closed.toSet()
+        fun collected(): List<NostrEvent> = events.values.toList()
         private fun lost(url: String, error: Exception) {
             if (url !in targets || url in ended) return
             if (!partial) { result.completeExceptionally(error); return }
