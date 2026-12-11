@@ -22,6 +22,8 @@ class RoomRepository(private val storage: RoomStorage) {
     /** Successful local writes, with no room identifiers or keys in the notification. */
     val revision = _revision.asStateFlow()
     @Synchronized fun list(): List<SavedRoomSummary> = read().map { it.summary() }.sortedByDescending { it.openedAt }
+    /** Keep list order and all rooms. Credential renewal applies its own eligibility checks. */
+    @Synchronized internal fun roomsForCredentialCheck(): List<SavedRoom> = read().sortedByDescending { it.openedAt }
     @Synchronized fun get(id: String): SavedRoom? = read().firstOrNull { it.id == id }
     @Synchronized internal fun roomIds(): Set<String> = read().mapTo(mutableSetOf()) { it.id }
 
