@@ -914,6 +914,8 @@ data class RoomState(
     /** "Use another device here too" is waiting for the signer to sign the new device's credential. */
     val pairingWaiting: Boolean = false,
     val canRotateInvitation: Boolean = false,
+    val invitationCloseKeeper: String? = null,
+    val invitationCloseBusy: Boolean = false,
     val canRecoverExposedLink: Boolean = false,
     val canMoveRoomToNode: Boolean = false,
     val movingRoomToNode: Boolean = false,
@@ -2629,6 +2631,12 @@ class RoomViewModel @JvmOverloads constructor(
     /** The open room's own board, kept while the room is open, shown or not (board/RoomBoard.kt). */
     private val _roomBoard = MutableStateFlow<dev.forgesworn.kithmoot.board.RoomBoard?>(null)
     val roomBoard: StateFlow<dev.forgesworn.kithmoot.board.RoomBoard?> = _roomBoard.asStateFlow()
+    private var visibleBoardWindow: dev.forgesworn.kithmoot.board.RoomBoard? = null
+
+    internal fun setBoardWindowVisible(board: dev.forgesworn.kithmoot.board.RoomBoard, visible: Boolean) {
+        if (visible && _roomBoard.value === board) visibleBoardWindow = board
+        else if (!visible && visibleBoardWindow === board) visibleBoardWindow = null
+    }
     private val _boardDiscuss = MutableStateFlow<String?>(null)
     /** A card's title on its way into the chat composer, from the board's Discuss in chat. */
     val boardDiscuss: StateFlow<String?> = _boardDiscuss.asStateFlow()
@@ -8415,6 +8423,8 @@ class RoomViewModel @JvmOverloads constructor(
                     onRoomStorage={ storageRecord,_ -> onRoomStorageReceived(record.id,storageRecord) },
                     onStorageGrant={ event -> offerStorageGrant(record.id,event) },
                     ends=record.ends,nodeRoom=node,
+                    legacyInvitationRoom = node == null && nativeEntry == null && record.invitation != null &&
+                        route.internet && !isDmPolicy(policy),
                     onNodeDestination={raw ->
                         if(node==null) when(val seen=dev.forgesworn.kithmoot.node.viewNodeDestination(record,raw,epochSeconds())) {
                             is dev.forgesworn.kithmoot.node.NodeDestinationView.Followable -> {
@@ -8557,6 +8567,9 @@ class RoomViewModel @JvmOverloads constructor(
                 scope.launch { work.actions.collect { actions -> _room.update { if(roomWork===work)it.copy(workActions=actions)else it } } }
                 scope.launch { work.agentOffers.collect { offers ->
                     _room.update { if (roomWork === work) it.copy(agentOffers = offers) else it }
+                } }
+                scope.launch { work.invitationCloseKeeper.collect { keeper ->
+                    _room.update { if (roomWork === work) it.copy(invitationCloseKeeper = keeper) else it }
                 } }
                 scope.launch { work.error.collect { error -> if(error!=null)_room.update{if(roomWork===work)it.copy(workError=error)else it} } }
                 scope.launch(Dispatchers.IO) {
@@ -9840,6 +9853,38 @@ class RoomViewModel @JvmOverloads constructor(
             work.requestAgent(offer) {
                 session === live && roomWork === work && _room.value.movedOn == null &&
                     live.participants.value.any { it.participant == offer.host }
+            }
+        }
+    }
+
+    internal fun requestInvitationRoomClose(roomId: String, keeper: String) {
+        val live = session ?: return
+        val work = roomWork ?: return
+        val state = _room.value
+        val active = live.epochState.value as? dev.forgesworn.kithmoot.session.RoomEpochState.Active ?: return
+        if (state.roomId != roomId || state.invitationCloseKeeper != keeper || state.invitationCloseBusy) return
+        val scope = sessionScope ?: return
+        fun attached() = session === live && roomWork === work
+        _room.update { it.copy(invitationCloseBusy = true) }
+        scope.launch(Dispatchers.IO) {
+            var notice: String? = null
+            try {
+                work.requestInvitationRoomClose(keeper, active.epoch) {
+                    attached() && live.epochState.value == active && !_room.value.conferenceEnded &&
+                        appVisible && live.participants.value.any { it.participant == keeper && it.agent }
+                }
+                notice = "Asked the keeper to close the room."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: IllegalStateException) {
+                notice = failure.message ?: "The request to close the room could not be sent."
+            } catch (_: Exception) {
+                notice = "The request to close the room could not be sent."
+            } finally {
+                _room.update { current ->
+                    if (attached()) current.copy(invitationCloseBusy = false,
+                        notice = if (current.movedOn == null) notice ?: current.notice else current.notice) else current
+                }
             }
         }
     }
@@ -11306,7 +11351,7 @@ class RoomViewModel @JvmOverloads constructor(
             while (!appVisible) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (_stage.value != Stage.ROOM) return@launch
-                if (!shouldParkHiddenRoom(parkCheck())) idleSince = null
+                if (visibleBoardWindow != null || !shouldParkHiddenRoom(parkCheck())) idleSince = null
                 else if (idleSince == null) idleSince = now
                 else if (now - idleSince >= PARK_HIDDEN_ROOM_AFTER_MS) {
                     val id = savedRoom?.id ?: return@launch
@@ -12353,6 +12398,7 @@ class RoomViewModel @JvmOverloads constructor(
         val board = _roomBoard.value ?: return
         val boardScope = roomBoardScope
         _roomBoard.value = null
+        visibleBoardWindow = null
         roomBoardScope = null
         _boardDiscuss.value = null
         dismissBoardFiles()

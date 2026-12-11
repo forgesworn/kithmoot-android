@@ -49,6 +49,7 @@ import dev.forgesworn.kithmoot.protocol.encodeRecordingCaptureOp
 import dev.forgesworn.kithmoot.protocol.withMeetingMode
 import dev.forgesworn.kithmoot.protocol.withSpeaker
 import dev.forgesworn.kithmoot.protocol.verifyRoomRelays
+import dev.forgesworn.kithmoot.protocol.verifyAdmins
 import dev.forgesworn.kithmoot.protocol.verifyDeviceCredential
 import dev.forgesworn.kithmoot.protocol.CredentialCheck
 import dev.forgesworn.kithmoot.protocol.CALL_STUDIO_CHANNEL
@@ -168,6 +169,7 @@ class RoomWork(
     private val onNodeGrant:(JsonObject)->Unit={},
     private val stageCall: () -> String? = { null },
     private val stageParticipants: (() -> List<Participant>)? = null,
+    private val legacyInvitationRoom: Boolean = false,
 ) {
     init {
         nodeRoom?.let { require(it.room==roomId&&it.authority==authority&&it.endsAt==ends)
@@ -262,6 +264,9 @@ class RoomWork(
     // The room's shared name: every rename read, by the epoch it was read
     // under. Mirrors `followRoomName` in the web client's src/room-name.ts.
     @Volatile private var trafficEpoch=initialEpoch
+    private var invitationAdminsAt = Long.MIN_VALUE
+    private val mutableInvitationCloseKeeper = MutableStateFlow<String?>(null)
+    internal val invitationCloseKeeper = mutableInvitationCloseKeeper.asStateFlow()
     private val names=RoomNameBook().apply { initialRoomName?.let { seed(it.name,it.id,it.at) } }
     private val nameMessages=HashSet<String>()
     private val renameIds=HashSet<String>()
@@ -282,6 +287,10 @@ class RoomWork(
     private fun receive(message:ChatMessage,epoch:Int) {
         val control=runCatching{Json.parseToJsonElement(message.body).jsonObject}.getOrNull()?:return
         val operation=control.assignmentText("op")
+        if (operation == "admins") {
+            receiveInvitationAdmins(message, control, epoch)
+            return
+        }
         if(nodeRoom!=null&&(operation=="relays"||nodeRoom.existing==null&&operation in setOf("storage","storage-grant","storage-grant?")))return
         when(operation) {
             "node-grant" -> { if(control.keys==setOf("op","event")) (control["event"] as? JsonObject)?.let(onNodeGrant);return }
@@ -353,6 +362,42 @@ class RoomWork(
         check(transport.publishConfirmedGuarded(event, generation, {
             current() && now() < deadline && (ends == null || now() < ends)
         }, transport.guardedConfirmationTimeoutMs(event.kind))) { "No relay confirmed the request to the agent host." }
+    }
+
+    private fun receiveInvitationAdmins(message: ChatMessage, control: JsonObject, epoch: Int) {
+        val pinned = authority ?: return
+        if (!legacyInvitationRoom || nodeRoom != null || message.sentAt > now() + 5) return
+        val keeper = control.assignmentText("host")?.lowercase()?.takeIf { it == message.participant } ?: return
+        val announcedEpoch = (control["epoch"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+        if (announcedEpoch != epoch || epoch != trafficEpoch) return
+        val entries = (control["admins"] as? JsonArray)?.takeIf { it.size <= 32 } ?: return
+        val admins = entries.map { (it as? JsonPrimitive)?.takeIf { entry -> entry.isString }?.content ?: return }
+        val signature = control.assignmentText("sig") ?: return
+        if (!verifyAdmins(roomId, epoch, admins, signature, pinned)) return
+        synchronized(recordingTrafficLock) {
+            if (closed || epoch != trafficEpoch || message.sentAt < invitationAdminsAt) return
+            invitationAdminsAt = message.sentAt
+            // The signature covers membership in the admin list. Only the keeper
+            // can act on a close request or issue the signed terminal rekey.
+            mutableInvitationCloseKeeper.value = keeper.takeIf { admins.any { it.equals(identity.participant, ignoreCase = true) } }
+        }
+    }
+
+    internal suspend fun requestInvitationRoomClose(keeper: String, activeEpoch: Int, keeperPresent: () -> Boolean) {
+        val generation = transport.publicationGeneration()
+        val (id, key, epoch) = synchronized(recordingTrafficLock) { Triple(trafficRoomId, trafficRoomKey, trafficEpoch) }
+        fun current(): Boolean = !closed && epoch == activeEpoch && trafficRoomId == id && trafficEpoch == epoch &&
+            invitationCloseKeeper.value == keeper && keeperPresent()
+        check(current()) { "The room keeper is no longer available. Wait for it to return." }
+        val sentAt = now()
+        val deadline = identity.credential.tagValue("expiration")?.toLongOrNull() ?: 0L
+        check(verifyDeviceCredential(identity.credential, roomId, sentAt) is CredentialCheck.Valid &&
+            (ends == null || sentAt < ends)) { "This room access is no longer current." }
+        val event = encodeChatEvent("{\"op\":\"close\"}", identity.participant, identity.credential, id, key,
+            identity.deviceSecretKey, sentAt, channel = CONTROL_CHANNEL, credentialRoomId = roomId, roomEnds = signingEnd())
+        check(transport.publishConfirmedGuarded(event, generation, {
+            current() && now() < deadline && (ends == null || now() < ends)
+        }, transport.guardedConfirmationTimeoutMs(event.kind))) { "No relay confirmed the request to close the room." }
     }
     /** Any member may repost a `relays` record - the signature, not the
      *  sender, is what a device believes - so this is not gated on
@@ -1202,7 +1247,11 @@ class RoomWork(
         collector?.cancelAndJoin();collector=null
         studioCollector?.cancelAndJoin()
         studioCollector = null
-        synchronized(recordingTrafficLock) {trafficRoomId=id;trafficRoomKey=key.copyOf();trafficEpoch=epoch}
+        synchronized(recordingTrafficLock) {
+            trafficRoomId=id;trafficRoomKey=key.copyOf();trafficEpoch=epoch
+            invitationAdminsAt = Long.MIN_VALUE
+            mutableInvitationCloseKeeper.value = null
+        }
         mutableStudioRoles.value = null
         mutableStudioEdits.value = emptyList()
         followCallStudio()
@@ -1231,5 +1280,7 @@ class RoomWork(
             catch(_:Exception){mutableError.value="Agent discovery disconnected. Refresh when the room reconnects."}
         }
     }
-    fun close() {closed=true;journal.close();collector?.cancel();studioCollector?.cancel();liveRecordingCollector?.cancel();participantRecordingCollector?.cancel();recordingRepost?.cancel();synchronized(names){nameCarry?.cancel()};synchronized(logos){logoCarry?.cancel()};synchronized(this){meetingRepost?.cancel()};mutableActions.value=emptyList();mutableAgentOffers.value=emptyList()}
+    fun close() {closed=true;journal.close();collector?.cancel();studioCollector?.cancel();liveRecordingCollector?.cancel();participantRecordingCollector?.cancel();recordingRepost?.cancel();synchronized(names){nameCarry?.cancel()};synchronized(logos){logoCarry?.cancel()};synchronized(this){meetingRepost?.cancel()};mutableActions.value=emptyList();mutableAgentOffers.value=emptyList()
+        synchronized(recordingTrafficLock) { mutableInvitationCloseKeeper.value = null }
+    }
 }

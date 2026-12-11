@@ -127,7 +127,8 @@ run_tests group-reopen 1 -e class dev.forgesworn.kithmoot.storage.PersistentGrou
 run_tests group-refusals 1 -e class dev.forgesworn.kithmoot.storage.PersistentGroupUiTest#c_refused_publication_and_retired_web_link_stay_outside_room
 
 run_tests room-workspace 1 -e class dev.forgesworn.kithmoot.ui.RoomWorkspaceUiTest
-run_tests room-board-entry 1 -e class dev.forgesworn.kithmoot.ui.RoomBoardEntryTest
+run_tests room-board-entry 2 -e class dev.forgesworn.kithmoot.ui.RoomBoardEntryTest
+run_tests invitation-room-close 1 -e class dev.forgesworn.kithmoot.ui.InvitationCloseUiTest
 run_tests delayed-chat-history 1 -e class dev.forgesworn.kithmoot.ui.RichChatUiTest#empty_history_lands_on_the_latest_loaded_message
 run_tests latest-chat-capture 1 -e class dev.forgesworn.kithmoot.ui.CalmChatCaptureTest#capture_chat_pane
 pull_proof "/sdcard/Android/data/dev.forgesworn.kithmoot/files/calm"
@@ -157,7 +158,7 @@ run_tests box-discovery-consent 1 -e class dev.forgesworn.kithmoot.ui.BoxDiscove
 pull_proof "/sdcard/Android/data/dev.forgesworn.kithmoot/files/ui-proof/box-discovery.png"
 run_tests cadence-ui 1 -e class dev.forgesworn.kithmoot.ui.CadenceUiTest
 run_tests room-epoch-ui 1 -e class dev.forgesworn.kithmoot.ui.RoomEpochUiTest
-run_tests shared-work-ui 2 -e class dev.forgesworn.kithmoot.ui.SharedWorkUiTest
+run_tests shared-work-ui 3 -e class dev.forgesworn.kithmoot.ui.SharedWorkUiTest
 run_tests workspace-inbox-ui 5 -e class dev.forgesworn.kithmoot.ui.WorkspaceInboxUiTest
 run_tests workspace-inbox-relay 1 -e class dev.forgesworn.kithmoot.ui.WorkspaceInboxRelayUiTest
 run_tests shared-work-relay 1 -e class dev.forgesworn.kithmoot.ui.RoomWorkRelayTest

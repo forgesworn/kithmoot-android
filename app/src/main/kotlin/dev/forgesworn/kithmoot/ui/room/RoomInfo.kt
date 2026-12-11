@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.ViewKanban
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,7 +41,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -257,6 +261,37 @@ private fun PhoneRoomAccess(expiresAt: Long, renewing: Boolean, onRenew: (() -> 
             Text("Reopen with Internet to renew access.", style = MaterialTheme.typography.bodyMedium)
         }
     }
+}
+
+@Composable
+internal fun InvitationCloseRow(
+    room: String,
+    keeper: String,
+    present: Boolean,
+    busy: Boolean,
+    onClose: (String, String) -> Unit,
+) {
+    var confirming by remember(room, keeper, present) { mutableStateOf(false) }
+    TextButton(
+        onClick = { confirming = true },
+        enabled = present && !busy,
+        modifier = Modifier.heightIn(min = 48.dp),
+    ) {
+        Text(if (busy) "Asking the keeper…" else "Close room for everyone…",
+            color = if (present && !busy) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (!present) Text("The keeper must be in the room to close it.", style = MaterialTheme.typography.bodySmall)
+    if (confirming && present && !busy) AlertDialog(
+        onDismissRequest = { confirming = false },
+        title = { Text("Close this room for everyone?") },
+        text = { Text("The invite link will stop working and the keeper will leave the room.") },
+        confirmButton = {
+            TextButton(onClick = { confirming = false; onClose(room, keeper) }) {
+                Text("Close room", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
+    )
 }
 
 /** Where a report goes, the same page the web and the site link to. */

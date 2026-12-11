@@ -1,3 +1,17 @@
+## 0.6.239 (262) — Board window, voice masking and invitation-room controls
+
+- Tap the Board and choose **Open board in a window** to keep editing alongside
+  chat on a device that supports split screen.
+- Open **More → Effects** in a call to change the pitch of your microphone.
+- Admins of an invitation room can choose **Close room for everyone** in
+  **Room info** while the keeper is present. The keeper closes the room and
+  retires its invitation.
+
+## 0.6.236 (259) — More Neurodiversity emoji
+
+Choose from 51 emoji in Neurodiversity, including I use AAC, Quiet company
+and Help me get started. Each emoji has a name and a plain-language meaning.
+
 ## 0.6.234 (257) — Private Bothy files
 
 In a room with a paired Bothy, open **Room info → Privacy and connection**

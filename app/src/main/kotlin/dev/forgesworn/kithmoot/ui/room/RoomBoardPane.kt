@@ -1,6 +1,7 @@
 package dev.forgesworn.kithmoot.ui.room
 
 import android.view.ViewGroup
+import android.content.MutableContextWrapper
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
@@ -50,10 +51,16 @@ fun RoomBoardPane(board: RoomBoard, onBack: () -> Unit, onInvite: () -> Unit, in
             update = { frame ->
                 if (page.parent !== frame) {
                     (page.parent as? ViewGroup)?.removeView(page)
+                    (page.context as MutableContextWrapper).baseContext = frame.context
                     frame.removeAllViews()
                     frame.addView(page, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 }
             },
-            onRelease = { frame -> frame.removeAllViews() })
+            onRelease = { frame ->
+                if (page.parent === frame) {
+                    frame.removeAllViews()
+                    (page.context as MutableContextWrapper).baseContext = frame.context.applicationContext
+                }
+            })
     }
 }
