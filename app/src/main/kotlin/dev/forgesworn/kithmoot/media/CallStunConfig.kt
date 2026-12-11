@@ -15,7 +15,7 @@ internal class CallStunConfig private constructor(val urls: List<String>) {
 
     companion object {
         const val MAX_SERVERS = 4
-        const val FORMAT_HELP = "Use stun:host:3478, separated by commas, or leave it empty to use the default."
+        const val FORMAT_HELP = "Use an address like stun:host:3478. Separate addresses with commas."
         private const val DISABLED = "off"
         val OFF = CallStunConfig(emptyList())
         private val address = Regex("^(stun):(\\[[0-9a-f:.]+\\]|[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::([0-9]{1,5}))?$", RegexOption.IGNORE_CASE)

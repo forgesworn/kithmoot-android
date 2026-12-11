@@ -105,8 +105,13 @@ internal fun CallAdvancedPage() {
                 isError = problem && message != null, enabled = idle,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done))
             Button({
-                try { save(CallStunConfig.parse(urls)) }
-                catch (error: IllegalArgumentException) { message = error.message; problem = true }
+                try {
+                    val value = requireNotNull(CallStunConfig.parse(urls)) { CallStunConfig.FORMAT_HELP }
+                    save(value)
+                } catch (error: IllegalArgumentException) {
+                    message = error.message
+                    problem = true
+                }
             }, Modifier.heightIn(min = 48.dp), enabled = idle && urls.isNotBlank()) { Text(CallPathWords.ADV_SAVE) }
         }
         message?.let { SettingsNote(it, live = true) }
