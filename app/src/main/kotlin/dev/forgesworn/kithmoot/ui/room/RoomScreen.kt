@@ -300,6 +300,8 @@ fun RoomScreen(
      *  Given the way back to the chat and the room's invitation. */
     roomBoard: (@Composable (onBack: () -> Unit, onInvite: () -> Unit) -> Unit)? = null,
     onOpenBoardWindow: (() -> Boolean)? = null,
+    shareRedactionShowing: Boolean? = null,
+    onEditShareRedaction: (() -> Unit)? = null,
 ) {
     RoomScreenContent(state, videos, eglBase, audioActivity, microphoneGate, privateMicTestAvailable, modifier, RoomScreenActions(
         onToggleMic = onToggleMic,
@@ -398,6 +400,8 @@ fun RoomScreen(
         onSpryShare = onSpryShare,
         roomBoard = roomBoard,
         onOpenBoardWindow = onOpenBoardWindow,
+        shareRedactionShowing = shareRedactionShowing,
+        onEditShareRedaction = onEditShareRedaction,
     ))
 }
 
@@ -499,6 +503,8 @@ private class RoomScreenActions(
     val onAnswerMemberRelay: (Boolean) -> Unit = {},
     val roomBoard: (@Composable (onBack: () -> Unit, onInvite: () -> Unit) -> Unit)? = null,
     val onOpenBoardWindow: (() -> Boolean)? = null,
+    val shareRedactionShowing: Boolean?,
+    val onEditShareRedaction: (() -> Unit)?,
 )
 
 /** True while the room screen shows its empty-room block over the chat, so
@@ -1077,7 +1083,8 @@ private fun RoomScreenContent(
             val shareInsets = if (showCall && !chromeVisible && !landscapeCall)
                 Modifier.windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout)) else Modifier
             CallSharingStatus(state, actions.onToggleScreenShare.takeUnless { actions.lockedCallOnly },
-                shareInsets, includeRemote = !showCall || audioStage)
+                shareInsets, includeRemote = !showCall || audioStage,
+                redactionShowing = actions.shareRedactionShowing, onEditRedaction = actions.onEditShareRedaction)
         }
         // Outside the controls that hide on a call: a recording, and why a
         // microphone is locked, are said for as long as they are true.

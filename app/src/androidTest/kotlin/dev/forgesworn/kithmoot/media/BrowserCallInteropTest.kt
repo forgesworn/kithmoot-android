@@ -46,6 +46,9 @@ class BrowserCallInteropTest {
     @Test fun browserDecodesTheMaskedNativeMicrophone() =
         exchange(true, browserPeer = BrowserPeer.RELEASED, maskVoice = true)
 
+    @Test fun browserDecodesOnlyTheApprovedScreenRegions() =
+        exchange(true, browserPeer = BrowserPeer.RELEASED, redactScreen = true)
+
     @Test fun nativeVideoContinuesAfterBrowserReoffer() = exchange(true, videoCase = VideoCase.BROWSER_REOFFER)
     @Test fun nativeReceivesVideoWithoutSdpSsrc() = exchange(true, videoCase = VideoCase.UNSIGNALLED)
 
@@ -258,6 +261,7 @@ class BrowserCallInteropTest {
         videoCase: VideoCase? = null,
         browserPeer: BrowserPeer = if (videoCase == null) BrowserPeer.LEGACY else BrowserPeer.RELEASED,
         maskVoice: Boolean = false,
+        redactScreen: Boolean = false,
     ) {
         assertTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -300,6 +304,7 @@ class BrowserCallInteropTest {
         val expectedCamera = AtomicReference(""); val receivedCamera = AtomicReference("")
         val nativeAudio = AtomicInteger(); val nativeEnergy = AtomicReference(0.0)
         val maskedVoice = AtomicReference<List<Double>?>(null)
+        val screenPixels = AtomicReference<List<Int>?>(null)
         val incoming = Channel<JsonObject>(Channel.UNLIMITED)
         val scheduler = Executors.newSingleThreadScheduledExecutor()
         // Explicit diagnostic runs only: sampling can affect timing and must
@@ -388,8 +393,11 @@ class BrowserCallInteropTest {
             }
         }
         val pc = requireNotNull(factory.createPeerConnection(configuration, observer))
-        val videoSource = factory.createVideoSource(false)
-        val video = factory.createVideoTrack("synthetic-native-camera", videoSource)
+        val videoSource = factory.createVideoSource(redactScreen)
+        val screenRotation = AtomicInteger()
+        val redaction = if (redactScreen) ScreenShareRedaction(videoSource.capturerObserver, screenRotation::get) else null
+        val video = factory.createVideoTrack(if (redactScreen) "synthetic-native-screen" else "synthetic-native-camera", videoSource)
+        val captureObserver = redaction ?: videoSource.capturerObserver
         val localEndpoint = RecordingEndpointKey("01".repeat(32), (if (nativeLow) "11" else "22").repeat(32))
         val remoteEndpoint = RecordingEndpointKey("02".repeat(32), (if (nativeLow) "22" else "11").repeat(32))
         val recordingPlan = RecordingVideoPlan(RecordingOrigin("33".repeat(32), "44".repeat(16), "Synthetic live call"),
@@ -464,6 +472,9 @@ class BrowserCallInteropTest {
             @JavascriptInterface fun ready() { ready.set(true); scope.launch { runCatching { link.onNegotiationNeeded() }.onFailure { failure.set(it.toString()) } } }
             @JavascriptInterface fun camera(id: String) { expectedCamera.set(id) }
             @JavascriptInterface fun stats(video: Int, audio: Int, state: String) { browserVideo.set(video); browserAudio.set(audio) }
+            @JavascriptInterface fun screenPixels(outerMin: Int, outerMax: Int, centreMax: Int) {
+                screenPixels.set(listOf(outerMin, outerMax, centreMax))
+            }
             @JavascriptInterface fun maskedVoice(shifted: Double, raw: Double, peakHz: Double, peak: Double) {
                 maskedVoice.set(listOf(shifted, raw, peakHz, peak))
             }
@@ -471,7 +482,8 @@ class BrowserCallInteropTest {
         try {
             pc.addTrack(video, listOf("native")); pc.addTrack(audio, listOf("native"))
             routing.setActive(true)
-            videoSource.capturerObserver.onCapturerStarted(true)
+            redaction?.let { it.sourceReady(it.sourceChanging(), 320 to 240) }
+            captureObserver.onCapturerStarted(true)
             // Each SDK plane getter returns a fresh ByteBuffer slice. Calling
             // it per pixel creates 115,200 wrappers per frame and can starve
             // the real decoder/recording worker this fixture is qualifying.
@@ -485,7 +497,7 @@ class BrowserCallInteropTest {
                 buffer.dataV.put(syntheticV)
                 val frame = VideoFrame(buffer, 0, System.nanoTime())
                 try {
-                    videoSource.capturerObserver.onFrameCaptured(frame)
+                    captureObserver.onFrameCaptured(frame)
                     capturedVideo.incrementAndGet()
                 } finally { frame.release() }
             }, 0, 66, TimeUnit.MILLISECONDS)
@@ -578,6 +590,61 @@ class BrowserCallInteropTest {
                 val (shifted, raw, peakHz, peakDb) = checkNotNull(maskedVoice.get()) { "Browser did not analyse the decoded audio." }
                 assertTrue("Expected audible masked voice and at least 12 dB rejection of the original. shifted=$shifted raw=$raw peak=$peakHz Hz at $peakDb dB",
                     shifted > -65 && shifted - raw > 12)
+            }
+            if (redaction != null) {
+                fun assertBrowserPicture(outerIsVisible: Boolean) {
+                    screenPixels.set(null)
+                    js("""
+                        (() => {
+                          const video = document.querySelector('video');
+                          const canvas = document.createElement('canvas');
+                          canvas.width = 32; canvas.height = 24;
+                          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                          let count = 0, outerMin = 255, outerMax = 0, centreMax = 0;
+                          const level = (x, y) => Math.max(...ctx.getImageData(x, y, 1, 1).data.subarray(0, 3));
+                          const sample = () => {
+                            ctx.drawImage(video, 0, 0, 32, 24);
+                            const outer = level(4, 4);
+                            outerMin = Math.min(outerMin, outer);
+                            outerMax = Math.max(outerMax, outer);
+                            centreMax = Math.max(centreMax, level(16, 12));
+                            if (++count < 6) video.requestVideoFrameCallback(sample);
+                            else Native.screenPixels(outerMin, outerMax, centreMax);
+                          };
+                          video.requestVideoFrameCallback(sample);
+                        })()
+                    """.trimIndent())
+                    val deadline = SystemClock.elapsedRealtime() + 6_000
+                    while (screenPixels.get() == null && SystemClock.elapsedRealtime() < deadline) {
+                        failure.get()?.let { fail(it) }
+                        SystemClock.sleep(50)
+                    }
+                    val (outerMin, outerMax, centreMax) =
+                        checkNotNull(screenPixels.get()) { "Browser did not read six decoded screen frames." }
+                    assertTrue("The private centre should stay covered on the browser (level=$centreMax)", centreMax < 60)
+                    if (outerIsVisible) {
+                        assertTrue("The unmasked area should stay visible on the browser (level=$outerMin)", outerMin > 100)
+                    } else {
+                        assertTrue("The whole browser picture should stay covered (level=$outerMax)", outerMax < 60)
+                    }
+                }
+
+                assertBrowserPicture(outerIsVisible = false)
+                redaction.requestPreview(delayMillis = 0)
+                val previewDeadline = SystemClock.elapsedRealtime() + 3_000
+                while (redaction.preview.value == null && SystemClock.elapsedRealtime() < previewDeadline) SystemClock.sleep(50)
+                val reference = checkNotNull(redaction.preview.value)
+                val mask = ScreenMask(.25f, .25f, .75f, .75f)
+                assertTrue(redaction.show(reference, listOf(mask)))
+                SystemClock.sleep(400) // Let the prior covered frame clear the receiver's jitter buffer.
+                assertBrowserPicture(outerIsVisible = true)
+
+                screenRotation.set(1)
+                val resize = redaction.sourceChanging()
+                redaction.sourceReady(resize, 320 to 240)
+                assertFalse("A prior preview must not authorise the changed capture", redaction.show(reference, listOf(mask)))
+                SystemClock.sleep(400)
+                assertBrowserPicture(outerIsVisible = false)
             }
             if (videoCase == VideoCase.UNSIGNALLED) return
             if (videoCase == VideoCase.BROWSER_REOFFER) {
@@ -821,7 +888,7 @@ class BrowserCallInteropTest {
             recording.getAndSet(null)?.discard()
             recordingScene.getAndSet(null)?.dispose()
             ready.set(false); scheduler.shutdownNow(); scheduler.awaitTermination(2, TimeUnit.SECONDS)
-            videoSource.capturerObserver.onCapturerStopped()
+            captureObserver.onCapturerStopped()
             instrumentation.runOnMainSync { if (viewCreated) view.destroy() }
             monitoredVideo?.removeSink(videoSink)
             received.close()
