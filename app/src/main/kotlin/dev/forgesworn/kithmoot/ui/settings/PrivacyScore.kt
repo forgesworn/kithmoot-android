@@ -36,78 +36,153 @@ import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.account.AccountNetworkMode
 import dev.forgesworn.kithmoot.media.CallIceServers
 import dev.forgesworn.kithmoot.media.CallStunStore
+import dev.forgesworn.kithmoot.media.CallRelayStore
+import dev.forgesworn.kithmoot.protocol.storageNodeServer
 import dev.forgesworn.kithmoot.session.FileDestination
 import dev.forgesworn.kithmoot.session.FileServerVia
+import dev.forgesworn.kithmoot.session.PUBLIC_FILE_SERVERS
 import dev.forgesworn.kithmoot.session.publicFileServer
 import dev.forgesworn.kithmoot.ui.StartState
+import dev.forgesworn.kithmoot.relay.PUBLIC_RELAYS
+import dev.forgesworn.kithmoot.session.fileHost
+import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal enum class PrivacyStun { DEFAULT, CHOSEN, UNREADABLE }
-internal enum class PrivacyCheckId { CALLS, STUN, PROFILES, FILES, DELIVERY }
+internal enum class PrivacyCheckId { CALLS, STUN, TURN, RELAYS, NETWORK, PROFILES, FILES, DELIVERY }
 
 internal data class PrivacyCheck(
     val id: PrivacyCheckId, val label: String, val points: Int, val max: Int, val detail: String, val action: String,
 )
 
-internal const val PRIVACY_PROMPT = "Help me make my KithMoot calls more private. Explain how to choose a STUN server I trust or use relay-only calls with a TURN server I control. Walk me through Settings › Calls › Advanced and Relay server, and explain how to test a call. Use example hostnames and credentials, and do not ask for my real credentials or IP address."
+internal const val PRIVACY_PROMPT = "Help me reduce metadata exposure in KithMoot. Explain how to review public and private STUN, TURN, Nostr relays and Wildbloom or Blossom storage. Walk me through Privacy, Calls and Relay settings. Cover who sees my IP address, connection times, activity and upload sizes. Use example hostnames and credentials, and do not ask for my real credentials, invitation links or IP address."
 
-/** Scores device preferences without opening a connection or checking a room. */
-internal fun privacyChecks(state: StartState, stun: PrivacyStun, defaultStun: String): List<PrivacyCheck> {
-    val discovery = when {
-        state.hideIpOnCalls -> 20 to "Relay-only calls skip separate STUN discovery."
-        stun == PrivacyStun.CHOSEN -> 10 to "You chose a STUN server. Its operator can still see your public IP address and when you connect."
-        stun == PrivacyStun.UNREADABLE -> 0 to "Your discovery setting could not be read."
-        else -> 0 to "Default STUN: $defaultStun. Calls can also use a relay’s STUN listener or one set by a room. The operator can see your public IP address and when you connect."
+enum class PrivacyTrust { OFF, CONTROLLED, CONTROLLED_FALLBACK, CHOSEN, PUBLIC, UNKNOWN }
+
+data class PrivacyRoute(val trust: PrivacyTrust, val service: String) {
+    internal fun points(max: Int, storage: Boolean = false): Int = when (trust) {
+        PrivacyTrust.OFF -> max
+        PrivacyTrust.CONTROLLED -> if (storage) max * 80 / 100 else max
+        PrivacyTrust.CONTROLLED_FALLBACK -> max * 75 / 100
+        PrivacyTrust.CHOSEN -> max * 55 / 100
+        PrivacyTrust.PUBLIC, PrivacyTrust.UNKNOWN -> 0
     }
-    val uploads = when (val destination = state.files.destination) {
-        is FileDestination.Off -> if (destination.chosen)
-            15 to "You chose Nowhere for this device’s uploads. Rooms can have their own storage settings."
-        else 0 to "There’s no explicit file storage choice on this device. Choose Nowhere to turn device uploads off."
-        is FileDestination.Server -> if (destination.via == FileServerVia.TYPED && publicFileServer(destination.origin) == null)
-            10 to "You chose a file server. Its operator can see when you connect."
-        else 0 to "This device can send encrypted uploads to a public file server."
-        is FileDestination.Default -> 0 to "This device can send encrypted uploads to a public file server."
+
+    internal fun detail(metadata: String): String = if (trust == PrivacyTrust.OFF) service else "$service $metadata"
+}
+
+data class CallPrivacy(
+    val hideIp: Boolean = false,
+    val stun: PrivacyRoute = PrivacyRoute(PrivacyTrust.UNKNOWN, "No STUN address is visible in these settings."),
+    val turn: PrivacyRoute = PrivacyRoute(PrivacyTrust.UNKNOWN, "This device has no confirmed call relay for this route."),
+    val ipDetail: String? = null,
+)
+
+internal const val RELAY_METADATA = "Relays can see your connection and traffic timing even when messages are encrypted."
+internal const val FILE_METADATA = "Storage can see connections, upload times and encrypted file sizes."
+
+internal fun routePrivacyCheck(id: PrivacyCheckId, label: String, route: PrivacyRoute, max: Int, metadata: String, action: String): PrivacyCheck =
+    PrivacyCheck(id, label, route.points(max, id == PrivacyCheckId.FILES), max, route.detail(metadata), action)
+
+internal fun callPrivacyChecks(call: CallPrivacy, peers: Int, stun: Int, turn: Int): List<PrivacyCheck> = listOf(
+    PrivacyCheck(PrivacyCheckId.CALLS, "IP address on calls", if (call.hideIp) peers else 0, peers,
+        call.ipDetail ?: if (call.hideIp) "This route keeps your IP address out of direct connections to other callers."
+        else "Direct calls can disclose your IP address to the people you connect to.", "Open call settings"),
+    routePrivacyCheck(PrivacyCheckId.STUN, "STUN address discovery",
+        if (call.hideIp && call.stun.trust != PrivacyTrust.OFF) PrivacyRoute(PrivacyTrust.OFF, "Relay-only calls skip separate STUN discovery.")
+        else call.stun, stun,
+        "A STUN operator can see your IP address and when you connect.", "Change STUN server"),
+    routePrivacyCheck(PrivacyCheckId.TURN, "TURN and call relays", call.turn, turn,
+        "A call relay can see your IP address and call timing.", "See call relay options"),
+)
+
+internal fun privacyRelayRoute(urls: List<String>, controlled: Boolean = false): PrivacyRoute {
+    val hosts = urls.mapNotNull { runCatching { URI(it).host?.lowercase()?.trimEnd('.') }.getOrNull() }.distinct()
+    val publicHosts = PUBLIC_RELAYS.mapNotNull { URI(it.url).host?.lowercase() }
+    val shown = hosts.joinToString()
+    return when {
+        hosts.isEmpty() -> PrivacyRoute(PrivacyTrust.UNKNOWN, "No message relay route has been established.")
+        hosts.any { it in publicHosts } -> PrivacyRoute(PrivacyTrust.PUBLIC, "Includes public relays · $shown.")
+        controlled -> PrivacyRoute(PrivacyTrust.CONTROLLED, "Verified circle relays · $shown.")
+        else -> PrivacyRoute(PrivacyTrust.CHOSEN, "Configured relays · $shown. Operator control is unconfirmed.")
     }
-    val publicProfiles = state.accountNetworkMode == AccountNetworkMode.NOSTR && state.publicProfiles
-    return listOf(
-        PrivacyCheck(PrivacyCheckId.CALLS, "IP address on calls", if (state.hideIpOnCalls) 35 else 0, 35,
-            if (state.hideIpOnCalls) "Calls using this preference require a working relay. Its operator can still see your IP address."
-            else "People you connect to directly can see your IP address. In Calls, turn on Hide my IP address and choose a relay you trust.",
-            "Open call settings"),
-        PrivacyCheck(PrivacyCheckId.STUN, "STUN address discovery", discovery.first, 20, discovery.second, "Change STUN server"),
-        PrivacyCheck(PrivacyCheckId.PROFILES, "Public profile lookups", if (publicProfiles) 0 else 20, 20,
+}
+
+internal fun privacyFiles(destination: FileDestination): PrivacyRoute = when (destination) {
+    is FileDestination.Off -> if (destination.chosen) PrivacyRoute(PrivacyTrust.OFF, "File uploads are off for this route.")
+        else PrivacyRoute(PrivacyTrust.UNKNOWN, "No upload server is set.")
+    is FileDestination.Default -> PrivacyRoute(PrivacyTrust.PUBLIC, "Public storage · ${fileHost(destination.origin)}.")
+    is FileDestination.Server -> {
+        val host = fileHost(destination.origin)
+        if (publicFileServer(destination.origin) != null || destination.via == FileServerVia.DEFAULT)
+            PrivacyRoute(PrivacyTrust.PUBLIC, "Public storage · $host.")
+        else PrivacyRoute(PrivacyTrust.CHOSEN, "Your chosen Wildbloom or Blossom server · $host. Operator control is unconfirmed.")
+    }
+}
+
+internal fun privacyRoomFiles(nodes: List<String>): PrivacyRoute {
+    if (nodes.isEmpty()) return PrivacyRoute(PrivacyTrust.OFF, "File uploads are off for this room.")
+    val hosts = nodes.mapNotNull(::storageNodeServer)
+    val publicHosts = PUBLIC_FILE_SERVERS.map { URI(it.origin).host }
+    val shown = hosts.joinToString()
+    return when {
+        hosts.any { it in publicHosts } -> PrivacyRoute(PrivacyTrust.PUBLIC, "Room storage includes a public server · $shown.")
+        hosts.size != nodes.size -> PrivacyRoute(PrivacyTrust.UNKNOWN, "The room names storage whose address could not be read.")
+        else -> PrivacyRoute(PrivacyTrust.CHOSEN, "Room storage · $shown. Operator control is unconfirmed.")
+    }
+}
+
+internal fun privacyChecks(state: StartState, call: CallPrivacy): List<PrivacyCheck> {
+    val account = state.accountNetworkMode == AccountNetworkMode.NOSTR
+    val publicProfiles = account && state.publicProfiles
+    val relayUrls = if (state.relayChoices.isEmpty()) state.relays.lines().filter { it.isNotBlank() }
+        else state.relayChoices.filter { it.read || it.write }.map { it.url }
+    val relays = if (account) privacyRelayRoute(relayUrls)
+        else PrivacyRoute(PrivacyTrust.OFF, "Default public account relay traffic is paused by Private invitations.")
+    return callPrivacyChecks(call, peers = 15, stun = 10, turn = 15) + listOf(
+        routePrivacyCheck(PrivacyCheckId.RELAYS, "Default message relays", relays, 20, RELAY_METADATA, "Open relay settings"),
+        routePrivacyCheck(PrivacyCheckId.FILES, "File uploads", privacyFiles(state.files.destination), 15, FILE_METADATA, "Choose where files go"),
+        PrivacyCheck(PrivacyCheckId.NETWORK, "Public account networking", if (account) 0 else 15, 15,
+            if (account) "Account lookups, discovery and sync can reach Nostr relays."
+            else "Private invitations pauses public account discovery and sync.", "Go to account networking"),
+        PrivacyCheck(PrivacyCheckId.PROFILES, "Public profile lookups", if (publicProfiles) 0 else 5, 5,
             if (publicProfiles) "Public relays and picture hosts can see lookups for other people’s profiles."
             else "Automatic lookups for other people’s public profiles are off on this device.", "Go to profile lookups"),
-        PrivacyCheck(PrivacyCheckId.FILES, "File uploads", uploads.first, 15, uploads.second, "Choose where files go"),
-        PrivacyCheck(PrivacyCheckId.DELIVERY, "Delivery confirmations", if (state.sendDeliveryReceipts) 0 else 10, 10,
+        PrivacyCheck(PrivacyCheckId.DELIVERY, "Delivery confirmations", if (state.sendDeliveryReceipts) 0 else 5, 5,
             if (state.sendDeliveryReceipts) "Senders can see when a message reaches this device."
             else "This device has delivery confirmations turned off.", "Go to delivery confirmations"),
     )
 }
 
-private val publicStunHost = Regex("^stun:(stun\\.l\\.google\\.com|stun\\.cloudflare\\.com)\\.?(?::|$)", RegexOption.IGNORE_CASE)
+private val publicStunHosts = setOf("stun.l.google.com", "stun.cloudflare.com")
 
 @Composable
-internal fun rememberPrivacyChecks(state: StartState): List<PrivacyCheck>? {
+internal fun rememberCallPrivacy(state: StartState, path: CallPathView): CallPrivacy? {
     val context = LocalContext.current.applicationContext
     val saves by CallStunStore.saves.collectAsState()
-    val stun by produceState<PrivacyStun?>(null, context, saves) {
+    val relaySaves by CallRelayStore.saves.collectAsState()
+    val stun by produceState<PrivacyRoute?>(null, context, saves, relaySaves) {
         value = withContext(Dispatchers.IO) {
             try {
-                val urls = CallStunStore(context).read()?.urls
-                when {
-                    urls != null && urls.none(publicStunHost::containsMatchIn) -> PrivacyStun.CHOSEN
-                    else -> PrivacyStun.DEFAULT
-                }
+                val own = CallStunStore(context).read()
+                val relay = if (own == null) CallRelayStore(context).read() else null
+                val urls = CallIceServers.stunUrls(relay, own)
+                val hosts = urls.mapNotNull(CallPathWords::hostOf).map { it.lowercase().trimEnd('.') }.distinct()
+                val label = hosts.joinToString { host -> when (host) {
+                    "stun.cloudflare.com" -> "Cloudflare ($host)"
+                    "stun.l.google.com" -> "Google ($host)"
+                    else -> host
+                } }
+                val public = hosts.any { it in publicStunHosts }
+                if (hosts.isEmpty()) CallPrivacy().stun
+                else PrivacyRoute(if (public) PrivacyTrust.PUBLIC else PrivacyTrust.CHOSEN,
+                    "${if (public) "Includes public STUN" else "Configured STUN"} · $label.")
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { PrivacyStun.UNREADABLE }
+            catch (_: Exception) { PrivacyRoute(PrivacyTrust.UNKNOWN, "Your discovery setting could not be read.") }
         }
     }
-    return stun?.let {
-        privacyChecks(state, it, CallIceServers.defaultStunWords())
-    }
+    return stun?.let { CallPrivacy(state.hideIpOnCalls, it, path.privacyTurn) }
 }
 
 private fun scoreHue(score: Int): Float = 2f + score * 1.26f
@@ -148,7 +223,7 @@ internal fun PrivacyScoreBreakdown(checks: List<PrivacyCheck>?, onCheck: (Privac
         else LinearProgressIndicator(progress = { score / 100f },
             modifier = Modifier.fillMaxWidth().padding(horizontal = RowHorizontal, vertical = 8.dp),
             color = Color.hsl(scoreHue(score), .68f, .45f))
-        SettingsNote("This score covers five settings on this device. At 100, all five checks are met. Room settings and network operators still matter.")
+        SettingsNote("This score reflects the services this device is set to use and the metadata they may see. Public and unknown services earn no points. A score of 0 means none of these checks earned points. At 100, all measured protections are in place.")
         for (check in checks.orEmpty()) {
             Row(Modifier.fillMaxWidth().padding(start = RowHorizontal, end = RowHorizontal, top = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -160,7 +235,7 @@ internal fun PrivacyScoreBreakdown(checks: List<PrivacyCheck>?, onCheck: (Privac
             HorizontalDivider(Modifier.padding(horizontal = RowHorizontal))
         }
         TextButton({ showPrompt = !showPrompt }, Modifier.padding(horizontal = 12.dp)) {
-            Text(if (showPrompt) "Hide AI prompt" else "Ask an AI for help with private calls")
+            Text(if (showPrompt) "Hide AI prompt" else "Ask an AI for help with privacy")
         }
         if (showPrompt) {
             SelectionContainer { SettingsNote(PRIVACY_PROMPT) }

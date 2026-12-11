@@ -77,7 +77,10 @@ import dev.forgesworn.kithmoot.ui.room.RoomBoardSaveLauncher
 import dev.forgesworn.kithmoot.ui.room.RoomBoardWindowActivity
 import dev.forgesworn.kithmoot.ui.room.callRoleNeedsMicrophone
 import dev.forgesworn.kithmoot.ui.settings.SettingsPage
-import dev.forgesworn.kithmoot.ui.settings.rememberPrivacyChecks
+import dev.forgesworn.kithmoot.ui.settings.CallPrivacy
+import dev.forgesworn.kithmoot.ui.settings.privacyChecks
+import dev.forgesworn.kithmoot.ui.settings.rememberCallPathView
+import dev.forgesworn.kithmoot.ui.settings.rememberCallPrivacy
 import dev.forgesworn.kithmoot.ui.start.ProjectsScreen
 import dev.forgesworn.kithmoot.ui.start.SettingsScreen
 import dev.forgesworn.kithmoot.ui.start.SignInSheet
@@ -983,7 +986,10 @@ fun KithMootApp(
             nostrPeople = peopleAccountState?.nostrPeople ?: dev.forgesworn.kithmoot.account.NostrPeopleView(),
         )
         val shellBadges = dev.forgesworn.kithmoot.ui.start.shellBadges(shellState)
-        val privacyScore = rememberPrivacyChecks(startState)?.sumOf { it.points }
+        val relayPanel = remember(model) { model.callRelayPanel() }
+        val callPath = rememberCallPathView(relayPanel, model.publicCallRelaysPanel, startState.account?.pubkey, startState.hideIpOnCalls)
+        val callPrivacy = rememberCallPrivacy(startState, callPath)
+        val privacyScore = callPrivacy?.let { privacyChecks(startState, it).sumOf { check -> check.points } }
         val onPrivacy: () -> Unit = {
             if (openAppSettings()) settingsPage = SettingsPage.PRIVACY
         }
@@ -1208,7 +1214,7 @@ fun KithMootApp(
                         publicCallRelays = model.publicCallRelaysPanel,
                         // Released: its row is in Settings › Calls, off until the person turns it on.
                         // The Developer page's previews stay debug-only (SettingsScreen).
-                        callRelay = remember(model) { model.callRelayPanel() },
+                        callRelay = relayPanel,
                         callUsesMicrophone = callBusy,
                         notificationSettings = { dev.forgesworn.kithmoot.notifications.NotificationSettings(model.notifications, null, showHeading = false,
                             prompt = promptFor(null), savedRoomCount = startState.savedRooms.size, invitationAccount = startState.invitationAlertAccount()) },
@@ -1358,6 +1364,8 @@ fun KithMootApp(
                     !separateBoardWindow && it.roomId == roomState.roomId && it.participant == roomState.selfParticipant
                 }
                 RoomScreen(
+                    callPrivacy = callPrivacy ?: CallPrivacy(),
+                    privateFileRoute = roomState.roomId in startState.linkConnectedRooms,
                     onCallDiagnostics = { model.launchDiagnostics(DiagnosticSymptom.CALL) },
                     onAnswerNodeAdmission = model::answerNodeAdmission,
                     onRemoveNodeMember = model::removeNodeMember,

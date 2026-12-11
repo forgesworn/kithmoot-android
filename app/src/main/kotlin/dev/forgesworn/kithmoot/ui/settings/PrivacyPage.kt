@@ -36,21 +36,24 @@ internal fun PrivacyPage(publicProfiles: Boolean, onPublicProfiles: (Boolean) ->
     accountNetworkError: String? = null,
     accountNetworkMode: dev.forgesworn.kithmoot.account.AccountNetworkMode = dev.forgesworn.kithmoot.account.AccountNetworkMode.NOSTR,
     onAccountNetworkMode: (dev.forgesworn.kithmoot.account.AccountNetworkMode) -> Unit = {},
-    privacyChecks: List<PrivacyCheck>? = null, onStun: () -> Unit = {},
+    privacyChecks: List<PrivacyCheck>? = null, onStun: () -> Unit = {}, onRelays: () -> Unit = {},
 ) {
     val profiles = remember { BringIntoViewRequester() }
     val delivery = remember { BringIntoViewRequester() }
+    val account = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
     PrivacyScoreBreakdown(privacyChecks) { check ->
         when (check) {
-            PrivacyCheckId.CALLS -> onCalls()
+            PrivacyCheckId.CALLS, PrivacyCheckId.TURN -> onCalls()
+            PrivacyCheckId.RELAYS -> onRelays()
+            PrivacyCheckId.NETWORK -> scope.launch { account.bringIntoView() }
             PrivacyCheckId.STUN -> onStun()
             PrivacyCheckId.PROFILES -> scope.launch { profiles.bringIntoView() }
             PrivacyCheckId.FILES -> onFiles()
             PrivacyCheckId.DELIVERY -> scope.launch { delivery.bringIntoView() }
         }
     }
-    SettingsSection("Account networking") {
+    SettingsSection("Account networking", Modifier.bringIntoViewRequester(account)) {
         accountNetworkError?.let { SettingsNote(it) }
         val nostr = accountNetworkMode == dev.forgesworn.kithmoot.account.AccountNetworkMode.NOSTR
         SettingsSwitchRow("Use Nostr account networking",

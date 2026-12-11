@@ -57,7 +57,18 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.account.shortNpub
+import dev.forgesworn.kithmoot.relay.LinkRelayAddress
 import dev.forgesworn.kithmoot.ui.RoomState
+import dev.forgesworn.kithmoot.protocol.Lane
+import dev.forgesworn.kithmoot.session.GROUP_NO_STORAGE
+import dev.forgesworn.kithmoot.ui.settings.CallPrivacy
+import dev.forgesworn.kithmoot.ui.settings.FILE_METADATA
+import dev.forgesworn.kithmoot.ui.settings.PrivacyRoute
+import dev.forgesworn.kithmoot.ui.settings.PrivacyTrust
+import dev.forgesworn.kithmoot.ui.settings.RELAY_METADATA
+import dev.forgesworn.kithmoot.ui.settings.callPrivacyChecks
+import dev.forgesworn.kithmoot.ui.settings.privacyRelayRoute
+import dev.forgesworn.kithmoot.ui.settings.privacyRoomFiles
 import java.util.Date
 
 /*
@@ -103,39 +114,76 @@ internal fun roomInfoRoute(state: RoomState): String = "Encrypted · " + when {
 
 internal data class RoomPrivacyCheck(val label: String, val points: Int, val max: Int, val detail: String)
 
-internal fun roomPrivacyChecks(state: RoomState): List<RoomPrivacyCheck> {
-    val approved = state.nodeHosted != null || state.ownerApprovedAccess
+internal fun roomPrivacyChecks(
+    state: RoomState,
+    deviceCall: CallPrivacy = CallPrivacy(),
+    deviceFiles: String? = null,
+    privateFileRoute: Boolean = false,
+): List<RoomPrivacyCheck> {
+    val node = state.nodeHosted
+    val approved = node != null || state.ownerApprovedAccess
     val members = state.membersOnly || state.privateConversation
-    val filesOff = state.nodeHosted?.existingRoom == false
-    val roomFiles = filesOff || state.roomFilesLine != null
+    val nodeRoute = node?.let { PrivacyRoute(if (it.pairedNode) PrivacyTrust.CONTROLLED else PrivacyTrust.CHOSEN,
+        "${if (it.pairedNode) "Your paired KithMoot node" else "This room’s KithMoot node"} · ${it.host}.") }
+    val relays = nodeRoute ?: when {
+        !state.route.internet -> PrivacyRoute(PrivacyTrust.OFF, "This room sends messages over nearby Bluetooth.")
+        privateFileRoute && state.roomRelayUrls.isNotEmpty() && state.roomRelayUrls.all { LinkRelayAddress.canonical(it) != null } && state.lane != Lane.SHELTERED ->
+            PrivacyRoute(PrivacyTrust.CHOSEN, "This room uses its selected Bothy.")
+        else -> privacyRelayRoute(state.roomRelayUrls, state.lane == Lane.SHELTERED)
+    }
+    val messageRoute = if (state.anonymous && state.roomRelayUrls.isNotEmpty()) {
+        RoomPrivacyCheck("Room message relays", 5, 25,
+            "Orbot routes messages to onion relays and hides this device’s public IP from them. Relay operators can still see traffic timing. Operator control is unconfirmed.")
+    } else RoomPrivacyCheck("Room message relays", relays.points(25), 25, relays.detail(RELAY_METADATA))
+    val files = when {
+        state.anonymous || !state.route.internet ->
+            PrivacyRoute(PrivacyTrust.OFF, "File uploads are unavailable on this room’s route.")
+        state.roomStorageNodes != null -> privacyRoomFiles(state.roomStorageNodes)
+        node?.existingRoom == false || state.roomFilesLine == GROUP_NO_STORAGE ->
+            PrivacyRoute(PrivacyTrust.OFF, "File uploads are off for this room.")
+        state.roomFilesLine != null -> PrivacyRoute(PrivacyTrust.CHOSEN, "Files go to the storage nodes named by this room.")
+        privateFileRoute -> PrivacyRoute(PrivacyTrust.CHOSEN, "Files go to this room’s selected Bothy when permitted.")
+        else -> PrivacyRoute(PrivacyTrust.UNKNOWN, "Members choose where uploads go." +
+            (deviceFiles?.let { " On this device: $it" } ?: ""))
+    }
+    val call = when {
+        state.anonymous || state.route.nearby -> {
+            val off = PrivacyRoute(PrivacyTrust.OFF, "Calls are unavailable on this room’s route.")
+            CallPrivacy(true, off, off, off.service)
+        }
+        state.chatOnly -> {
+            val off = PrivacyRoute(PrivacyTrust.OFF, "This room is open for text only.")
+            CallPrivacy(true, off, off, off.service)
+        }
+        nodeRoute != null -> CallPrivacy(true,
+            PrivacyRoute(PrivacyTrust.OFF, "Calls use the room’s node without separate STUN discovery."), nodeRoute)
+        else -> deviceCall.copy(hideIp = state.callRelayOnly ?: deviceCall.hideIp)
+    }
     return listOf(
-        RoomPrivacyCheck("Who can join", if (approved || members) 50 else 0, 50,
+        RoomPrivacyCheck("Who can join", if (approved || members) 25 else 0, 25,
             when {
                 approved -> "New devices need approval to join."
                 members -> "The room restricts access to listed members."
-                else -> "Anyone with a valid shared link can join. For tighter access, use a member-restricted room or an invitation that needs approval."
+                else -> "Anyone with a valid shared link can join. Use a member-restricted room or an invitation that needs approval."
             }),
-        RoomPrivacyCheck("Activity signals", if (state.quiet) 25 else 0, 25,
+        RoomPrivacyCheck("Activity signals", if (state.quiet) 15 else 0, 15,
             if (state.quiet) "Quiet mode limits the room’s live activity signals."
             else "This room uses normal activity signals. Use a Quiet chat for a conversation with fewer live signals."),
-        RoomPrivacyCheck("Shared file policy", if (roomFiles) 25 else 0, 25,
-            when {
-                filesOff -> "This room has uploads turned off for everyone."
-                roomFiles -> "The room sets where uploads go. If a storage server is used, its operator can see connections."
-                else -> "Members’ device or connection settings determine where uploads go. The room owner can set a shared file policy where supported."
-            }),
-    )
+        messageRoute,
+        RoomPrivacyCheck("Room file storage", files.points(15, storage = true), 15, files.detail(FILE_METADATA)),
+    ) + callPrivacyChecks(call, peers = 10, stun = 5, turn = 5).map {
+        RoomPrivacyCheck(it.label, it.points, it.max, it.detail)
+    }
 }
 
 @Composable
-private fun RoomPrivacyScore(state: RoomState) {
-    val checks = roomPrivacyChecks(state)
+private fun RoomPrivacyScore(checks: List<RoomPrivacyCheck>) {
     val score = checks.sumOf { it.points }
     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Room privacy score · $score / 100", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         LinearProgressIndicator(progress = { score / 100f }, modifier = Modifier.fillMaxWidth(),
             color = Color.hsl(4f + score * 1.26f, .68f, .45f))
-        Text("Room messages are encrypted. This score covers the room’s join rules, Quiet mode and shared file policy as seen by this device. Your device score is separate.",
+        Text("Room messages are encrypted. This score reflects who can join, what activity is visible and where this device expects room traffic to go.",
             style = MaterialTheme.typography.bodyMedium)
         for (check in checks) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -185,6 +233,7 @@ internal fun RoomInfo(
     name: @Composable () -> Unit,
     authority: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    privacyChecks: List<RoomPrivacyCheck> = roomPrivacyChecks(state),
 ) {
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -200,7 +249,7 @@ internal fun RoomInfo(
             when (page) {
                 RoomInfoPage.INVITE -> Unit
                 RoomInfoPage.PRIVACY -> {
-                    RoomPrivacyScore(state)
+                    RoomPrivacyScore(privacyChecks)
                     privacy()
                 }
                 RoomInfoPage.NAME -> name()

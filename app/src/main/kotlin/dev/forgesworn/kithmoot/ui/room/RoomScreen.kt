@@ -121,6 +121,7 @@ import dev.forgesworn.kithmoot.ui.settings.SettingsSwitchRow
 import org.webrtc.EglBase
 import org.webrtc.VideoTrack
 import kotlin.math.roundToInt
+import dev.forgesworn.kithmoot.ui.settings.CallPrivacy
 import dev.forgesworn.kithmoot.ui.settings.PrivacyScoreButton
 
 @Composable
@@ -304,8 +305,10 @@ fun RoomScreen(
     onOpenBoardWindow: (() -> Boolean)? = null,
     shareRedactionShowing: Boolean? = null,
     onEditShareRedaction: (() -> Unit)? = null,
+    callPrivacy: CallPrivacy = CallPrivacy(),
+    privateFileRoute: Boolean = false,
 ) {
-    RoomScreenContent(state, videos, eglBase, audioActivity, microphoneGate, privateMicTestAvailable, modifier, RoomScreenActions(
+    RoomScreenContent(state, callPrivacy, privateFileRoute, videos, eglBase, audioActivity, microphoneGate, privateMicTestAvailable, modifier, RoomScreenActions(
         onToggleMic = onToggleMic,
         onToggleAgentsMayHear = onToggleAgentsMayHear,
         onToggleCamera = onToggleCamera,
@@ -525,6 +528,8 @@ const val ROOM_TITLE_TAG = "roomTitle"
 @Composable
 private fun RoomScreenContent(
     state: RoomState,
+    callPrivacy: CallPrivacy,
+    privateFileRoute: Boolean,
     videos: Map<String, VideoTrack>,
     eglBase: EglBase?,
     audioActivity: kotlinx.coroutines.flow.StateFlow<dev.forgesworn.kithmoot.media.CallAudioActivity>?,
@@ -533,6 +538,7 @@ private fun RoomScreenContent(
     modifier: Modifier,
     actions: RoomScreenActions,
 ) {
+    val privacy = roomPrivacyChecks(state, callPrivacy, actions.filesLine, privateFileRoute)
     if (state.recordingConsent != null) RecordingConsentDialog(actions.onAnswerRecordingConsent, recordingCaptureDescription(state))
     state.memberRelayHost?.let { name -> MemberRelayDialog(name, actions.onAnswerMemberRelay) }
     var confirmRecording by rememberSaveable(state.roomId) { mutableStateOf(false) }
@@ -810,6 +816,7 @@ private fun RoomScreenContent(
         val canRename = !state.anonymous && state.movedOn == null && !state.conferenceEnded
         RoomInfo(
             state = state,
+            privacyChecks = privacy,
             // An invitation retired while its page is open takes the page with it.
             page = if (infoPage == RoomInfoPage.INVITE && !(canInvite && shareAllowed())) RoomInfoPage.MAIN else infoPage,
             onPage = { infoPage = it },
@@ -953,7 +960,7 @@ private fun RoomScreenContent(
             if (!narrowHeader) IconButton(onClick = { callOpen = false; workOpen = false; boardOpen = false; actions.onSearch() }) {
                 Icon(Icons.Filled.Search, "Search in room")
             }
-            PrivacyScoreButton(roomPrivacyChecks(state).sumOf { it.points }) {
+            PrivacyScoreButton(privacy.sumOf { it.points }) {
                 infoPage = RoomInfoPage.PRIVACY
                 detailsOpen = true
             }

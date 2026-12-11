@@ -8,7 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class PrivacyScoreTest {
-    @Test fun `score counts five device choices and can reach 100`() {
+    @Test fun `public routes earn no credit and a controlled route can reach 100`() {
         val fresh = StartState()
         val protected = fresh.copy(
             hideIpOnCalls = true,
@@ -16,8 +16,24 @@ class PrivacyScoreTest {
             files = FileChoice(FileDestination.Off(chosen = true)),
             sendDeliveryReceipts = false,
         )
-        assertEquals(listOf(0, 0, 0, 0, 0), privacyChecks(fresh, PrivacyStun.DEFAULT, "public servers").map { it.points })
-        assertEquals(listOf(35, 20, 20, 15, 10), privacyChecks(protected, PrivacyStun.UNREADABLE, "public servers").map { it.points })
-        assertEquals(10, privacyChecks(fresh, PrivacyStun.CHOSEN, "public servers").single { it.id == PrivacyCheckId.STUN }.points)
+        val calls = CallPrivacy(hideIp = true, stun = PrivacyRoute(PrivacyTrust.OFF, "Skipped"))
+        val controlled = calls.copy(turn = PrivacyRoute(PrivacyTrust.CONTROLLED, "Your relay"))
+        assertEquals(0, privacyChecks(fresh, CallPrivacy()).sumOf { it.points })
+        assertEquals(85, privacyChecks(protected, calls).sumOf { it.points })
+        assertEquals(100, privacyChecks(protected, controlled).sumOf { it.points })
+        val fallback = calls.copy(turn = PrivacyRoute(PrivacyTrust.CONTROLLED_FALLBACK, "Your relay with default fallback"))
+        assertEquals(96, privacyChecks(protected, fallback).sumOf { it.points })
+    }
+
+    @Test fun `a public relay in a mixed list still exposes room metadata`() {
+        val owned = "wss://example.test"
+        assertEquals(PrivacyTrust.CONTROLLED, privacyRelayRoute(listOf(owned), controlled = true).trust)
+        assertEquals(PrivacyTrust.PUBLIC, privacyRelayRoute(listOf(owned, "wss://relay.primal.net/")).trust)
+    }
+
+    @Test fun `public storage stays public inside a room's configured list`() {
+        assertEquals(PrivacyTrust.OFF, privacyRoomFiles(emptyList()).trust)
+        assertEquals(PrivacyTrust.CHOSEN, privacyRoomFiles(listOf("https://files.example.test")).trust)
+        assertEquals(PrivacyTrust.PUBLIC, privacyRoomFiles(listOf("https://files.example.test", "https://blossom.yakihonne.com")).trust)
     }
 }

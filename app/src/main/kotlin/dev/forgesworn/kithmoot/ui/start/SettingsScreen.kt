@@ -242,8 +242,10 @@ fun SettingsScreen(
                 onUnblock = onUnblock, hideIpOnCalls = state.hideIpOnCalls, onCalls = { go(SettingsPage.CALLS) },
                 sendDeliveryReceipts = state.sendDeliveryReceipts, onSendDeliveryReceipts = onSendDeliveryReceipts,
                 filesSummary = state.files.summary(), onFiles = { go(SettingsPage.FILES) },
-                privacyChecks = dev.forgesworn.kithmoot.ui.settings.rememberPrivacyChecks(state),
-                onStun = { go(SettingsPage.CALL_ADVANCED) })
+                privacyChecks = dev.forgesworn.kithmoot.ui.settings.rememberCallPrivacy(state, callPath)?.let {
+                    dev.forgesworn.kithmoot.ui.settings.privacyChecks(state, it)
+                },
+                onStun = { go(SettingsPage.CALL_ADVANCED) }, onRelays = { go(SettingsPage.RELAYS) })
             SettingsPage.FILES -> SettingsSection(null) {
                 dev.forgesworn.kithmoot.ui.room.WhereFilesGo(state.files, fileChoiceActions, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
