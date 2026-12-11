@@ -227,9 +227,14 @@ class AccountExperienceUiTest {
         ui.await("read receipt visible") { ui.hasText("Read: History read confirmed") }
         screenshot("relay-status.png")
         val eventCount = relay.writes.size
-        ui.click("Publish public relay list"); ui.click("Publish relay list")
+        // A list is already published, with a tag this app does not model: it is shown, replaced and its other tag kept.
+        relay.publish(runBlocking { actor.sign(10002, System.currentTimeMillis() / 1000 - 30,
+            listOf(listOf("r", "wss://elsewhere.example"), listOf("alt", "kept")), "") })
+        ui.click("Publish public relay list")
+        ui.await("published list shown") { ui.hasText("This replaces your published list of 1 relay.") }
+        ui.click("Replace relay list")
         ui.await("relay list accepted") { relay.writes.drop(eventCount).any { it.kind == 10002 } && !model.start.value.profileBusy }
-        assertEquals(listOf(listOf("r", relay.url.removeSuffix("/"))), relay.writes.last { it.kind == 10002 }.tags)
+        assertEquals(listOf(listOf("r", relay.url.removeSuffix("/")), listOf("alt", "kept")), relay.writes.last { it.kind == 10002 }.tags)
         ui.back()
     }
 }

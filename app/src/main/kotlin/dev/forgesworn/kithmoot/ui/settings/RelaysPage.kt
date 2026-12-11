@@ -38,13 +38,22 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import dev.forgesworn.kithmoot.account.RelayListCheck
 import dev.forgesworn.kithmoot.relay.RelayChoice
 import dev.forgesworn.kithmoot.relay.RelaySelection
+import dev.forgesworn.kithmoot.ui.RELAY_LIST_NOT_CHECKED
 import dev.forgesworn.kithmoot.ui.StartState
 import dev.forgesworn.kithmoot.ui.start.AccountSettingsActions
 
 private const val MAX_RELAYS = 16
 const val RELAYS_SAVED = "Saved on this phone. Account sync is reconnecting."
+
+/** The dialog's line when a published relay list is about to be replaced. */
+internal fun replacesPublishedListNotice(count: Int) = "This replaces your published list of $count ${if (count == 1) "relay" else "relays"}."
+
+internal fun keptEntriesNotice(count: Int) = "$count other ${if (count == 1) "entry" else "entries"} in it ${if (count == 1) "is" else "are"} kept."
 
 /**
  * The relay list being edited, held above the page so the bar's Save and the
@@ -97,7 +106,6 @@ fun rememberRelayEditor(choices: List<RelayChoice>, account: String?): RelayEdit
 @Composable
 internal fun RelaysPage(state: StartState, editor: RelayEditorState, inRoom: Boolean, actions: AccountSettingsActions) {
     var adding by rememberSaveable { mutableStateOf("") }
-    var publish by remember { mutableStateOf(false) }
     var identify by remember(state.account?.pubkey, state.relayAuthenticationEpoch) { mutableStateOf<String?>(null) }
     val editable = !inRoom && !state.busy && !state.profileBusy
     val draft = editor.draft
@@ -181,7 +189,12 @@ internal fun RelaysPage(state: StartState, editor: RelayEditorState, inRoom: Boo
     if (state.account != null) {
         SettingsSection("Your public relay list") {
             SettingsNote("Optional. Publishes these relays as your public Nostr relay list, so other Nostr apps can use them. Relays you have disabled are left out.")
-            SettingsActionRow("Publish public relay list", enabled = editable && !editor.dirty) { publish = true }
+            SettingsActionRow("Publish public relay list", enabled = editable && !editor.dirty, onClick = actions.checkRelays)
+            if (state.relayListCheck == RelayListCheck.Checking) SettingsNote("Checking your published relay list…", live = true)
+            if (state.relayListCheck == RelayListCheck.Failed) {
+                SettingsNote(RELAY_LIST_NOT_CHECKED, live = true)
+                SettingsActionRow("Retry", enabled = editable && !editor.dirty, onClick = actions.checkRelays)
+            }
             state.profileMessage?.let { SettingsNote(it, live = true) }
         }
         SettingsSection("Account sync") {
@@ -198,10 +211,27 @@ internal fun RelaysPage(state: StartState, editor: RelayEditorState, inRoom: Boo
         }
     }
 
-    if (publish) AlertDialog(onDismissRequest = { publish = false }, title = { Text("Publish your relay list?") },
-        text = { Text("These relay addresses and your read and write choices will be public on Nostr.") },
-        confirmButton = { TextButton({ publish = false; actions.publishRelays() }) { Text("Publish relay list") } },
-        dismissButton = { TextButton({ publish = false }) { Text("Cancel") } })
+    (state.relayListCheck as? RelayListCheck.Ready)?.let { ready ->
+        val published = ready.published
+        val chosen = draft.filter { it.read || it.write }
+        AlertDialog(onDismissRequest = actions.dismissRelayCheck,
+            title = { Text(if (published == null) "Publish your relay list?" else "Replace your published relay list?") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (published != null) {
+                        Text(replacesPublishedListNotice(published.relays.size))
+                        Text("Published now:", style = MaterialTheme.typography.titleSmall)
+                        published.relays.forEach { Text(it) }
+                        if (published.otherTags.isNotEmpty()) Text(keptEntriesNotice(published.otherTags.size))
+                        Text("Published instead:", style = MaterialTheme.typography.titleSmall)
+                        chosen.forEach { Text(it.url + if (it.read && it.write) "" else if (it.read) " (read only)" else " (write only)") }
+                    }
+                    Text("These relay addresses and your read and write choices will be public on Nostr.")
+                }
+            },
+            confirmButton = { TextButton(actions.publishRelays) { Text(if (published == null) "Publish relay list" else "Replace relay list") } },
+            dismissButton = { TextButton(actions.dismissRelayCheck) { Text("Cancel") } })
+    }
 
     identify?.let { url ->
         val account = state.account ?: return@let

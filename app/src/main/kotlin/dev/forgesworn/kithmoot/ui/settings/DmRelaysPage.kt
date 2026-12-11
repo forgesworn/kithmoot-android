@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import dev.forgesworn.kithmoot.account.dmRelaysCanSave
 import dev.forgesworn.kithmoot.account.nostrInboxRelayDraft
 import dev.forgesworn.kithmoot.ui.StartState
 import dev.forgesworn.kithmoot.ui.start.AccountSettingsActions
@@ -31,7 +32,7 @@ internal fun DmRelaysPage(state: StartState, actions: AccountSettingsActions) {
     SettingsNote("Other Nostr apps use this inbox to send you encrypted messages and KithMoot invitations. " +
         "It also keeps your encrypted copy of messages you send. Choose one to three public Nostr relays that accept encrypted messages for your account.")
     val current = state.dmRelays
-    if (current == null || state.profileBusy) {
+    if (state.profileBusy || current == null && !state.dmRelaysFailed) {
         LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp).semantics { contentDescription = "Loading your list" })
     }
     if (current != null) key(state.account?.pubkey, current) {
@@ -41,7 +42,7 @@ internal fun DmRelaysPage(state: StartState, actions: AccountSettingsActions) {
             label = { Text("Relays, one per line") }, placeholder = { Text("wss://relay.example") }, minLines = 3, enabled = !state.profileBusy)
         Button({ actions.publishDmRelays(draft.split(Regex("[\\s,]+")).map { it.trim() }.filter { it.isNotEmpty() }) },
             Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp).heightIn(min = 48.dp),
-            enabled = !state.profileBusy) { Text("Save to your Nostr account") }
+            enabled = dmRelaysCanSave(current, state.profileBusy)) { Text("Save to your Nostr account") }
     }
     if (current == null && !state.profileBusy) Button(actions.loadDmRelays,
         Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) { Text("Retry lookup") }
