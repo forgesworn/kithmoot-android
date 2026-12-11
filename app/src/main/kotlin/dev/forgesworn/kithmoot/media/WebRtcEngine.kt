@@ -368,11 +368,11 @@ class WebRtcEngine(
         localMedia = LocalMedia(context.applicationContext, factory, eglBase, playbackAudio)
     }
 
-    @Volatile var callActive: Boolean = true
-        private set
+    private val callActivity = MutableStateFlow(true)
+    val callActive: Boolean get() = callActivity.value
 
     fun setCallActive(active: Boolean) {
-        synchronized(lock) { callActive = active }
+        synchronized(lock) { callActivity.value = active }
         if (active) engineScope.launch(MediaDispatcher) { reconcile(session.remoteDevices.value) } else stop()
     }
 
@@ -550,7 +550,7 @@ class WebRtcEngine(
         engineScope.launch(MediaDispatcher) { localMedia.tracks.collect { onLocalTracksChanged(it) } }
         engineScope.launch(MediaDispatcher) {
             while (isActive) {
-                delay(10_000)
+                callActivity.awaitCallSample(10_000)
                 synchronized(lock) { links.values().forEach { it.reportMediaProgress() } }
             }
         }
@@ -563,7 +563,7 @@ class WebRtcEngine(
         // direction carrying nothing at all.
         engineScope.launch(MediaDispatcher) {
             while (isActive) {
-                delay(HEALTH_SAMPLE_MS)
+                callActivity.awaitCallSample(HEALTH_SAMPLE_MS)
                 val sampling = synchronized(lock) { if (callActive) links.values() else emptyList() }
                 for (link in sampling) runCatching { link.sampleHealth() }
             }
@@ -582,7 +582,10 @@ class WebRtcEngine(
     private suspend fun pollSpeaking() {
         val remote = SpeakingSet(SpeakingLevels.STATS)
         while (kotlin.coroutines.coroutineContext.isActive) {
-            delay(SPEAKING_SAMPLE_MS)
+            callActivity.awaitCallSample(SPEAKING_SAMPLE_MS) {
+                remote.retain(emptySet())
+                _speakingDevices.value = emptySet()
+            }
             val now = android.os.SystemClock.elapsedRealtime()
             val sampling = synchronized(lock) { if (callActive) links.values() else emptyList() }
             var processed: Double? = null
@@ -606,7 +609,11 @@ class WebRtcEngine(
 
     private suspend fun pollAudioActivity() {
         while (kotlin.coroutines.coroutineContext.isActive) {
-            delay(50)
+            callActivity.awaitCallSample(50) {
+                selfSpeech.reset()
+                _audioActivity.value = DeviceAudioActivity()
+                _selfSpeaking.value = false
+            }
             updateMicrophoneCapture(localMedia.tracks.value)
             val microphone = microphoneLevel.drain()
             val micLive = callActive && localMedia.tracks.value.any { it.microphoneOn && !it.microphoneMuted }
@@ -643,7 +650,7 @@ class WebRtcEngine(
 
     /** Tears down every connection and every capturer. */
     fun stop() {
-        synchronized(lock) { callActive = false }
+        synchronized(lock) { callActivity.value = false }
         updateMicrophoneCapture(emptyList())
         _audioActivity.value = DeviceAudioActivity()
         discardProgrammeCapture()
@@ -661,7 +668,7 @@ class WebRtcEngine(
      * is nobody's to release but ours.
      */
     fun dispose() {
-        synchronized(lock) { callActive = false }
+        synchronized(lock) { callActivity.value = false }
         updateMicrophoneCapture(emptyList())
         discardProgrammeCapture()
         discardAudioRecording()
