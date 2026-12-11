@@ -66,6 +66,8 @@ import dev.forgesworn.kithmoot.ui.settings.FILE_METADATA
 import dev.forgesworn.kithmoot.ui.settings.PrivacyRoute
 import dev.forgesworn.kithmoot.ui.settings.PrivacyTrust
 import dev.forgesworn.kithmoot.ui.settings.RELAY_METADATA
+import dev.forgesworn.kithmoot.ui.settings.roomEncryptionCredit
+import dev.forgesworn.kithmoot.ui.settings.sharedKeyCredit
 import dev.forgesworn.kithmoot.ui.settings.callPrivacyChecks
 import dev.forgesworn.kithmoot.ui.settings.privacyRelayRoute
 import dev.forgesworn.kithmoot.ui.settings.privacyRoomFiles
@@ -132,9 +134,9 @@ internal fun roomPrivacyChecks(
         else -> privacyRelayRoute(state.roomRelayUrls, state.lane == Lane.SHELTERED)
     }
     val messageRoute = if (state.anonymous && state.roomRelayUrls.isNotEmpty()) {
-        RoomPrivacyCheck("Room message relays", 5, 25,
+        RoomPrivacyCheck("Room message relays", 3, 15,
             "Orbot routes messages to onion relays and hides this device’s public IP from them. Relay operators can still see traffic timing. Operator control is unconfirmed.")
-    } else RoomPrivacyCheck("Room message relays", relays.points(25), 25, relays.detail(RELAY_METADATA))
+    } else RoomPrivacyCheck("Room message relays", relays.points(15), 15, relays.detail(RELAY_METADATA))
     val files = when {
         state.anonymous || !state.route.internet ->
             PrivacyRoute(PrivacyTrust.OFF, "File uploads are unavailable on this room’s route.")
@@ -160,18 +162,20 @@ internal fun roomPrivacyChecks(
         else -> deviceCall.copy(hideIp = state.callRelayOnly ?: deviceCall.hideIp)
     }
     return listOf(
-        RoomPrivacyCheck("Who can join", if (approved || members) 25 else 0, 25,
+        RoomPrivacyCheck("Who can join", if (approved || members) 15 else 0, 15,
             when {
                 approved -> "New devices need approval to join."
                 members -> "The room restricts access to listed members."
                 else -> "Anyone with a valid shared link can join. Use a member-restricted room or an invitation that needs approval."
             }),
-        RoomPrivacyCheck("Activity signals", if (state.quiet) 15 else 0, 15,
+        RoomPrivacyCheck("Activity signals", if (state.quiet) 9 else 0, 9,
             if (state.quiet) "Quiet mode limits the room’s live activity signals."
             else "This room uses normal activity signals. Use a Quiet chat for a conversation with fewer live signals."),
+        RoomPrivacyCheck(roomEncryptionCredit.label, roomEncryptionCredit.points, roomEncryptionCredit.max, roomEncryptionCredit.detail),
+        RoomPrivacyCheck(sharedKeyCredit.label, sharedKeyCredit.points, sharedKeyCredit.max, sharedKeyCredit.detail),
         messageRoute,
-        RoomPrivacyCheck("Room file storage", files.points(15, storage = true), 15, files.detail(FILE_METADATA)),
-    ) + callPrivacyChecks(call, peers = 10, stun = 5, turn = 5).map {
+        RoomPrivacyCheck("Room file storage", files.points(9, storage = true), 9, files.detail(FILE_METADATA)),
+    ) + callPrivacyChecks(call, peers = 6, stun = 3, turn = 3).map {
         RoomPrivacyCheck(it.label, it.points, it.max, it.detail)
     }
 }
@@ -183,7 +187,7 @@ private fun RoomPrivacyScore(checks: List<RoomPrivacyCheck>) {
         Text("Room privacy score · $score / 100", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         LinearProgressIndicator(progress = { score / 100f }, modifier = Modifier.fillMaxWidth(),
             color = Color.hsl(4f + score * 1.26f, .68f, .45f))
-        Text("Room messages are encrypted. This score reflects who can join, what activity is visible and where this device expects room traffic to go.",
+        Text("This room starts with credit for encrypted messages. Who can join, what activity is visible and where room traffic goes affect the rest of its score.",
             style = MaterialTheme.typography.bodyMedium)
         for (check in checks) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -8,7 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class PrivacyScoreTest {
-    @Test fun `public routes earn no credit and a controlled route can reach 100`() {
+    @Test fun `the default earns encryption and phone-free credit while owned routes add points`() {
         val fresh = StartState()
         val protected = fresh.copy(
             hideIpOnCalls = true,
@@ -18,11 +18,13 @@ class PrivacyScoreTest {
         )
         val calls = CallPrivacy(hideIp = true, stun = PrivacyRoute(PrivacyTrust.OFF, "Skipped"))
         val controlled = calls.copy(turn = PrivacyRoute(PrivacyTrust.CONTROLLED, "Your relay"))
-        assertEquals(0, privacyChecks(fresh, CallPrivacy()).sumOf { it.points })
+        val initial = privacyChecks(fresh, CallPrivacy())
+        assertEquals(55, initial.sumOf { it.points })
+        assertEquals(100, initial.sumOf { it.max })
         assertEquals(85, privacyChecks(protected, calls).sumOf { it.points })
-        assertEquals(100, privacyChecks(protected, controlled).sumOf { it.points })
+        assertEquals(90, privacyChecks(protected, controlled).sumOf { it.points })
         val fallback = calls.copy(turn = PrivacyRoute(PrivacyTrust.CONTROLLED_FALLBACK, "Your relay with default fallback"))
-        assertEquals(96, privacyChecks(protected, fallback).sumOf { it.points })
+        assertEquals(88, privacyChecks(protected, fallback).sumOf { it.points })
     }
 
     @Test fun `a public relay in a mixed list still exposes room metadata`() {

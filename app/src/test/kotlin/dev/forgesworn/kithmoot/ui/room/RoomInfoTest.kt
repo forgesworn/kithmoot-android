@@ -38,15 +38,15 @@ class RoomInfoTest {
 
     @Test fun `room privacy counts admission, quiet activity and shared storage`() {
         val linkRoom = RoomState()
-        assertEquals(listOf(0, 0, 0, 0, 0, 0, 0), roomPrivacyChecks(linkRoom).map { it.points })
-        assertEquals(listOf(25, 0, 0, 0, 0, 0, 0), roomPrivacyChecks(linkRoom.copy(ownerApprovedAccess = true)).map { it.points })
+        assertEquals(listOf(0, 0, 30, 0, 0, 0, 0, 0, 0), roomPrivacyChecks(linkRoom).map { it.points })
+        assertEquals(listOf(15, 0, 30, 0, 0, 0, 0, 0, 0), roomPrivacyChecks(linkRoom.copy(ownerApprovedAccess = true)).map { it.points })
         val room = linkRoom.copy(membersOnly = true, quiet = true, roomFilesLine = "The room has its own storage.")
-        assertEquals(listOf(25, 15, 0, 8, 0, 0, 0), roomPrivacyChecks(room).map { it.points })
+        assertEquals(listOf(15, 9, 30, 0, 0, 4, 0, 0, 0), roomPrivacyChecks(room).map { it.points })
     }
 
     @Test fun `onion transport gets IP protection credit and has no file or call traffic`() {
         val room = RoomState(anonymous = true, roomRelayUrls = listOf("ws://${"a".repeat(56)}.onion/events"))
-        assertEquals(listOf(0, 0, 5, 15, 10, 5, 5), roomPrivacyChecks(room).map { it.points })
+        assertEquals(listOf(0, 0, 30, 0, 3, 9, 6, 3, 3), roomPrivacyChecks(room).map { it.points })
     }
 
     @Test fun `members are named as their tiles name them, and you as yourself`() {
