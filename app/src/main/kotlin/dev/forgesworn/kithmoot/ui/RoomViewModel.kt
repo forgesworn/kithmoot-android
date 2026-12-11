@@ -720,6 +720,8 @@ data class RoomState(
     val nativeHostingBusy: Boolean = false,
     val relaysUp: Int = 0,
     val relaysTotal: Int = 0,
+    val roomRelayUrls: List<String> = emptyList(),
+    val callRelayOnly: Boolean? = null,
     /** The lane the next message will take, from the room's relays. */
     val lane: Lane? = null,
     /** A quiet room: chat rides the gift-wrap stream as dead drops. See session/QuietTransport.kt. */
@@ -755,6 +757,9 @@ data class RoomState(
     val roomNotes: List<RoomNote> = emptyList(),
     /** A two-member room whose invitation must travel sealed through another room. */
     val privateConversation: Boolean = false,
+    /** The room's access policy, for Room info. */
+    val membersOnly: Boolean = false,
+    val ownerApprovedAccess: Boolean = false,
     val privatePeer: String? = null,
     val chatLabel: String? = null,
     /** Current people who can be chosen for a new signer-sealed private conversation. */
@@ -783,6 +788,7 @@ data class RoomState(
     val filesOff: dev.forgesworn.kithmoot.session.FileDestination.Off? = null,
     /** Room info's and the composer's line for a room that names its own storage (S5); null when it names none. */
     val roomFilesLine: String? = null,
+    val roomStorageNodes: List<String>? = null,
     /** Files waiting for the group's storage: sealed here, sent once a node takes them. */
     val waitingFiles: List<dev.forgesworn.kithmoot.session.WaitingFile> = emptyList(),
     val loudspeakerOn: Boolean = true,
@@ -1958,6 +1964,10 @@ class RoomViewModel @JvmOverloads constructor(
     private var nodeColdSweep: Job? = null
     private var nodeColdCheckAt = Long.MIN_VALUE
     private val nodeActionBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    private fun usesPairedNode(participant: String, node: dev.forgesworn.kithmoot.protocol.NodeRoomRecord): Boolean = runCatching {
+        nodeStore.pair(participant)?.let { it.origin == node.origin && it.serviceKey == node.serviceKey } == true
+    }.getOrDefault(false)
+
     private fun updateNodeHosted(runtime: dev.forgesworn.kithmoot.node.NodeLiveRoom) {
         if (nodeLiveRoom !== runtime || _room.value.roomId != runtime.node.room) return
         val held = nodeStore.custody(_room.value.selfParticipant, runtime.node.room)
@@ -1968,7 +1978,8 @@ class RoomViewModel @JvmOverloads constructor(
                 message = if (runtime.inbox?.trouble?.value == true) "The node has not confirmed this action. Retry while the keeper is online." else null,
                 members = state?.members.orEmpty().filter { it != current.selfParticipant }.map { it to letInLabel(it) },
                 requests = runtime.inbox?.requests?.value.orEmpty(), existingRoom=runtime.node.existing!=null, destruct=runtime.node.existing?.destruct?:true,
-                hasVeilRoster = runtime.keeper != null && held?.wire?.containsKey("veil") == true)) }
+                hasVeilRoster = runtime.keeper != null && held?.wire?.containsKey("veil") == true,
+                pairedNode = usesPairedNode(current.selfParticipant, runtime.node))) }
     }
     internal fun answerNodeAdmission(id: String, admit: Boolean) = runNodeAction { runtime, _ ->
         if (admit) runtime.inbox?.admit(id) else runtime.inbox?.decline(id)
@@ -8860,7 +8871,9 @@ class RoomViewModel @JvmOverloads constructor(
         return RoomState(
             nodeFollow = announcedNode?.let { dev.forgesworn.kithmoot.node.NodeFollowWords.waiting(java.net.URI(it.origin).host) },
             pendingHeldForMove = announcedNode != null,
-            nodeHosted = node?.let { dev.forgesworn.kithmoot.node.NodeHostedRoomView(java.net.URI(it.origin).host, nodeRuntime?.keeper != null, existingRoom=it.existing!=null, destruct=it.existing?.destruct?:true) },
+            nodeHosted = node?.let { dev.forgesworn.kithmoot.node.NodeHostedRoomView(java.net.URI(it.origin).host, nodeRuntime?.keeper != null,
+                existingRoom = it.existing != null, destruct = it.existing?.destruct ?: true,
+                pairedNode = usesPairedNode(who.participant, it)) },
             roomFilesLine = if (node != null && node.existing==null) "Files are off in this node room" else null,
             // The device's remembered choice, not the constructor's default:
             // this state becomes the camera's background when media starts.
@@ -8880,8 +8893,11 @@ class RoomViewModel @JvmOverloads constructor(
             joinUrl = if (nativeEntry == null) selectedWebApp.roomLink(record.joinUrl) else "",
             anonymous = anonymousProfile,
             relaysTotal = activeRelays.size,
+            roomRelayUrls = activeRelays,
             lane = roomLane(activeRelays, anonymousProfile, ::circleRelaySet),
             privateConversation = isDmPolicy(policy),
+            membersOnly = policy?.members?.isNotEmpty() == true,
+            ownerApprovedAccess = rotation != null,
             privatePeer = dmPeer(policy, who.participant),
             chatLabel = record.chatLabel,
             chatOnly = chatOnly || standalone,
@@ -9034,7 +9050,9 @@ class RoomViewModel @JvmOverloads constructor(
                         return@make null
                     }
                     Log.i(JOIN_LOG, "ice resolved servers=${ice.size} turn=${ice.count { server -> server.urls.any { it.startsWith("turn") } }} relayOnly=$hideIp afterMs=${android.os.SystemClock.elapsedRealtime() - begun} ioWaitMs=${spent[0]} readMs=${spent[1]} resumeMs=${spent[2]}")
-                    _room.update { it.copy(callHasRelay = dev.forgesworn.kithmoot.media.CallIceServers.hasRelay(ice)) }
+                    _room.update { if (session === live) it.copy(
+                        callHasRelay = dev.forgesworn.kithmoot.media.CallIceServers.hasRelay(ice), callRelayOnly = hideIp,
+                    ) else it }
                     withContext(Dispatchers.Default) {
                         runCatching { WebRtcEngine(getApplication(), live, this@launch, ice, relayOnly = hideIp) }
                     }.getOrElse { failure ->
@@ -12470,7 +12488,10 @@ class RoomViewModel @JvmOverloads constructor(
         if (dev.forgesworn.kithmoot.crypto.Schnorr.publicKeyHex(who.deviceSecretKey) != device) return
         val deviceKey = who.deviceSecretKey.copyOf()
         val generation = synchronized(earlyStorageGrants) { groupGeneration }
-        _room.update { if (it.roomId == record.id) it.copy(roomFilesLine = dev.forgesworn.kithmoot.session.roomFilesLine(record.roomStorageRecord)) else it }
+        _room.update { if (it.roomId == record.id) it.copy(
+            roomFilesLine = dev.forgesworn.kithmoot.session.roomFilesLine(record.roomStorageRecord),
+            roomStorageNodes = record.roomStorageRecord?.nodes,
+        ) else it }
         scope.launch(Dispatchers.IO) {
             val vault = dev.forgesworn.kithmoot.storage.StorageGrantVault(app, record.id, device)
             val files = try {
@@ -12708,7 +12729,7 @@ class RoomViewModel @JvmOverloads constructor(
     private fun stopGroupFiles() {
         val files = synchronized(earlyStorageGrants) { earlyStorageGrants.clear(); groupGeneration++; groupFiles.also { groupFiles = null } }
         synchronized(heldGroupFiles) { heldGroupFiles.values.forEach { it.file.delete() }; heldGroupFiles.clear() }
-        _room.update { it.copy(waitingFiles = emptyList(), roomFilesLine = null) }
+        _room.update { it.copy(waitingFiles = emptyList(), roomFilesLine = null, roomStorageNodes = null) }
         files?.let { f -> CoroutineScope(Dispatchers.IO).launch { f.close(keep = true) } }
     }
 
@@ -12728,7 +12749,11 @@ class RoomViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             persistLiveRoom(roomId) { it.withRoomStorage(record) }
             if (savedRoom?.id != roomId) return@launch
-            _room.update { if (it.roomId == roomId) it.copy(roomFilesLine = dev.forgesworn.kithmoot.session.roomFilesLine(savedRoom?.roomStorageRecord)) else it }
+            val storage = savedRoom?.roomStorageRecord
+            _room.update { if (it.roomId == roomId) it.copy(
+                roomFilesLine = dev.forgesworn.kithmoot.session.roomFilesLine(storage),
+                roomStorageNodes = storage?.nodes,
+            ) else it }
             groupFiles?.takeIf { it.roomId == roomId }?.nodesChanged()
         }
     }
@@ -14528,6 +14553,7 @@ class RoomViewModel @JvmOverloads constructor(
                 _room.update {
                     if (it.roomId != roomId) it else it.copy(
                         relaysTotal = relayUrls.size,
+                        roomRelayUrls = relayUrls,
                         lane = roomLane(relayUrls, anonymousRoom, ::circleRelaySet),
                         notice = notice ?: it.notice,
                     )
@@ -14619,6 +14645,7 @@ class RoomViewModel @JvmOverloads constructor(
                 _room.update {
                     if (it.roomId != room.id) it else it.copy(
                         relaysTotal = relayUrls.size,
+                        roomRelayUrls = relayUrls,
                         lane = roomLane(relayUrls, anonymousRoom, ::circleRelaySet),
                     )
                 }
