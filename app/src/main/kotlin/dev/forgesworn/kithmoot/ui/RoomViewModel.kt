@@ -205,6 +205,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import dev.forgesworn.kithmoot.KithMootApplication
 import dev.forgesworn.kithmoot.service.DeliveryCandidate
+import dev.forgesworn.kithmoot.service.credentialRefreshes
 import dev.forgesworn.kithmoot.cadence.CadenceClient
 import dev.forgesworn.kithmoot.cadence.CadenceLeaseVault
 import dev.forgesworn.kithmoot.cadence.CadenceOwnership
@@ -1116,8 +1117,6 @@ internal const val RELAY_LIST_NOT_CHECKED = "Couldn't check your published relay
 private const val UPLOAD_STOPPED = "Upload stopped. Nothing was sent to the conversation."
 /** How long a contact card this phone hands out is good for. */
 private const val CARD_TTL_SECONDS = 7L * 24 * 60 * 60
-/** How often the banner's picture of which rooms cannot answer calls is looked at again. */
-private const val REACHABILITY_CHECK_MS = 60_000L
 private const val INVITATION_TIMEOUT_MS = 90_000L
 private const val GROUP_INVITATION_REFRESH_MS = 6L * 60 * 60 * 1000
 /** How long the one background read of a group invitation, for the room's relays, may take. */
@@ -3313,10 +3312,9 @@ class RoomViewModel @JvmOverloads constructor(
         // Which Ring me rooms cannot answer a call yet, kept current for the banner:
         // whenever the rooms or the account change, and as credentials run down.
         if (!chatOnly) viewModelScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.flow.merge(
-                start.map { it.account?.pubkey to it.savedRooms }.distinctUntilChanged().map { },
-                kotlinx.coroutines.flow.flow { while (true) { emit(Unit); delay(REACHABILITY_CHECK_MS) } },
-            ).collect { runCatching { dev.forgesworn.kithmoot.service.CredentialRenewal.refresh(getApplication(), post = false) } }
+            credentialRefreshes(start.map { it.account?.pubkey to it.savedRooms }).collect {
+                runCatching { dev.forgesworn.kithmoot.service.CredentialRenewal.refresh(getApplication(), post = false) }
+            }
         }
         // The call's instance owns the account, its sync and the box checks;
         // a chat-only one is handed the account by `borrowAccount`.
