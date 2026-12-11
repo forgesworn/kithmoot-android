@@ -1,19 +1,26 @@
 package dev.forgesworn.kithmoot.session
 
 import dev.forgesworn.kithmoot.crypto.Digests
+import dev.forgesworn.kithmoot.crypto.Entropy
 import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.crypto.hexToBytes
+import dev.forgesworn.kithmoot.crypto.toHex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -60,6 +67,8 @@ private data class ScopedMessage(val message: ChatMessage, val body: JsonObject,
     val operation: String? get() = body.string("op")
 }
 private data class StudioRoles(val revision: Long, val signature: String, val producers: Set<String>)
+private data class PreparedBroadcast(val attendance: BroadcastAttendance, val id: String, val channel: String, val revision: Long)
+private data class ProducerRun(val offer: PreparedBroadcast, val id: String, val admitted: Set<BroadcastEndpoint>)
 
 /** An approval can only originate from a tap in this instance. Relay history
  * can restore a warning or a withdrawal, but cannot grant a device lease. */
@@ -68,7 +77,7 @@ internal class RoomBroadcastGuest(
     private val authority: String,
     private val readRoom: () -> BroadcastRoom?,
     private val subscribe: (BroadcastAttendance) -> Flow<Pair<BroadcastChannel, ChatMessage>>,
-    private val publish: suspend (BroadcastAttendance, BroadcastChannel, String, () -> Boolean) -> Boolean,
+    private val publish: suspend (BroadcastAttendance, BroadcastChannel, String, String?, () -> Boolean) -> Boolean,
     private val nowMs: () -> Long,
 ) {
     private val lock = Any()
@@ -84,6 +93,7 @@ internal class RoomBroadcastGuest(
     private var declined: String? = null
     private var pending: Any? = null
     private var pendingAllow: Request? = null
+    private val producer = Mutex()
 
     // The transport may check this from its own socket thread.
     @Volatile private var writePermit: Any? = null
@@ -159,6 +169,11 @@ internal class RoomBroadcastGuest(
                 if (writePermit === pending) writePermit = null
                 pending = null
                 pendingAllow = null
+                binding = null
+                roles = null
+                messages.clear()
+                request = null
+                live = null
                 mutableNotice.value = null
             }
             subscription?.cancel()
@@ -176,6 +191,147 @@ internal class RoomBroadcastGuest(
             mutableNotice.value = null
         }
         wake.trySend(Unit)
+    }
+
+    suspend fun prepareYouTube(channel: String): String = producer.withLock {
+        require(youtube.matches(channel)) { "Enter the YouTube channel ID." }
+        val room = checkNotNull(readRoom()) { "Return to the moderated call to prepare a broadcast." }
+        val prepared = synchronized(lock) {
+            refresh(room)
+            val policy = checkNotNull(roles)
+            check(binding == room.attendance && room.attendance.me.participant in policy.producers &&
+                request == null && live == null) { "The call is already preparing a broadcast or the producer role changed." }
+            PreparedBroadcast(room.attendance, Entropy.bytes(16).toHex(), channel, policy.revision)
+        }
+        check(send(prepared.attendance, BroadcastChannel.PREPARATION, announcement(prepared), prepared.id) {
+            withProducerRoom(prepared) { request == null || ownsRequest(prepared) } == true
+        }) { "The room could not confirm the broadcast request." }
+        prepared.id
+    }
+
+    /** Pins the responding devices before announcing a run. The encoder receives
+     * its final set of devices and a synchronous permit for the receiver. */
+    suspend fun produceYouTube(
+        offer: String,
+        sendProgramme: suspend (channel: String, admitted: Set<BroadcastEndpoint>, permitted: () -> Boolean) -> Unit,
+    ) = producer.withLock {
+        val room = checkNotNull(readRoom()) { "Return to the moderated call to go live." }
+        val run = synchronized(lock) {
+            refresh(room)
+            val current = checkNotNull(request)
+            check(current.offer == offer && current.producer == room.attendance.me && live == null &&
+                !current.destination.audioOnly) { "This broadcast request changed." }
+            val prepared = PreparedBroadcast(room.attendance, offer,
+                current.destination.url.substringAfterLast('/'), current.revision)
+            val decisions = decisions(room, offer)
+            val admitted = room.endpoints.values.filterTo(mutableSetOf()) { decisions[it] == "allow" }
+            check(admitted.isNotEmpty()) { "At least one device needs to allow its media before you go live." }
+            ProducerRun(prepared, Entropy.bytes(16).toHex(), admitted.toSet())
+        }
+        val prepared = run.offer
+        try {
+            coroutineScope {
+                val heartbeat = launch {
+                    while (isActive) {
+                        check(send(prepared.attendance, BroadcastChannel.LIVE, announcement(prepared, run.id)) {
+                            withProducerRoom(prepared) { room -> canContinue(run, room) } == true
+                        }) { "The broadcast announcement could not be renewed." }
+                        delay(5_000)
+                    }
+                }
+                try {
+                    val permission = Any()
+                    var until = checkNotNull(withTimeoutOrNull(16_000) { awaitFirstPermission(run) }) {
+                        "Some devices could not renew permission. Ask again before going live."
+                    }
+                    var checkedAt = nowMs()
+                    var stopped = false
+                    fun permitted(): Boolean = synchronized(permission) {
+                        val time = nowMs()
+                        if (stopped) return@synchronized false
+                        val renewed = if (time in checkedAt..<until) producerUntil(run) else null
+                        if (renewed == null || nowMs() >= minOf(until, renewed)) {
+                            stopped = true
+                            return@synchronized false
+                        }
+                        checkedAt = time
+                        until = renewed
+                        true
+                    }
+                    val guard = launch {
+                        while (permitted()) delay(100)
+                        error("Broadcast permission ended. The feed was stopped.")
+                    }
+                    try {
+                        check(permitted()) { "Broadcast permission ended." }
+                        sendProgramme(prepared.channel, run.admitted, ::permitted)
+                    } finally {
+                        synchronized(permission) { stopped = true }
+                        guard.cancel()
+                    }
+                } finally {
+                    heartbeat.cancel()
+                }
+            }
+        } finally {
+            withContext(NonCancellable) {
+                send(prepared.attendance, BroadcastChannel.LIVE,
+                    response(prepared.attendance, "end", prepared.id, run.id)) { readRoom()?.attendance == prepared.attendance }
+                send(prepared.attendance, BroadcastChannel.PREPARATION,
+                    response(prepared.attendance, "cancel", prepared.id, null)) { readRoom()?.attendance == prepared.attendance }
+            }
+        }
+    }
+
+    private suspend fun awaitFirstPermission(run: ProducerRun): Long {
+        while (true) {
+            producerUntil(run)?.let { return it }
+            delay(100)
+        }
+    }
+
+    private fun <T> withProducerRoom(offer: PreparedBroadcast, read: (BroadcastRoom) -> T): T? {
+        val room = readRoom() ?: return null
+        return synchronized(lock) {
+            refresh(room)
+            val policy = roles
+            if (room.attendance != offer.attendance || binding != offer.attendance || policy == null ||
+                policy.revision != offer.revision || room.attendance.me.participant !in policy.producers) null
+            else read(room)
+        }
+    }
+
+    private fun ownsRequest(offer: PreparedBroadcast): Boolean =
+        request == Request(offer.id, offer.attendance.me, Destination("https://www.youtube.com/channel/${offer.channel}", false), offer.revision)
+
+    private fun decisions(room: BroadcastRoom, offer: String): Map<BroadcastEndpoint, String> = buildMap {
+        for (entry in entries(BroadcastChannel.PREPARATION, room, nowMs())) {
+            if (entry.body.size != 5 || entry.body.string("offer") != offer) continue
+            when (entry.operation) {
+                "private" -> put(entry.sender, "private")
+                "allow" -> if (entry.sender !in this) put(entry.sender, "allow")
+            }
+        }
+    }
+
+    private fun canContinue(run: ProducerRun, room: BroadcastRoom): Boolean {
+        val current = live
+        if (!ownsRequest(run.offer) || (current != null && (current.run != run.id || current.request != request))) return false
+        val decisions = decisions(room, run.offer.id)
+        return run.admitted.all { room.endpoints[it.device] == it && decisions[it] == "allow" &&
+            (it != room.attendance.me || declined != run.offer.id) }
+    }
+
+    private fun producerUntil(run: ProducerRun): Long? = withProducerRoom(run.offer) { room ->
+        val current = live?.takeIf { it.run == run.id && canContinue(run, room) } ?: return@withProducerRoom null
+        val related = entries(BroadcastChannel.LIVE, room, nowMs()).filter {
+            it.body.size == 6 && it.body.string("offer") == run.offer.id && it.body.string("run") == run.id
+        }
+        if (related.any { it.operation == "withdraw" && it.sender in run.admitted }) return@withProducerRoom null
+        val earliest = run.admitted.minOf { endpoint ->
+            related.firstOrNull { it.sender == endpoint && it.operation == "renew" }?.message?.millis?.plus(16_000) ?: 0L
+        }
+        minOf(earliest, current.expiresAt).takeIf { it > nowMs() }
     }
 
     suspend fun answer(offer: String, allow: Boolean): Boolean {
@@ -239,9 +395,9 @@ internal class RoomBroadcastGuest(
     }
 
     private suspend fun send(
-        attendance: BroadcastAttendance, channel: BroadcastChannel, body: String, allowed: () -> Boolean,
+        attendance: BroadcastAttendance, channel: BroadcastChannel, body: String, id: String? = null, allowed: () -> Boolean,
     ): Boolean = try {
-        publish(attendance, channel, body, allowed)
+        publish(attendance, channel, body, id, allowed)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -419,4 +575,18 @@ private fun response(attendance: BroadcastAttendance, op: String, offer: String,
     put("op", op)
     put("offer", offer)
     run?.let { put("run", it) }
+}.toString()
+
+private fun announcement(offer: PreparedBroadcast, run: String? = null) = buildJsonObject {
+    put("call", offer.attendance.call)
+    put("epoch", offer.attendance.epoch)
+    put("join", offer.attendance.me.join)
+    put("op", if (run == null) "offer" else "live")
+    put("youtubeChannel", offer.channel)
+    put("roleRevision", offer.revision)
+    put("meetingVersion", offer.attendance.meeting)
+    if (run != null) {
+        put("offer", offer.id)
+        put("run", run)
+    }
 }.toString()

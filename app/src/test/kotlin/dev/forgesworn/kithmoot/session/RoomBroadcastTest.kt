@@ -8,6 +8,8 @@ import dev.forgesworn.kithmoot.protocol.decodeRosterEvent
 import dev.forgesworn.kithmoot.protocol.signMeetingPolicy
 import dev.forgesworn.kithmoot.support.FakeRelay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -183,6 +185,52 @@ class RoomBroadcastTest {
         assertEquals(listOf("renew"), test.liveWrites())
     }
 
+    @Test
+    fun `Android host only sends after a guest renews and permanently stops on withdrawal`() = runTest {
+        val test = Fixture(this)
+        test.join()
+        test.roles()
+        runCurrent()
+
+        val offer = test.producer.prepareYouTube(YOUTUBE_CHANNEL)
+        runCurrent()
+        assertEquals(offer, test.guest.notice.value?.offer)
+        var sourceOpened = false
+        val refused = runCatching { test.producer.produceYouTube(offer) { _, _, _ -> sourceOpened = true } }
+        assertFalse(sourceOpened)
+        assertEquals("At least one device needs to allow its media before you go live.", refused.exceptionOrNull()?.message)
+        assertTrue(test.guest.answer(offer, allow = true))
+        runCurrent()
+
+        var permission: (() -> Boolean)? = null
+        val output = backgroundScope.async {
+            runCatching {
+                test.producer.produceYouTube(offer) { channel, admitted, allowed ->
+                    assertEquals(YOUTUBE_CHANNEL, channel)
+                    val expected = BroadcastEndpoint(test.phone.participant, test.phone.devicePubkey,
+                        checkNotNull(test.roster(test.phone).callJoin))
+                    assertEquals(setOf(expected), admitted)
+                    assertEquals(listOf("renew"), test.liveWrites())
+                    permission = allowed
+                    awaitCancellation()
+                }
+            }
+        }
+        advanceTimeBy(500)
+        runCurrent()
+        val allowed = checkNotNull(permission)
+        assertTrue(allowed())
+        advanceTimeBy(17_000)
+        runCurrent()
+        assertTrue(allowed())
+        assertTrue(test.guest.answer(offer, allow = false))
+        advanceTimeBy(500)
+        runCurrent()
+        assertFalse(allowed())
+        assertTrue(output.await().isFailure)
+        assertEquals("withdraw", test.liveWrites().last())
+    }
+
     private class Fixture(private val scope: TestScope) {
         val room = Fixtures.room()
         val relay = FakeRelay().apply { replays = true }
@@ -197,6 +245,7 @@ class RoomBroadcastTest {
         private val phoneSession = session(phone)
         private val hostSession = session(host)
         var guest = checkNotNull(phoneSession.broadcastGuest(meetingState) { true })
+        val producer = checkNotNull(hostSession.broadcastGuest(meetingState) { true })
         private var index = 1
 
         private fun session(identity: RoomIdentity) = RoomSession(
@@ -211,6 +260,7 @@ class RoomBroadcastTest {
             phoneSession.setCall(call)
             hostSession.setCall(call)
             scope.backgroundScope.launch { guest.watch() }
+            scope.backgroundScope.launch { producer.watch() }
             scope.runCurrent()
         }
 
