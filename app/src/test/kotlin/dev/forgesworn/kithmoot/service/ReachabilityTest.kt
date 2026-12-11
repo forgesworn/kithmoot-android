@@ -64,4 +64,17 @@ class ReachabilityTest {
         assertNull(reachabilityBanner(listOf(untitledTest), "My Signet", inRoom = standup.id))
         assertTrue(reachabilityBanner(atRisk, null, inRoom = untitledTest.id) != null)
     }
+
+    @Test
+    fun `the button's answer follows what is still at risk, with the signer's own reason when it refused`() {
+        assertEquals("You can answer calls in your rooms again.", renewalNotice(RenewalOutcome(2), emptyList()))
+        assertNull("nothing was due and nothing is wrong", renewalNotice(RenewalOutcome(0), emptyList()))
+        val refused = "My Signet refused without asking you. Check its settings for KithMoot, and that it still holds the key you signed in with."
+        assertEquals(refused, renewalNotice(RenewalOutcome(0, refused), listOf(untitledTest)))
+        // Renewed one room, then refused the next: the refusal, not success, while the banner stays.
+        assertEquals(refused, renewalNotice(RenewalOutcome(1, refused), listOf(standup)))
+        // Signed, but the room did not keep it: never "you can answer calls" while the banner is up.
+        assertEquals("This phone still can't answer calls in Untitled test. Try again.", renewalNotice(RenewalOutcome(1), listOf(untitledTest)))
+        assertEquals("This phone still can't answer calls in 2 rooms. Try again.", renewalNotice(RenewalOutcome(0), listOf(untitledTest, standup)))
+    }
 }

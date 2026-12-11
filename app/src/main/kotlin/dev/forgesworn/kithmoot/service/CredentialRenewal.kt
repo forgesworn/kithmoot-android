@@ -23,6 +23,7 @@ import dev.forgesworn.kithmoot.session.RoomIdentity
 import dev.forgesworn.kithmoot.storage.RING_CREDENTIAL_RENEW_BELOW
 import dev.forgesworn.kithmoot.storage.RING_CREDENTIAL_TTL
 import dev.forgesworn.kithmoot.storage.SAVED_CREDENTIAL_TTL
+import dev.forgesworn.kithmoot.storage.RoomRepository
 import dev.forgesworn.kithmoot.storage.RoomStorageException
 import dev.forgesworn.kithmoot.storage.SavedRoom
 import kotlinx.coroutines.CoroutineScope
@@ -177,10 +178,10 @@ object CredentialRenewal {
 
     /**
      * Renews what is due with [signer], which may show itself: the room
-     * screen's own signer, after the person tapped the notice. Returns how
-     * many rooms were renewed.
+     * screen's own signer, after the person tapped the notice. Returns what
+     * came of it, with the signer's own reason when it would not sign.
      */
-    suspend fun renewWith(context: Context, signer: ParticipantSigner): Int = RoomRouteTransitions.stable { turn.withLock {
+    suspend fun renewWith(context: Context, signer: ParticipantSigner): RenewalOutcome = RoomRouteTransitions.stable { turn.withLock {
         val app = context.applicationContext as KithMootApplication
         renewRooms(AppHost(app), signer, System.currentTimeMillis() / 1000)
     } }
@@ -217,7 +218,7 @@ object CredentialRenewal {
             })
         }
 
-        override fun keep(roomId: String, identity: RoomIdentity) { app.savedRooms.update(roomId) { it.keepingCredential(identity) } }
+        override fun keep(roomId: String, identity: RoomIdentity): Boolean = keepRenewed(app.savedRooms, roomId, identity)
 
         override fun publish(atRisk: List<AtRiskRoom>, ringingOff: Boolean) {
             _atRisk.value = atRisk
@@ -273,6 +274,17 @@ object CredentialRenewal {
 /** The saved rooms as renewal sees them, with whether ringing in the background is on. */
 internal class RoomsReading(val ringOn: Boolean, val rooms: Map<String, Pair<SavedRoom, RenewalCandidate>>)
 
+/**
+ * Keeps [identity]'s credential with the saved room, and says whether the room now holds one
+ * lasting at least as long: false for a room that is gone, or a credential the room would not
+ * take (another account's or another device's), so renewal never counts what changed nothing.
+ */
+internal fun keepRenewed(rooms: RoomRepository, roomId: String, identity: RoomIdentity): Boolean {
+    val expiry = identity.credential.tagValue("expiration")?.toLongOrNull() ?: return false
+    val kept = rooms.update(roomId) { it.keepingCredential(identity) } ?: return false
+    return (kept.keptCredentialExpiry(identity.credential.createdAt) ?: return false) >= expiry
+}
+
 /** What renewal needs from the phone: the account, a quiet signer, the saved rooms and the notice. A fake in tests. */
 internal interface RenewalHost {
     /** The saved account: a success of null when signed out, a failure when it cannot be read. */
@@ -281,7 +293,8 @@ internal interface RenewalHost {
     suspend fun runWithQuietSigner(account: NostrAccount, block: suspend (ParticipantSigner) -> Unit): Boolean
     /** The saved rooms, or null when they cannot be read. */
     fun rooms(now: Long): RoomsReading?
-    fun keep(roomId: String, identity: RoomIdentity)
+    /** Keeps [identity]'s credential with the room; whether the room now holds one lasting at least as long. */
+    fun keep(roomId: String, identity: RoomIdentity): Boolean
     fun publish(atRisk: List<AtRiskRoom>, ringingOff: Boolean)
     fun notify(names: List<String>)
     fun cancelNotice()
@@ -325,23 +338,34 @@ internal suspend fun renewQuietlyVia(host: RenewalHost, now: Long) {
     if (!ran) settle(host, now, post = true)
 }
 
-/** Renews every due room with [signer]; then settles. Returns how many were renewed. */
-internal suspend fun renewRooms(host: RenewalHost, signer: ParticipantSigner, now: Long): Int {
-    val reading = host.rooms(now) ?: return 0
+/**
+ * What a renewal came to: how many rooms now keep a fresh credential, and
+ * what the signer said when it would not sign. The quiet tries ignore it;
+ * the button tells the person, so a signer that refuses every time is named
+ * as the reason instead of "try again" on a loop.
+ */
+data class RenewalOutcome(val renewed: Int, val signerRefusal: String? = null)
+
+/** Renews every due room with [signer]; then settles. */
+internal suspend fun renewRooms(host: RenewalHost, signer: ParticipantSigner, now: Long): RenewalOutcome {
+    val reading = host.rooms(now) ?: return RenewalOutcome(0)
     var renewed = 0
+    var refusal: String? = null
     for (id in roomsDueForRenewal(reading.rooms.values.map { it.second }, signer.pubkey, now)) {
         val saved = reading.rooms[id]?.first ?: continue
         try {
             val identity = saved.identity(now, signer, RING_CREDENTIAL_TTL, RING_CREDENTIAL_RENEW_BELOW)
-            host.keep(id, identity)
-            renewed++
+            // Counted only once the room holds it: a credential signed but not kept changes nothing.
+            if (host.keep(id, identity)) renewed++
+            else Log.i("KithMootRenew", "room=${id.take(8)} signed but not kept")
         } catch (e: SignerTimeoutException) {
             // Settled first, so the banner and notice are right; the person who pressed the button is told.
             settle(host, now, post = true, signer = signer.pubkey)
             throw e
         } catch (e: SignerException) {
-            // Locked, or no standing permission: the next chance will do.
+            // Locked, or no standing permission: the next chance will do. The reason is kept for the button.
             Log.i("KithMootRenew", "room=${id.take(8)} not renewed: ${e.message}")
+            refusal = e.message
             break
         } catch (e: Exception) {
             Log.i("KithMootRenew", "room=${id.take(8)} not renewed: ${e.javaClass.simpleName}")
@@ -349,5 +373,5 @@ internal suspend fun renewRooms(host: RenewalHost, signer: ParticipantSigner, no
     }
     if (renewed > 0) Log.i("KithMootRenew", "renewed=$renewed")
     settle(host, now, post = true, signer = signer.pubkey)
-    return renewed
+    return RenewalOutcome(renewed, refusal)
 }

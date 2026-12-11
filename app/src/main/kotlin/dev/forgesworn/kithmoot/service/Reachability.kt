@@ -54,5 +54,16 @@ fun reachabilityBanner(atRisk: List<AtRiskRoom>, signerLabel: String?, inRoom: S
     )
 }
 
+/**
+ * What to tell the person after the banner's button: told from the rooms [stillAtRisk]
+ * afterwards, not from what was signed, so success is said only once the banner has cleared.
+ * Otherwise the signer's own reason, which is often one that pressing again would not change.
+ * Null when nothing was at risk and nothing needed renewing.
+ */
+fun renewalNotice(outcome: RenewalOutcome, stillAtRisk: List<AtRiskRoom>): String? = when {
+    stillAtRisk.isEmpty() -> if (outcome.renewed > 0) "You can answer calls in your rooms again." else null
+    else -> outcome.signerRefusal ?: "This phone still can't answer calls in ${roomsPhrase(stillAtRisk.map { it.name })}. Try again."
+}
+
 /** A banner, or a settings row, with the one button that puts it right, and whether pressing it is under way. */
 class ReachabilityPrompt(val banner: ReachabilityBanner, val busy: Boolean, val onAction: () -> Unit)
