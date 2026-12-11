@@ -10,10 +10,13 @@ import dev.forgesworn.kithmoot.relay.HybridRelaySockets
 import dev.forgesworn.kithmoot.relay.LinkRelaySocketFactory
 import dev.forgesworn.kithmoot.relay.RelaySocketFactory
 import dev.forgesworn.kithmoot.relay.RoomTransport
+import dev.forgesworn.kithmoot.relay.PublicationNotOfferedException
 import dev.forgesworn.kithmoot.relay.PublicationUnconfirmedException
+import dev.forgesworn.kithmoot.relay.publishConfirmedBounded
 import dev.forgesworn.kithmoot.session.CHAT_RETENTION_SECONDS
 import dev.forgesworn.kithmoot.session.ChatMessage
 import dev.forgesworn.kithmoot.session.PastEpoch
+import dev.forgesworn.kithmoot.session.chatEventDeadline
 import dev.forgesworn.kithmoot.session.decodeChatEvent
 import dev.forgesworn.kithmoot.session.KIND_CHAT
 import dev.forgesworn.kithmoot.session.PendingChatOutbox
@@ -173,28 +176,47 @@ private val SEVERITY = listOf(DeliveryState.LIVE, DeliveryState.RECONNECTING, De
 
 enum class FlushOutcome { NOTHING, SENT, NOT_CONFIRMED, EPOCH_CHANGED }
 
+internal suspend fun flushPending(outbox: PendingChatOutbox, activeEpochId: String, transport: RoomTransport,
+    timeoutMs: Long = 15_000, now: Long): FlushOutcome =
+    flushPending(outbox, activeEpochId, transport, timeoutMs) { now }
+
 /**
  * Sends the exact retained message once a relay is back. Only on the epoch it
  * was sealed for; a changed epoch leaves it for the open room to explain.
- * Cleared only when a relay confirms that event id. One written more than
+ * An expired or malformed signed deadline discards only that event. Other
+ * events are cleared only on confirmation. One written more than
  * [UNSENT_AUTO_RETRY_LIMIT_SECONDS] ago is left for Retry in the open room.
  */
 suspend fun flushPending(outbox: PendingChatOutbox, activeEpochId: String, transport: RoomTransport,
-    timeoutMs: Long = 15_000, now: Long = System.currentTimeMillis() / 1000): FlushOutcome {
+    timeoutMs: Long = 15_000, now: () -> Long = { System.currentTimeMillis() / 1000 }): FlushOutcome {
     val items = outbox.items()
     if (items.isEmpty()) return FlushOutcome.NOTHING
     // Oldest first, and one that cannot go holds the rest, as the open room's queue does.
     var sent = false
     for (pending in items) {
+        // This sender holds no decryption keys. Enforce the signed outer deadline
+        // both here and at dispatch, which can wait for a relay to reconnect.
+        val deadline = chatEventDeadline(pending.event)
+        if (deadline != null && now() >= deadline) {
+            outbox.remove(pending.event.id)
+            continue
+        }
         if (pending.state == PendingChatState.MOVED) continue
         // Skipped rather than holding the rest, as in the open room.
-        if (unsentAutoRetryEnded(pending.event.createdAt, now)) continue
+        if (unsentAutoRetryEnded(pending.event.createdAt, now())) continue
         if (pending.epochId != activeEpochId) return FlushOutcome.EPOCH_CHANGED
         // Commit possible handoff before dispatch, including a process death or
         // cancellation between the platform accepting the offer and returning.
         val before = outbox.begin(pending.event.id) ?: continue
-        val confirmed = try { transport.publishConfirmed(pending.event, timeoutMs) }
-            catch (_: PublicationUnconfirmedException) { return FlushOutcome.NOT_CONFIRMED }
+        val confirmed = try {
+            if (deadline == null) transport.publishConfirmed(pending.event, timeoutMs)
+            else transport.publishConfirmedBounded(pending.event, transport.publicationGeneration(), deadline,
+                { now() < deadline }, timeoutMs)
+        } catch (error: PublicationNotOfferedException) {
+            if (deadline == null || now() < deadline) throw error
+            outbox.remove(pending.event.id)
+            continue
+        } catch (_: PublicationUnconfirmedException) { return FlushOutcome.NOT_CONFIRMED }
         if (!confirmed) {
             outbox.setState(pending.event.id, PendingChatState.REFUSED, force = before.state != PendingChatState.UNKNOWN)
             return FlushOutcome.NOT_CONFIRMED
