@@ -3,6 +3,7 @@ package dev.forgesworn.kithmoot.ui
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -48,9 +49,10 @@ class CadenceUiTest {
             }
             ui.onNodeWithTag(dev.forgesworn.kithmoot.ui.room.ROOM_TITLE_TAG).performClick()
             ui.onNodeWithText("Privacy and connection").performClick()
-            ui.onNodeWithText("Quiet schedule · active").assertIsDisplayed()
-            ui.onNodeWithText("2 queued · 1 sent · 0 failed", substring = true).assertIsDisplayed()
-            ui.onNodeWithText("Stop").performClick()
+            ui.onNodeWithText("Show settings and privacy details").performScrollTo().performClick()
+            ui.onNodeWithText("Quiet schedule · active").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("2 queued · 1 sent · 0 failed", substring = true).performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("Stop").performScrollTo().performClick()
             ui.runOnIdle { assertEquals(1, stopped) }
         }
     }

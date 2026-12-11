@@ -207,9 +207,11 @@ fun ChatPane(
     bothy: dev.forgesworn.kithmoot.ui.Nip77ViewState? = null,
     onCompareHistory: () -> Unit = {},
     onFetchHistory: () -> Unit = {},
+    onPoll: ((ChatPoll, () -> Unit) -> Unit)? = null,
 ) {
     var expandedImage by remember { mutableStateOf<ExpandedAttachment?>(null) }
     val visit = LocalChatVisit.current ?: remember(selfParticipant) { ChatVisitState() }
+    var creatingPoll by remember(visit) { mutableStateOf(false) }
     var visitDraft by visit.draft
     fun currentDraft() = composerDraft?.value ?: visitDraft
     fun replaceDraft(next: TextFieldValue) {
@@ -270,6 +272,12 @@ fun ChatPane(
         if (history == null) messages else (messages + history.messages).distinctBy(::refOf)
     }
     val resolved = remember(all) { resolveConversation(all) }
+    val polls = remember(all, selfParticipant) { chatPollResults(all, selfParticipant) }
+    val mayPostPoll = !historyOnly && canSend && (!quiet || quietCanSend)
+    if (creatingPoll && onPoll != null) {
+        CreateChatPollDialog(mayPostPoll, sending, sendError, onDismiss = { creatingPoll = false },
+            onPost = { poll -> onPoll(poll) { creatingPoll = false } })
+    }
     val reactionIndex = remember(messages) { reactionUpdatesByTarget(messages) }
     // A reply's target that has gone (retracted, or another conversation) is let go.
     val replyTarget = replyKey?.let { resolved.byKey[it] }?.takeIf { !it.retracted }
@@ -573,8 +581,10 @@ fun ChatPane(
                     val nextShown = visible.getOrNull(index + 1)?.shown
                     val runEnd = nextShown == null || !joinsRun(message, nextShown)
                     val tokens = MaterialTheme.kithMoot
-                    val bubbleInk = if (mine) tokens.onMine else MaterialTheme.colorScheme.onSurface
-                    val metaInk = if (mine) tokens.onMine.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                    val poll = if (r.retracted) null else polls[refOf(r.original).key]
+                    val ownTextBubble = mine && poll == null
+                    val bubbleInk = if (ownTextBubble) tokens.onMine else MaterialTheme.colorScheme.onSurface
+                    val metaInk = if (ownTextBubble) tokens.onMine.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
                     if (index == 0 || messageDate(visible[index - 1].shown.sentAt) != messageDate(message.sentAt)) {
                         Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                             Text(messageDate(message.sentAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -602,8 +612,17 @@ fun ChatPane(
                         val actionsLabel = if (onReply != null && canSend) "Reply, react and more" else null
                         val markInk = MaterialTheme.colorScheme.primary
                         Surface(shape = RoundedCornerShape(12.dp),
-                            color = if (mine) tokens.mine else tokens.bubble, contentColor = bubbleInk,
-                            border = if (tokens.highContrast) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
+                            color = when {
+                                poll != null -> MaterialTheme.colorScheme.surface
+                                mine -> tokens.mine
+                                else -> tokens.bubble
+                            },
+                            contentColor = bubbleInk,
+                            border = when {
+                                poll != null && mine -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                                poll != null || tokens.highContrast -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                else -> null
+                            },
                             // A followed quote's original is ringed just outside its bubble, clear of
                             // its edge, so the ring shows whatever colour the bubble is.
                             modifier = Modifier.widthIn(max = 320.dp).drawWithContent {
@@ -634,7 +653,12 @@ fun ChatPane(
                                 if (addressed) Text("Mentioned you", style = MaterialTheme.typography.labelMedium, color = if (mine) tokens.onMine else MaterialTheme.colorScheme.primary)
                                 // A link takes its own tap; anywhere else the bubble's tap and hold still open reactions.
                                 val messageText = if (r.retracted) "Message retracted" else artworkMessageText(message.body, message.artwork)
-                                if (messageText.isNotEmpty()) PackMessageText(messageText, modifier = Modifier.onGloballyPositioned { dev.forgesworn.kithmoot.StartupTiming.readable() }, style = MaterialTheme.typography.bodyLarge,
+                                if (poll != null) {
+                                    InlineChatPoll(poll, mayPostPoll && !sending,
+                                        onPoll?.takeIf { !historyOnly }?.let { sendPoll ->
+                                            { index -> sendPoll(ChatPoll.Vote(refOf(r.original), index)) {} }
+                                        })
+                                } else if (messageText.isNotEmpty()) PackMessageText(messageText, modifier = Modifier.onGloballyPositioned { dev.forgesworn.kithmoot.StartupTiming.readable() }, style = MaterialTheme.typography.bodyLarge,
                                     color = if (r.retracted) metaInk else bubbleInk, linkColor = if (mine) tokens.onMine else MaterialTheme.colorScheme.primary,
                                     allowStandaloneEmoji = message.attachments.isEmpty() && message.artwork.isEmpty())
                                 if (!r.retracted) message.attachments.forEachIndexed { attachmentIndex, attachment ->
@@ -824,6 +848,11 @@ fun ChatPane(
             }
             ChatComposerRow(draft, inputFocus.requester, canSend, sending, canAddFile, canPost,
                 onEdit = ::replaceDraft, onAddFile = { mediaOpen = !mediaOpen },
+                onCreatePoll = if (onPoll == null) null else ({
+                    inputFocus.leaveField()
+                    creatingPoll = true
+                }),
+                canCreatePoll = mayPostPoll && !sending,
                 onEmoji = {
                     inputFocus.leaveField()
                     artworkStartTab = ArtworkTab.EMOJI
@@ -988,13 +1017,19 @@ private fun ChatComposerRow(
     canPost: Boolean,
     onEdit: (TextFieldValue) -> Unit,
     onAddFile: () -> Unit,
+    onCreatePoll: (() -> Unit)?,
+    canCreatePoll: Boolean,
     onEmoji: () -> Unit,
     onSend: () -> Unit,
 ) {
-    // Keep the three controls centred on the same line at any text size.
+    // Keep the controls centred on the same line at any text size.
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onAddFile, enabled = canAddFile, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Filled.Add, "Add a file")
+        }
+        if (onCreatePoll != null) {
+            TextButton(onClick = onCreatePoll, enabled = canCreatePoll,
+                modifier = Modifier.semantics { contentDescription = "Create a poll" }) { Text("Poll") }
         }
         Row(
             Modifier.weight(1f).heightIn(min = 48.dp)

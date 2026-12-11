@@ -44,6 +44,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.R
+import dev.forgesworn.kithmoot.ui.settings.PrivacyScoreCircle
+import dev.forgesworn.kithmoot.ui.settings.privacyScoreDescription
 
 /**
  * The places the app is organised into (design-calm-shell section 5.1):
@@ -98,6 +100,8 @@ fun ShellNavigationBar(
     onSelect: (Destination) -> Unit,
     badges: Map<Destination, Int> = emptyMap(),
     modifier: Modifier = Modifier,
+    privacyScore: Int? = null,
+    onPrivacy: (() -> Unit)? = null,
 ) {
     NavigationBar(modifier, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
         // Keyed, so an item keeps its node when People appears at sign-in:
@@ -111,6 +115,13 @@ fun ShellNavigationBar(
                 alwaysShowLabel = true,
             )
         }
+        if (onPrivacy != null) NavigationBarItem(
+            selected = false,
+            onClick = onPrivacy,
+            modifier = Modifier.semantics { contentDescription = privacyScoreDescription(privacyScore) },
+            icon = { PrivacyScoreCircle(privacyScore) },
+            label = { Text("Privacy", maxLines = 1) },
+        )
     }
 }
 
@@ -129,6 +140,9 @@ fun ShellNavigationRail(
     badges: Map<Destination, Int> = emptyMap(),
     account: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
+    privacyScore: Int? = null,
+    privacySelected: Boolean = false,
+    onPrivacy: (() -> Unit)? = null,
 ) {
     NavigationRail(modifier, containerColor = MaterialTheme.colorScheme.surfaceContainer, header = {
         Image(painterResource(R.drawable.brand_artwork), null, Modifier.padding(top = 8.dp, bottom = 8.dp).size(36.dp))
@@ -142,6 +156,13 @@ fun ShellNavigationRail(
                 alwaysShowLabel = true,
             )
         }
+        if (onPrivacy != null) NavigationRailItem(
+            selected = privacySelected,
+            onClick = onPrivacy,
+            modifier = Modifier.semantics { contentDescription = privacyScoreDescription(privacyScore) },
+            icon = { PrivacyScoreCircle(privacyScore) },
+            label = { Text("Privacy", maxLines = 1) },
+        )
         Spacer(Modifier.weight(1f))
         NavigationRailItem(
             selected = settingsSelected,

@@ -11,15 +11,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.espresso.Espresso
 import android.graphics.Bitmap
 import java.io.File
 import dev.forgesworn.kithmoot.MainActivity
 import dev.forgesworn.kithmoot.session.ChatMessage
 import dev.forgesworn.kithmoot.ui.room.ChatPane
 import dev.forgesworn.kithmoot.ui.room.RoomScreen
+import dev.forgesworn.kithmoot.ui.settings.CallPrivacy
 import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -47,7 +49,7 @@ class RoomWorkspaceUiTest {
                 activity.setContent {
                     KithMootTheme {
                         RoomScreen(
-                            state = state, videos = emptyMap(), eglBase = null,
+                            state = state, videos = emptyMap(), eglBase = null, callPrivacy = CallPrivacy(hideIp = true),
                             onToggleMic = { mediaRequests++ }, onToggleAgentsMayHear = { mediaRequests++ },
                             onToggleCamera = { mediaRequests++ }, onSwitchCamera = {},
                             onToggleScreenShare = { mediaRequests++ }, onAddDevice = {},
@@ -68,9 +70,20 @@ class RoomWorkspaceUiTest {
             val viewport = messageList.fetchSemanticsNode().boundsInRoot
             val screen = ui.onRoot().fetchSemanticsNode().boundsInRoot
             assertTrue("Conversation should occupy most of the room screen", viewport.height > screen.height * 0.60f)
+            // Encrypted messages (30), restricted membership (15), hidden peer
+            // IP (6) and no separate STUN discovery (3) score 54 on this route.
+            ui.onNodeWithContentDescription("Room privacy level 2 of 11").performClick()
+            ui.onNodeWithText("Level 2 of 11").assertIsDisplayed()
+            ui.onNodeWithText("Show settings and privacy details").performScrollTo().performClick()
+            ui.onNodeWithText("Room privacy score · 54 / 100").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("Private history check").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithContentDescription("Back").performClick()
+            ui.onNodeWithText("Room privacy level 2 of 11", substring = true).assertIsDisplayed()
+            ui.onNodeWithContentDescription("Close room info").performClick()
             ui.onNodeWithTag(dev.forgesworn.kithmoot.ui.room.ROOM_TITLE_TAG).performClick()
             ui.onNodeWithText("Privacy and connection").performClick()
-            ui.onNodeWithText("Private history check").assertIsDisplayed()
+            ui.onNodeWithText("Show settings and privacy details").performScrollTo().performClick()
+            ui.onNodeWithText("Private history check").performScrollTo().assertIsDisplayed()
             ui.onNodeWithContentDescription("Back").performClick()
             ui.onNodeWithContentDescription("Close room info").performClick()
             ui.onNodeWithText("Say something").assertIsDisplayed().performTextInput("Keep this thought while I check the call")
@@ -92,7 +105,9 @@ class RoomWorkspaceUiTest {
                 assertEquals(0, mediaRequests)
             }
             ui.onNodeWithText("Clear").performClick()
-            Espresso.closeSoftKeyboard()
+            scenario.onActivity { activity ->
+                WindowCompat.getInsetsController(activity.window, activity.window.decorView).hide(WindowInsetsCompat.Type.ime())
+            }
             messageList.performScrollToNode(hasText("Update 5"))
             ui.onNodeWithText("Update 5").assertIsDisplayed()
             ui.onNodeWithText("Return").performClick()
@@ -109,7 +124,9 @@ class RoomWorkspaceUiTest {
             ui.onNodeWithText("Sounds good 👍").performTouchInput { longClick() }
             ui.onNodeWithText("Reply").performClick()
             ui.onNodeWithText("Say something").performTextInput("Only for this visit")
-            Espresso.closeSoftKeyboard()
+            scenario.onActivity { activity ->
+                WindowCompat.getInsetsController(activity.window, activity.window.decorView).hide(WindowInsetsCompat.Type.ime())
+            }
             ui.onNodeWithText("Return").performClick()
             ui.onNodeWithText("Chat").performClick()
             ui.onNodeWithContentDescription("Stop replying").assertIsDisplayed()

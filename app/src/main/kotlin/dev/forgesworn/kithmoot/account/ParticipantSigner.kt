@@ -70,6 +70,16 @@ const val SIGNER_SILENT_TIMEOUT_MS: Long = 20_000
 fun signerDidNotAnswer(appName: String?): String =
     "${appName?.takeIf { it.isNotBlank() } ?: "Your signer"} didn't answer. Open it, unlock it, then try again."
 
+/**
+ * What the person is told when a signer app refused without showing them anything: its settings
+ * or policy refuse KithMoot, or it no longer holds the key they signed in with. Pressing the
+ * button again changes neither, so this names where to look instead of saying "try again".
+ */
+fun refusedWithoutAsking(appName: String?): String {
+    val name = appName?.takeIf { it.isNotBlank() } ?: "Your signer"
+    return "$name refused without asking you. Check its settings for KithMoot, and that it still holds the key you signed in with."
+}
+
 /** A key held in memory on this device. Rooms started with no account use one per room. */
 class LocalSigner(private val secretKey: ByteArray) : ParticipantSigner {
     override val pubkey: String = Schnorr.publicKeyHex(secretKey)
