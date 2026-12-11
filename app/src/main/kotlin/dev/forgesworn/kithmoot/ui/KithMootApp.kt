@@ -77,6 +77,11 @@ import dev.forgesworn.kithmoot.ui.room.RoomBoardEditor
 import dev.forgesworn.kithmoot.ui.room.RoomBoardSaveLauncher
 import dev.forgesworn.kithmoot.ui.room.RoomBoardWindowActivity
 import dev.forgesworn.kithmoot.ui.room.callRoleNeedsMicrophone
+import dev.forgesworn.kithmoot.ui.settings.SettingsPage
+import dev.forgesworn.kithmoot.ui.settings.CallPrivacy
+import dev.forgesworn.kithmoot.ui.settings.privacyChecks
+import dev.forgesworn.kithmoot.ui.settings.rememberCallPathView
+import dev.forgesworn.kithmoot.ui.settings.rememberCallPrivacy
 import dev.forgesworn.kithmoot.ui.start.ProjectsScreen
 import dev.forgesworn.kithmoot.ui.start.SettingsScreen
 import dev.forgesworn.kithmoot.ui.start.SignInSheet
@@ -1000,6 +1005,13 @@ fun KithMootApp(
             nostrPeople = peopleAccountState?.nostrPeople ?: dev.forgesworn.kithmoot.account.NostrPeopleView(),
         )
         val shellBadges = dev.forgesworn.kithmoot.ui.start.shellBadges(shellState)
+        val relayPanel = remember(model) { model.callRelayPanel() }
+        val callPath = rememberCallPathView(relayPanel, model.publicCallRelaysPanel, startState.account?.pubkey, startState.hideIpOnCalls)
+        val callPrivacy = rememberCallPrivacy(startState, callPath)
+        val privacyScore = callPrivacy?.let { privacyChecks(startState, it).sumOf { check -> check.points } }
+        val onPrivacy: () -> Unit = {
+            if (openAppSettings()) settingsPage = SettingsPage.PRIVACY
+        }
         val accountButton: @Composable () -> Unit = {
             dev.forgesworn.kithmoot.ui.start.ShellAccountButton(
                 account = workspaceAccountState.account ?: startState.account,
@@ -1016,9 +1028,12 @@ fun KithMootApp(
         val rail: @Composable (dev.forgesworn.kithmoot.ui.start.Destination?) -> Unit = { current ->
             dev.forgesworn.kithmoot.ui.start.ShellNavigationRail(
                 destinations = shellDestinations, current = current, onSelect = ::selectDestination,
-                settingsSelected = stage == Stage.START && homePage == HomePage.SETTINGS,
-                onSettings = { openAppSettings() },
+                settingsSelected = stage == Stage.START && homePage == HomePage.SETTINGS && settingsPage != SettingsPage.PRIVACY,
+                onSettings = { openAppSettings(); settingsPage = SettingsPage.ROOT },
                 badges = shellBadges, account = accountButton,
+                privacyScore = privacyScore,
+                privacySelected = stage == Stage.START && homePage == HomePage.SETTINGS && settingsPage == SettingsPage.PRIVACY,
+                onPrivacy = onPrivacy,
             )
         }
         /** The Chats list: the whole page on a phone, the list pane beside a room on a tablet. */
@@ -1218,7 +1233,7 @@ fun KithMootApp(
                         publicCallRelays = model.publicCallRelaysPanel,
                         // Released: its row is in Settings › Calls, off until the person turns it on.
                         // The Developer page's previews stay debug-only (SettingsScreen).
-                        callRelay = remember(model) { model.callRelayPanel() },
+                        callRelay = relayPanel,
                         callUsesMicrophone = callBusy,
                         notificationSettings = { dev.forgesworn.kithmoot.notifications.NotificationSettings(model.notifications, null, showHeading = false,
                             prompt = promptFor(null), savedRoomCount = startState.savedRooms.size, invitationAccount = startState.invitationAlertAccount()) },
@@ -1300,7 +1315,10 @@ fun KithMootApp(
                         roomToAdd = projectRoomToAdd, onSignIn = { signInSheetOpen = true })
                 }
                         }
-                        if (bar) dev.forgesworn.kithmoot.ui.start.ShellNavigationBar(shellDestinations, listDestination, ::selectDestination, shellBadges)
+                        if (bar) dev.forgesworn.kithmoot.ui.start.ShellNavigationBar(
+                            shellDestinations, listDestination, ::selectDestination, shellBadges,
+                            privacyScore = privacyScore, onPrivacy = onPrivacy,
+                        )
                     }
                 }
                 if (signInSheetOpen) SignInSheet(startState, homeAccountActions, onDismiss = {
@@ -1365,6 +1383,8 @@ fun KithMootApp(
                     !separateBoardWindow && it.roomId == roomState.roomId && it.participant == roomState.selfParticipant
                 }
                 RoomScreen(
+                    callPrivacy = callPrivacy ?: CallPrivacy(),
+                    privateFileRoute = roomState.roomId in startState.linkConnectedRooms,
                     onCallDiagnostics = { model.launchDiagnostics(DiagnosticSymptom.CALL) },
                     onAnswerNodeAdmission = model::answerNodeAdmission,
                     onRemoveNodeMember = model::removeNodeMember,

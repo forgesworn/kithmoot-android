@@ -36,17 +36,20 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -55,7 +58,20 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.account.shortNpub
+import dev.forgesworn.kithmoot.relay.LinkRelayAddress
 import dev.forgesworn.kithmoot.ui.RoomState
+import dev.forgesworn.kithmoot.protocol.Lane
+import dev.forgesworn.kithmoot.session.GROUP_NO_STORAGE
+import dev.forgesworn.kithmoot.ui.settings.CallPrivacy
+import dev.forgesworn.kithmoot.ui.settings.FILE_METADATA
+import dev.forgesworn.kithmoot.ui.settings.PrivacyRoute
+import dev.forgesworn.kithmoot.ui.settings.PrivacyTrust
+import dev.forgesworn.kithmoot.ui.settings.RELAY_METADATA
+import dev.forgesworn.kithmoot.ui.settings.roomEncryptionCredit
+import dev.forgesworn.kithmoot.ui.settings.sharedKeyCredit
+import dev.forgesworn.kithmoot.ui.settings.callPrivacyChecks
+import dev.forgesworn.kithmoot.ui.settings.privacyRelayRoute
+import dev.forgesworn.kithmoot.ui.settings.privacyRoomFiles
 import java.util.Date
 
 /*
@@ -76,8 +92,11 @@ internal fun roomInfoWho(state: RoomState): String {
     val people = state.tiles.size - agents
     val who = if (state.tiles.isEmpty()) "" else "$people ${if (people == 1) "person" else "people"}" +
         if (agents > 0) ", $agents agent${if (agents == 1) "" else "s"}" else ""
-    // A room on a node lets nobody in on the link alone, as the web says.
-    val admits = if (state.nodeHosted != null) "People ask to join" else "Anyone with the link can join"
+    val admits = when {
+        state.nodeHosted != null || state.ownerApprovedAccess -> "People ask to join"
+        state.membersOnly -> "Only members can join"
+        else -> "Anyone with the link can join"
+    }
     return listOf(who, admits).filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
@@ -94,6 +113,95 @@ internal fun roomInfoRoute(state: RoomState): String = "Encrypted · " + when {
     state.anonymous -> "onion relays"
     state.route.nearby && !state.route.internet -> "nearby Bluetooth"
     else -> "public relays"
+}
+
+internal data class RoomPrivacyCheck(val label: String, val points: Int, val max: Int, val detail: String)
+
+internal fun roomPrivacyChecks(
+    state: RoomState,
+    deviceCall: CallPrivacy = CallPrivacy(),
+    deviceFiles: String? = null,
+    privateFileRoute: Boolean = false,
+): List<RoomPrivacyCheck> {
+    val node = state.nodeHosted
+    val approved = node != null || state.ownerApprovedAccess
+    val members = state.membersOnly || state.privateConversation
+    val nodeRoute = node?.let { PrivacyRoute(if (it.pairedNode) PrivacyTrust.CONTROLLED else PrivacyTrust.CHOSEN,
+        "${if (it.pairedNode) "Your paired KithMoot node" else "This room’s KithMoot node"} · ${it.host}.") }
+    val relays = nodeRoute ?: when {
+        !state.route.internet -> PrivacyRoute(PrivacyTrust.OFF, "This room sends messages over nearby Bluetooth.")
+        privateFileRoute && state.roomRelayUrls.isNotEmpty() && state.roomRelayUrls.all { LinkRelayAddress.canonical(it) != null } && state.lane != Lane.SHELTERED ->
+            PrivacyRoute(PrivacyTrust.CHOSEN, "This room uses its selected Bothy.")
+        else -> privacyRelayRoute(state.roomRelayUrls, state.lane == Lane.SHELTERED)
+    }
+    val messageRoute = if (state.anonymous && state.roomRelayUrls.isNotEmpty()) {
+        RoomPrivacyCheck("Room message relays", 3, 15,
+            "Orbot routes messages to onion relays and hides this device’s public IP from them. Relay operators can still see traffic timing. Operator control is unconfirmed.")
+    } else RoomPrivacyCheck("Room message relays", relays.points(15), 15, relays.detail(RELAY_METADATA))
+    val files = when {
+        state.anonymous || !state.route.internet ->
+            PrivacyRoute(PrivacyTrust.OFF, "File uploads are unavailable on this room’s route.")
+        state.roomStorageNodes != null -> privacyRoomFiles(state.roomStorageNodes)
+        node?.existingRoom == false || state.roomFilesLine == GROUP_NO_STORAGE ->
+            PrivacyRoute(PrivacyTrust.OFF, "File uploads are off for this room.")
+        state.roomFilesLine != null -> PrivacyRoute(PrivacyTrust.CHOSEN, "Files go to the storage nodes named by this room.")
+        privateFileRoute -> PrivacyRoute(PrivacyTrust.CHOSEN, "Files go to this room’s selected Bothy when permitted.")
+        else -> PrivacyRoute(PrivacyTrust.UNKNOWN, "Members choose where uploads go." +
+            (deviceFiles?.let { " On this device: $it" } ?: ""))
+    }
+    val call = when {
+        state.anonymous || state.route.nearby -> {
+            val off = PrivacyRoute(PrivacyTrust.OFF, "Calls are unavailable on this room’s route.")
+            CallPrivacy(true, off, off, off.service)
+        }
+        state.chatOnly -> {
+            val off = PrivacyRoute(PrivacyTrust.OFF, "This room is open for text only.")
+            CallPrivacy(true, off, off, off.service)
+        }
+        nodeRoute != null -> CallPrivacy(true,
+            PrivacyRoute(PrivacyTrust.OFF, "Calls use the room’s node without separate STUN discovery."), nodeRoute)
+        else -> deviceCall.copy(hideIp = state.callRelayOnly ?: deviceCall.hideIp)
+    }
+    return listOf(
+        RoomPrivacyCheck("Who can join", if (approved || members) 15 else 0, 15,
+            when {
+                approved -> "New devices need approval to join."
+                members -> "The room restricts access to listed members."
+                else -> "Anyone with a valid shared link can join. Use a member-restricted room or an invitation that needs approval."
+            }),
+        RoomPrivacyCheck("Activity signals", if (state.quiet) 9 else 0, 9,
+            if (state.quiet) "Quiet mode limits the room’s live activity signals."
+            else "This room uses normal activity signals. Use a Quiet chat for a conversation with fewer live signals."),
+        RoomPrivacyCheck(roomEncryptionCredit.label, roomEncryptionCredit.points, roomEncryptionCredit.max, roomEncryptionCredit.detail),
+        RoomPrivacyCheck(sharedKeyCredit.label, sharedKeyCredit.points, sharedKeyCredit.max, sharedKeyCredit.detail),
+        messageRoute,
+        RoomPrivacyCheck("Room file storage", files.points(9, storage = true), 9, files.detail(FILE_METADATA)),
+    ) + callPrivacyChecks(call, peers = 6, stun = 3, turn = 3).map {
+        RoomPrivacyCheck(it.label, it.points, it.max, it.detail)
+    }
+}
+
+@Composable
+private fun RoomPrivacyScore(score: Int) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Room privacy score · $score / 100", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        LinearProgressIndicator(progress = { score / 100f }, modifier = Modifier.fillMaxWidth(),
+            color = Color.hsl(4f + score * 1.26f, .68f, .45f))
+    }
+}
+
+@Composable
+private fun RoomPrivacyBreakdown(checks: List<RoomPrivacyCheck>) {
+    InfoHeading("How this room is scored")
+    Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (check in checks) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(check.label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Text("${check.points} / ${check.max}", style = MaterialTheme.typography.labelLarge)
+            }
+            Text(check.detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 /** A member's name as their tile shows it, and "Ada (you)" for this person. */
@@ -133,7 +241,10 @@ internal fun RoomInfo(
     name: @Composable () -> Unit,
     authority: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    privacyChecks: List<RoomPrivacyCheck>,
 ) {
+    val score = privacyChecks.sumOf { it.points }
+    val scrollState = key(page) { rememberScrollState() }
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { if (page == RoomInfoPage.MAIN) onClose() else onPage(RoomInfoPage.MAIN) }) {
@@ -143,14 +254,18 @@ internal fun RoomInfo(
         }
         // The invite page scrolls itself, so it takes the space as it is.
         if (page == RoomInfoPage.INVITE) Box(Modifier.fillMaxWidth().weight(1f).navigationBarsPadding()) { invite() }
-        else Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding()
+        else Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scrollState).navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             when (page) {
                 RoomInfoPage.INVITE -> Unit
-                RoomInfoPage.PRIVACY -> privacy()
+                RoomInfoPage.PRIVACY -> {
+                    RoomPrivacyScore(score)
+                    privacy()
+                    RoomPrivacyBreakdown(privacyChecks)
+                }
                 RoomInfoPage.NAME -> name()
                 RoomInfoPage.MAIN -> MainPage(state, onPage, callLabel, onCall, onInvite, onSearch, onBoard, onAllBoards, boardNeedsYou, canRename,
-                    onMessagePrivately, onAddDevice, onRenewRoomAccess, onOpenCards, onLeave, authority)
+                    onMessagePrivately, onAddDevice, onRenewRoomAccess, onOpenCards, onLeave, score, authority)
             }
         }
     }
@@ -173,6 +288,7 @@ private fun MainPage(
     onRenewRoomAccess: (() -> Unit)?,
     onOpenCards: (() -> Unit)?,
     onLeave: () -> Unit,
+    privacyScore: Int,
     authority: @Composable () -> Unit,
 ) {
     // Who: the room's picture, name, who is here and who may join.
@@ -215,7 +331,9 @@ private fun MainPage(
     if (onBoard != null) InfoRow(Icons.Outlined.ViewKanban, "Board", if (boardNeedsYou > 0) "$boardNeedsYou need${if (boardNeedsYou == 1) "s" else ""} you" else "", onBoard)
     if (onAllBoards != null) InfoRow(Icons.Outlined.ViewKanban, if (onBoard != null) "All boards" else "Boards", "Every room's tasks, in one place", onAllBoards)
     if (onInvite != null) InfoRow(Icons.Outlined.Link, RoomInfoPage.INVITE.title, "") { onPage(RoomInfoPage.INVITE) }
-    InfoRow(Icons.Outlined.Lock, RoomInfoPage.PRIVACY.title, roomInfoRoute(state)) { onPage(RoomInfoPage.PRIVACY) }
+    InfoRow(Icons.Outlined.Lock, RoomInfoPage.PRIVACY.title, "${roomInfoRoute(state)}\nRoom privacy score $privacyScore / 100") {
+        onPage(RoomInfoPage.PRIVACY)
+    }
     if (canRename) InfoRow(Icons.Outlined.Edit, RoomInfoPage.NAME.title, if (state.privateConversation) "Your name for this chat" else "Anyone here can change them") { onPage(RoomInfoPage.NAME) }
 
     val accessExpiry = state.roomAccessExpiresAt.takeIf { !state.conferenceEnded && state.movedOn == null }

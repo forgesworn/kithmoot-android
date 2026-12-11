@@ -1,5 +1,6 @@
 package dev.forgesworn.kithmoot.ui.settings
 
+import dev.forgesworn.kithmoot.media.DefaultTurn
 import dev.forgesworn.kithmoot.media.PublicCallRelayMode
 import java.time.ZoneId
 
@@ -53,6 +54,7 @@ internal data class CallPathView(
     val advancedRow: String,
     /** Second line of the Calls row on Settings' list. */
     val rootSub: String,
+    val privacyTurn: PrivacyRoute = CallPrivacy().turn,
 )
 
 /**
@@ -225,6 +227,17 @@ internal object CallPathWords {
                 else -> STUN_DEFAULT
             },
             rootSub = if (f.hideIp && winner == CallWinner.NONE) ROOT_NO_RELAY else head,
+            privacyTurn = when (winner) {
+                CallWinner.BUILT_IN -> PrivacyRoute(PrivacyTrust.CONTROLLED, "The call relay running on this device.")
+                CallWinner.SPRY -> PrivacyRoute(PrivacyTrust.CONTROLLED_FALLBACK, "Your paired Spry is preferred. A default relay can be tried while the private relay is unavailable.")
+                CallWinner.SERVER -> if (f.serverHost?.trimEnd('.')?.equals(DefaultTurn.HOST, ignoreCase = true) == true)
+                    PrivacyRoute(PrivacyTrust.PUBLIC, "The default call relay · ${DefaultTurn.HOST}.")
+                else PrivacyRoute(PrivacyTrust.CHOSEN, "Your chosen TURN · ${f.serverHost ?: "address unavailable"}. Operator control is unconfirmed.")
+                CallWinner.PUBLIC -> PrivacyRoute(PrivacyTrust.PUBLIC, "A public call relay selected from Nostr listings.")
+                CallWinner.NONE -> if (f.server == StoredKind.UNREADABLE || f.spry == StoredKind.UNREADABLE)
+                    CallPrivacy().turn
+                else PrivacyRoute(PrivacyTrust.PUBLIC, "This build can request credentials from its default call relay · ${DefaultTurn.HOST}.")
+            },
         )
     }
 
