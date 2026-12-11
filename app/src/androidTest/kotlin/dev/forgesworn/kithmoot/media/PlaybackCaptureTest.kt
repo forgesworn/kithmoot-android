@@ -24,7 +24,10 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.webrtc.EglBase
+import org.webrtc.CapturerObserver
+import org.webrtc.JavaI420Buffer
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
@@ -54,6 +57,67 @@ class PlaybackToneActivity : Activity() {
 }
 
 class PlaybackCaptureTest {
+    @Test fun composedTrackShowsOnlySelectedLumaAndChromaAndCoversAfterResize() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        PeerConnectionFactory.initialize(
+            PeerConnectionFactory.InitializationOptions.builder(instrumentation.targetContext).createInitializationOptions(),
+        )
+        val frames = mutableListOf<Triple<Set<Int>, Set<Int>, Set<Int>>>()
+        val receiver = object : CapturerObserver {
+            override fun onCapturerStarted(success: Boolean) = Unit
+            override fun onCapturerStopped() = Unit
+            override fun onFrameCaptured(frame: VideoFrame) {
+                val image = checkNotNull(frame.buffer.toI420())
+                try {
+                    fun values(bytes: ByteBuffer, stride: Int, width: Int, height: Int) =
+                        (0 until height).flatMap { row -> (0 until width).map { column ->
+                            bytes.get(row * stride + column).toInt() and 255
+                        } }.toSet()
+                    frames.add(Triple(
+                        values(image.dataY, image.strideY, image.width, image.height),
+                        values(image.dataU, image.strideU, image.width / 2, image.height / 2),
+                        values(image.dataV, image.strideV, image.width / 2, image.height / 2),
+                    ))
+                } finally {
+                    image.release()
+                }
+            }
+        }
+        val capture = ScreenShareRedaction(receiver, readDisplayRotation = { 0 }, composeAreas = true)
+        val masked = Triple(setOf(32), setOf(128), setOf(128))
+        val raw = JavaI420Buffer.allocate(128, 64)
+        val frame = VideoFrame(raw, 0, 0)
+        try {
+            // Two selected coloured regions. The middle band represents content
+            // outside the selection and has different values in all planes.
+            fun bands(plane: ByteBuffer, stride: Int, width: Int, height: Int, left: Int, middle: Int, right: Int) {
+                for (y in 0 until height) for (x in 0 until width) {
+                    val value = if (x < width / 4) left else if (x >= 3 * width / 4) right else middle
+                    plane.put(y * stride + x, value.toByte())
+                }
+            }
+            bands(raw.dataY, raw.strideY, 128, 64, 67, 240, 183)
+            bands(raw.dataU, raw.strideU, 64, 32, 42, 222, 99)
+            bands(raw.dataV, raw.strideV, 64, 32, 77, 233, 151)
+            capture.onCapturerStarted(true)
+            capture.sourceReady(capture.sourceChanging(), 128 to 64)
+            capture.requestPreview(0)
+            capture.onFrameCaptured(frame)
+            assertEquals(masked, frames.single())
+            val preview = checkNotNull(capture.preview.value)
+            assertTrue(capture.show(preview, listOf(ScreenMask(0f, 0f, .25f, 1f), ScreenMask(.75f, 0f, 1f, 1f))))
+            capture.onFrameCaptured(frame)
+            assertEquals(Triple(setOf(32, 67, 183), setOf(128, 42, 99), setOf(128, 77, 151)), frames.last())
+            capture.sourceChanging()
+            capture.onFrameCaptured(frame)
+            assertEquals(masked, frames.last())
+            assertFalse(capture.show(preview, listOf(ScreenMask(0f, 0f, .25f, 1f), ScreenMask(.75f, 0f, 1f, 1f))))
+        } finally {
+            capture.onCapturerStopped()
+            frame.release()
+        }
+    }
+
     @Test fun playback_enters_the_audio_buffer_and_stops_with_screen_capture() = runBlocking {
         // The automatic consent click is confined to a disposable emulator.
         assumeTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
