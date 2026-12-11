@@ -60,7 +60,20 @@ class RecordingVideoSceneTest {
                 assertEquals("No more bytes on stop", emitted, fragments.size())
 
                 val received = File(directory, "received.mp4").apply { writeBytes(fragments.toByteArray()) }
-                assertRed(pixel(received, 500_000, plan.slots.single()))
+                if (InstrumentationRegistry.getArguments().getString("retainProgrammeFixture") == "true") {
+                    received.copyTo(File(directory.parentFile, "synthetic-programme-receiver.mp4"), overwrite = true)
+                }
+                val colours = mutableListOf<Pair<Long, Int>>()
+                AvRecordingTest().decode(received, MediaFormat.MIMETYPE_VIDEO_AVC, expectedDurationUs = null,
+                    requireDuration = false) { codec, index, info ->
+                    if (info.size > 0) requireNotNull(codec.getOutputImage(index)).use { image ->
+                        val chroma = image.planes[2]
+                        val at = chroma.buffer.position() + image.height / 4 * chroma.rowStride + image.width / 4 * chroma.pixelStride
+                        colours += info.presentationTimeUs to (chroma.buffer.get(at).toInt() and 255)
+                    }
+                }
+                assertTrue("Decoded approved red camera and no private green: $colours",
+                    colours.size >= 15 && colours.all { it.second > 170 })
                 var count = 0
                 var energy = 0.0
                 AvRecordingTest().decode(received, MediaFormat.MIMETYPE_AUDIO_AAC, expectedDurationUs = null,
