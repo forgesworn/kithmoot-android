@@ -170,7 +170,12 @@ class Nip55Signer(
         }
         return when (response) {
             is ProviderReply.Answer -> response.result to response.event
-            ProviderReply.Rejected -> throw SignerException("${appLabel()} declined to sign.")
+            // NIP-55's "rejected" row is the signer refusing without a screen, so the person never
+            // saw a request: say where to look rather than "declined", which reads as something they
+            // did. My Signet sends it for an app it is set to refuse, a key it does not hold or child
+            // mode, Cambium for a remembered denial or its Heartwood's policy. A locked signer answers
+            // null instead, and the intent path opens it.
+            ProviderReply.Rejected -> throw SignerException(refusedWithoutAsking(appLabel()))
             null -> null
         }
     }

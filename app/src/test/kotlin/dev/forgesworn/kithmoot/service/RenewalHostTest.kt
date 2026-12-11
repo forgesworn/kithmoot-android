@@ -13,7 +13,10 @@ import dev.forgesworn.kithmoot.protocol.deriveRoom
 import dev.forgesworn.kithmoot.protocol.encodeInvitationUrl
 import dev.forgesworn.kithmoot.session.PrimaryIdentity
 import dev.forgesworn.kithmoot.session.RoomIdentity
+import dev.forgesworn.kithmoot.storage.MemoryStorage
+import dev.forgesworn.kithmoot.storage.RING_CREDENTIAL_RENEW_BELOW
 import dev.forgesworn.kithmoot.storage.RING_CREDENTIAL_TTL
+import dev.forgesworn.kithmoot.storage.RoomRepository
 import dev.forgesworn.kithmoot.storage.SAVED_CREDENTIAL_TTL
 import dev.forgesworn.kithmoot.storage.SavedRoom
 import kotlinx.coroutines.test.runTest
@@ -62,6 +65,8 @@ class RenewalHostTest {
         var ringOn: Boolean = true,
         expiresIn: Long = 3_600,
         var unreadable: Boolean = false,
+        /** Whether the room takes the credential it is given; false is a signed credential the store would not keep. */
+        var keeps: Boolean = true,
     ) : RenewalHost {
         val room = savedRoom()
         private var expiresAt = now + expiresIn
@@ -81,7 +86,11 @@ class RenewalHostTest {
             room.id to (room to RenewalCandidate(room.id, true, room.participant, false,
                 if (ringOn) CallRingMode.RING else CallRingMode.NOTHING, expiresAt, chosenMode = CallRingMode.RING)),
         ))
-        override fun keep(roomId: String, identity: RoomIdentity) { kept += roomId; expiresAt = now + RING_CREDENTIAL_TTL }
+        override fun keep(roomId: String, identity: RoomIdentity): Boolean {
+            if (!keeps) return false
+            kept += roomId; expiresAt = now + RING_CREDENTIAL_TTL
+            return true
+        }
         override fun publish(atRisk: List<AtRiskRoom>, ringingOff: Boolean) { published = atRisk to ringingOff }
         override fun notify(names: List<String>) { notified += names }
         override fun cancelNotice() { cancelled++ }
@@ -120,6 +129,43 @@ class RenewalHostTest {
         assertEquals("My Signet didn't answer. Open it, unlock it, then try again.", error.message)
         assertEquals(emptyList(), host.kept)
         assertEquals(listOf(listOf("Untitled test")), host.notified, "the banner's answer and the notice are right either way")
+    }
+
+    @Test fun `a signer that refuses is named to the person who pressed the button`() = runTest {
+        // A refusal the signer gives without a screen comes back every time: "try again" would loop.
+        val host = FakeHost(Result.success(nip55()), quietSigner = null)
+        val outcome = renewRooms(host, LockedSigner(key), now)
+        assertEquals(RenewalOutcome(0, "The signer is locked."), outcome)
+        assertEquals(emptyList(), host.kept)
+        assertEquals(listOf("Untitled test"), host.published!!.first.map { it.name }, "the banner stays")
+    }
+
+    @Test fun `a credential signed but not kept is not counted, and the room stays at risk`() = runTest {
+        val host = FakeHost(Result.success(nip55()), quietSigner = null, keeps = false)
+        assertEquals(RenewalOutcome(0, null), renewRooms(host, me, now))
+        assertEquals(listOf("Untitled test"), host.published!!.first.map { it.name })
+    }
+
+    @Test fun `a signer that answers counts the room it renewed`() = runTest {
+        val host = FakeHost(Result.success(nip55()), quietSigner = null)
+        assertEquals(RenewalOutcome(1, null), renewRooms(host, me, now))
+        assertEquals(emptyList(), host.published!!.first)
+    }
+
+    @Test fun `the store says whether it kept a renewed credential`() = runTest {
+        val rooms = RoomRepository(MemoryStorage())
+        val saved = savedRoom()
+        rooms.save(saved)
+        // The room's own account and device, for a week: kept, and what the room now holds.
+        val renewed = saved.identity(now, me, RING_CREDENTIAL_TTL, RING_CREDENTIAL_RENEW_BELOW)
+        assertTrue(keepRenewed(rooms, saved.id, renewed))
+        assertEquals(now + RING_CREDENTIAL_TTL, rooms.get(saved.id)!!.keptCredentialExpiry(now))
+        // Another account's credential for the same room changes nothing, so it is not counted.
+        val stranger = PrimaryIdentity.createWith(AccountSigner(Entropy.bytes(32)), saved.id, now + 2 * RING_CREDENTIAL_TTL, now)
+        assertFalse(keepRenewed(rooms, saved.id, stranger))
+        assertEquals(now + RING_CREDENTIAL_TTL, rooms.get(saved.id)!!.keptCredentialExpiry(now))
+        // Nor does a room that has gone.
+        assertFalse(keepRenewed(rooms, "f".repeat(64), renewed))
     }
 
     @Test fun `a timeout in the quiet path ends the attempt without crashing the background loop`() = runTest {
