@@ -49,7 +49,7 @@ internal class ConversationHistory(private val storage: RoomStorage, private val
             if (generation != binding.generation || !current()) return null
             val before = load(epoch)
             val eligible = additions.filter { it.roomLogo == null && it.board == null && it.assignment == null &&
-                (it.isConversation() || it.replaces != null || it.retracts != null) }
+                (it.isConversation() || it.poll is ChatPoll.Vote || it.replaces != null || it.retracts != null) }
             val rows = (before.messages + eligible).distinctBy { refOf(it) }.sortedWith(compareMessages).takeLast(MAX_ROWS)
             val checked = listOfNotNull(before.checkedAt, checkedAt).maxOrNull()
             if (rows == before.messages && checked == before.checkedAt) return before
@@ -92,6 +92,7 @@ internal class ConversationHistory(private val storage: RoomStorage, private val
         m.name?.let { put("name", it) }; m.sentAtMs?.let { put("ms", it) }
         m.reply?.let { put("reply", it.toJson()) }; m.thread?.let { put("thread", it.toJson()) }
         m.replaces?.let { put("replaces", it) }; m.retracts?.let { put("retracts", it) }
+        m.poll?.let { put("poll", it.toJson()) }
         if (m.attachments.isNotEmpty()) put("files", JsonArray(m.attachments.map { it.toJson() }))
         if (m.artwork.isNotEmpty()) put("art", JsonArray(m.artwork.map { it.toJson() }))
     }
@@ -103,7 +104,7 @@ internal class ConversationHistory(private val storage: RoomStorage, private val
             reply = parseMessageRef(o["reply"]), thread = parseMessageRef(o["thread"]),
             replaces = text("replaces"), retracts = text("retracts"),
             attachments = o["files"]?.jsonArray?.mapNotNull(::parseAttachment).orEmpty(),
-            artwork = o["art"]?.jsonArray?.mapNotNull(::parseArtwork).orEmpty())
+            artwork = o["art"]?.jsonArray?.mapNotNull(::parseArtwork).orEmpty(), poll = parseChatPoll(o["poll"]))
     }
 
     companion object {

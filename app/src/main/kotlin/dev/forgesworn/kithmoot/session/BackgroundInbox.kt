@@ -81,8 +81,7 @@ class BackgroundInbox(
 
     private fun add(current: State, ids: List<String>, cursor: Long, createdAt: Long, message: ChatMessage): Boolean {
         val seen = (current.seen + ids + refOf(message).key).takeLast(MAX_SEEN)
-        val counts = !message.participant.hexEquals(participant) && message.reaction == null &&
-            message.replaces == null && message.retracts == null && message.invite == null &&
+        val counts = !message.participant.hexEquals(participant) && message.isConversation() &&
             maxOf(message.sentAt, createdAt) > current.readThrough - SENDER_CLOCK_ALLOWANCE_SECONDS
         val unread = if (counts) (current.unread + Unread(message.id, message.participant, message.sentAt,
             mentionedBy(message, participant))).takeLast(MAX_UNREAD)

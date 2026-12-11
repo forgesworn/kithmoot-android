@@ -1923,7 +1923,7 @@ class RoomSession(
 
     /** A person's message is shown as sent only after at least one relay accepts it. */
     suspend fun sendChatConfirmed(body: String, reaction: ChatReaction? = null, attachments: List<ChatAttachment> = emptyList(),
-        artwork: List<ChatArtwork> = emptyList(), replyTo: ChatMessage? = null): Boolean {
+        artwork: List<ChatArtwork> = emptyList(), replyTo: ChatMessage? = null, poll: ChatPoll? = null): Boolean {
         requireFilesAllowed(attachments, artwork)
         check(trafficAllowed()) { "Room publication is blocked during a secure update" }
         check(!heldForMove) { dev.forgesworn.kithmoot.node.NodeFollowWords.NOT_SENT_WHILE_MOVING }
@@ -1952,6 +1952,7 @@ class RoomSession(
             thread = refs?.second,
             attachments = attachments,
             artwork = artwork,
+            poll = poll,
             credentialRoomId = room.roomId,
             roomEnds = signingEnd(),
         )
@@ -1970,12 +1971,12 @@ class RoomSession(
      */
     suspend fun sendChatDurable(body: String, reaction: ChatReaction? = null,
         attachments: List<ChatAttachment> = emptyList(), artwork: List<ChatArtwork> = emptyList(),
-        replyTo: ChatMessage? = null, submittedDraft: String? = null, onRetained: suspend () -> Unit = {}): Boolean {
+        replyTo: ChatMessage? = null, submittedDraft: String? = null, poll: ChatPoll? = null, onRetained: suspend () -> Unit = {}): Boolean {
         checkNotNull(chatOutbox) { "This room has no durable message journal" }
         // Renewed first when it has run out: the draft stays in the composer
         // while it waits, and nothing is signed or kept until it is good.
         ensureCredential()
-        val prepared = prepareChatForSend(body, reaction, attachments, artwork, replyTo) ?: return false
+        val prepared = prepareChatForSend(body, reaction, attachments, artwork, replyTo, poll) ?: return false
         return sendPreparedChatDurable(prepared, submittedDraft = submittedDraft, submittedReply = replyTo?.let(::refOf), onRetained = onRetained)
     }
 
@@ -1984,7 +1985,7 @@ class RoomSession(
      * retry without creating another signed message. */
     fun prepareChatForSend(body: String, reaction: ChatReaction? = null,
         attachments: List<ChatAttachment> = emptyList(), artwork: List<ChatArtwork> = emptyList(),
-        replyTo: ChatMessage? = null): PreparedRoomChat? {
+        replyTo: ChatMessage? = null, poll: ChatPoll? = null): PreparedRoomChat? {
         requireFilesAllowed(attachments, artwork)
         check(trafficAllowed()) { "Room publication is blocked during a secure update" }
         val refs = replyRefs(reaction, replyTo)
@@ -1998,13 +1999,13 @@ class RoomSession(
         val event = encodeChatEvent(text, identity.participant, identity.credential, epoch.id, epoch.key,
             identity.deviceSecretKey, at, proof, reaction = reaction, reply = refs?.first, thread = refs?.second,
             credentialRoomId = room.roomId, roomEnds = signingEnd(),
-            sentAtMs = millisWithin(at), attachments = attachments, artwork = artwork)
+            sentAtMs = millisWithin(at), attachments = attachments, artwork = artwork, poll = poll)
         val own = decodeOwnChat(event, at, epoch)
         // Edit puts a kept message's words back in the composer as a new
         // message, so it is offered only where nothing else would be lost:
         // not for a reaction, files, artwork or the message a reply answers.
         return PreparedRoomChat(room.roomId, identity.participant, identity.devicePubkey,
-            PendingChatOutbox.Pending(epoch.id, event, editable = reaction == null && attachments.isEmpty() && artwork.isEmpty() && refs == null,
+            PendingChatOutbox.Pending(epoch.id, event, editable = reaction == null && poll == null && attachments.isEmpty() && artwork.isEmpty() && refs == null,
                 text = text, messageId = own.id))
     }
 
@@ -2320,7 +2321,7 @@ class RoomSession(
         }
         // Only what Send keeps can be rebuilt; anything else waits as it is.
         if (message.replaces != null || message.retracts != null || message.invite != null ||
-            message.roomLogo != null || message.assignment != null) return PendingPublication.EXPIRED
+            message.roomLogo != null || message.assignment != null || message.poll != null) return PendingPublication.EXPIRED
         val at = now()
         requireCurrentCredential(at)
         val event = encodeChatEvent(message.body, identity.participant, identity.credential, epoch.id, epoch.key,
