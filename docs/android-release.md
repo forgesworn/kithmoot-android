@@ -1,3 +1,13 @@
+## 0.6.241 (264) — YouTube broadcasts from a moderated call
+
+Open **Room mixer** in a moderated call and choose **Prepare YouTube
+broadcast**. Enter your channel ID and ask participants to approve their
+devices. Once someone approves, use your programme receiver address and
+its single-use ticket to start.
+
+The broadcast includes only the audio and picture of approved devices.
+If an approved device withdraws, the broadcast stops and the call continues.
+
 ## 0.6.240 (263) — Screen-share redaction
 
 In a call, open **Share** and turn on **Redact part of the picture**. The

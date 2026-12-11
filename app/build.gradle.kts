@@ -137,8 +137,8 @@ android {
         minSdk = 33
         targetSdk = 35
         // Remain newer than the 0.6.3 rendezvous candidate (code 26).
-        versionCode = 263
-        versionName = "0.6.240"
+        versionCode = 264
+        versionName = "0.6.241"
 
         buildConfigField("String", "ACCOUNT_NETWORK_DEFAULT", "\"$accountNetworkDefault\"")
         buildConfigField("String", "INVITATION_PROFILE", "\"$invitationProfile\"")
@@ -438,6 +438,7 @@ dependencies {
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
+    implementation(libs.androidx.media3.muxer)
     // Bundled selfie model: on-device inference, without a Play service or
     // runtime model download. MediaPipe's tasks-core depends on
     // com.google.android.datatransport for usage telemetry; it is excluded and

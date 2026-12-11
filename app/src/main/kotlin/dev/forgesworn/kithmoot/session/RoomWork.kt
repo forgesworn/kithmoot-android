@@ -1040,22 +1040,40 @@ class RoomWork(
         roomMix(it, studioRoles.value, studioEdits.value, identity.participant, moderator)
     }
 
+    internal fun canProduceBroadcast(scope: CallStudioMixScope): Boolean {
+        if (!scope.moderated) return false
+        val policy = studioRoles.value?.takeIf { it.epoch == scope.epoch && it.revision == scope.roleRevision }
+            ?: return scope.roleRevision == 0L && moderator && authoritySecretKey != null
+        return policy.owner == identity.participant || when (policy.roles[identity.participant]) {
+            CallStudioRole.ADMIN, CallStudioRole.HOST, CallStudioRole.CO_HOST -> true
+            else -> false
+        }
+    }
+
+    internal suspend fun prepareBroadcastRoles(expected: CallStudioMixScope): Long = mixMutex.withLock {
+        check(mixScope() == expected && canProduceBroadcast(expected)) { "Broadcast permissions changed." }
+        ensureStudioRoles(expected).roleRevision
+    }
+
+    private suspend fun ensureStudioRoles(expected: CallStudioMixScope): CallStudioMixScope {
+        if (!expected.moderated || expected.roleRevision != 0L) return expected
+        val key = authoritySecretKey
+        check(moderator && key != null) { "The room owner needs to initialise the shared mix." }
+        val roles = signInitialCallStudioRolePolicy(roomId, expected.epoch, identity.participant, nowMs(), key)
+        val active = expected.copy(roleRevision = roles.revision)
+        publishStudioChange(encodeCallStudioRolePolicy(roles)) {
+            val current = mixScope()
+            current == expected || (current == active && studioRoles.value == roles)
+        }
+        receiveStudioRoles(roles)
+        check(studioRoles.value == roles) { "The mix permissions changed. Try again." }
+        return active
+    }
+
     suspend fun editStudioMix(expected: CallStudioMixScope, source: String, control: CallStudioControl, value: Int) =
         mixMutex.withLock {
             check(mixScope() == expected) { "The call or mix permissions changed." }
-            var active = expected
-            if (expected.moderated && expected.roleRevision == 0L) {
-                val key = authoritySecretKey
-                check(moderator && key != null) { "The room owner needs to initialise the shared mix." }
-                val roles = signInitialCallStudioRolePolicy(roomId, expected.epoch, identity.participant, nowMs(), key)
-                active = expected.copy(roleRevision = roles.revision)
-                publishStudioChange(encodeCallStudioRolePolicy(roles)) {
-                    val current = mixScope()
-                    current == expected || (current == active && studioRoles.value == roles)
-                }
-                receiveStudioRoles(roles)
-                check(studioRoles.value == roles) { "The mix permissions changed. Try again." }
-            }
+            val active = ensureStudioRoles(expected)
             fun allowed() = mixScope() == active && studioRoles.value.permitsMix(active.moderated, identity.participant, control)
             check(allowed()) { "This role cannot change that mix control." }
             val change = CallStudioMixChange(active, source, control, value)

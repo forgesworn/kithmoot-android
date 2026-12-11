@@ -24,11 +24,33 @@ class NativeHostRestartTest {
     private fun checkpoint(f: NativeHostFixture) = EncryptedRoomStorage(f.app, "kithmoot.lab.native-host-restart", 64 * 1024)
     private fun welcome(source: JsonObject) = NostrEvent.fromJson(source.getValue("welcomeDelivery").jsonObject.getValue("event"))
     private fun attempts(source: JsonObject) = source.getValue("welcomeDelivery").jsonObject.getValue("attempts").jsonPrimitive.int
-    private fun debt(source: JsonObject): Int = source.getValue("spends").jsonArray.sumOf { entry ->
-        val spend = entry.jsonObject
-        if (spend["lane"]?.jsonPrimitive?.content == "INTERNET") spend.getValue("bytes").jsonPrimitive.int else 0
-    }
     private fun bytes(event: NostrEvent) = event.toJson().toString().toByteArray(Charsets.UTF_8).size
+    private fun nextAttempt(source: JsonObject) = source.getValue("welcomeDelivery").jsonObject.getValue("nextAt").jsonPrimitive.long
+    private fun welcomeCharges(source: JsonObject, original: NostrEvent): List<Long> {
+        val charges = source.getValue("spends").jsonArray.map { it.jsonObject }
+            .filter { it["lane"]?.jsonPrimitive?.content == "INTERNET" }
+        assertTrue(charges.size in 1..attempts(source))
+        assertTrue(charges.all { it.getValue("bytes").jsonPrimitive.int == bytes(original) })
+        val times = charges.map { it.getValue("at").jsonPrimitive.long }
+        assertTrue(times.zipWithNext().all { (first, second) -> first < second })
+        val high = source.getValue("high").jsonPrimitive.long
+        if (high - original.createdAt <= 60) assertEquals(attempts(source), times.size)
+        return times
+    }
+    private fun assertWelcomeChargesCarried(
+        before: List<Long>, beforeAttempts: Int, earliestRetry: Long, after: JsonObject, original: NostrEvent,
+    ) {
+        val times = welcomeCharges(after, original)
+        // The lifetime retry counter outlives the rolling 60-second Internet
+        // budget. Only charges still in that window must survive another send.
+        val floor = after.getValue("high").jsonPrimitive.long - 60
+        assertEquals(before.filter { it >= floor }, times.filter { it in floor..before.last() })
+        val added = times.count { it > before.last() }
+        val retries = attempts(after) - beforeAttempts
+        assertTrue(added in 0..retries)
+        if (earliestRetry >= floor) assertEquals(retries, added)
+        else if (retries > 0) assertTrue(added > 0)
+    }
     private fun deviceBindings(source: JsonObject) = JsonArray(source.getValue("devices").jsonArray.map { raw ->
         val device = raw.jsonObject
         buildJsonObject {
@@ -87,7 +109,7 @@ class NativeHostRestartTest {
             assertEquals(NostrEvent.fromJson(source.getValue("welcome")), original)
             assertFalse(source.getValue("welcomeDelivery").jsonObject.getValue("accepted").jsonPrimitive.boolean)
             assertTrue(attempts(source) in 1..7)
-            assertEquals(bytes(original) * attempts(source), debt(source))
+            val charges = welcomeCharges(source, original)
             assertTrue(source.getValue("members").jsonArray.any { it.jsonPrimitive.content == who.participant })
             assertTrue(source.getValue("courierReady").jsonPrimitive.boolean)
             assertNull(saved.host(at))
@@ -99,7 +121,8 @@ class NativeHostRestartTest {
                 put("pin", saved.nativeAuthority!!.pin); put("participant", saved.participant); put("device", saved.devicePubkey)
                 put("route", saved.route.stored); put("relays", JsonArray(saved.relays.map(::JsonPrimitive)))
                 put("welcome", original.toJson()); put("peerCreatedAt", at); put("peer", who.participant)
-                put("attempts", attempts(source)); put("debt", debt(source)); put("high", source.getValue("high"))
+                put("attempts", attempts(source)); put("nextAt", nextAttempt(source)); put("high", source.getValue("high"))
+                put("charges", JsonArray(charges.map(::JsonPrimitive)))
                 put("devices", deviceBindings(source))
             }
             val checkpointBytes = expected.toString().toByteArray(Charsets.UTF_8)
@@ -128,7 +151,7 @@ class NativeHostRestartTest {
         val expected = try { Json.parseToJsonElement(checkpointBytes.toString(Charsets.UTF_8)).jsonObject }
             finally { checkpointBytes.fill(0) }
         require(expected.keys == setOf("pid", "port", "room", "pin", "participant", "device", "route", "relays",
-            "welcome", "peerCreatedAt", "peer", "attempts", "debt", "high", "devices"))
+            "welcome", "peerCreatedAt", "peer", "attempts", "nextAt", "charges", "high", "devices"))
         assertNotEquals(expected.getValue("pid").jsonPrimitive.int, Process.myPid())
         val f = NativeHostFixture(relayPort = expected.getValue("port").jsonPrimitive.int)
         try {
@@ -153,8 +176,13 @@ class NativeHostRestartTest {
             assertTrue(held.getValue("courierReady").jsonPrimitive.boolean)
             assertFalse(held.getValue("welcomeDelivery").jsonObject.getValue("accepted").jsonPrimitive.boolean)
             val deathAttempts = attempts(held)
-            assertTrue(deathAttempts in expected.getValue("attempts").jsonPrimitive.int..7)
-            assertEquals(bytes(original) * deathAttempts, debt(held))
+            val checkpointAttempts = expected.getValue("attempts").jsonPrimitive.int
+            assertTrue(deathAttempts in checkpointAttempts..7)
+            val checkpointCharges = expected.getValue("charges").jsonArray.map { it.jsonPrimitive.long }
+            assertWelcomeChargesCarried(
+                checkpointCharges, checkpointAttempts, expected.getValue("nextAt").jsonPrimitive.long, held, original,
+            )
+            val heldCharges = welcomeCharges(held, original)
             assertTrue(held.getValue("high").jsonPrimitive.long >= expected.getValue("high").jsonPrimitive.long)
             assertTrue(held.getValue("members").jsonArray.any { it.jsonPrimitive.content == expected.getValue("peer").jsonPrimitive.content })
             f.startModel(); compose.showNativeHost(f)
@@ -188,7 +216,7 @@ class NativeHostRestartTest {
             assertEquals(identities(expected.getValue("devices").jsonArray), identities(deviceBindings(after)))
             assertEquals(original, welcome(after))
             assertTrue(attempts(after) > deathAttempts)
-            assertEquals(bytes(original) * attempts(after), debt(after))
+            assertWelcomeChargesCarried(heldCharges, deathAttempts, nextAttempt(held), after, original)
             assertTrue(after.getValue("high").jsonPrimitive.long >= held.getValue("high").jsonPrimitive.long)
             val at = expected.getValue("peerCreatedAt").jsonPrimitive.long
             val peer = withTimeout(30_000) { f.join(saved, at) }
@@ -215,8 +243,8 @@ class NativeHostRestartTest {
                 putString("native_host_recovery_pid", Process.myPid().toString())
                 putString("native_host_recovery_attempts_at_death", deathAttempts.toString())
                 putString("native_host_recovery_attempts_after_reopen", attempts(after).toString())
-                putString("native_host_recovery_debt_at_death", debt(held).toString())
-                putString("native_host_recovery_debt_after_reopen", debt(after).toString())
+                putString("native_host_recovery_debt_at_death", (bytes(original) * heldCharges.size).toString())
+                putString("native_host_recovery_debt_after_reopen", (bytes(original) * welcomeCharges(after, original).size).toString())
                 putString("native_host_recovery_devices_at_death", deviceBindings(held).size.toString())
                 putString("native_host_recovery_devices_after_reopen", deviceBindings(after).size.toString())
             })

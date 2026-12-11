@@ -15,20 +15,34 @@ import java.util.concurrent.TimeUnit
  * currently authorised tracks. It never changes a call track or claims playback.
  * The room owner owns notice publication, consent and export retention.
  */
-class CallAudioCapture(
-    private val file: File,
-    output: (File) -> PcmFileOutput = { PcmWaveFile(it) },
-    allowed: () -> Boolean = { true },
-    private val startSuspended: Boolean = false,
+class CallAudioCapture private constructor(
+    private val file: File?,
+    private val writer: PcmFileOutput,
+    allowed: () -> Boolean,
+    private val startSuspended: Boolean,
     /** Null denies this source. A grant must change on every semantic
      * revocation, including a revoke/restore before the next callback. The
      * callback reads immutable authority snapshots, never a session lock. */
-    private val sourceGrant: (AudioTrack?) -> Any? = { Unit },
-    private val clock: () -> Long = System::nanoTime,
+    private val sourceGrant: (AudioTrack?) -> Any?,
+    private val clock: () -> Long,
 ) {
+    constructor(
+        file: File,
+        output: (File) -> PcmFileOutput = { PcmWaveFile(it) },
+        allowed: () -> Boolean = { true },
+        startSuspended: Boolean = false,
+        sourceGrant: (AudioTrack?) -> Any? = { Unit },
+        clock: () -> Long = System::nanoTime,
+    ) : this(file, output(file), allowed, startSuspended, sourceGrant, clock)
+
+    internal constructor(
+        output: PcmFileOutput,
+        allowed: () -> Boolean,
+        sourceGrant: (AudioTrack?) -> Any?,
+    ) : this(null, output, allowed, true, sourceGrant, System::nanoTime)
+
     private val permission = RecordingCapturePermission(allowed)
     private val mixer = PcmRecordingMixer()
-    private val writer = output(file)
     private val worker = Executors.newSingleThreadScheduledExecutor { task -> Thread(task, "KithMootRecording").apply { isDaemon = true } }
     private data class Input(val source: String, val sink: AudioTrackSink)
     private val inputs = IdentityHashMap<AudioTrack, Input>()
@@ -43,6 +57,7 @@ class CallAudioCapture(
     private var emitted = 0L
     private var nextSource = 0L
     private var localAllowed = false
+    private var localGain = 1.0
     private var finished = false
     private var failure: Throwable? = null
     private val ticker: ScheduledFuture<*>
@@ -94,13 +109,15 @@ class CallAudioCapture(
      * Revocation drops queued samples before returning. A replaced receiver
      * gets a fresh source; it cannot inherit the previous receiver's queue.
      */
-    fun setInputs(remote: Map<AudioTrack, Double>, local: Boolean) {
+    fun setInputs(remote: Map<AudioTrack, Double>, local: Boolean, localGain: Double = 1.0) {
         val removed = mutableListOf<Pair<AudioTrack, AudioTrackSink>>()
         val added = mutableListOf<Pair<AudioTrack, Input>>()
         synchronized(this) {
             check(!finished && stoppedAt == null); checkHealthy()
             require(remote.size + (if (local) 1 else 0) <= 32)
             require(remote.values.all { it.isFinite() && it in 0.0..10.0 })
+            require(localGain.isFinite() && localGain in 0.0..10.0)
+            this.localGain = localGain
             localAllowed = local
             if (local) sourceTracks[LOCAL] = null else {
                 sourceTracks.remove(LOCAL); sourceGrants.remove(LOCAL); mixer.revoke(LOCAL)
@@ -173,7 +190,7 @@ class CallAudioCapture(
 
     @Synchronized private fun receive(source: String, buffer: ByteBuffer, bits: Int, rate: Int, channels: Int, frames: Int) {
         if (began == null || finished || stoppedAt != null || failure != null || pausedAt != null || !captureAllowed()) return
-        val gain = if (source == LOCAL) { if (!localAllowed) return else 1.0 } else gains[source] ?: return
+        val gain = if (source == LOCAL) { if (!localAllowed) return else localGain } else gains[source] ?: return
         try {
             // A callback refreshes only its own source; the worker checks all
             // sources before draining. Do not rescan every receiver for every
@@ -237,6 +254,7 @@ class CallAudioCapture(
      * A failed export is removed, never returned as a successful recording.
      */
     fun finish(): File {
+        val destination = checkNotNull(file) { "This capture has no recording file." }
         detachInputs()
         val detach = synchronized(this) {
             check(!finished)
@@ -259,7 +277,7 @@ class CallAudioCapture(
                     writeSamples(samples)
                     writer.close()
                     synchronized(this) { mixer.clear() }
-                    file
+                    destination
                 } catch (error: Throwable) {
                     // A video encoder's EGL resources belong to this worker,
                     // including the failure path. Never release them from the
@@ -269,14 +287,14 @@ class CallAudioCapture(
                 }
             }
             completion.get(120, TimeUnit.SECONDS)
-            return file
+            return destination
         } catch (error: Throwable) {
             completion?.cancel(true)
             runCatching { worker.submit { writer.discard() }.get(10, TimeUnit.SECONDS) }
                 .onFailure { if (it !== error) error.addSuppressed(it) }
             worker.shutdownNow()
             synchronized(this) { mixer.clear() }
-            file.delete()
+            destination.delete()
             throw error
         } finally { worker.shutdown() }
     }
@@ -292,7 +310,7 @@ class CallAudioCapture(
         }
         detach.forEach { (track, sink) -> runCatching { track.removeSink(sink) } }
         try { worker.submit { writer.discard() }.get(10, TimeUnit.SECONDS) }
-        finally { worker.shutdownNow(); synchronized(this) { mixer.clear() }; file.delete() }
+        finally { worker.shutdownNow(); synchronized(this) { mixer.clear() }; file?.delete() }
     }
 
     @Synchronized fun error(): Throwable? = failure

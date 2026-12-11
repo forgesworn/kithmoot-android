@@ -1683,7 +1683,7 @@ class RoomSession(
                     else channel to message
                 }
             },
-            publish = { here, channel, body, permit ->
+            publish = { here, channel, body, id, permit ->
                 val at = now()
                 val epoch = epochKeys()
                 val credential = identity.credential
@@ -1696,7 +1696,8 @@ class RoomSession(
                     policy?.let { !evaluateAccess(it, identity.participant, proof, at, room.roomId).admitted } == true) false
                 else {
                     val event = encodeChatEvent(body, identity.participant, credential, epoch.id, epoch.key,
-                        identity.deviceSecretKey, at, proof, channel = channel.wire, credentialRoomId = room.roomId,
+                        identity.deviceSecretKey, at, proof, id = id ?: Entropy.bytes(16).toHex(),
+                        channel = channel.wire, credentialRoomId = room.roomId,
                         roomEnds = deadline, sentAtMs = millisWithin(at))
                     transport.publishConfirmedBounded(event, transport.publicationGeneration(), deadline, allowed,
                         minOf(3_000, (deadline - at) * 1_000))

@@ -66,6 +66,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.forgesworn.kithmoot.ui.room.AddDeviceSheet
+import dev.forgesworn.kithmoot.ui.room.BroadcastOutputActions
 import dev.forgesworn.kithmoot.ui.room.ChatPane
 import dev.forgesworn.kithmoot.ui.room.ContactCardsSheet
 import dev.forgesworn.kithmoot.ui.room.NodePollDialog
@@ -1499,6 +1500,8 @@ fun KithMootApp(
                     onRaiseHand = model::raiseHand,
                     onSetMeetingMode = model::setMeetingMode,
                     onAnswerBroadcast = model::answerBroadcast,
+                    broadcastOutput = BroadcastOutputActions(model::prepareYouTubeBroadcast,
+                        model::startYouTubeBroadcast, model::cancelYouTubeBroadcast, model::stopYouTubeBroadcast),
                     onSetSpeaker = model::setSpeaker,
                     onEditRoomMix = model::editRoomMix,
                     onAnswerRecordingConsent = model::answerRecordingConsent,
