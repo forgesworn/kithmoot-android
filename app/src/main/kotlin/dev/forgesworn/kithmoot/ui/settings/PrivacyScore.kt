@@ -161,13 +161,17 @@ internal fun privacyRoomFiles(nodes: List<String>): PrivacyRoute {
     }
 }
 
+internal fun privacyAccountRelays(state: StartState): PrivacyRoute {
+    val relayUrls = if (state.relayChoices.isEmpty()) state.relays.lines().filter { it.isNotBlank() }
+        else state.relayChoices.filter { it.read || it.write }.map { it.url }
+    return if (state.accountNetworkMode == AccountNetworkMode.NOSTR) privacyRelayRoute(relayUrls)
+        else PrivacyRoute(PrivacyTrust.OFF, "Default public account relay traffic is paused by Private invitations.")
+}
+
 internal fun privacyChecks(state: StartState, call: CallPrivacy): List<PrivacyCheck> {
     val account = state.accountNetworkMode == AccountNetworkMode.NOSTR
     val publicProfiles = account && state.publicProfiles
-    val relayUrls = if (state.relayChoices.isEmpty()) state.relays.lines().filter { it.isNotBlank() }
-        else state.relayChoices.filter { it.read || it.write }.map { it.url }
-    val relays = if (account) privacyRelayRoute(relayUrls)
-        else PrivacyRoute(PrivacyTrust.OFF, "Default public account relay traffic is paused by Private invitations.")
+    val relays = privacyAccountRelays(state)
     return privacyBaseline + callPrivacyChecks(call, peers = 5, stun = 4, turn = 5) + listOf(
         routePrivacyCheck(PrivacyCheckId.RELAYS, "Default message relays", relays, 7, RELAY_METADATA, "Open relay settings"),
         routePrivacyCheck(PrivacyCheckId.FILES, "File uploads", privacyFiles(state.files.destination), 6, FILE_METADATA, "Choose where files go"),
@@ -216,11 +220,12 @@ internal fun rememberCallPrivacy(state: StartState, path: CallPathView): CallPri
 
 private fun scoreHue(score: Int): Float = 2f + score * 1.26f
 
-internal fun privacyScoreDescription(score: Int?, label: String = "Privacy score"): String =
-    if (score == null) label else "$label $score out of 100"
+internal fun privacyScoreDescription(level: Int?, label: String = "Privacy level"): String =
+    if (level == null) label else "$label $level of 11"
 
 @Composable
-internal fun PrivacyScoreCircle(score: Int?) {
+internal fun PrivacyScoreCircle(level: Int?) {
+    val score = level?.let { (it - 1) * 10 }
     val hue = scoreHue(score ?: 0)
     val spread = if (score == null) 0f else .65f * minOf(score, 100 - score)
     val neutral = MaterialTheme.colorScheme.surfaceVariant
@@ -228,7 +233,7 @@ internal fun PrivacyScoreCircle(score: Int?) {
     val to = if (score == null) neutral else Color.hsl(hue + spread, .76f, .70f)
     Box(Modifier.size(32.dp).background(Brush.linearGradient(listOf(from, to)), CircleShape),
         contentAlignment = Alignment.Center) {
-        Text(score?.toString() ?: "…", Modifier.clearAndSetSemantics {},
+        Text(level?.toString() ?: "…", Modifier.clearAndSetSemantics {},
             style = MaterialTheme.typography.labelLarge,
             color = if (score == null) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xff1b2126))
     }
@@ -237,7 +242,7 @@ internal fun PrivacyScoreCircle(score: Int?) {
 @Composable
 internal fun PrivacyScoreButton(score: Int, onClick: () -> Unit) {
     IconButton(onClick, Modifier.size(48.dp).semantics {
-        contentDescription = privacyScoreDescription(score, "Room privacy score")
+        contentDescription = privacyScoreDescription(score, "Room privacy level")
     }) { PrivacyScoreCircle(score) }
 }
 

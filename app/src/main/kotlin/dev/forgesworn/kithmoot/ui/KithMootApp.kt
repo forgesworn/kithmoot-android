@@ -79,7 +79,8 @@ import dev.forgesworn.kithmoot.ui.room.RoomBoardWindowActivity
 import dev.forgesworn.kithmoot.ui.room.callRoleNeedsMicrophone
 import dev.forgesworn.kithmoot.ui.settings.SettingsPage
 import dev.forgesworn.kithmoot.ui.settings.CallPrivacy
-import dev.forgesworn.kithmoot.ui.settings.privacyChecks
+import dev.forgesworn.kithmoot.ui.settings.devicePrivacyJourney
+import dev.forgesworn.kithmoot.ui.settings.privacyLevel
 import dev.forgesworn.kithmoot.ui.settings.rememberCallPathView
 import dev.forgesworn.kithmoot.ui.settings.rememberCallPrivacy
 import dev.forgesworn.kithmoot.ui.start.ProjectsScreen
@@ -1008,7 +1009,7 @@ fun KithMootApp(
         val relayPanel = remember(model) { model.callRelayPanel() }
         val callPath = rememberCallPathView(relayPanel, model.publicCallRelaysPanel, startState.account?.pubkey, startState.hideIpOnCalls)
         val callPrivacy = rememberCallPrivacy(startState, callPath)
-        val privacyScore = callPrivacy?.let { privacyChecks(startState, it).sumOf { check -> check.points } }
+        val privacyScore = callPrivacy?.let { privacyLevel(devicePrivacyJourney(startState, it)) }
         val onPrivacy: () -> Unit = {
             if (openAppSettings()) settingsPage = SettingsPage.PRIVACY
         }
@@ -1385,6 +1386,7 @@ fun KithMootApp(
                 RoomScreen(
                     callPrivacy = callPrivacy ?: CallPrivacy(),
                     privateFileRoute = roomState.roomId in startState.linkConnectedRooms,
+                    sendDeliveryReceipts = startState.sendDeliveryReceipts,
                     onCallDiagnostics = { model.launchDiagnostics(DiagnosticSymptom.CALL) },
                     onAnswerNodeAdmission = model::answerNodeAdmission,
                     onRemoveNodeMember = model::removeNodeMember,

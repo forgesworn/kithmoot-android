@@ -1,3 +1,11 @@
+## 0.6.245 (268) — Turn privacy up to 11
+
+Tap the dial in the app navigation to see what this device has configured,
+or tap the dial in a room toolbar to see that room's progress. Configured
+levels turn green as you go, including levels you set up in advance. Preview
+any level for the reason it matters, the settings to open, and a prompt you
+can copy for help with the next step.
+
 ## 0.6.244 (267) — A clearer poll card in chat
 
 Tap **Poll** beside the room chat composer. Add your own choices or start
