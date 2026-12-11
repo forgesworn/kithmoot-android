@@ -123,6 +123,8 @@ import org.webrtc.VideoTrack
 import kotlin.math.roundToInt
 import dev.forgesworn.kithmoot.ui.settings.CallPrivacy
 import dev.forgesworn.kithmoot.ui.settings.PrivacyScoreButton
+import dev.forgesworn.kithmoot.ui.settings.privacyLevel
+import dev.forgesworn.kithmoot.ui.settings.roomPrivacyJourney
 
 @Composable
 private fun BoardChatDivider(heightPercent: Int, onResize: (Dp) -> Boolean, onResizeFinished: () -> Unit) {
@@ -307,8 +309,9 @@ fun RoomScreen(
     onEditShareRedaction: (() -> Unit)? = null,
     callPrivacy: CallPrivacy = CallPrivacy(),
     privateFileRoute: Boolean = false,
+    sendDeliveryReceipts: Boolean = true,
 ) {
-    RoomScreenContent(state, callPrivacy, privateFileRoute, videos, eglBase, audioActivity, microphoneGate, privateMicTestAvailable, modifier, RoomScreenActions(
+    RoomScreenContent(state, callPrivacy, privateFileRoute, sendDeliveryReceipts, videos, eglBase, audioActivity, microphoneGate, privateMicTestAvailable, modifier, RoomScreenActions(
         onToggleMic = onToggleMic,
         onToggleAgentsMayHear = onToggleAgentsMayHear,
         onToggleCamera = onToggleCamera,
@@ -530,6 +533,7 @@ private fun RoomScreenContent(
     state: RoomState,
     callPrivacy: CallPrivacy,
     privateFileRoute: Boolean,
+    sendDeliveryReceipts: Boolean,
     videos: Map<String, VideoTrack>,
     eglBase: EglBase?,
     audioActivity: kotlinx.coroutines.flow.StateFlow<dev.forgesworn.kithmoot.media.CallAudioActivity>?,
@@ -538,7 +542,11 @@ private fun RoomScreenContent(
     modifier: Modifier,
     actions: RoomScreenActions,
 ) {
-    val privacy = roomPrivacyChecks(state, callPrivacy, actions.filesLine, privateFileRoute)
+    val routes = roomPrivacyRoutes(state, callPrivacy, actions.filesLine, privateFileRoute)
+    val milestones = roomPrivacyJourney(
+        state.nodeHosted != null || state.ownerApprovedAccess || state.membersOnly || state.privateConversation,
+        state.quiet, sendDeliveryReceipts, routes.relays, routes.files, routes.call,
+    )
     if (state.recordingConsent != null) RecordingConsentDialog(actions.onAnswerRecordingConsent, recordingCaptureDescription(state))
     state.memberRelayHost?.let { name -> MemberRelayDialog(name, actions.onAnswerMemberRelay) }
     var confirmRecording by rememberSaveable(state.roomId) { mutableStateOf(false) }
@@ -816,7 +824,8 @@ private fun RoomScreenContent(
         val canRename = !state.anonymous && state.movedOn == null && !state.conferenceEnded
         RoomInfo(
             state = state,
-            privacyChecks = privacy,
+            privacyChecks = roomPrivacyChecks(state, routes),
+            milestones = milestones,
             // An invitation retired while its page is open takes the page with it.
             page = if (infoPage == RoomInfoPage.INVITE && !(canInvite && shareAllowed())) RoomInfoPage.MAIN else infoPage,
             onPage = { infoPage = it },
@@ -960,7 +969,7 @@ private fun RoomScreenContent(
             if (!narrowHeader) IconButton(onClick = { callOpen = false; workOpen = false; boardOpen = false; actions.onSearch() }) {
                 Icon(Icons.Filled.Search, "Search in room")
             }
-            PrivacyScoreButton(privacy.sumOf { it.points }) {
+            PrivacyScoreButton(privacyLevel(milestones)) {
                 infoPage = RoomInfoPage.PRIVACY
                 detailsOpen = true
             }

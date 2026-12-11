@@ -108,6 +108,7 @@ class GroupFilesCaptureTest {
             show { Room(ComposerFiles(choice = device, roomLine = GROUP_FILES_LINE), filesLine = GROUP_FILES_LINE) }
             ui.onNodeWithTag(ROOM_TITLE_TAG).performClick()
             ui.onNodeWithText("Privacy and connection").tap()
+            ui.onNodeWithText("Show settings and privacy details").performScrollTo().performClick()
             ui.onNodeWithText(GROUP_FILES_LINE).assertExists()
             shoot("room-info")
         }

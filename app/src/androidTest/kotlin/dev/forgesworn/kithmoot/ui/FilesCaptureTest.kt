@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -122,6 +123,8 @@ class FilesCaptureTest {
 
             // Settings › Privacy: the Files row.
             show { Settings(notDecided, SettingsPage.PRIVACY) }
+            ui.waitUntil(10_000) { ui.onAllNodesWithText("DEVICE PRIVACY").fetchSemanticsNodes().size == 1 }
+            ui.onNodeWithText("Show settings and privacy details").performScrollTo().performClick()
             ui.onNodeWithText("A public server · blossom.yakihonne.com").assertExists()
             shoot("settings-privacy")
 
@@ -138,6 +141,7 @@ class FilesCaptureTest {
             show { Room(ComposerFiles(choice = notDecided), filesLine = "Files you send in this room go to blossom.yakihonne.com.") }
             ui.onNodeWithTag(ROOM_TITLE_TAG).performClick()
             ui.onNodeWithText("Privacy and connection").tap()
+            ui.onNodeWithText("Show settings and privacy details").performScrollTo().performClick()
             ui.onNodeWithText("Files you send in this room go to blossom.yakihonne.com.").assertExists()
             shoot("room-info")
         }
