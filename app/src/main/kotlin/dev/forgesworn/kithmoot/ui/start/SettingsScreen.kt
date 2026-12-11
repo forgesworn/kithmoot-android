@@ -90,6 +90,9 @@ import dev.forgesworn.kithmoot.ui.settings.NOTIFICATIONS_SUMMARY
 import dev.forgesworn.kithmoot.ui.settings.NotificationsPage
 import dev.forgesworn.kithmoot.ui.settings.PREVIEW_ACCOUNT_SUMMARY
 import dev.forgesworn.kithmoot.ui.settings.PrivacyPage
+import dev.forgesworn.kithmoot.ui.settings.devicePrivacyJourney
+import dev.forgesworn.kithmoot.ui.settings.privacyChecks
+import dev.forgesworn.kithmoot.ui.settings.rememberCallPrivacy
 import dev.forgesworn.kithmoot.ui.settings.ProfilePage
 import dev.forgesworn.kithmoot.ui.settings.RelaysPage
 import dev.forgesworn.kithmoot.ui.settings.SIGNED_OUT_SUMMARY
@@ -235,17 +238,19 @@ fun SettingsScreen(
             SettingsPage.PROFILE -> ProfilePage(state, accountSettings)
             SettingsPage.NOTIFICATIONS -> NotificationsPage(state.mirrorSelf, onMirrorSelf, notificationSettings)
             SettingsPage.DISPLAY -> DisplayPage()
-            SettingsPage.PRIVACY -> PrivacyPage(state.publicProfiles, onPublicProfiles,
-                accountNetworkMode = state.accountNetworkMode, accountNetworkError = state.accountNetworkError, onAccountNetworkMode = onAccountNetworkMode,
-                // Named as their invitation named them, from what this phone holds; never looked up.
-                blocked = state.blockedHere.map { it.participant to (knownPersonName(state, it.participant) ?: dev.forgesworn.kithmoot.account.shortNpub(it.participant)) }.takeIf { state.account != null },
-                onUnblock = onUnblock, hideIpOnCalls = state.hideIpOnCalls, onCalls = { go(SettingsPage.CALLS) },
-                sendDeliveryReceipts = state.sendDeliveryReceipts, onSendDeliveryReceipts = onSendDeliveryReceipts,
-                filesSummary = state.files.summary(), onFiles = { go(SettingsPage.FILES) },
-                privacyChecks = dev.forgesworn.kithmoot.ui.settings.rememberCallPrivacy(state, callPath)?.let {
-                    dev.forgesworn.kithmoot.ui.settings.privacyChecks(state, it)
-                },
-                onStun = { go(SettingsPage.CALL_ADVANCED) }, onRelays = { go(SettingsPage.RELAYS) })
+            SettingsPage.PRIVACY -> {
+                val call = rememberCallPrivacy(state, callPath)
+                PrivacyPage(state.publicProfiles, onPublicProfiles,
+                    accountNetworkMode = state.accountNetworkMode, accountNetworkError = state.accountNetworkError, onAccountNetworkMode = onAccountNetworkMode,
+                    // Named as their invitation named them, from what this phone holds; never looked up.
+                    blocked = state.blockedHere.map { it.participant to (knownPersonName(state, it.participant) ?: dev.forgesworn.kithmoot.account.shortNpub(it.participant)) }.takeIf { state.account != null },
+                    onUnblock = onUnblock, hideIpOnCalls = state.hideIpOnCalls, onCalls = { go(SettingsPage.CALLS) },
+                    sendDeliveryReceipts = state.sendDeliveryReceipts, onSendDeliveryReceipts = onSendDeliveryReceipts,
+                    filesSummary = state.files.summary(), onFiles = { go(SettingsPage.FILES) },
+                    privacyChecks = call?.let { privacyChecks(state, it) },
+                    milestones = call?.let { devicePrivacyJourney(state, it) },
+                    onStun = { go(SettingsPage.CALL_ADVANCED) }, onRelays = { go(SettingsPage.RELAYS) })
+            }
             SettingsPage.FILES -> SettingsSection(null) {
                 dev.forgesworn.kithmoot.ui.room.WhereFilesGo(state.files, fileChoiceActions, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }

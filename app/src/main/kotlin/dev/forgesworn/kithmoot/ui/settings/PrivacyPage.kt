@@ -12,9 +12,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -36,21 +38,47 @@ internal fun PrivacyPage(publicProfiles: Boolean, onPublicProfiles: (Boolean) ->
     accountNetworkError: String? = null,
     accountNetworkMode: dev.forgesworn.kithmoot.account.AccountNetworkMode = dev.forgesworn.kithmoot.account.AccountNetworkMode.NOSTR,
     onAccountNetworkMode: (dev.forgesworn.kithmoot.account.AccountNetworkMode) -> Unit = {},
-    privacyChecks: List<PrivacyCheck>? = null, onStun: () -> Unit = {}, onRelays: () -> Unit = {},
+    privacyChecks: List<PrivacyCheck>? = null, milestones: List<PrivacyMilestone>? = null,
+    onStun: () -> Unit = {}, onRelays: () -> Unit = {},
 ) {
     val profiles = remember { BringIntoViewRequester() }
     val delivery = remember { BringIntoViewRequester() }
     val account = remember { BringIntoViewRequester() }
-    val scope = rememberCoroutineScope()
+    var details by remember { mutableStateOf(false) }
+    var reveal by remember { mutableStateOf<BringIntoViewRequester?>(null) }
+    fun showSetting(requester: BringIntoViewRequester) {
+        details = true
+        reveal = requester
+    }
+    LaunchedEffect(reveal) {
+        reveal?.bringIntoView()
+        reveal = null
+    }
+    if (milestones != null) {
+        PrivacyDial(milestones, actions = mapOf(
+            PrivacyAction.Profiles to { showSetting(profiles) },
+            PrivacyAction.Messages to { showSetting(delivery) },
+            PrivacyAction.AccountNetwork to { showSetting(account) },
+            PrivacyAction.Calls to onCalls,
+            PrivacyAction.CallRelays to onCalls,
+            PrivacyAction.MessageRelays to onRelays,
+            PrivacyAction.Files to onFiles,
+        ))
+    }
+    if (milestones != null) {
+        PrivacyDetails(details) { details = it }
+        if (!details) return
+    }
+
     PrivacyScoreBreakdown(privacyChecks) { check ->
         when (check) {
             PrivacyCheckId.CALLS, PrivacyCheckId.TURN -> onCalls()
             PrivacyCheckId.RELAYS -> onRelays()
-            PrivacyCheckId.NETWORK -> scope.launch { account.bringIntoView() }
+            PrivacyCheckId.NETWORK -> showSetting(account)
             PrivacyCheckId.STUN -> onStun()
-            PrivacyCheckId.PROFILES -> scope.launch { profiles.bringIntoView() }
+            PrivacyCheckId.PROFILES -> showSetting(profiles)
             PrivacyCheckId.FILES -> onFiles()
-            PrivacyCheckId.DELIVERY -> scope.launch { delivery.bringIntoView() }
+            PrivacyCheckId.DELIVERY -> showSetting(delivery)
         }
     }
     SettingsSection("Account networking", Modifier.bringIntoViewRequester(account)) {
