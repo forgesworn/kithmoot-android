@@ -49,7 +49,7 @@ internal fun privacyLevel(milestones: List<PrivacyMilestone>): Int =
 private val PrivacyRoute.chosen get() = trust in setOf(PrivacyTrust.CHOSEN, PrivacyTrust.CONTROLLED, PrivacyTrust.CONTROLLED_FALLBACK)
 private val PrivacyRoute.controlled get() = trust == PrivacyTrust.CONTROLLED
 private val PrivacyRoute.off get() = trust == PrivacyTrust.OFF
-private val CallPrivacy.protectsPeerIp get() = hideIp && !turn.off
+private val CallPrivacy.protectsPeerIp get() = hideIp && !turn.off && turn.trust != PrivacyTrust.UNKNOWN
 
 internal fun devicePrivacyJourney(state: StartState, call: CallPrivacy): List<PrivacyMilestone> {
     val nostr = state.accountNetworkMode == AccountNetworkMode.NOSTR

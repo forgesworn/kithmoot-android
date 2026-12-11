@@ -1,6 +1,7 @@
 package dev.forgesworn.kithmoot.ui.room
 
 import android.text.format.DateFormat
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -236,6 +237,7 @@ internal fun memberName(state: RoomState, tile: ParticipantTile): String {
  * then closes. The slots are the room screen's existing controls for each
  * subpage, and [authority] the room authority's own tools at the foot.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun RoomInfo(
     state: RoomState,

@@ -34,6 +34,12 @@ class PrivacyJourneyTest {
     }
 
     @Test
+    fun unknownCallRouteCannotConfirmRelayOnlySetup() {
+        val journey = devicePrivacyJourney(StartState(), CallPrivacy(hideIp = true))
+        assertFalse(journey[3].ready)
+    }
+
+    @Test
     fun roomWithoutCallsCanAdvanceWithLocalServices() {
         val journey = roomPrivacyJourney(true, true, true, managed, off, CallPrivacy(turn = off))
         assertEquals(8, privacyLevel(journey))
