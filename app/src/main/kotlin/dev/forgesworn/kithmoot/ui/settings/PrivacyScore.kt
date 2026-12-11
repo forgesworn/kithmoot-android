@@ -110,23 +110,31 @@ internal fun rememberPrivacyChecks(state: StartState): List<PrivacyCheck>? {
     }
 }
 
-private fun scoreHue(score: Int): Float = 4f + score * 1.26f
+private fun scoreHue(score: Int): Float = 2f + score * 1.26f
+
+internal fun privacyScoreDescription(score: Int?, label: String = "Privacy score"): String =
+    if (score == null) label else "$label $score out of 100"
 
 @Composable
-internal fun PrivacyScoreButton(score: Int?, onClick: () -> Unit) {
-    IconButton(onClick, Modifier.size(48.dp).semantics {
-        contentDescription = if (score == null) "Privacy score" else "Privacy score $score out of 100"
-    }) {
-        val hue = scoreHue(score ?: 0)
-        val fill = if (score == null) Brush.linearGradient(listOf(
-            MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.surfaceVariant))
-        else Brush.linearGradient(listOf(Color.hsl(hue, .82f, .82f), Color.hsl(hue, .65f, .64f)))
-        Box(Modifier.size(32.dp).background(fill, CircleShape), contentAlignment = Alignment.Center) {
-            Text(score?.toString() ?: "…", Modifier.clearAndSetSemantics {},
-                style = MaterialTheme.typography.labelLarge,
-                color = if (score == null) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xff1b2126))
-        }
+internal fun PrivacyScoreCircle(score: Int?) {
+    val hue = scoreHue(score ?: 0)
+    val spread = if (score == null) 0f else .65f * minOf(score, 100 - score)
+    val neutral = MaterialTheme.colorScheme.surfaceVariant
+    val from = if (score == null) neutral else Color.hsl(hue - spread, .76f, .70f)
+    val to = if (score == null) neutral else Color.hsl(hue + spread, .76f, .70f)
+    Box(Modifier.size(32.dp).background(Brush.linearGradient(listOf(from, to)), CircleShape),
+        contentAlignment = Alignment.Center) {
+        Text(score?.toString() ?: "…", Modifier.clearAndSetSemantics {},
+            style = MaterialTheme.typography.labelLarge,
+            color = if (score == null) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xff1b2126))
     }
+}
+
+@Composable
+internal fun PrivacyScoreButton(score: Int, onClick: () -> Unit) {
+    IconButton(onClick, Modifier.size(48.dp).semantics {
+        contentDescription = privacyScoreDescription(score, "Room privacy score")
+    }) { PrivacyScoreCircle(score) }
 }
 
 @Composable

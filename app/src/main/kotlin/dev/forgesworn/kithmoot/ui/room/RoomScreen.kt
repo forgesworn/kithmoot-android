@@ -121,6 +121,7 @@ import dev.forgesworn.kithmoot.ui.settings.SettingsSwitchRow
 import org.webrtc.EglBase
 import org.webrtc.VideoTrack
 import kotlin.math.roundToInt
+import dev.forgesworn.kithmoot.ui.settings.PrivacyScoreButton
 
 @Composable
 private fun BoardChatDivider(heightPercent: Int, onResize: (Dp) -> Boolean, onResizeFinished: () -> Unit) {
@@ -951,6 +952,10 @@ private fun RoomScreenContent(
             ) { Icon(Icons.Outlined.ViewKanban, "Room board") }
             if (!narrowHeader) IconButton(onClick = { callOpen = false; workOpen = false; boardOpen = false; actions.onSearch() }) {
                 Icon(Icons.Filled.Search, "Search in room")
+            }
+            PrivacyScoreButton(roomPrivacyChecks(state).sumOf { it.points }) {
+                infoPage = RoomInfoPage.PRIVACY
+                detailsOpen = true
             }
             Box {
                 RoomMoreMenu(menuGroups, muted = state.mute != null) { item ->
