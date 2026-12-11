@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
@@ -71,15 +72,18 @@ class RoomWorkspaceUiTest {
             assertTrue("Conversation should occupy most of the room screen", viewport.height > screen.height * 0.60f)
             // Encrypted messages (30), restricted membership (15), hidden peer
             // IP (6) and no separate STUN discovery (3) score 54 on this route.
-            ui.onNodeWithContentDescription("Room privacy score 54 out of 100").performClick()
-            ui.onNodeWithText("Room privacy score · 54 / 100").assertIsDisplayed()
-            ui.onNodeWithText("Private history check").assertIsDisplayed()
+            ui.onNodeWithContentDescription("Room privacy level 2 of 11").performClick()
+            ui.onNodeWithText("Level 2 of 11").assertIsDisplayed()
+            ui.onNodeWithText("Show settings and privacy details").performScrollTo().performClick()
+            ui.onNodeWithText("Room privacy score · 54 / 100").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("Private history check").performScrollTo().assertIsDisplayed()
             ui.onNodeWithContentDescription("Back").performClick()
-            ui.onNodeWithText("Room privacy score 54 / 100", substring = true).assertIsDisplayed()
+            ui.onNodeWithText("Room privacy level 2 of 11", substring = true).assertIsDisplayed()
             ui.onNodeWithContentDescription("Close room info").performClick()
             ui.onNodeWithTag(dev.forgesworn.kithmoot.ui.room.ROOM_TITLE_TAG).performClick()
             ui.onNodeWithText("Privacy and connection").performClick()
-            ui.onNodeWithText("Private history check").assertIsDisplayed()
+            ui.onNodeWithText("Show settings and privacy details").performScrollTo().performClick()
+            ui.onNodeWithText("Private history check").performScrollTo().assertIsDisplayed()
             ui.onNodeWithContentDescription("Back").performClick()
             ui.onNodeWithContentDescription("Close room info").performClick()
             ui.onNodeWithText("Say something").assertIsDisplayed().performTextInput("Keep this thought while I check the call")
