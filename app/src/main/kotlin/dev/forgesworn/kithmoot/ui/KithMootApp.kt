@@ -59,6 +59,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.Icons
@@ -76,6 +77,9 @@ import dev.forgesworn.kithmoot.ui.room.RoomBoardEditor
 import dev.forgesworn.kithmoot.ui.room.RoomBoardSaveLauncher
 import dev.forgesworn.kithmoot.ui.room.RoomBoardWindowActivity
 import dev.forgesworn.kithmoot.ui.room.callRoleNeedsMicrophone
+import dev.forgesworn.kithmoot.ui.settings.PrivacyScoreButton
+import dev.forgesworn.kithmoot.ui.settings.SettingsPage
+import dev.forgesworn.kithmoot.ui.settings.rememberPrivacyChecks
 import dev.forgesworn.kithmoot.ui.start.ProjectsScreen
 import dev.forgesworn.kithmoot.ui.start.SettingsScreen
 import dev.forgesworn.kithmoot.ui.start.SignInSheet
@@ -981,6 +985,12 @@ fun KithMootApp(
             nostrPeople = peopleAccountState?.nostrPeople ?: dev.forgesworn.kithmoot.account.NostrPeopleView(),
         )
         val shellBadges = dev.forgesworn.kithmoot.ui.start.shellBadges(shellState)
+        val privacyScore = rememberPrivacyChecks(startState)?.sumOf { it.points }
+        val privacyButton: @Composable () -> Unit = {
+            PrivacyScoreButton(privacyScore) {
+                if (openAppSettings()) settingsPage = SettingsPage.PRIVACY
+            }
+        }
         val accountButton: @Composable () -> Unit = {
             dev.forgesworn.kithmoot.ui.start.ShellAccountButton(
                 account = workspaceAccountState.account ?: startState.account,
@@ -994,12 +1004,23 @@ fun KithMootApp(
                 personaActions = personaActions.takeUnless { stage == Stage.ROOM && roomState.anonymous },
             )
         }
+        val compactAccountButton: @Composable () -> Unit = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                privacyButton()
+                accountButton()
+            }
+        }
         val rail: @Composable (dev.forgesworn.kithmoot.ui.start.Destination?) -> Unit = { current ->
             dev.forgesworn.kithmoot.ui.start.ShellNavigationRail(
                 destinations = shellDestinations, current = current, onSelect = ::selectDestination,
                 settingsSelected = stage == Stage.START && homePage == HomePage.SETTINGS,
                 onSettings = { openAppSettings() },
-                badges = shellBadges, account = accountButton,
+                badges = shellBadges, account = {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        privacyButton()
+                        accountButton()
+                    }
+                },
             )
         }
         /** The Chats list: the whole page on a phone, the list pane beside a room on a tablet. */
@@ -1092,7 +1113,7 @@ fun KithMootApp(
                             )
                         } },
                         selectedRoomId = openRoomId,
-                        accountButton = if (wide && shellChrome) null else accountButton,
+                        accountButton = if (wide && shellChrome) null else compactAccountButton,
                         topBarInsets = if (topCleared || updateShown) WindowInsets(0, 0, 0, 0) else TopAppBarDefaults.windowInsets,
                         onMessageContact = if (dev.forgesworn.kithmoot.ui.start.Destination.PEOPLE in shellDestinations) ({ selectDestination(dev.forgesworn.kithmoot.ui.start.Destination.PEOPLE) }) else null,
                         onAcceptInvitation = model::openContactInvitation,
@@ -1155,7 +1176,7 @@ fun KithMootApp(
                             searchNostr = model::searchPeopleOnNostr,
                         ),
                         insets = if (topCleared) WindowInsets(0, 0, 0, 0) else TopAppBarDefaults.windowInsets,
-                        accountButton = if (wide && shellChrome) null else accountButton,
+                        accountButton = if (wide && shellChrome) null else compactAccountButton,
                         onOpenSettings = { openAppSettings() },
                         listWidth = if (shellLayout == dev.forgesworn.kithmoot.ui.start.HomeLayout.EXPANDED) LIST_PANE_WIDTH else null,
                         onThreadShown = { peopleThreadShown = it },
@@ -1174,7 +1195,7 @@ fun KithMootApp(
                         },
                         modifier = Modifier.fillMaxSize(),
                         insets = if (topCleared) WindowInsets(0, 0, 0, 0) else TopAppBarDefaults.windowInsets,
-                        accountButton = if (wide && shellChrome) null else accountButton,
+                        accountButton = if (wide && shellChrome) null else compactAccountButton,
                     )
                     HomePage.SETTINGS -> SettingsScreen(
                         state = startState,

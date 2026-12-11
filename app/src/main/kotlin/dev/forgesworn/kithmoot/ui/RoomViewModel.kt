@@ -754,6 +754,9 @@ data class RoomState(
     val roomNotes: List<RoomNote> = emptyList(),
     /** A two-member room whose invitation must travel sealed through another room. */
     val privateConversation: Boolean = false,
+    /** The room's access policy, for Room info. */
+    val membersOnly: Boolean = false,
+    val ownerApprovedAccess: Boolean = false,
     val privatePeer: String? = null,
     val chatLabel: String? = null,
     /** Current people who can be chosen for a new signer-sealed private conversation. */
@@ -8881,6 +8884,8 @@ class RoomViewModel @JvmOverloads constructor(
             relaysTotal = activeRelays.size,
             lane = roomLane(activeRelays, anonymousProfile, ::circleRelaySet),
             privateConversation = isDmPolicy(policy),
+            membersOnly = policy?.members?.isNotEmpty() == true,
+            ownerApprovedAccess = rotation != null,
             privatePeer = dmPeer(policy, who.participant),
             chatLabel = record.chatLabel,
             chatOnly = chatOnly || standalone,

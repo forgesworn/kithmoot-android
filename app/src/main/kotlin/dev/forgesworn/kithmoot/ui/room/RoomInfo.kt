@@ -36,6 +36,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -76,8 +78,11 @@ internal fun roomInfoWho(state: RoomState): String {
     val people = state.tiles.size - agents
     val who = if (state.tiles.isEmpty()) "" else "$people ${if (people == 1) "person" else "people"}" +
         if (agents > 0) ", $agents agent${if (agents == 1) "" else "s"}" else ""
-    // A room on a node lets nobody in on the link alone, as the web says.
-    val admits = if (state.nodeHosted != null) "People ask to join" else "Anyone with the link can join"
+    val admits = when {
+        state.nodeHosted != null || state.ownerApprovedAccess -> "People ask to join"
+        state.membersOnly -> "Only members can join"
+        else -> "Anyone with the link can join"
+    }
     return listOf(who, admits).filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
@@ -94,6 +99,53 @@ internal fun roomInfoRoute(state: RoomState): String = "Encrypted · " + when {
     state.anonymous -> "onion relays"
     state.route.nearby && !state.route.internet -> "nearby Bluetooth"
     else -> "public relays"
+}
+
+internal data class RoomPrivacyCheck(val label: String, val points: Int, val max: Int, val detail: String)
+
+internal fun roomPrivacyChecks(state: RoomState): List<RoomPrivacyCheck> {
+    val approved = state.nodeHosted != null || state.ownerApprovedAccess
+    val members = state.membersOnly || state.privateConversation
+    val filesOff = state.nodeHosted?.existingRoom == false
+    val roomFiles = filesOff || state.roomFilesLine != null
+    return listOf(
+        RoomPrivacyCheck("Who can join", if (approved || members) 50 else 0, 50,
+            when {
+                approved -> "New devices need approval to join."
+                members -> "The room restricts access to listed members."
+                else -> "Anyone with a valid shared link can join. For tighter access, use a member-restricted room or an invitation that needs approval."
+            }),
+        RoomPrivacyCheck("Activity signals", if (state.quiet) 25 else 0, 25,
+            if (state.quiet) "Quiet mode limits the room’s live activity signals."
+            else "This room uses normal activity signals. Use a Quiet chat for a conversation with fewer live signals."),
+        RoomPrivacyCheck("Shared file policy", if (roomFiles) 25 else 0, 25,
+            when {
+                filesOff -> "This room has uploads turned off for everyone."
+                roomFiles -> "The room sets where uploads go. If a storage server is used, its operator can see connections."
+                else -> "Members’ device or connection settings determine where uploads go. The room owner can set a shared file policy where supported."
+            }),
+    )
+}
+
+@Composable
+private fun RoomPrivacyScore(state: RoomState) {
+    val checks = roomPrivacyChecks(state)
+    val score = checks.sumOf { it.points }
+    Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Room privacy score · $score / 100", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        LinearProgressIndicator(progress = { score / 100f }, modifier = Modifier.fillMaxWidth(),
+            color = Color.hsl(4f + score * 1.26f, .68f, .45f))
+        Text("Room messages are encrypted. This score covers the room’s join rules, Quiet mode and shared file policy as seen by this device. Your device score is separate.",
+            style = MaterialTheme.typography.bodyMedium)
+        for (check in checks) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(check.label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Text("${check.points} / ${check.max}", style = MaterialTheme.typography.labelLarge)
+            }
+            Text(check.detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        HorizontalDivider()
+    }
 }
 
 /** A member's name as their tile shows it, and "Ada (you)" for this person. */
@@ -147,7 +199,10 @@ internal fun RoomInfo(
             .padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             when (page) {
                 RoomInfoPage.INVITE -> Unit
-                RoomInfoPage.PRIVACY -> privacy()
+                RoomInfoPage.PRIVACY -> {
+                    RoomPrivacyScore(state)
+                    privacy()
+                }
                 RoomInfoPage.NAME -> name()
                 RoomInfoPage.MAIN -> MainPage(state, onPage, callLabel, onCall, onInvite, onSearch, onBoard, onAllBoards, boardNeedsYou, canRename,
                     onMessagePrivately, onAddDevice, onRenewRoomAccess, onOpenCards, onLeave, authority)
@@ -215,7 +270,10 @@ private fun MainPage(
     if (onBoard != null) InfoRow(Icons.Outlined.ViewKanban, "Board", if (boardNeedsYou > 0) "$boardNeedsYou need${if (boardNeedsYou == 1) "s" else ""} you" else "", onBoard)
     if (onAllBoards != null) InfoRow(Icons.Outlined.ViewKanban, if (onBoard != null) "All boards" else "Boards", "Every room's tasks, in one place", onAllBoards)
     if (onInvite != null) InfoRow(Icons.Outlined.Link, RoomInfoPage.INVITE.title, "") { onPage(RoomInfoPage.INVITE) }
-    InfoRow(Icons.Outlined.Lock, RoomInfoPage.PRIVACY.title, roomInfoRoute(state)) { onPage(RoomInfoPage.PRIVACY) }
+    val privacyScore = roomPrivacyChecks(state).sumOf { it.points }
+    InfoRow(Icons.Outlined.Lock, RoomInfoPage.PRIVACY.title, "${roomInfoRoute(state)}\nRoom privacy score $privacyScore / 100") {
+        onPage(RoomInfoPage.PRIVACY)
+    }
     if (canRename) InfoRow(Icons.Outlined.Edit, RoomInfoPage.NAME.title, if (state.privateConversation) "Your name for this chat" else "Anyone here can change them") { onPage(RoomInfoPage.NAME) }
 
     val accessExpiry = state.roomAccessExpiresAt.takeIf { !state.conferenceEnded && state.movedOn == null }

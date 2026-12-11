@@ -36,6 +36,14 @@ class RoomInfoTest {
         assertEquals("Encrypted · onion relays", roomInfoRoute(RoomState(anonymous = true)))
     }
 
+    @Test fun `room privacy counts admission, quiet activity and shared storage`() {
+        val linkRoom = RoomState()
+        assertEquals(listOf(0, 0, 0), roomPrivacyChecks(linkRoom).map { it.points })
+        assertEquals(listOf(50, 0, 0), roomPrivacyChecks(linkRoom.copy(ownerApprovedAccess = true)).map { it.points })
+        val room = linkRoom.copy(membersOnly = true, quiet = true, roomFilesLine = "The room has its own storage.")
+        assertEquals(listOf(50, 25, 25), roomPrivacyChecks(room).map { it.points })
+    }
+
     @Test fun `members are named as their tiles name them, and you as yourself`() {
         val room = RoomState(selfParticipant = me)
         assertEquals("Ada (you)", memberName(room, tile(me, "Ada")))

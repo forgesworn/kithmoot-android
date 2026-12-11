@@ -3,6 +3,9 @@ package dev.forgesworn.kithmoot.media
 import android.content.Context
 import dev.forgesworn.kithmoot.storage.EncryptedRoomStorage
 import java.util.Locale
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * The STUN servers a person chose for calls on this device. Explicit device
@@ -47,9 +50,15 @@ internal class CallStunConfig private constructor(val urls: List<String>) {
 
 /** Keystore-encrypted, excluded from backups. Call only on an IO dispatcher. */
 internal class CallStunStore(context: Context) {
+    companion object {
+        private val changes = MutableStateFlow(0)
+        val saves = changes.asStateFlow()
+    }
+
     private val storage = EncryptedRoomStorage(context, "kithmoot.call-stun.v1", 4096)
     fun read(): CallStunConfig? = storage.read()?.let(CallStunConfig::decode)
     fun save(value: CallStunConfig?) {
         if (value == null) storage.reset() else storage.write(value.encode())
+        changes.update { it + 1 }
     }
 }
