@@ -250,6 +250,7 @@ import dev.forgesworn.kithmoot.media.effects.FacePrivacyMode
 import dev.forgesworn.kithmoot.media.effects.SeaScene
 import dev.forgesworn.kithmoot.media.effects.SharedPreferencesBackgroundStore
 import dev.forgesworn.kithmoot.media.LocalMedia
+import dev.forgesworn.kithmoot.media.ScreenShareRedaction
 import dev.forgesworn.kithmoot.media.LocalTrack
 import dev.forgesworn.kithmoot.media.SharedPreferencesVolumeStore
 import dev.forgesworn.kithmoot.media.WebRtcEngine
@@ -2735,6 +2736,9 @@ class RoomViewModel @JvmOverloads constructor(
     }
     /** Screen-share drawing, received over signalling. See session/RoomSession.kt
      *  `annotations` and ui/room/ShareMarks.kt. Reset with the session in [closeSession]. */
+    private val _screenRedaction = MutableStateFlow<ScreenShareRedaction?>(null)
+    internal val screenRedaction = _screenRedaction.asStateFlow()
+    private var screenShareStart: Job? = null
     private val shareDrawingOverlay by lazy { dev.forgesworn.kithmoot.drawing.ShareDrawingOverlay(getApplication()) }
     private var shareMarks = ShareMarks()
     private var marksTicker: Job? = null
@@ -11603,16 +11607,17 @@ class RoomViewModel @JvmOverloads constructor(
      * projection at all unless a `mediaProjection` service is already running,
      * and the failure is a `SecurityException` rather than a null.
      */
-    fun startScreenShare(permission: Intent, shareAudio: Boolean = true) {
+    fun startScreenShare(permission: Intent, shareAudio: Boolean = true, redact: Boolean = false) {
         if (!_room.value.mediaRunning) return
         if (!_room.value.meetingSpeaker) return note(MEETING_LOCKED)
         val media = engine?.localMedia ?: return note(mediaMissing())
+        if (media.localScreenTrack != null || screenShareStart?.isActive == true) return
         val scope = sessionScope ?: return
         val live = session
         media.onScreenContent = { width, height, visible ->
             if (engine?.localMedia === media && session === live) shareDrawingOverlay.content(width, height, visible)
         }
-        scope.launch {
+        screenShareStart = scope.launch {
             ScreenShareService.start(getApplication())
             val running = withTimeoutOrNull(5_000) { ScreenShareService.running.first { it } }
             if (running != true) {
@@ -11620,13 +11625,13 @@ class RoomViewModel @JvmOverloads constructor(
                 return@launch note("Android would not start the screen-sharing notification.")
             }
             val started = withContext(Dispatchers.Default) { synchronized(mediaControlLock) { runCatching {
-                check(_room.value.mediaRunning && engine?.localMedia === media) { "The call has ended." }
-                media.startScreenShare(permission, shareAudio)
+                check(_room.value.mediaRunning && engine?.localMedia === media && session === live) { "The call has ended." }
+                media.startScreenShare(permission, shareAudio, redact)
             } } }
             if (started.getOrNull() == null) {
                 ScreenShareService.stop(getApplication())
                 note("Screen sharing did not start: " + (started.exceptionOrNull()?.message ?: "the capture was refused"))
-            } else if (session === live && engine?.localMedia === media) {
+            } else if (!redact && session === live && engine?.localMedia === media) {
                 val id = started.getOrThrow()!!.id()
                 shareDrawingOverlay.start(id,
                     draw = { annotation -> if (session === live && media.localScreenTrack?.id() == id) drawOnShare(annotation) },
@@ -14694,12 +14699,14 @@ class RoomViewModel @JvmOverloads constructor(
     // --- internals -----------------------------------------------------------
 
     private fun onLocalTracks(tracks: List<LocalTrack>) {
-        if (tracks.none { it.role == Roles.SCREEN }) shareDrawingOverlay.close()
+        val screenOn = tracks.any { it.role == Roles.SCREEN }
+        _screenRedaction.value = if (screenOn) engine?.localMedia?.screenRedaction else null
+        if (!screenOn) shareDrawingOverlay.close()
         _room.update { it.copy(
             micOn = tracks.any { it.microphoneOn },
             micMuted = tracks.any { it.microphoneOn && it.microphoneMuted },
             cameraOn = tracks.any { it.role == Roles.CAMERA },
-            screenOn = tracks.any { it.role == Roles.SCREEN },
+            screenOn = screenOn,
         ) }
         // The self-heal the web client does in `publishActiveTracks`: a device
         // with something live that is not saying which call it is on is the

@@ -118,11 +118,20 @@ fun CallDock(call: RoomState, onToggleMic: () -> Unit, onBack: () -> Unit, onLea
 /** Visible during a share, including when the call bar hides or chat is open. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun CallSharingStatus(call: RoomState, onStop: (() -> Unit)?, modifier: Modifier = Modifier, includeRemote: Boolean = true) {
+internal fun CallSharingStatus(
+    call: RoomState,
+    onStop: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    includeRemote: Boolean = true,
+    redactionShowing: Boolean? = null,
+    onEditRedaction: (() -> Unit)? = null,
+) {
     if (!call.onCall) return
     val share = if (includeRemote && !call.screenOn) stageableShare(call.tiles, call.selfDevice) else null
     val sharer = share?.let { item -> call.tiles.firstOrNull { it.participant == item.participant } }
     val text = when {
+        call.screenOn && redactionShowing == false -> "Your screen share is covered"
+        call.screenOn && redactionShowing == true -> "You’re sharing with redaction"
         call.screenOn -> "You’re sharing your screen"
         sharer?.isSelf == true -> "You’re sharing from another device"
         sharer != null -> "${ownName(sharer, if (call.profilesEnabled) call.profiles else emptyMap(), sharer.participant) ?: NAMELESS} is sharing their screen"
@@ -134,6 +143,9 @@ internal fun CallSharingStatus(call: RoomState, onStop: (() -> Unit)?, modifier:
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(text, Modifier.align(Alignment.CenterVertically).padding(vertical = 6.dp),
                 style = MaterialTheme.typography.bodyMedium)
+            if (call.screenOn && onEditRedaction != null) TextButton(
+                onClick = onEditRedaction, modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text("Edit redaction") }
             if (call.screenOn && onStop != null) TextButton(onClick = onStop, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("Stop sharing")
             }

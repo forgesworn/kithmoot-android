@@ -1,3 +1,13 @@
+## 0.6.240 (263) — Screen-share redaction
+
+In a call, open **Share** and turn on **Redact part of the picture**. The
+audience sees a cover while you make a private preview and choose what to
+hide. Select **Show my share** to reveal the approved picture. **Edit
+redaction**, a rotation or a capture resize covers the share again until
+you approve a fresh preview.
+
+Protected shares leave device audio off. You can still use your microphone.
+
 ## 0.6.239 (262) — Board window, voice masking and invitation-room controls
 
 - Tap the Board and choose **Open board in a window** to keep editing alongside

@@ -1,6 +1,8 @@
 package dev.forgesworn.kithmoot.ui
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -12,8 +14,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.statusBarsPadding
 
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
 
 import android.Manifest
 import android.app.Activity
@@ -71,6 +71,7 @@ import dev.forgesworn.kithmoot.ui.room.ChatPane
 import dev.forgesworn.kithmoot.ui.room.ContactCardsSheet
 import dev.forgesworn.kithmoot.ui.room.NodePollDialog
 import dev.forgesworn.kithmoot.ui.room.RoomScreen
+import dev.forgesworn.kithmoot.ui.room.ScreenRedactionEditor
 import dev.forgesworn.kithmoot.ui.room.RoomBoardEditor
 import dev.forgesworn.kithmoot.ui.room.RoomBoardSaveLauncher
 import dev.forgesworn.kithmoot.ui.room.RoomBoardWindowActivity
@@ -518,7 +519,13 @@ fun KithMootApp(
     var searchOpen by remember { mutableStateOf(false) }
     var shareOptions by remember { mutableStateOf(false) }
     var shareDeviceSound by remember { mutableStateOf(true) }
-    var requestedScreenAudio by remember { mutableStateOf(true) }
+    var redactShare by remember { mutableStateOf(false) }
+    var requestedScreenAudio by rememberSaveable { mutableStateOf(true) }
+    var requestedScreenRedaction by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val screenRedaction by model.screenRedaction.collectAsState()
+    val redaction = screenRedaction
+    val redactionState = if (redaction == null) null else redaction.state.collectAsState().value
+    var redactionEditorOpen by remember(redaction) { mutableStateOf(redaction != null) }
     var cardsOpen by remember { mutableStateOf(false) }
     var expandedScreen by remember { mutableStateOf<dev.forgesworn.kithmoot.ui.room.SharedScreen?>(null) }
 
@@ -679,8 +686,10 @@ fun KithMootApp(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         val data = result.data
-        if (result.resultCode == Activity.RESULT_OK && data != null) {
-            model.startScreenShare(data, requestedScreenAudio)
+        val redact = requestedScreenRedaction
+        requestedScreenRedaction = null
+        if (result.resultCode == Activity.RESULT_OK && data != null && redact != null) {
+            model.startScreenShare(data, requestedScreenAudio, redact)
         } else {
             model.screenShareDeclined()
         }
@@ -695,20 +704,24 @@ fun KithMootApp(
     }
 
     /** Asks Android for screen-capture consent. Notifications first, or the service cannot show one. */
-    fun beginScreenShare() {
-        requestedScreenAudio = shareDeviceSound
+    fun beginScreenShare(redact: Boolean, shareAudio: Boolean) {
+        val includeSound = shareAudio && !redact
         val capture = {
             val manager = context.getSystemService(MediaProjectionManager::class.java)
             if (manager == null) {
                 model.showNotice("This device has no screen capture.")
             } else {
-                val request = { projection.launch(manager.createScreenCaptureIntent()) }
-                if (android.provider.Settings.canDrawOverlays(context)) request()
+                val request = {
+                    requestedScreenRedaction = redact
+                    requestedScreenAudio = includeSound
+                    projection.launch(manager.createScreenCaptureIntent())
+                }
+                if (redact || android.provider.Settings.canDrawOverlays(context)) request()
                 else { pendingDrawingShare = request; askDrawingOverlay = true }
             }
         }
         val launch = {
-            if (!requestedScreenAudio) capture() else asker.ask(PermissionAsk(
+            if (!includeSound) capture() else asker.ask(PermissionAsk(
                 permission = Manifest.permission.RECORD_AUDIO,
                 title = "Share app sound",
                 why = "Android requires audio recording permission to share sound from apps that allow capture. Your microphone stays under its own call control.",
@@ -750,19 +763,32 @@ fun KithMootApp(
 
     fun requestScreenShare() { shareOptions = true }
     if (shareOptions && stage == Stage.ROOM) {
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { shareOptions = false },
-            title = { androidx.compose.material3.Text("Share your screen") },
+            title = { Text("Share your screen") },
             text = {
                 androidx.compose.foundation.layout.Column {
-                    androidx.compose.material3.Text("Include device sound from apps that allow capture. This can include other apps' sound when you share a single app. Your microphone has its own call control.")
-                    androidx.compose.material3.Switch(checked = shareDeviceSound, onCheckedChange = { shareDeviceSound = it },
-                        modifier = Modifier.semantics { contentDescription = "Share device sound" })
+                    ShareOption("Redact part of the picture", redactShare, { redactShare = it })
+                    if (redactShare) {
+                        Text("Everyone sees a cover until you choose what to hide. Device sound and drawing overlays are off for this share.")
+                    } else {
+                        ShareOption("Share device sound", shareDeviceSound, { shareDeviceSound = it })
+                        Text("This can include sound from other apps when you share a single app. Your microphone has its own call control.")
+                    }
                 }
             },
-            confirmButton = { androidx.compose.material3.TextButton(onClick = { shareOptions = false; beginScreenShare() }) { androidx.compose.material3.Text("Choose screen or app") } },
-            dismissButton = { androidx.compose.material3.TextButton(onClick = { shareOptions = false }) { androidx.compose.material3.Text("Cancel") } },
+            confirmButton = { TextButton(onClick = {
+                shareOptions = false
+                beginScreenShare(redactShare, shareDeviceSound)
+            }) { Text("Choose screen or app") } },
+            dismissButton = { TextButton(onClick = { shareOptions = false }) { Text("Cancel") } },
         )
+    }
+
+    if (redaction != null && redactionEditorOpen && stage == Stage.ROOM &&
+        !lockedCallOnly && !inPictureInPicture && !callAnswering
+    ) {
+        ScreenRedactionEditor(redaction, onClose = { redactionEditorOpen = false })
     }
 
     LaunchedEffect(stage) { if (stage != Stage.ROOM) { expandedScreen = null; searchOpen = false } }
@@ -1395,6 +1421,14 @@ fun KithMootApp(
                         if (roomState.screenOn) model.stopScreenShare() else if (model.mayShareScreen()) requestScreenShare()
                     },
                     onExpandScreen = { expandedScreen = it },
+                    shareRedactionShowing = redactionState?.showing,
+                    onEditShareRedaction = redaction?.takeUnless { lockedCallOnly || callAnswering }?.let { controller ->
+                        {
+                            controller.hide()
+                            expandedScreen = null
+                            redactionEditorOpen = true
+                        }
+                    },
                     onAddDevice = model::mintPairingLink,
                     onRenewRoomAccess = model::renewRoomAccess,
                     onStartPrivateConversation = model::startPrivateConversation,
@@ -1711,5 +1745,17 @@ private fun NoChatOpen(modifier: Modifier) {
     Box(modifier.background(MaterialTheme.colorScheme.background), contentAlignment = androidx.compose.ui.Alignment.Center) {
         androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(dev.forgesworn.kithmoot.R.drawable.brand_artwork), null,
             Modifier.size(96.dp).graphicsLayer { alpha = 0.35f })
+    }
+}
+
+@Composable
+private fun ShareOption(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange),
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.weight(1f))
+        androidx.compose.material3.Switch(checked = checked, onCheckedChange = null)
     }
 }
