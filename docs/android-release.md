@@ -6,6 +6,15 @@ levels turn green as you go, including levels you set up in advance. Preview
 any level for the reason it matters, the settings to open, and a prompt you
 can copy for help with the next step.
 
+## 0.6.244 (267) — A clearer poll card in chat
+
+Tap **Poll** beside the room chat composer. Add your own choices or start
+with **Yes** and **No** and edit them before posting.
+
+The poll stays in the conversation. Its results show a bar and vote count
+for each choice, highlight your vote and show the total. Tap another choice
+to change your vote or use **Share results** to send the current tally.
+
 ## 0.6.242 (265) — Device and room privacy scores
 
 Tap the score in navigation for the device breakdown, or tap the score
