@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -181,14 +182,18 @@ internal fun roomPrivacyChecks(
 }
 
 @Composable
-private fun RoomPrivacyScore(checks: List<RoomPrivacyCheck>) {
-    val score = checks.sumOf { it.points }
+private fun RoomPrivacyScore(score: Int) {
     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Room privacy score · $score / 100", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         LinearProgressIndicator(progress = { score / 100f }, modifier = Modifier.fillMaxWidth(),
             color = Color.hsl(4f + score * 1.26f, .68f, .45f))
-        Text("This room starts with credit for encrypted messages. Who can join, what activity is visible and where room traffic goes affect the rest of its score.",
-            style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun RoomPrivacyBreakdown(checks: List<RoomPrivacyCheck>) {
+    InfoHeading("How this room is scored")
+    Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (check in checks) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(check.label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -196,7 +201,6 @@ private fun RoomPrivacyScore(checks: List<RoomPrivacyCheck>) {
             }
             Text(check.detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        HorizontalDivider()
     }
 }
 
@@ -237,8 +241,10 @@ internal fun RoomInfo(
     name: @Composable () -> Unit,
     authority: @Composable () -> Unit,
     modifier: Modifier = Modifier,
-    privacyChecks: List<RoomPrivacyCheck> = roomPrivacyChecks(state),
+    privacyChecks: List<RoomPrivacyCheck>,
 ) {
+    val score = privacyChecks.sumOf { it.points }
+    val scrollState = key(page) { rememberScrollState() }
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { if (page == RoomInfoPage.MAIN) onClose() else onPage(RoomInfoPage.MAIN) }) {
@@ -248,17 +254,18 @@ internal fun RoomInfo(
         }
         // The invite page scrolls itself, so it takes the space as it is.
         if (page == RoomInfoPage.INVITE) Box(Modifier.fillMaxWidth().weight(1f).navigationBarsPadding()) { invite() }
-        else Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding()
+        else Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scrollState).navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             when (page) {
                 RoomInfoPage.INVITE -> Unit
                 RoomInfoPage.PRIVACY -> {
-                    RoomPrivacyScore(privacyChecks)
+                    RoomPrivacyScore(score)
                     privacy()
+                    RoomPrivacyBreakdown(privacyChecks)
                 }
                 RoomInfoPage.NAME -> name()
                 RoomInfoPage.MAIN -> MainPage(state, onPage, callLabel, onCall, onInvite, onSearch, onBoard, onAllBoards, boardNeedsYou, canRename,
-                    onMessagePrivately, onAddDevice, onRenewRoomAccess, onOpenCards, onLeave, authority)
+                    onMessagePrivately, onAddDevice, onRenewRoomAccess, onOpenCards, onLeave, score, authority)
             }
         }
     }
@@ -281,6 +288,7 @@ private fun MainPage(
     onRenewRoomAccess: (() -> Unit)?,
     onOpenCards: (() -> Unit)?,
     onLeave: () -> Unit,
+    privacyScore: Int,
     authority: @Composable () -> Unit,
 ) {
     // Who: the room's picture, name, who is here and who may join.
@@ -323,7 +331,6 @@ private fun MainPage(
     if (onBoard != null) InfoRow(Icons.Outlined.ViewKanban, "Board", if (boardNeedsYou > 0) "$boardNeedsYou need${if (boardNeedsYou == 1) "s" else ""} you" else "", onBoard)
     if (onAllBoards != null) InfoRow(Icons.Outlined.ViewKanban, if (onBoard != null) "All boards" else "Boards", "Every room's tasks, in one place", onAllBoards)
     if (onInvite != null) InfoRow(Icons.Outlined.Link, RoomInfoPage.INVITE.title, "") { onPage(RoomInfoPage.INVITE) }
-    val privacyScore = roomPrivacyChecks(state).sumOf { it.points }
     InfoRow(Icons.Outlined.Lock, RoomInfoPage.PRIVACY.title, "${roomInfoRoute(state)}\nRoom privacy score $privacyScore / 100") {
         onPage(RoomInfoPage.PRIVACY)
     }

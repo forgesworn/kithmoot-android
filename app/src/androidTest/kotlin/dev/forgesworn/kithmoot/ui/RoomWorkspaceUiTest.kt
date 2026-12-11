@@ -20,6 +20,7 @@ import dev.forgesworn.kithmoot.MainActivity
 import dev.forgesworn.kithmoot.session.ChatMessage
 import dev.forgesworn.kithmoot.ui.room.ChatPane
 import dev.forgesworn.kithmoot.ui.room.RoomScreen
+import dev.forgesworn.kithmoot.ui.settings.CallPrivacy
 import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -47,7 +48,7 @@ class RoomWorkspaceUiTest {
                 activity.setContent {
                     KithMootTheme {
                         RoomScreen(
-                            state = state, videos = emptyMap(), eglBase = null,
+                            state = state, videos = emptyMap(), eglBase = null, callPrivacy = CallPrivacy(hideIp = true),
                             onToggleMic = { mediaRequests++ }, onToggleAgentsMayHear = { mediaRequests++ },
                             onToggleCamera = { mediaRequests++ }, onSwitchCamera = {},
                             onToggleScreenShare = { mediaRequests++ }, onAddDevice = {},
@@ -68,6 +69,14 @@ class RoomWorkspaceUiTest {
             val viewport = messageList.fetchSemanticsNode().boundsInRoot
             val screen = ui.onRoot().fetchSemanticsNode().boundsInRoot
             assertTrue("Conversation should occupy most of the room screen", viewport.height > screen.height * 0.60f)
+            // Encrypted messages (30), restricted membership (15), hidden peer
+            // IP (6) and no separate STUN discovery (3) score 54 on this route.
+            ui.onNodeWithContentDescription("Room privacy score 54 out of 100").performClick()
+            ui.onNodeWithText("Room privacy score · 54 / 100").assertIsDisplayed()
+            ui.onNodeWithText("Private history check").assertIsDisplayed()
+            ui.onNodeWithContentDescription("Back").performClick()
+            ui.onNodeWithText("Room privacy score 54 / 100", substring = true).assertIsDisplayed()
+            ui.onNodeWithContentDescription("Close room info").performClick()
             ui.onNodeWithTag(dev.forgesworn.kithmoot.ui.room.ROOM_TITLE_TAG).performClick()
             ui.onNodeWithText("Privacy and connection").performClick()
             ui.onNodeWithText("Private history check").assertIsDisplayed()
