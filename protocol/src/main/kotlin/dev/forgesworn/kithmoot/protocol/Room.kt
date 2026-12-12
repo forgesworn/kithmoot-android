@@ -43,16 +43,22 @@ fun deriveRoom(secret: ByteArray): Room {
     return Room(roomId, roomKey)
 }
 
-/** What a join URL carries: the room secret, relay hints, and an optional gate. */
-class JoinPayload(val secret: ByteArray, val relays: List<String>, val policy: RoomPolicy?) {
+/** What a join URL carries: the room secret, relay hints, and optional access policy and name. */
+class JoinPayload(
+    val secret: ByteArray,
+    val relays: List<String>,
+    val policy: RoomPolicy?,
+    val name: String? = null,
+) {
     override fun equals(other: Any?): Boolean =
         other is JoinPayload &&
             secret.contentEquals(other.secret) &&
             relays == other.relays &&
-            policy == other.policy
+            policy == other.policy &&
+            name == other.name
 
     override fun hashCode(): Int =
-        (31 * secret.contentHashCode() + relays.hashCode()) * 31 + (policy?.hashCode() ?: 0)
+        ((31 * secret.contentHashCode() + relays.hashCode()) * 31 + (policy?.hashCode() ?: 0)) * 31 + (name?.hashCode() ?: 0)
 
     override fun toString(): String = "JoinPayload(secret=<32 bytes>, relays=$relays, policy=$policy)"
 }
@@ -67,12 +73,14 @@ fun encodeJoinUrl(
     secret: ByteArray,
     relays: List<String>,
     policy: RoomPolicy? = null,
+    name: String? = null,
 ): String {
     require(secret.size == 32) { "a room secret is 32 bytes" }
     val payload = buildJsonObject {
         put("s", base64UrlEncode(secret))
         put("r", buildJsonArray { for (relay in relays) add(JsonPrimitive(relay)) })
         if (policy != null) put("a", policy.toJson())
+        DisplayName.sanitise(name)?.let { put("n", it) }
     }
     val fragment = base64UrlEncode(payload.toString().toByteArray(Charsets.UTF_8))
     return "$base#$fragment"
@@ -119,7 +127,8 @@ fun decodeJoinUrl(url: String): JoinPayload {
         RoomPolicy.fromJson(json)
             ?: throw JoinUrlException("join URL carries an access policy at an unknown tier")
     }
-    return JoinPayload(secret, relays, policy)
+    val name = DisplayName.sanitise((payload["n"] as? JsonPrimitive)?.takeIf { it.isString }?.content)
+    return JoinPayload(secret, relays, policy, name)
 }
 
 internal fun base64UrlEncode(bytes: ByteArray): String =
