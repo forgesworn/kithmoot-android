@@ -119,14 +119,15 @@ internal fun ScreenRedactionEditor(controller: ScreenShareRedaction, onClose: ()
                     if (tiles.isNotEmpty()) {
                         Text("What the room will see")
                         CompositionPreview(preview, tiles)
+                        Text("After you start, return to your split-screen apps within five seconds. Your share stays covered while you switch.")
                     }
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = close) { Text("Keep covered") }
                     Button(
                         enabled = preview != null && (if (compose) tiles.isNotEmpty() else draft.isNotEmpty() && draft.all { it.valid }),
-                        onClick = { if (preview != null && controller.show(preview, draft)) onClose() },
-                    ) { Text("Show my share") }
+                        onClick = { if (preview != null && controller.show(preview, draft, if (compose) 5_000 else 0)) onClose() },
+                    ) { Text(if (compose) "Show in 5 seconds" else "Show my share") }
                 }
             }
         }

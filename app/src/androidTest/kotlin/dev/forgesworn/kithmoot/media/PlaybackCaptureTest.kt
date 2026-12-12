@@ -83,7 +83,8 @@ class PlaybackCaptureTest {
                 }
             }
         }
-        val capture = ScreenShareRedaction(receiver, readDisplayRotation = { 0 }, composeAreas = true)
+        var now = 0L
+        val capture = ScreenShareRedaction(receiver, readDisplayRotation = { 0 }, composeAreas = true, elapsedRealtime = { now })
         val masked = Triple(setOf(32), setOf(128), setOf(128))
         val raw = JavaI420Buffer.allocate(128, 64)
         val frame = VideoFrame(raw, 0, 0)
@@ -105,13 +106,36 @@ class PlaybackCaptureTest {
             capture.onFrameCaptured(frame)
             assertEquals(masked, frames.single())
             val preview = checkNotNull(capture.preview.value)
-            assertTrue(capture.show(preview, listOf(ScreenMask(0f, 0f, .25f, 1f), ScreenMask(.75f, 0f, 1f, 1f))))
+            val areas = listOf(ScreenMask(0f, 0f, .25f, 1f), ScreenMask(.75f, 0f, 1f, 1f))
+            assertTrue(capture.show(preview, areas, delayMillis = 5_000))
+            now += 4_999
+            capture.onFrameCaptured(frame)
+            assertEquals("The share stays covered while switching windows", masked, frames.last())
+            now++
             capture.onFrameCaptured(frame)
             assertEquals(Triple(setOf(32, 67, 183), setOf(128, 42, 99), setOf(128, 77, 151)), frames.last())
-            capture.sourceChanging()
+
+            val revision = capture.sourceChanging()
             capture.onFrameCaptured(frame)
-            assertEquals(masked, frames.last())
-            assertFalse(capture.show(preview, listOf(ScreenMask(0f, 0f, .25f, 1f), ScreenMask(.75f, 0f, 1f, 1f))))
+            assertEquals("Resizing covers a live share", masked, frames.last())
+            assertFalse(capture.show(preview, areas))
+            capture.sourceReady(revision, 128 to 64)
+            capture.requestPreview(0)
+            capture.onFrameCaptured(frame)
+            assertTrue(capture.show(checkNotNull(capture.preview.value), areas, delayMillis = 5_000))
+            capture.hide()
+            now += 5_000
+            capture.onFrameCaptured(frame)
+            assertEquals("Covering again cancels the scheduled reveal", masked, frames.last())
+
+            capture.requestPreview(0)
+            capture.onFrameCaptured(frame)
+            assertTrue(capture.show(checkNotNull(capture.preview.value), areas, delayMillis = 5_000))
+            capture.sourceChanging()
+            now += 5_000
+            capture.onFrameCaptured(frame)
+            assertEquals("Resizing cancels the scheduled reveal", masked, frames.last())
+            assertFalse(capture.show(preview, areas))
         } finally {
             capture.onCapturerStopped()
             frame.release()
