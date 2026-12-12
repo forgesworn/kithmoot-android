@@ -389,6 +389,7 @@ import dev.forgesworn.kithmoot.ui.room.MarkAuthor
 import dev.forgesworn.kithmoot.ui.room.ShareMarks
 import dev.forgesworn.kithmoot.ui.room.shortId
 import dev.forgesworn.kithmoot.ui.room.roomLane
+import dev.forgesworn.kithmoot.ui.start.hasOwnName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.CoroutineStart
@@ -7099,6 +7100,8 @@ class RoomViewModel @JvmOverloads constructor(
         // own relays join them rather than standing in for them.
         val pooled = if (anonymous) relays else RoomRelays.atOpen(payload.relays, listOf(ownRelays))
         val roomRelays = if (anonymous) emptyList() else invitationRelaysFrom(payload.relays)
+        val linkName = payload.name?.takeUnless { isDmPolicy(payload.policy) }
+        val canonicalUrl = encodeJoinUrl(selectedWebApp.joinBase, payload.secret, relays, payload.policy, name = linkName)
         val at = epochSeconds()
 
         // A pairing link carries a device key and a credential, so this device
@@ -7125,15 +7128,21 @@ class RoomViewModel @JvmOverloads constructor(
                 pooled,
                 secondary,
                 secondary = true,
-                joinUrl = encodeJoinUrl(selectedWebApp.joinBase, payload.secret, relays, payload.policy),
+                joinUrl = canonicalUrl,
                 policy = payload.policy,
+                localName = linkName.orEmpty(),
                 anonymous = anonymous,
                 roomRelays = roomRelays,
             )
             return
         }
 
-        savedRooms.get(derived.roomId)?.let { openSaved(it); return }
+        savedRooms.get(derived.roomId)?.let { saved ->
+            val unnamedLegacyRoom = saved.nodeRoom == null && saved.invitation == null && saved.sharedName == null &&
+                !isDmPolicy(saved.policy) && !hasOwnName(saved.name, saved.id)
+            openSaved(if (unnamedLegacyRoom && linkName != null) saved.renamed(linkName) else saved)
+            return
+        }
         val primary = if (anonymous) localPrimary(derived.roomId, at) else primaryFor(derived.roomId, at)
         open(
             derived,
@@ -7141,8 +7150,9 @@ class RoomViewModel @JvmOverloads constructor(
             pooled,
             primary,
             secondary = primary is SecondaryIdentity,
-            joinUrl = encodeJoinUrl(selectedWebApp.joinBase, payload.secret, relays, payload.policy),
+            joinUrl = canonicalUrl,
             policy = payload.policy,
+            localName = linkName.orEmpty(),
             anonymous = anonymous,
             roomRelays = roomRelays,
         )
@@ -11624,7 +11634,7 @@ class RoomViewModel @JvmOverloads constructor(
      * projection at all unless a `mediaProjection` service is already running,
      * and the failure is a `SecurityException` rather than a null.
      */
-    fun startScreenShare(permission: Intent, shareAudio: Boolean = true, redact: Boolean = false) {
+    fun startScreenShare(permission: Intent, shareAudio: Boolean = true, redact: Boolean = false, composeAreas: Boolean = false) {
         if (!_room.value.mediaRunning) return
         if (!_room.value.meetingSpeaker) return note(MEETING_LOCKED)
         val media = engine?.localMedia ?: return note(mediaMissing())
@@ -11643,12 +11653,12 @@ class RoomViewModel @JvmOverloads constructor(
             }
             val started = withContext(Dispatchers.Default) { synchronized(mediaControlLock) { runCatching {
                 check(_room.value.mediaRunning && engine?.localMedia === media && session === live) { "The call has ended." }
-                media.startScreenShare(permission, shareAudio, redact)
+                media.startScreenShare(permission, shareAudio, redact, composeAreas)
             } } }
             if (started.getOrNull() == null) {
                 ScreenShareService.stop(getApplication())
                 note("Screen sharing did not start: " + (started.exceptionOrNull()?.message ?: "the capture was refused"))
-            } else if (!redact && session === live && engine?.localMedia === media) {
+            } else if (!redact && !composeAreas && session === live && engine?.localMedia === media) {
                 val id = started.getOrThrow()!!.id()
                 shareDrawingOverlay.start(id,
                     draw = { annotation -> if (session === live && media.localScreenTrack?.id() == id) drawOnShare(annotation) },

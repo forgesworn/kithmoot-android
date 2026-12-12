@@ -1,3 +1,11 @@
+## 0.6.247 (270) — Share selected screen areas
+
+Choose **Combine screen areas** when sharing your screen to put two to four
+marked areas in one view. Preview the layout before sharing it. Rotate or
+resize the source and your share stays covered until you approve a new layout.
+
+An older web invite can fill in a missing room title when you open it on Android.
+
 ## 0.6.246 (269) — Easier-to-read chat polls
 
 Chat polls have a clearer question, aligned vote counts and result bars.

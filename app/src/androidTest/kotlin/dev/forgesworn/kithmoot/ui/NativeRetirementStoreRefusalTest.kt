@@ -9,6 +9,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.forgesworn.kithmoot.crypto.Digests
 import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.epoch.RoomRekeyBinding
+import dev.forgesworn.kithmoot.notifications.ActiveRoomRegistry
 import dev.forgesworn.kithmoot.protocol.*
 import dev.forgesworn.kithmoot.storage.NativeKeeperVault
 import kotlinx.coroutines.*
@@ -75,10 +76,12 @@ class NativeRetirementStoreRefusalTest {
             }
             assertFalse(f.model.room.value.canShareInvitation)
             assertTrue(f.model.room.value.joinUrl.isEmpty())
+            assertTrue("The foreground room holds its open mark", ActiveRoomRegistry.isOpen(saved.id))
             f.main { f.model.leave() }
-            NativeHostFixture.await("retired source owner actually releases its lease") {
+            // The room's open mark is released after its final background inbox write.
+            NativeHostFixture.await("retired source and its inbox finish closing") {
                 f.model.stage.value == Stage.START && !f.model.start.value.busy &&
-                    f.radios.all { it.closed } && runCatching {
+                    !ActiveRoomRegistry.isOpen(saved.id) && f.radios.all { it.closed } && runCatching {
                         NativeKeeperVault.forSavedRoom(f.app, saved).open().use { it.courierReady() }
                     }.getOrDefault(false)
             }
