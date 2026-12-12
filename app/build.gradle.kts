@@ -1,4 +1,5 @@
 import com.android.build.api.artifact.SingleArtifact
+import groovy.json.JsonOutput
 import java.security.MessageDigest
 
 plugins {
@@ -164,6 +165,19 @@ android {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
     }
+
+    // Bundle just this APK's entry. An update offer may be newer or unavailable.
+    val releaseHistory = providers.fileContents(rootProject.layout.projectDirectory.file("docs/android-release.md"))
+        .asText.get().lines()
+    val heading = "## ${defaultConfig.versionName} (${defaultConfig.versionCode}) — "
+    val start = releaseHistory.indices.singleOrNull { releaseHistory[it].startsWith(heading) }
+        ?: error("Expected exactly one '$heading' entry in docs/android-release.md")
+    val title = releaseHistory[start].removePrefix(heading).trim()
+    val summary = releaseHistory.drop(start + 1).takeWhile { !it.startsWith("#") }
+        .joinToString("\n").trim().replace(Regex("(?<!\n)\n(?!\n)"), " ").replace("**", "")
+    require(title.isNotEmpty() && summary.isNotEmpty()) { "Missing title or summary for $heading" }
+    defaultConfig.buildConfigField("String", "INSTALLED_RELEASE_TITLE", JsonOutput.toJson(title))
+    defaultConfig.buildConfigField("String", "INSTALLED_RELEASE_SUMMARY", JsonOutput.toJson(summary))
 
     buildTypes {
         debug {

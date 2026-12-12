@@ -53,6 +53,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -186,6 +187,8 @@ fun SettingsScreen(
     var choosing by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
     var focusPane by remember { mutableStateOf(false) }
+    val privacyPreview = rememberSaveable(state.account?.pubkey) { mutableStateOf<Int?>(null) }
+    var privacyDestination by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
 
     // A wide screen opens on a page rather than an empty pane.
     val shown = if (page == SettingsPage.ROOT && expanded) (if (signedIn) SettingsPage.ACCOUNT else SettingsPage.NOTIFICATIONS) else page
@@ -193,11 +196,20 @@ fun SettingsScreen(
     // Unsaved relay edits are not thrown away without a question, however the person leaves the list.
     fun guarded(action: () -> Unit) { if (shown == SettingsPage.RELAYS && editor.dirty) pending = action else action() }
     fun go(target: SettingsPage) = guarded { onPageChange(target) }
+    fun fromPrivacy(target: SettingsPage) = guarded {
+        privacyDestination = target
+        onPageChange(target)
+    }
+    val backToPrivacy = shown == privacyDestination
     fun up() {
+        if (backToPrivacy) {
+            guarded { privacyDestination = null; onPageChange(SettingsPage.PRIVACY) }
+            return
+        }
         val parent = shown.parent
         if (parent == null || (expanded && parent == SettingsPage.ROOT)) guarded(onBack) else go(parent)
     }
-    BackHandler(enabled = shown != SettingsPage.ROOT && (!expanded || shown.isThirdLevel)) { up() }
+    BackHandler(enabled = shown != SettingsPage.ROOT && (!expanded || shown.isThirdLevel || backToPrivacy)) { up() }
 
     // A page whose subject has gone (signed out from its own page, say) is not left on screen.
     LaunchedEffect(shown, state.account, state.retainedAccount, updates, developer, callRelay, publicCallRelays) {
@@ -223,7 +235,7 @@ fun SettingsScreen(
     val root: @Composable () -> Unit = {
         SettingsRoot(
             state, signIn, issues, callPath, notificationsAttention, updates, developer, selected = if (expanded) shown.section else null,
-            onOpen = { target -> focusPane = expanded; go(target) },
+            onOpen = { target -> guarded { privacyDestination = null; focusPane = expanded; onPageChange(target) } },
             onSignIn = { signIn.onRefreshSigners(); choosing = true },
         )
     }
@@ -244,12 +256,13 @@ fun SettingsScreen(
                     accountNetworkMode = state.accountNetworkMode, accountNetworkError = state.accountNetworkError, onAccountNetworkMode = onAccountNetworkMode,
                     // Named as their invitation named them, from what this phone holds; never looked up.
                     blocked = state.blockedHere.map { it.participant to (knownPersonName(state, it.participant) ?: dev.forgesworn.kithmoot.account.shortNpub(it.participant)) }.takeIf { state.account != null },
-                    onUnblock = onUnblock, hideIpOnCalls = state.hideIpOnCalls, onCalls = { go(SettingsPage.CALLS) },
+                    onUnblock = onUnblock, hideIpOnCalls = state.hideIpOnCalls, onCalls = { fromPrivacy(SettingsPage.CALLS) },
+                    onHideIpOnCalls = onHideIpOnCalls, preview = privacyPreview,
                     sendDeliveryReceipts = state.sendDeliveryReceipts, onSendDeliveryReceipts = onSendDeliveryReceipts,
-                    filesSummary = state.files.summary(), onFiles = { go(SettingsPage.FILES) },
+                    filesSummary = state.files.summary(), onFiles = { fromPrivacy(SettingsPage.FILES) },
                     privacyChecks = call?.let { privacyChecks(state, it) },
                     milestones = call?.let { devicePrivacyJourney(state, it) },
-                    onStun = { go(SettingsPage.CALL_ADVANCED) }, onRelays = { go(SettingsPage.RELAYS) })
+                    onStun = { fromPrivacy(SettingsPage.CALL_ADVANCED) }, onRelays = { fromPrivacy(SettingsPage.RELAYS) })
             }
             SettingsPage.FILES -> SettingsSection(null) {
                 dev.forgesworn.kithmoot.ui.room.WhereFilesGo(state.files, fileChoiceActions, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
@@ -290,7 +303,7 @@ fun SettingsScreen(
             list = { root() },
             pane = {
                 AnimatedContent(shown, transitionSpec = { fade() }, label = "settings page") { target ->
-                    PaneContent(settingsTitle(target), back = if (target.isThirdLevel) ({ up() }) else null, focus = focusPane, actions = { actions(target) }) { body(target) }
+                    PaneContent(settingsTitle(target), back = if (target.isThirdLevel || target == privacyDestination) ({ up() }) else null, focus = focusPane, actions = { actions(target) }) { body(target) }
                 }
             },
             onBack = { guarded(onBack) },

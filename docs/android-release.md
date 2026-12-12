@@ -13,6 +13,9 @@ Chat polls have a clearer question, aligned vote counts and result bars.
 A checkmark shows your current vote. Tap another choice to change it, or
 tap **Share results** to share the current tally.
 
+Pasted tables keep their columns in chat and scroll sideways when needed.
+Open **What’s new** in Settings to read the notes for this version offline.
+
 ## 0.6.245 (268) — Turn privacy up to 11
 
 Tap the dial in the app navigation to see what this device has configured,
