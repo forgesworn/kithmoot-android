@@ -7,6 +7,8 @@ import dev.forgesworn.kithmoot.protocol.RoomEpoch
 import dev.forgesworn.kithmoot.protocol.deriveEpoch
 import dev.forgesworn.kithmoot.relay.ActiveLinkRoute
 import dev.forgesworn.kithmoot.relay.LinkRelaySocketFactory
+import dev.forgesworn.kithmoot.relay.PublicationNotOfferedException
+import dev.forgesworn.kithmoot.relay.RoomTransport
 import dev.forgesworn.kithmoot.relay.RelaySocket
 import dev.forgesworn.kithmoot.relay.RelaySocketFactory
 import dev.forgesworn.kithmoot.relay.RelaySocketListener
@@ -321,6 +323,51 @@ class BackgroundDeliveryTest {
         assertEquals(FlushOutcome.SENT, flushPending(outbox, "epoch-1", relay.transport(), now = 1_060))
         assertEquals(listOf(event), relay.published)
         assertNull(outbox.pending())
+    }
+
+    @Test fun `background retry discards only expired or ambiguous events and keeps the draft`() = runBlocking {
+        fun event(text: String, vararg tags: List<String>) = Events.sign(ByteArray(32) { 3 }, KIND_CHAT, 1_000,
+            listOf(listOf("d", "epoch-1")) + tags, text)
+        val expired = event("expired", listOf("expiration", "1060"))
+        val future = listOf("expiration", "1061")
+        val ordinary = event("ordinary")
+        val live = event("live", future)
+        val outbox = PendingChatOutbox(MemoryStore(), "room", self, ordinary.pubkey, io = kotlin.coroutines.EmptyCoroutineContext)
+        outbox.openDraft().save("still writing")
+        for (item in listOf(expired, event("duplicate", future, future), event("missing", listOf("expiration")), ordinary, live)) {
+            outbox.retain("epoch-1", item)
+        }
+        val relay = FakeRelay()
+        relay.confirmsPublications = false
+        assertEquals(FlushOutcome.NOT_CONFIRMED, flushPending(outbox, "epoch-1", relay.transport(), now = 1_060))
+        assertEquals(listOf(ordinary, live), outbox.items().map { it.event })
+        relay.confirmsPublications = true
+        assertEquals(FlushOutcome.SENT, flushPending(outbox, "epoch-1", relay.transport(), now = 1_060))
+        assertEquals(listOf(ordinary, live), relay.published)
+        assertTrue(outbox.items().isEmpty())
+        assertEquals("still writing", outbox.openDraft().text)
+    }
+
+    @Test fun `a relay reconnecting at expiry cannot dispatch the retained event`() = runBlocking {
+        val event = Events.sign(ByteArray(32) { 3 }, KIND_CHAT, 1_000,
+            listOf(listOf("d", "epoch-1"), listOf("expiration", "1060")), "ciphertext")
+        val outbox = PendingChatOutbox(MemoryStore(), "room", self, event.pubkey, io = kotlin.coroutines.EmptyCoroutineContext)
+        outbox.retain("epoch-1", event)
+        val relay = FakeRelay()
+        var clock = 1_059L
+        val transport = object : RoomTransport by relay.transport() {
+            override suspend fun publishConfirmedGuarded(event: NostrEvent, generation: Long,
+                stillAllowed: () -> Boolean, timeoutMs: Long): Boolean {
+                assertTrue(stillAllowed())
+                clock++
+                assertFalse(stillAllowed())
+                throw PublicationNotOfferedException()
+            }
+        }
+        assertEquals(FlushOutcome.NOTHING, flushPending(outbox, "epoch-1", transport) { clock })
+        assertEquals(1_060L, clock)
+        assertTrue(relay.published.isEmpty())
+        assertTrue(outbox.items().isEmpty())
     }
 
     // B-J08
