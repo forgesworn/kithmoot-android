@@ -116,6 +116,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.forgesworn.kithmoot.ui.CallJoinAudio
 import dev.forgesworn.kithmoot.ui.RoomState
 import dev.forgesworn.kithmoot.ui.settings.SettingsSwitchRow
 import org.webrtc.EglBase
@@ -1290,7 +1291,13 @@ private fun RoomScreenContent(
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 Box(Modifier.weight(1f).fillMaxHeight().testTag("call-video-stage")) {
                     if (!state.mediaRunning) {
-                        Text("Join the call to see and hear everyone.", Modifier.align(Alignment.Center).padding(24.dp))
+                        val hint = when {
+                            state.pendingCallAudio == CallJoinAudio.WITHOUT_AUDIO -> "Joining with mic and sound off…"
+                            joinWithoutAudio != null -> "Using another device for sound? Join without audio to keep the mic and sound off here."
+                            else -> "Join the call to see and hear everyone."
+                        }
+                        Text(hint, Modifier.align(Alignment.Center).padding(24.dp),
+                            style = MaterialTheme.typography.bodyMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                         Column(
                             Modifier.align(Alignment.TopCenter).fillMaxWidth()
                                 .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))

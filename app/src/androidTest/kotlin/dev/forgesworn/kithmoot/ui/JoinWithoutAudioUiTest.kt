@@ -141,6 +141,7 @@ class JoinWithoutAudioUiTest {
         withRoom(largeText = true) {
             ui.onNodeWithText("Join call").assertIsDisplayed()
             ui.onNodeWithText("Join without audio").assertIsDisplayed()
+            ui.onNodeWithText("Using another device for sound?", substring = true).assertIsDisplayed()
             capture("quiet-join-large.png")
             ui.onNodeWithText("Join without audio").performClick()
             completeJoin()
