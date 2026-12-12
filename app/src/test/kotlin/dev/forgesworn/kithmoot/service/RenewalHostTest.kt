@@ -23,6 +23,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The paths through quiet renewal that end without renewing anything must still say so. */
@@ -181,6 +182,42 @@ class RenewalHostTest {
         assertEquals(listOf(listOf("Untitled test")), host.notified)
     }
 
+    private fun bunker(pubkey: String = me.pubkey) = NostrAccount(pubkey, "bunker", bunkerUri = "bunker://x")
+
+    @Test fun `a bunker on screen renews a room days before it would be at risk`() = runTest {
+        val host = FakeHost(Result.success(bunker()), quietSigner = null, expiresIn = RING_CREDENTIAL_RENEW_BELOW - 60)
+        assertEquals(RenewalOutcome(1), renewBunkerVia(host, me, now))
+        assertEquals(listOf(host.room.id), host.kept)
+        assertEquals(emptyList(), host.notified)
+    }
+
+    @Test fun `a bunker is not asked while nothing is due, or for an account that is not its own`() = runTest {
+        // TimedOutSigner stands for any contact at all: asking it would come back as an outcome.
+        val fresh = FakeHost(Result.success(bunker()), quietSigner = null, expiresIn = RING_CREDENTIAL_RENEW_BELOW + 60)
+        assertNull(renewBunkerVia(fresh, TimedOutSigner(key), now))
+        assertNull(renewBunkerVia(FakeHost(Result.success(nip55()), quietSigner = null), TimedOutSigner(key), now))
+        assertNull(renewBunkerVia(FakeHost(Result.success(bunker("f".repeat(64))), quietSigner = null), TimedOutSigner(key), now))
+        assertNull(renewBunkerVia(FakeHost(Result.success(null), quietSigner = null), TimedOutSigner(key), now))
+    }
+
+    @Test fun `a bunker that does not answer or refuses says why, without throwing`() = runTest {
+        val silent = FakeHost(Result.success(bunker()), quietSigner = null)
+        assertEquals("My Signet didn't answer. Open it, unlock it, then try again.", renewBunkerVia(silent, TimedOutSigner(key), now)!!.signerRefusal)
+        assertEquals(listOf("Untitled test"), silent.published!!.first.map { it.name }, "the banner stays")
+        val refusing = FakeHost(Result.success(bunker()), quietSigner = null)
+        assertEquals(RenewalOutcome(0, "The signer is locked."), renewBunkerVia(refusing, LockedSigner(key), now))
+    }
+
+    @Test fun `a renewal that is cancelled stops, and is not taken for a room that would not renew`() = runTest {
+        val host = FakeHost(Result.success(bunker()), quietSigner = null)
+        val cancelled = object : ParticipantSigner by me {
+            override suspend fun sign(kind: Int, createdAt: Long, tags: List<List<String>>, content: String): NostrEvent =
+                throw kotlinx.coroutines.CancellationException("gone")
+        }
+        kotlin.test.assertFailsWith<kotlinx.coroutines.CancellationException> { renewRooms(host, cancelled, now) }
+        assertNull(host.published)
+    }
+
     @Test fun `an account that cannot be read still says which rooms cannot ring`() = runTest {
         val host = FakeHost(Result.failure(IllegalStateException("storage")), quietSigner = me)
         renewQuietlyVia(host, now)
@@ -233,5 +270,53 @@ class RenewalHostTest {
         val on = FakeHost(Result.success(nip55()), quietSigner = null, ringOn = true, expiresIn = 3 * 86_400)
         settle(on, now, post = true)
         assertFalse(on.published!!.second)
+    }
+
+    @Test fun `a signer closing after sign out must not republish the previous account notice`() = runTest {
+        val host = FakeHost(Result.success(bunker()), quietSigner = null)
+        val closed = object : ParticipantSigner by me {
+            override suspend fun sign(kind: Int, createdAt: Long, tags: List<List<String>>, content: String): NostrEvent {
+                host.account = Result.success(null)
+                throw SignerException("The signer connection was closed.")
+            }
+        }
+        renewBunkerVia(host, closed, now)
+        assertTrue(host.notified.isEmpty(), "Published after sign-out: ${host.notified}")
+    }
+
+    @Test fun `a later room switched to nearby while signing the first is not sent to a bunker`() = runTest {
+        val base = FakeHost(Result.success(bunker()), quietSigner = null)
+        val second = savedRoom("Now nearby only")
+        var nearby = false
+        val host = object : RenewalHost by base {
+            override fun rooms(now: Long): RoomsReading {
+                val reading = requireNotNull(base.rooms(now))
+                val candidate = reading.rooms.values.single().second.copy(roomId = second.id, excluded = nearby)
+                return RoomsReading(true, reading.rooms + (second.id to (second to candidate)))
+            }
+        }
+        var calls = 0
+        val changing = object : ParticipantSigner by me {
+            override suspend fun sign(kind: Int, createdAt: Long, tags: List<List<String>>, content: String): NostrEvent {
+                calls++
+                nearby = true
+                return me.sign(kind, createdAt, tags, content)
+            }
+        }
+        renewBunkerVia(host, changing, now)
+        assertEquals(1, calls)
+    }
+
+
+    @Test fun switchingOffRingingWhileABunkerSignsDropsTheLateResponse() = runTest {
+        val host = FakeHost(Result.success(bunker()), quietSigner = null)
+        val slow = object : ParticipantSigner by me {
+            override suspend fun sign(kind: Int, createdAt: Long, tags: List<List<String>>, content: String): NostrEvent {
+                host.ringOn = false
+                return me.sign(kind, createdAt, tags, content)
+            }
+        }
+        assertEquals(0, renewBunkerVia(host, slow, now)!!.renewed)
+        assertTrue(host.kept.isEmpty())
     }
 }

@@ -26,6 +26,7 @@ import dev.forgesworn.kithmoot.storage.SAVED_CREDENTIAL_TTL
 import dev.forgesworn.kithmoot.storage.RoomRepository
 import dev.forgesworn.kithmoot.storage.RoomStorageException
 import dev.forgesworn.kithmoot.storage.SavedRoom
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -123,8 +124,10 @@ const val AT_RISK_SECONDS: Long = 2L * 60 * 60
  * notification is easy to dismiss, and then nothing else says calls cannot
  * ring this phone ([atRisk]).
  *
- * Bunker accounts are left alone: reaching one means a relay connection the
- * background listener does not otherwise make.
+ * Bunker accounts are left alone in the background: reaching one means a
+ * relay connection the background listener does not otherwise make. They are
+ * renewed while KithMoot is on screen instead, over the connection the signed-in
+ * account already has ([renewBunker]), from the same halfway point.
  */
 object CredentialRenewal {
     private const val TAG = "KithMootRenew"
@@ -172,6 +175,9 @@ object CredentialRenewal {
             lastBackgroundTry = now
         }
         val app = context.applicationContext as KithMootApplication
+        // A bunker is never asked here, so there is no turn to wait for: waiting for renewBunker's
+        // would hold the route gate for as long as the bunker takes to answer.
+        if (runCatching { app.accounts.load() }.getOrNull()?.method == "bunker") return refresh(app)
         // The same turn as renewWith: a tick and a tapped button never mint for one room at once.
         RoomRouteTransitions.stable { turn.withLock { renewQuietlyVia(AppHost(app), System.currentTimeMillis() / 1000) } }
     }
@@ -185,6 +191,17 @@ object CredentialRenewal {
         val app = context.applicationContext as KithMootApplication
         renewRooms(AppHost(app), signer, System.currentTimeMillis() / 1000)
     } }
+
+    /**
+     * Renews what is due with a bunker account's own [signer], while the person
+     * has KithMoot on screen. Null when nothing was due, so the signer was not
+     * asked. Outside [RoomRouteTransitions]: a bunker that does not answer takes
+     * minutes to give up, and nobody pressed anything that should wait for it.
+     */
+    suspend fun renewBunker(context: Context, signer: ParticipantSigner): RenewalOutcome? = turn.withLock {
+        val app = context.applicationContext as KithMootApplication
+        renewBunkerVia(AppHost(app), signer, System.currentTimeMillis() / 1000)
+    }
 
     private class AppHost(private val app: KithMootApplication) : RenewalHost {
         override fun account(): Result<NostrAccount?> = runCatching { app.accounts.load() }
@@ -339,6 +356,20 @@ internal suspend fun renewQuietlyVia(host: RenewalHost, now: Long) {
 }
 
 /**
+ * Renews what is due for a bunker account with the [signer] it is signed in
+ * with, when that is still the saved account. Null, with the signer not asked,
+ * when it is not a bunker or no room is due. A bunker that does not answer comes
+ * back as the outcome's refusal: nobody pressed a button to be told by exception.
+ */
+internal suspend fun renewBunkerVia(host: RenewalHost, signer: ParticipantSigner, now: Long): RenewalOutcome? {
+    val account = host.account().getOrNull() ?: return null
+    if (account.method != "bunker" || account.pubkey != signer.pubkey) return null
+    val reading = host.rooms(now) ?: return null
+    if (roomsDueForRenewal(reading.rooms.values.map { it.second }, signer.pubkey, now).isEmpty()) return null
+    return try { renewRooms(host, signer, now, recheckBunker = true) } catch (e: SignerTimeoutException) { RenewalOutcome(0, e.message) }
+}
+
+/**
  * What a renewal came to: how many rooms now keep a fresh credential, and
  * what the signer said when it would not sign. The quiet tries ignore it;
  * the button tells the person, so a signer that refuses every time is named
@@ -347,31 +378,49 @@ internal suspend fun renewQuietlyVia(host: RenewalHost, now: Long) {
 data class RenewalOutcome(val renewed: Int, val signerRefusal: String? = null)
 
 /** Renews every due room with [signer]; then settles. */
-internal suspend fun renewRooms(host: RenewalHost, signer: ParticipantSigner, now: Long): RenewalOutcome {
+internal suspend fun renewRooms(
+    host: RenewalHost, signer: ParticipantSigner, now: Long, recheckBunker: Boolean = false,
+): RenewalOutcome {
+    // Approval can take minutes outside the route lock. Check again after
+    // waiting and before asking about the next room.
+    fun currentBunkerRoom(id: String): SavedRoom? {
+        val account = host.account().getOrNull() ?: return null
+        if (account.method != "bunker" || account.pubkey != signer.pubkey) return null
+        val (saved, candidate) = host.rooms(now)?.rooms?.get(id) ?: return null
+        return saved.takeIf { id in roomsDueForRenewal(listOf(candidate), signer.pubkey, now) }
+    }
+    // An old signer can finish after sign-out or a change of persona.
+    fun updateNotice() {
+        settle(host, now, post = true, signer = if (recheckBunker) null else signer.pubkey)
+    }
+
     val reading = host.rooms(now) ?: return RenewalOutcome(0)
     var renewed = 0
     var refusal: String? = null
     for (id in roomsDueForRenewal(reading.rooms.values.map { it.second }, signer.pubkey, now)) {
-        val saved = reading.rooms[id]?.first ?: continue
+        val saved = (if (recheckBunker) currentBunkerRoom(id) else reading.rooms[id]?.first) ?: continue
         try {
             val identity = saved.identity(now, signer, RING_CREDENTIAL_TTL, RING_CREDENTIAL_RENEW_BELOW)
+            if (recheckBunker && currentBunkerRoom(id)?.devicePubkey != identity.devicePubkey) continue
             // Counted only once the room holds it: a credential signed but not kept changes nothing.
             if (host.keep(id, identity)) renewed++
             else Log.i("KithMootRenew", "room=${id.take(8)} signed but not kept")
         } catch (e: SignerTimeoutException) {
             // Settled first, so the banner and notice are right; the person who pressed the button is told.
-            settle(host, now, post = true, signer = signer.pubkey)
+            updateNotice()
             throw e
         } catch (e: SignerException) {
             // Locked, or no standing permission: the next chance will do. The reason is kept for the button.
-            Log.i("KithMootRenew", "room=${id.take(8)} not renewed: ${e.message}")
+            Log.i("KithMootRenew", "room=${id.take(8)} not renewed: ${e.javaClass.simpleName}")
             refusal = e.message
             break
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.i("KithMootRenew", "room=${id.take(8)} not renewed: ${e.javaClass.simpleName}")
         }
     }
     if (renewed > 0) Log.i("KithMootRenew", "renewed=$renewed")
-    settle(host, now, post = true, signer = signer.pubkey)
+    updateNotice()
     return RenewalOutcome(renewed, refusal)
 }
