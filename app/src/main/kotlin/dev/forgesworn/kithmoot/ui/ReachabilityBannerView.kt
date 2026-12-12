@@ -43,6 +43,8 @@ fun ReachabilityBannerView(
         ) {
             Text(banner.message, style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Text(banner.detail, style = MaterialTheme.typography.bodyMedium)
+            // Not while a new try is under way: it is about the last one.
+            banner.problem?.takeIf { !confirming }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
             Button(
                 onConfirm,
                 Modifier.heightIn(min = 48.dp).align(Alignment.End),

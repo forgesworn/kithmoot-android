@@ -1105,6 +1105,10 @@ private const val MAX_PEOPLE_PROFILES = dev.forgesworn.kithmoot.account.MAX_FOLL
 /** Keys per profile lookup when naming the whole follow list. */
 private const val FOLLOW_NAME_BATCH = 100
 
+/** How often, while KithMoot is on screen, a bunker account's rooms are looked at for one that is due. */
+private const val BUNKER_RENEW_CHECK_MS = 5L * 60 * 1000
+/** How long a bunker that was asked without a press is left before it is asked so again. */
+private const val BUNKER_RENEW_RETRY_MS = 60L * 60 * 1000
 /** How often self-destructing rooms are looked at: whether one is due, and its heads-up. */
 private const val DESTRUCT_CHECK_MS = 15_000L
 
@@ -9975,6 +9979,13 @@ class RoomViewModel @JvmOverloads constructor(
     /** The banner's button was pressed and the signer has not answered yet. */
     val renewingCalls: StateFlow<Boolean> = _renewingCalls.asStateFlow()
 
+    private val _renewalProblem = MutableStateFlow<dev.forgesworn.kithmoot.service.RenewalProblem?>(null)
+    /** Why the last renewal left rooms unable to answer calls: the banner keeps it until a later one succeeds. */
+    val renewalProblem: StateFlow<dev.forgesworn.kithmoot.service.RenewalProblem?> = _renewalProblem.asStateFlow()
+
+    /** The bunker last asked without a press, and when: see [renewBunkerCallCredentials]. */
+    @Volatile private var lastBunkerTry: Pair<ParticipantSigner, Long>? = null
+
     /** Refreshes the open room's permission before the person needs it. */
     fun renewRoomAccess() {
         val live = session ?: return
@@ -10020,9 +10031,61 @@ class RoomViewModel @JvmOverloads constructor(
                 dev.forgesworn.kithmoot.service.CredentialRenewal.renewWith(getApplication(), signer)
             } catch (e: SignerException) {
                 // The signer did not answer in time: say so, and the button is ready to try again.
-                return@launch note(e.message ?: "Your signer did not answer. Try again.")
+                val words = e.message ?: "Your signer did not answer. Try again."
+                _renewalProblem.value = dev.forgesworn.kithmoot.service.RenewalProblem.of(signer.pubkey, words)
+                return@launch note(words)
             }
-            dev.forgesworn.kithmoot.service.renewalNotice(outcome, reachability.value)?.let(::showNotice)
+            val words = dev.forgesworn.kithmoot.service.renewalNotice(outcome, reachability.value)
+            keepRenewalProblem(signer, words)
+            words?.let(::showNotice)
+        } finally {
+            _renewingCalls.value = false
+        }
+    }
+
+    /** Every room can answer calls again, whoever renewed them. */
+    fun forgetRenewalProblem() { _renewalProblem.value = null }
+
+    /** The notice passes in seconds; while a room still cannot answer calls, the banner keeps saying why. */
+    private fun keepRenewalProblem(signer: ParticipantSigner, words: String?) {
+        _renewalProblem.value = if (reachability.value.isEmpty()) null
+            else dev.forgesworn.kithmoot.service.RenewalProblem.of(signer.pubkey, words)
+    }
+
+    /**
+     * Keeps a bunker account's Ring me rooms fresh for as long as the caller
+     * runs, which is while KithMoot is on screen: looked at on coming to the
+     * front, on signing in, and every [BUNKER_RENEW_CHECK_MS] after that.
+     */
+    suspend fun keepBunkerCallCredentials() {
+        start.map { state -> state.account?.takeIf { it.method == "bunker" && !state.loadingRooms }?.pubkey }
+            .distinctUntilChanged().collectLatest { account ->
+                while (account != null) {
+                    renewBunkerCallCredentials()
+                    delay(BUNKER_RENEW_CHECK_MS)
+                }
+            }
+    }
+
+    /**
+     * One unasked renewal, if a room is due. It is the same turn as the banner's
+     * button, so the signer never has both to answer, and it outlives the screen:
+     * the person may be leaving for their signer to approve it. A signer that did
+     * not settle it is left alone for [BUNKER_RENEW_RETRY_MS]; the button is not.
+     */
+    private fun renewBunkerCallCredentials() = viewModelScope.launch(Dispatchers.IO) {
+        val signer = accountSigner ?: return@launch
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastBunkerTry?.let { (asked, at) -> asked === signer && now - at < BUNKER_RENEW_RETRY_MS } == true) return@launch
+        if (!_renewingCalls.compareAndSet(false, true)) return@launch
+        try {
+            val outcome = dev.forgesworn.kithmoot.service.CredentialRenewal.renewBunker(getApplication(), signer) ?: return@launch
+            lastBunkerTry = signer to now
+            if (accountSigner === signer) keepRenewalProblem(signer, dev.forgesworn.kithmoot.service.renewalNotice(outcome, reachability.value))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            android.util.Log.i("KithMootRenew", "bunker not asked: ${e.javaClass.simpleName}")
         } finally {
             _renewingCalls.value = false
         }
