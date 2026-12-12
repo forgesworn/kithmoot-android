@@ -1,3 +1,8 @@
+## 0.6.249 (272) — Post polls with the keyboard open
+
+Tap **Poll** in a room chat and add or edit your choices. **Post poll** stays
+above the keyboard while you type.
+
 ## 0.6.248 (271) — Join without audio and renew call access
 
 Already on a call on another device nearby? Choose **Join without audio**
