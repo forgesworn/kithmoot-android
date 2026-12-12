@@ -9233,11 +9233,12 @@ class RoomViewModel @JvmOverloads constructor(
                     val listeningHere = media.callActive && (roles.monitorDevice == null || roles.holdsMonitor)
                     val byDevice = people.flatMap { person -> person.devices.map { it.device to person } }.toMap()
                     val mine = people.firstOrNull { it.participant == who.participant }?.devices?.map { it.device }?.toSet().orEmpty()
+                    val callId = live.currentCall()?.id
                     remote.filter { it.receiving }.mapNotNull { track ->
                         val audio = track.track as? AudioTrack ?: return@mapNotNull null
                         val person = byDevice[track.device]
                         val role = track.role ?: person?.tracks?.firstOrNull { it.device == track.device && it.trackId == track.trackId }?.role
-                        val play = !held && shouldPlayRemoteAudio(track.device, mine, listeningHere) &&
+                        val play = !held && shouldPlayRemoteAudio(track.device, mine, listeningHere, person, role, callId) &&
                             !meetingGated(meeting.meeting, person?.participant)
                         val participant = person?.participant
                         val source = if (participant != null && (role == Roles.MIC || role == Roles.SCREEN_AUDIO)) "$participant:$role" else null
