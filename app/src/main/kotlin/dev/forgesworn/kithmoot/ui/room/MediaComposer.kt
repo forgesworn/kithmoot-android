@@ -31,12 +31,14 @@ fun MediaComposer(enabled: Boolean, busy: Boolean, attachments: List<ChatAttachm
     /** Where files in this room go, when the room names its own storage. */
     roomLine: String? = null,
     /** A file is being sealed or uploaded; [onCancelUpload] stops it. */
-    uploading: Boolean = false, onCancelUpload: () -> Unit = {}) {
+    uploading: Boolean = false, onCancelUpload: () -> Unit = {},
+    voiceNote: @Composable () -> Unit = {}) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onPick) }
     val staged = attachments.size + waiting.size
     if (showControls && (showFiles || busy || staged > 0)) FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         // A withdrawn room takes no files: the line below says why.
         TextButton(enabled = enabled && !busy && staged < 4 && roomLine != GROUP_NO_STORAGE, onClick = { picker.launch(arrayOf("*/*")) }) { Text("Add photo or file") }
+        if (enabled && !busy && staged < 4 && roomLine != GROUP_NO_STORAGE) voiceNote()
         TextButton(enabled = artworkEnabled, onClick = onOpenArtwork) { Text("GIFs and stickers") }
         if (busy) Text(if (roomLine == GROUP_FILES_LINE) "Encrypting and uploading to the group’s storage…" else "Encrypting and uploading…", style = MaterialTheme.typography.bodySmall)
         if (uploading) TextButton(onClick = onCancelUpload) { Text("Stop upload") }

@@ -203,7 +203,7 @@ object CredentialRenewal {
         override fun rooms(now: Long): RoomsReading? {
             val ringOn = BackgroundRingSettings(app).enabled()
             val modes = CallRingSettings(app)
-            val saved = try { app.savedRooms.list().mapNotNull { app.savedRooms.get(it.id) } } catch (_: RoomStorageException) { return null }
+            val saved = try { app.savedRooms.roomsForCredentialCheck() } catch (_: RoomStorageException) { return null }
             return RoomsReading(ringOn, saved.associate { room ->
                 val chosen = modes.modeFor(room.id)
                 room.id to (room to RenewalCandidate(

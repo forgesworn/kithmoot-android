@@ -1,0 +1,36 @@
+{
+  "roomId": "abababababababababababababababababababababababababababababababab",
+  "authority": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+  "settings": [
+    {
+      "payload": "kithmoot/v1/message-timer:abababababababababababababababababababababababababababababababab:1800000000:300",
+      "digest": "f67f94f5814e7ba25993acbe9c321fa6e7c775ffd469f79a5ed021044c1e10dd",
+      "control": {
+        "op": "message-timer",
+        "version": 1800000000,
+        "seconds": 300,
+        "sig": "06e062f186995d151ca45dc4270b0da22cace004298d6bb91bd0f7b8279b86437ec5b873dfef64673c396118d9e82b72e0643e2df4916c14b1b3c4e6d7353e47"
+      }
+    },
+    {
+      "payload": "kithmoot/v1/message-timer:abababababababababababababababababababababababababababababababab:1800000060:0",
+      "digest": "a0e03c601f19da3a859c394bd0232278c9d4362f3b1a6f633ebc221259e24838",
+      "control": {
+        "op": "message-timer",
+        "version": 1800000060,
+        "seconds": 0,
+        "sig": "ee992a3d84945f604479cb01a98384fbc3c2669926b988b5cea50564e72263946b7ed2cad10f7046c21166fec3ec6c0e8477b03be1aa40536431278933061d5c"
+      }
+    },
+    {
+      "payload": "kithmoot/v1/message-timer:abababababababababababababababababababababababababababababababab:1800000060:3600",
+      "digest": "56e0ba487cd19fc6a0624fa7541126887d6151e0efbd513a98990d7ec3415178",
+      "control": {
+        "op": "message-timer",
+        "version": 1800000060,
+        "seconds": 3600,
+        "sig": "78dcfceb617fb26eaee6254a3de7c30aaf5dcc6b343efc685f8aed6a626d44b627c8b5319fe05f4cd749594cb397e46eb60a005886a9fea78b20e9f7540bdd12"
+      }
+    }
+  ]
+}
