@@ -32,6 +32,22 @@ class LeaveCallTest {
         try {
             mine.join(); other.join(); engine.start()
             withTimeout(10_000) { engine.connections.first { it.isNotEmpty() } }
+            // A preview may already have a connection when a quiet join is tapped.
+            val preview = engine.output.value
+            engine.silencePreview()
+            assertTrue(engine.speakerMuted)
+            engine.setCallActive(true, soundOff = true)
+            engine.playbackApplied(preview)
+            assertTrue(engine.speakerMuted)
+            assertFalse(engine.output.value.allowed)
+            assertTrue(engine.localMedia.tracks.value.isEmpty())
+            engine.listenHere()
+            val listen = engine.output.value
+            assertTrue(listen.allowed)
+            assertTrue(engine.speakerMuted)
+            engine.playbackApplied(listen)
+            assertFalse(engine.speakerMuted)
+            assertTrue(engine.localMedia.tracks.value.isEmpty())
             assertNotNull(engine.localMedia.startMicrophone())
             engine.audioRouting.setActive(true)
             assertFalse(engine.localMedia.tracks.value.isEmpty())
@@ -46,7 +62,16 @@ class LeaveCallTest {
             assertFalse(engine.callActive)
             mine.sendChat("Still in the room after leaving the call")
             withTimeout(10_000) { other.chat.first { messages -> messages.any { it.body == "Still in the room after leaving the call" } } }
+            engine.setCallActive(true, soundOff = true)
+            withTimeout(10_000) { engine.connections.first { it.size == 2 } }
+            engine.playbackApplied(listen)
+            assertFalse(engine.output.value.allowed)
+            assertTrue(engine.speakerMuted)
+            assertTrue(engine.localMedia.tracks.value.isEmpty())
+            engine.setCallActive(false)
             engine.setCallActive(true)
+            assertTrue(engine.output.value.allowed)
+            assertFalse(engine.speakerMuted)
             withTimeout(10_000) { engine.connections.first { it.size == 2 } }
             assertTrue(engine.localMedia.tracks.value.isEmpty()) // Rejoining does not turn the mic on.
         } finally { engine.stop(); scope.cancel(); engine.dispose() }

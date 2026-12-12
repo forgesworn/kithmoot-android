@@ -415,7 +415,9 @@ internal fun MoreCallSheet(
                     if (canHideSelf) SheetSwitchRow(null, "Hide my picture", selfHidden) { onToggleSelfHidden() }
                 }
             }
-            SheetSwitchRow(Icons.AutoMirrored.Filled.VolumeUp, "Loudspeaker", state.loudspeakerOn) { onLoudspeaker(!state.loudspeakerOn) }
+            if (!state.callSoundOff) {
+                SheetSwitchRow(Icons.AutoMirrored.Filled.VolumeUp, "Loudspeaker", state.loudspeakerOn) { onLoudspeaker(!state.loudspeakerOn) }
+            }
             if (onPopOut != null) SheetRow(Icons.Filled.PictureInPictureAlt, "Picture in picture", closing(onPopOut))
             if (onRecord != null) SheetRow(Icons.Filled.FiberManualRecord, "Record call…", closing(onRecord))
             if (onOpenMeeting != null) SheetRow(

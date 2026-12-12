@@ -116,6 +116,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.forgesworn.kithmoot.ui.CallJoinAudio
 import dev.forgesworn.kithmoot.ui.RoomState
 import dev.forgesworn.kithmoot.ui.settings.SettingsSwitchRow
 import org.webrtc.EglBase
@@ -310,6 +311,8 @@ fun RoomScreen(
     callPrivacy: CallPrivacy = CallPrivacy(),
     privateFileRoute: Boolean = false,
     sendDeliveryReceipts: Boolean = true,
+    onSendDeliveryReceipts: ((Boolean) -> Unit)? = null,
+    onJoinWithoutAudio: (() -> Unit)? = null,
 ) {
     RoomScreenContent(state, callPrivacy, privateFileRoute, sendDeliveryReceipts, videos, eglBase, audioActivity, microphoneGate, privateMicTestAvailable, modifier, RoomScreenActions(
         onToggleMic = onToggleMic,
@@ -322,6 +325,7 @@ fun RoomScreen(
         onRotateInvitation = onRotateInvitation,
         onRecoverExposedLink = onRecoverExposedLink,
         onMintOwnInvitation = onMintOwnInvitation,
+        onSendDeliveryReceipts = onSendDeliveryReceipts,
         onLeave = onLeave,
         onBack = onBack,
         showBack = showBack,
@@ -357,6 +361,7 @@ fun RoomScreen(
         onCallDiagnostics = onCallDiagnostics,
         onLeaveCall = onLeaveCall,
         onJoinCall = onJoinCall,
+        onJoinWithoutAudio = onJoinWithoutAudio,
         inPictureInPicture = inPictureInPicture,
         onPopOut = onPopOut,
         lockedCallOnly = lockedCallOnly,
@@ -459,6 +464,7 @@ private class RoomScreenActions(
     val onCallDiagnostics: (() -> Unit)?,
     val onLeaveCall: () -> Unit,
     val onJoinCall: () -> Unit,
+    val onJoinWithoutAudio: (() -> Unit)?,
     val inPictureInPicture: Boolean,
     val onPopOut: (() -> Unit)?,
     val lockedCallOnly: Boolean,
@@ -509,6 +515,7 @@ private class RoomScreenActions(
     val filesLine: String? = null,
     val bothyFiles: (@Composable () -> Unit)? = null,
     val onMintOwnInvitation: () -> Unit = {},
+    val onSendDeliveryReceipts: ((Boolean) -> Unit)? = null,
     val onSpryShare: (Boolean) -> Unit = {},
     val onAnswerMemberRelay: (Boolean) -> Unit = {},
     val roomBoard: (@Composable (onBack: () -> Unit, onInvite: () -> Unit) -> Unit)? = null,
@@ -744,7 +751,10 @@ private fun RoomScreenContent(
         MicrophoneSetupDialog(state, microphoneGate, audioActivity, privateMicTestAvailable) { micSetupOpen = false }
     }
     // Joining opens the call: there is no Call tab to go to afterwards.
-    fun startOrJoin() { callOpen = true; workOpen = false; actions.onJoinCall() }
+    fun startOrJoin(join: () -> Unit = actions.onJoinCall) { callOpen = true; workOpen = false; join() }
+    val joinWithoutAudio = actions.onJoinWithoutAudio
+        ?.takeIf { stance == CallStance.JOIN && !state.callChanging && !state.callJoinPending }
+        ?.let { join -> { startOrJoin(join) } }
     val workAvailable = state.route.internet && !state.anonymous
     val agentRoom = state.roomId?.takeIf {
         workAvailable && !state.chatOnly && !state.privateConversation && state.nodeHosted == null &&
@@ -826,6 +836,8 @@ private fun RoomScreenContent(
             state = state,
             privacyChecks = roomPrivacyChecks(state, routes),
             milestones = milestones,
+            deliveryReceipts = sendDeliveryReceipts,
+            onDeliveryReceipts = actions.onSendDeliveryReceipts,
             // An invitation retired while its page is open takes the page with it.
             page = if (infoPage == RoomInfoPage.INVITE && !(canInvite && shareAllowed())) RoomInfoPage.MAIN else infoPage,
             onPage = { infoPage = it },
@@ -1015,8 +1027,9 @@ private fun RoomScreenContent(
                     val now = rememberNow()
                     val room = roomTitle(state)
                     val elapsed = state.currentCall?.let { " · ${callElapsed(it.since, now)}" }.orEmpty()
+                    val sound = if (state.callSoundOff) " · Sound off here" else ""
                     OnCallBar(
-                        text = if (state.callChanging) "Leaving call…" else "On a call in $room$elapsed",
+                        text = if (state.callChanging) "Leaving call…" else "On a call in $room$elapsed$sound",
                         mic = microphoneAction(state.micOn, state.micMuted),
                         leaving = state.callChanging,
                         onMic = toggleMic,
@@ -1027,13 +1040,14 @@ private fun RoomScreenContent(
                     AgentsAsk(Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                     if (state.onCall) AudioActivityPanel(audioActivity, state, microphoneGate)
                 }
-                state.callJoinPending || state.mediaStarting -> Text(if (state.callJoinPending) JOIN_PENDING_LABEL else "Audio and video are starting…",
+                state.callJoinPending || (state.mediaStarting && joinWithoutAudio == null) -> Text(if (state.callJoinPending) JOIN_PENDING_LABEL else "Audio and video are starting…",
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                     style = MaterialTheme.typography.bodyMedium)
                 state.callOtherDevices > 0 -> CallBanner(
                     text = callOnText(state),
                     joinEnabled = !state.callChanging && !state.callJoinPending,
-                    onJoin = ::startOrJoin,
+                    onJoin = { startOrJoin() },
+                    onJoinWithoutAudio = joinWithoutAudio,
                 )
             }
         }
@@ -1045,7 +1059,13 @@ private fun RoomScreenContent(
         // for joining from it, and for saying what is happening while it changes.
         val barLeaves = callShowing && state.onCall && !state.callChanging
         if (showCall && !barLeaves && callable) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (joinWithoutAudio != null) CallBanner(
+                text = if (state.mediaStarting) "Audio and video are starting…" else callStanceTitle(stance),
+                joinEnabled = true,
+                onJoin = { startOrJoin() },
+                onJoinWithoutAudio = joinWithoutAudio,
+                joinLabel = callStanceLabel(stance),
+            ) else Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     when {
                         state.callChanging -> "Leaving call…"
@@ -1271,7 +1291,13 @@ private fun RoomScreenContent(
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 Box(Modifier.weight(1f).fillMaxHeight().testTag("call-video-stage")) {
                     if (!state.mediaRunning) {
-                        Text("Join the call to see and hear everyone.", Modifier.align(Alignment.Center).padding(24.dp))
+                        val hint = when {
+                            state.pendingCallAudio == CallJoinAudio.WITHOUT_AUDIO -> "Joining with mic and sound off…"
+                            joinWithoutAudio != null -> "Using another device for sound? Join without audio to keep the mic and sound off here."
+                            else -> "Join the call to see and hear everyone."
+                        }
+                        Text(hint, Modifier.align(Alignment.Center).padding(24.dp),
+                            style = MaterialTheme.typography.bodyMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                         Column(
                             Modifier.align(Alignment.TopCenter).fillMaxWidth()
                                 .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
@@ -1463,7 +1489,20 @@ private fun relayLine(state: RoomState): String = when {
 internal fun CallStatusNotices(state: RoomState, onUseHere: (CallRoleChoice) -> Unit, onDiagnostics: (() -> Unit)?) {
     state.mediaFault?.let { FaultPanel(it, onDiagnostics) }
     val audioElsewhere = callAudioElsewhereLine(state.listeningHere, state.onCall && state.micElsewhere)
-    if (state.mediaRunning && audioElsewhere != null) Surface(
+    if (state.mediaRunning && state.onCall && state.callSoundOff) Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+    ) {
+        FlowRow(Modifier.padding(start = 16.dp, end = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            Text(if (state.micOn) "Sound off here" else "Mic and sound off here",
+                Modifier.align(Alignment.CenterVertically).semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { onUseHere(CallRoleChoice.SOUND_ONLY) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Listen here")
+            }
+        }
+    } else if (state.mediaRunning && !state.callSoundOff && audioElsewhere != null) Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {

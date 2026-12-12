@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -264,7 +265,10 @@ internal fun RoomInfo(
     modifier: Modifier = Modifier,
     privacyChecks: List<RoomPrivacyCheck>,
     milestones: List<PrivacyMilestone>,
+    deliveryReceipts: Boolean,
+    onDeliveryReceipts: ((Boolean) -> Unit)?,
 ) {
+    val preview = rememberSaveable(state.roomId) { mutableStateOf<Int?>(null) }
     val level = privacyLevel(milestones)
     var details by remember { mutableStateOf(false) }
     val detailAnchor = remember { BringIntoViewRequester() }
@@ -296,7 +300,14 @@ internal fun RoomInfo(
                         put(PrivacyAction.RoomFiles, showDetails)
                         if (onInvite != null) put(PrivacyAction.Invitations, onInvite)
                     }
-                    PrivacyDial(milestones, room = true, actions = actions)
+                    PrivacyDial(milestones, room = true, actions = actions, preview = preview) { action, pin ->
+                        if (action == PrivacyAction.Messages && onDeliveryReceipts != null) {
+                            dev.forgesworn.kithmoot.ui.settings.SettingsSwitchRow(
+                                dev.forgesworn.kithmoot.ui.DeliveryWords.SETTING_LABEL,
+                                "Applies to every conversation on this device.", checked = deliveryReceipts,
+                            ) { pin(); onDeliveryReceipts(it) }
+                        }
+                    }
                     PrivacyDetails(details) { details = it }
                     if (details) Column(Modifier.bringIntoViewRequester(detailAnchor),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {

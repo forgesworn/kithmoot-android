@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun IncomingCallBanner(callerLabel: String, onAnswer: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier,
     /** "Voice call" or "Video call" when the ring says; "Call" when it does not. */
-    kind: String = "Call") {
+    kind: String = "Call", onJoinWithoutAudio: (() -> Unit)? = null) {
     // Answer is the one thing most people want here, so focus starts on it.
     val answer = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { answer.requestFocus() } }
@@ -42,10 +42,14 @@ fun IncomingCallBanner(callerLabel: String, onAnswer: () -> Unit, onDismiss: () 
                 Text("$callerLabel is calling", style = MaterialTheme.typography.bodyLarge)
                 Text(kind, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            // Declining here sends nothing: the call carries on for the others.
             TextButton(onClick = onDismiss) { Text("Decline") }
             Spacer(Modifier.width(4.dp))
             Button(onClick = onAnswer, modifier = Modifier.focusRequester(answer)) { Text("Answer") }
+        }
+        if (onJoinWithoutAudio != null) {
+            TextButton(onClick = onJoinWithoutAudio, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text("Join without audio")
+            }
         }
     }
 }

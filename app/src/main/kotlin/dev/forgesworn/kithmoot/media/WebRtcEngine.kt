@@ -371,9 +371,50 @@ class WebRtcEngine(
     private val callActivity = MutableStateFlow(true)
     val callActive: Boolean get() = callActivity.value
 
-    fun setCallActive(active: Boolean) {
-        synchronized(lock) { callActivity.value = active }
+    // Identity matters. A delayed playback update from the last call must
+    // never open the speaker on a subsequent quiet join.
+    internal class Output(val allowed: Boolean) {
+        fun listeningHere(roles: dev.forgesworn.kithmoot.session.LocalRoles, held: Boolean) =
+            allowed && !held && (roles.monitorDevice == null || roles.holdsMonitor)
+    }
+    private val _output = MutableStateFlow(Output(true))
+    internal val output: StateFlow<Output> = _output
+    private var quietJoin = false
+    @Volatile internal var speakerMuted = false
+        private set
+
+    private fun setOutput(active: Boolean, soundOff: Boolean) {
+        quietJoin = active && soundOff
+        // A receiver may start before the roster or track collector sees it.
+        speakerMuted = !active || soundOff
+        audioDevice.setSpeakerMute(speakerMuted)
+        callActivity.value = active
+        _output.value = Output(active && !soundOff)
+        if (active) {
+            // A warmed room already has links, including a possible replacement pair.
+            for (link in links.values()) link.syncRecording()
+            for ((_, link) in retiring.snapshot()) link.syncRecording()
+        }
+    }
+
+    internal fun silencePreview() = synchronized(lock) {
+        if (callActive) setOutput(active = true, soundOff = true)
+    }
+
+    fun setCallActive(active: Boolean, soundOff: Boolean = false) {
+        synchronized(lock) { setOutput(active, soundOff) }
         if (active) engineScope.launch(MediaDispatcher) { reconcile(session.remoteDevices.value) } else stop()
+    }
+
+    internal fun listenHere() = synchronized(lock) {
+        if (callActive && !_output.value.allowed) _output.value = Output(true)
+    }
+
+    internal fun playbackApplied(applied: Output) = synchronized(lock) {
+        if (speakerMuted && callActive && applied === _output.value && applied.allowed) {
+            audioDevice.setSpeakerMute(false)
+            speakerMuted = false
+        }
     }
 
     /** Use the same authorised inputs and gains as local call playback.
@@ -1232,8 +1273,15 @@ class WebRtcEngine(
             }
         }
 
+        private var recordingEnabled = true
+
         fun attach(connection: PeerConnection) {
             this.connection = connection
+            // Profile 2 reserves audio send slots even when there is no mic.
+            if (quietJoin) {
+                connection.setAudioRecording(false)
+                recordingEnabled = false
+            }
             val handle = WebRtcPeerConnection(
                 connection,
                 ::refreshRemoteTracks,
@@ -1572,6 +1620,20 @@ class WebRtcEngine(
             for ((id, sender) in senders) if (isCameraTrackId(id)) capSender(sender, maxBitrateBps)
         }
 
+        fun syncRecording() {
+            // A queued track update can outlive the call that sent it. Only a
+            // current mic or an explicit audio share may start capture here.
+            if (!callActive) return
+            val capture = !quietJoin || tracksFor(device).any { it.microphoneOn || it.role == Roles.SCREEN_AUDIO }
+            if (capture == recordingEnabled) return
+            synchronized(statsLock) {
+                if (closed) return
+                val peer = connection ?: return
+                peer.setAudioRecording(capture)
+                recordingEnabled = capture
+            }
+        }
+
         /**
          * Publish this set of tracks to this peer.
          *
@@ -1585,6 +1647,7 @@ class WebRtcEngine(
          * speaks - including every Android build so far.
          */
         fun syncLocalTracks(tracks: List<LocalTrack>) {
+            syncRecording()
             if (profileTwo) {
                 if (!::link.isInitialized) return
                 engineScope.launch { runCatching { link.applyTracks(tracks.map { it.slot() }) } }

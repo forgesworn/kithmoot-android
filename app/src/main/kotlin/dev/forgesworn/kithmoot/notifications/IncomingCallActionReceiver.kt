@@ -38,13 +38,15 @@ class IncomingCallActionReceiver : BroadcastReceiver() {
          * routed through this receiver did nothing while the phone was in use.
          * MainActivity stops the ring and records the call as handled.
          */
-        fun answerIntent(context: Context, roomId: String, roomName: String, callId: String): Intent =
+        fun answerIntent(context: Context, roomId: String, roomName: String, callId: String, withoutAudio: Boolean = false): Intent =
             Intent(context, MainActivity::class.java).setAction(ACTION_ANSWER)
+                .putExtra(EXTRA_WITHOUT_AUDIO, withoutAudio)
                 .putExtra(IncomingCallRinger.EXTRA_ROOM_ID, roomId)
                 .putExtra(IncomingCallRinger.EXTRA_ROOM_NAME, roomName)
                 .putExtra(IncomingCallRinger.EXTRA_CALL_ID, callId)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
+        const val EXTRA_WITHOUT_AUDIO = "dev.forgesworn.kithmoot.WITHOUT_AUDIO"
         const val ACTION_ANSWER = "dev.forgesworn.kithmoot.CALL_ANSWER"
         const val ACTION_DECLINE = "dev.forgesworn.kithmoot.CALL_DECLINE"
     }
