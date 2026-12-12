@@ -366,7 +366,7 @@ internal suspend fun renewBunkerVia(host: RenewalHost, signer: ParticipantSigner
     if (account.method != "bunker" || account.pubkey != signer.pubkey) return null
     val reading = host.rooms(now) ?: return null
     if (roomsDueForRenewal(reading.rooms.values.map { it.second }, signer.pubkey, now).isEmpty()) return null
-    return try { renewRooms(host, signer, now) } catch (e: SignerTimeoutException) { RenewalOutcome(0, e.message) }
+    return try { renewRooms(host, signer, now, recheckBunker = true) } catch (e: SignerTimeoutException) { RenewalOutcome(0, e.message) }
 }
 
 /**
@@ -378,24 +378,40 @@ internal suspend fun renewBunkerVia(host: RenewalHost, signer: ParticipantSigner
 data class RenewalOutcome(val renewed: Int, val signerRefusal: String? = null)
 
 /** Renews every due room with [signer]; then settles. */
-internal suspend fun renewRooms(host: RenewalHost, signer: ParticipantSigner, now: Long): RenewalOutcome {
+internal suspend fun renewRooms(
+    host: RenewalHost, signer: ParticipantSigner, now: Long, recheckBunker: Boolean = false,
+): RenewalOutcome {
+    // Approval can take minutes outside the route lock. Check again after
+    // waiting and before asking about the next room.
+    fun currentBunkerRoom(id: String): SavedRoom? {
+        val account = host.account().getOrNull() ?: return null
+        if (account.method != "bunker" || account.pubkey != signer.pubkey) return null
+        val (saved, candidate) = host.rooms(now)?.rooms?.get(id) ?: return null
+        return saved.takeIf { id in roomsDueForRenewal(listOf(candidate), signer.pubkey, now) }
+    }
+    // An old signer can finish after sign-out or a change of persona.
+    fun updateNotice() {
+        settle(host, now, post = true, signer = if (recheckBunker) null else signer.pubkey)
+    }
+
     val reading = host.rooms(now) ?: return RenewalOutcome(0)
     var renewed = 0
     var refusal: String? = null
     for (id in roomsDueForRenewal(reading.rooms.values.map { it.second }, signer.pubkey, now)) {
-        val saved = reading.rooms[id]?.first ?: continue
+        val saved = (if (recheckBunker) currentBunkerRoom(id) else reading.rooms[id]?.first) ?: continue
         try {
             val identity = saved.identity(now, signer, RING_CREDENTIAL_TTL, RING_CREDENTIAL_RENEW_BELOW)
+            if (recheckBunker && currentBunkerRoom(id)?.devicePubkey != identity.devicePubkey) continue
             // Counted only once the room holds it: a credential signed but not kept changes nothing.
             if (host.keep(id, identity)) renewed++
             else Log.i("KithMootRenew", "room=${id.take(8)} signed but not kept")
         } catch (e: SignerTimeoutException) {
             // Settled first, so the banner and notice are right; the person who pressed the button is told.
-            settle(host, now, post = true, signer = signer.pubkey)
+            updateNotice()
             throw e
         } catch (e: SignerException) {
             // Locked, or no standing permission: the next chance will do. The reason is kept for the button.
-            Log.i("KithMootRenew", "room=${id.take(8)} not renewed: ${e.message}")
+            Log.i("KithMootRenew", "room=${id.take(8)} not renewed: ${e.javaClass.simpleName}")
             refusal = e.message
             break
         } catch (e: CancellationException) {
@@ -405,6 +421,6 @@ internal suspend fun renewRooms(host: RenewalHost, signer: ParticipantSigner, no
         }
     }
     if (renewed > 0) Log.i("KithMootRenew", "renewed=$renewed")
-    settle(host, now, post = true, signer = signer.pubkey)
+    updateNotice()
     return RenewalOutcome(renewed, refusal)
 }

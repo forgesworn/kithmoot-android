@@ -271,4 +271,52 @@ class RenewalHostTest {
         settle(on, now, post = true)
         assertFalse(on.published!!.second)
     }
+
+    @Test fun `a signer closing after sign out must not republish the previous account notice`() = runTest {
+        val host = FakeHost(Result.success(bunker()), quietSigner = null)
+        val closed = object : ParticipantSigner by me {
+            override suspend fun sign(kind: Int, createdAt: Long, tags: List<List<String>>, content: String): NostrEvent {
+                host.account = Result.success(null)
+                throw SignerException("The signer connection was closed.")
+            }
+        }
+        renewBunkerVia(host, closed, now)
+        assertTrue(host.notified.isEmpty(), "Published after sign-out: ${host.notified}")
+    }
+
+    @Test fun `a later room switched to nearby while signing the first is not sent to a bunker`() = runTest {
+        val base = FakeHost(Result.success(bunker()), quietSigner = null)
+        val second = savedRoom("Now nearby only")
+        var nearby = false
+        val host = object : RenewalHost by base {
+            override fun rooms(now: Long): RoomsReading {
+                val reading = requireNotNull(base.rooms(now))
+                val candidate = reading.rooms.values.single().second.copy(roomId = second.id, excluded = nearby)
+                return RoomsReading(true, reading.rooms + (second.id to (second to candidate)))
+            }
+        }
+        var calls = 0
+        val changing = object : ParticipantSigner by me {
+            override suspend fun sign(kind: Int, createdAt: Long, tags: List<List<String>>, content: String): NostrEvent {
+                calls++
+                nearby = true
+                return me.sign(kind, createdAt, tags, content)
+            }
+        }
+        renewBunkerVia(host, changing, now)
+        assertEquals(1, calls)
+    }
+
+
+    @Test fun switchingOffRingingWhileABunkerSignsDropsTheLateResponse() = runTest {
+        val host = FakeHost(Result.success(bunker()), quietSigner = null)
+        val slow = object : ParticipantSigner by me {
+            override suspend fun sign(kind: Int, createdAt: Long, tags: List<List<String>>, content: String): NostrEvent {
+                host.ringOn = false
+                return me.sign(kind, createdAt, tags, content)
+            }
+        }
+        assertEquals(0, renewBunkerVia(host, slow, now)!!.renewed)
+        assertTrue(host.kept.isEmpty())
+    }
 }
