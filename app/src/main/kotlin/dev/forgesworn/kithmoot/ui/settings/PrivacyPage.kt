@@ -13,6 +13,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,8 +26,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /** Privacy: whether public profiles are looked up, who is blocked on this
- *  phone, and what the app keeps private. Hide my IP address is a row that
- *  opens Calls, where its switch and its consequences are. [blocked] is (key, name) pairs,
+ *  phone, and what the app keeps private. [blocked] is (key, name) pairs,
  *  newest first; null hides the section (nobody signed in). */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -40,6 +41,8 @@ internal fun PrivacyPage(publicProfiles: Boolean, onPublicProfiles: (Boolean) ->
     onAccountNetworkMode: (dev.forgesworn.kithmoot.account.AccountNetworkMode) -> Unit = {},
     privacyChecks: List<PrivacyCheck>? = null, milestones: List<PrivacyMilestone>? = null,
     onStun: () -> Unit = {}, onRelays: () -> Unit = {},
+    onHideIpOnCalls: ((Boolean) -> Unit)? = null,
+    preview: MutableState<Int?> = rememberSaveable { mutableStateOf(null) },
 ) {
     val profiles = remember { BringIntoViewRequester() }
     val delivery = remember { BringIntoViewRequester() }
@@ -55,17 +58,35 @@ internal fun PrivacyPage(publicProfiles: Boolean, onPublicProfiles: (Boolean) ->
         reveal = null
     }
     if (milestones != null) {
-        PrivacyDial(milestones, actions = mapOf(
-            PrivacyAction.Profiles to { showSetting(profiles) },
-            PrivacyAction.Messages to { showSetting(delivery) },
+        val networkOn = accountNetworkMode == dev.forgesworn.kithmoot.account.AccountNetworkMode.NOSTR
+        PrivacyDial(milestones, preview = preview, actions = mapOf(
             PrivacyAction.AccountNetwork to { showSetting(account) },
             PrivacyAction.Calls to onCalls,
             PrivacyAction.CallRelays to onCalls,
             PrivacyAction.MessageRelays to onRelays,
             PrivacyAction.Files to onFiles,
-        ))
-    }
-    if (milestones != null) {
+        )) { action, pin ->
+            when (action) {
+                PrivacyAction.Profiles -> if (networkOn) {
+                    SettingsSwitchRow("Show other people’s profile names and pictures", checked = publicProfiles) {
+                        pin()
+                        onPublicProfiles(it)
+                    }
+                } else Text("Private invitations has paused profile lookups.", style = MaterialTheme.typography.bodySmall)
+                PrivacyAction.Messages -> SettingsSwitchRow(dev.forgesworn.kithmoot.ui.DeliveryWords.SETTING_LABEL,
+                    checked = sendDeliveryReceipts) {
+                    pin()
+                    onSendDeliveryReceipts(it)
+                }
+                PrivacyAction.Calls -> if (onHideIpOnCalls != null) {
+                    SettingsSwitchRow(CallPathWords.HIDE_IP, CallPathWords.HIDE_IP_NOTE, checked = hideIpOnCalls) {
+                        pin()
+                        onHideIpOnCalls(it)
+                    }
+                }
+                else -> Unit
+            }
+        }
         PrivacyDetails(details) { details = it }
         if (!details) return
     }
