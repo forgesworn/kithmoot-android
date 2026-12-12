@@ -1,3 +1,12 @@
+## 0.6.247 (270) — Tables in chat and combined screen sharing
+
+Pasted tables keep their rows and columns in chat. Swipe wide tables sideways
+and expand long tables to see more rows.
+
+Choose **Combine screen areas** when sharing your screen to put two to four
+marked areas in one view. Preview the layout before sharing it. Rotate or
+resize the source and your share stays covered until you approve a new layout.
+
 ## 0.6.246 (269) — Easier-to-read chat polls
 
 Chat polls have a clearer question, aligned vote counts and result bars.
