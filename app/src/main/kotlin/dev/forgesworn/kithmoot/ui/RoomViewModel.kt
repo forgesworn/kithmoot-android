@@ -11624,7 +11624,7 @@ class RoomViewModel @JvmOverloads constructor(
      * projection at all unless a `mediaProjection` service is already running,
      * and the failure is a `SecurityException` rather than a null.
      */
-    fun startScreenShare(permission: Intent, shareAudio: Boolean = true, redact: Boolean = false) {
+    fun startScreenShare(permission: Intent, shareAudio: Boolean = true, redact: Boolean = false, composeAreas: Boolean = false) {
         if (!_room.value.mediaRunning) return
         if (!_room.value.meetingSpeaker) return note(MEETING_LOCKED)
         val media = engine?.localMedia ?: return note(mediaMissing())
@@ -11643,12 +11643,12 @@ class RoomViewModel @JvmOverloads constructor(
             }
             val started = withContext(Dispatchers.Default) { synchronized(mediaControlLock) { runCatching {
                 check(_room.value.mediaRunning && engine?.localMedia === media && session === live) { "The call has ended." }
-                media.startScreenShare(permission, shareAudio, redact)
+                media.startScreenShare(permission, shareAudio, redact, composeAreas)
             } } }
             if (started.getOrNull() == null) {
                 ScreenShareService.stop(getApplication())
                 note("Screen sharing did not start: " + (started.exceptionOrNull()?.message ?: "the capture was refused"))
-            } else if (!redact && session === live && engine?.localMedia === media) {
+            } else if (!redact && !composeAreas && session === live && engine?.localMedia === media) {
                 val id = started.getOrThrow()!!.id()
                 shareDrawingOverlay.start(id,
                     draw = { annotation -> if (session === live && media.localScreenTrack?.id() == id) drawOnShare(annotation) },

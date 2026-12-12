@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import android.Manifest
 import android.app.Activity
 import android.media.projection.MediaProjectionManager
+import android.media.projection.MediaProjectionConfig
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -71,6 +73,7 @@ import dev.forgesworn.kithmoot.ui.room.ChatPane
 import dev.forgesworn.kithmoot.ui.room.ContactCardsSheet
 import dev.forgesworn.kithmoot.ui.room.NodePollDialog
 import dev.forgesworn.kithmoot.ui.room.RoomScreen
+import dev.forgesworn.kithmoot.ui.room.ScreenCompositionStartControl
 import dev.forgesworn.kithmoot.ui.room.ScreenRedactionEditor
 import dev.forgesworn.kithmoot.ui.room.RoomBoardEditor
 import dev.forgesworn.kithmoot.ui.room.RoomBoardSaveLauncher
@@ -526,12 +529,31 @@ fun KithMootApp(
     var shareOptions by remember { mutableStateOf(false) }
     var shareDeviceSound by remember { mutableStateOf(true) }
     var redactShare by remember { mutableStateOf(false) }
+    var composeScreenAreas by remember { mutableStateOf(false) }
     var requestedScreenAudio by rememberSaveable { mutableStateOf(true) }
     var requestedScreenRedaction by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var requestedScreenComposition by rememberSaveable { mutableStateOf(false) }
     val screenRedaction by model.screenRedaction.collectAsState()
     val redaction = screenRedaction
     val redactionState = if (redaction == null) null else redaction.state.collectAsState().value
     var redactionEditorOpen by remember(redaction) { mutableStateOf(redaction != null) }
+    val compositionStart = remember(redaction, context) {
+        if (redaction?.composeAreas == true) (context as? Activity)?.let(::ScreenCompositionStartControl) else null
+    }
+    DisposableEffect(redaction, compositionStart) {
+        onDispose {
+            compositionStart?.close()
+            redaction?.cancelCompositionStart()
+        }
+    }
+    LaunchedEffect(compositionStart, redactionState?.awaitingStart, stage, lockedCallOnly, inPictureInPicture, callAnswering) {
+        if (stage != Stage.ROOM || lockedCallOnly || inPictureInPicture || callAnswering) {
+            compositionStart?.close()
+            redaction?.cancelCompositionStart()
+        } else if (redaction?.state?.value?.awaitingStart != true) {
+            compositionStart?.close()
+        }
+    }
     var cardsOpen by remember { mutableStateOf(false) }
     var expandedScreen by remember { mutableStateOf<dev.forgesworn.kithmoot.ui.room.SharedScreen?>(null) }
 
@@ -693,9 +715,11 @@ fun KithMootApp(
     ) { result ->
         val data = result.data
         val redact = requestedScreenRedaction
+        val composeAreas = requestedScreenComposition
         requestedScreenRedaction = null
+        requestedScreenComposition = false
         if (result.resultCode == Activity.RESULT_OK && data != null && redact != null) {
-            model.startScreenShare(data, requestedScreenAudio, redact)
+            model.startScreenShare(data, requestedScreenAudio, redact, composeAreas)
         } else {
             model.screenShareDeclined()
         }
@@ -710,8 +734,9 @@ fun KithMootApp(
     }
 
     /** Asks Android for screen-capture consent. Notifications first, or the service cannot show one. */
-    fun beginScreenShare(redact: Boolean, shareAudio: Boolean) {
-        val includeSound = shareAudio && !redact
+    fun beginScreenShare(redact: Boolean, shareAudio: Boolean, composeAreas: Boolean) {
+        val protectedShare = redact || composeAreas
+        val includeSound = shareAudio && !protectedShare
         val capture = {
             val manager = context.getSystemService(MediaProjectionManager::class.java)
             if (manager == null) {
@@ -719,10 +744,14 @@ fun KithMootApp(
             } else {
                 val request = {
                     requestedScreenRedaction = redact
+                    requestedScreenComposition = composeAreas
                     requestedScreenAudio = includeSound
-                    projection.launch(manager.createScreenCaptureIntent())
+                    val consent = if (composeAreas && Build.VERSION.SDK_INT >= 34) {
+                        manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                    } else manager.createScreenCaptureIntent()
+                    projection.launch(consent)
                 }
-                if (redact || android.provider.Settings.canDrawOverlays(context)) request()
+                if (protectedShare || android.provider.Settings.canDrawOverlays(context)) request()
                 else { pendingDrawingShare = request; askDrawingOverlay = true }
             }
         }
@@ -774,8 +803,17 @@ fun KithMootApp(
             title = { Text("Share your screen") },
             text = {
                 androidx.compose.foundation.layout.Column {
-                    ShareOption("Redact part of the picture", redactShare, { redactShare = it })
-                    if (redactShare) {
+                    ShareOption("Redact part of the picture", redactShare, {
+                        redactShare = it
+                        if (it) composeScreenAreas = false
+                    })
+                    ShareOption("Combine screen areas", composeScreenAreas, {
+                        composeScreenAreas = it
+                        if (it) redactShare = false
+                    })
+                    if (composeScreenAreas) {
+                        Text("Put the apps you want to show in split screen. Choose two to four areas from the display preview. Device sound and drawing overlays are off.")
+                    } else if (redactShare) {
                         Text("Everyone sees a cover until you choose what to hide. Device sound and drawing overlays are off for this share.")
                     } else {
                         ShareOption("Share device sound", shareDeviceSound, { shareDeviceSound = it })
@@ -785,8 +823,8 @@ fun KithMootApp(
             },
             confirmButton = { TextButton(onClick = {
                 shareOptions = false
-                beginScreenShare(redactShare, shareDeviceSound)
-            }) { Text("Choose screen or app") } },
+                beginScreenShare(redactShare, shareDeviceSound, composeScreenAreas)
+            }) { Text(if (composeScreenAreas) "Choose display" else "Choose screen or app") } },
             dismissButton = { TextButton(onClick = { shareOptions = false }) { Text("Cancel") } },
         )
     }
@@ -794,7 +832,18 @@ fun KithMootApp(
     if (redaction != null && redactionEditorOpen && stage == Stage.ROOM &&
         !lockedCallOnly && !inPictureInPicture && !callAnswering
     ) {
-        ScreenRedactionEditor(redaction, onClose = { redactionEditorOpen = false })
+        ScreenRedactionEditor(
+            redaction,
+            onApproved = {
+                if (!redaction.composeAreas || compositionStart?.open { redaction.startComposition() } == true) {
+                    true
+                } else {
+                    redaction.cancelCompositionStart()
+                    false
+                }
+            },
+            onClose = { redactionEditorOpen = false },
+        )
     }
 
     LaunchedEffect(stage) { if (stage != Stage.ROOM) { expandedScreen = null; searchOpen = false } }

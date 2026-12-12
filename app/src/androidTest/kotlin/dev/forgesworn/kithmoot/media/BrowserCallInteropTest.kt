@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicReference
 /** Real native RTP and the actual PWA Peer inside Chromium, on a disposable emulator only. */
 class BrowserCallInteropTest {
     private enum class VideoCase { BROWSER_REOFFER, UNSIGNALLED }
+    private enum class ScreenProtection { REDACTION, COMPOSITION }
 
     private enum class BrowserPeer(val argument: String, val script: String, val source: String) {
         RELEASED("released", "browser-peer-current.js", "source-current.json"),
@@ -47,7 +48,10 @@ class BrowserCallInteropTest {
         exchange(true, browserPeer = BrowserPeer.RELEASED, maskVoice = true)
 
     @Test fun browserDecodesOnlyTheApprovedScreenRegions() =
-        exchange(true, browserPeer = BrowserPeer.RELEASED, redactScreen = true)
+        exchange(true, browserPeer = BrowserPeer.RELEASED, screenProtection = ScreenProtection.REDACTION)
+
+    @Test fun browserDecodesOnlyTheComposedScreenAreas() =
+        exchange(true, browserPeer = BrowserPeer.RELEASED, screenProtection = ScreenProtection.COMPOSITION)
 
     @Test fun nativeVideoContinuesAfterBrowserReoffer() = exchange(true, videoCase = VideoCase.BROWSER_REOFFER)
     @Test fun nativeReceivesVideoWithoutSdpSsrc() = exchange(true, videoCase = VideoCase.UNSIGNALLED)
@@ -261,7 +265,7 @@ class BrowserCallInteropTest {
         videoCase: VideoCase? = null,
         browserPeer: BrowserPeer = if (videoCase == null) BrowserPeer.LEGACY else BrowserPeer.RELEASED,
         maskVoice: Boolean = false,
-        redactScreen: Boolean = false,
+        screenProtection: ScreenProtection? = null,
     ) {
         assertTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -394,11 +398,14 @@ class BrowserCallInteropTest {
             }
         }
         val pc = requireNotNull(factory.createPeerConnection(configuration, observer))
-        val videoSource = factory.createVideoSource(redactScreen)
+        val videoSource = factory.createVideoSource(screenProtection != null)
         val screenRotation = AtomicInteger()
         val screenSourceChanged = AtomicBoolean()
-        val redaction = if (redactScreen) ScreenShareRedaction(videoSource.capturerObserver, screenRotation::get) else null
-        val video = factory.createVideoTrack(if (redactScreen) "synthetic-native-screen" else "synthetic-native-camera", videoSource)
+        val redaction = screenProtection?.let {
+            ScreenShareRedaction(videoSource.capturerObserver, screenRotation::get,
+                composeAreas = it == ScreenProtection.COMPOSITION)
+        }
+        val video = factory.createVideoTrack(if (redaction != null) "synthetic-native-screen" else "synthetic-native-camera", videoSource)
         val captureObserver = redaction ?: videoSource.capturerObserver
         val localEndpoint = RecordingEndpointKey("01".repeat(32), (if (nativeLow) "11" else "22").repeat(32))
         val remoteEndpoint = RecordingEndpointKey("02".repeat(32), (if (nativeLow) "22" else "11").repeat(32))
@@ -491,11 +498,18 @@ class BrowserCallInteropTest {
             val syntheticY = ByteArray(320 * 240) { offset ->
                 val x = offset % 320
                 val y = offset / 320
-                val privateCentre = redaction != null && x in 80 until 240 && y in 60 until 180
-                (if (privateCentre) 235 else 160).toByte()
+                when (screenProtection) {
+                    ScreenProtection.REDACTION -> if (x in 80 until 240 && y in 60 until 180) 235 else 160
+                    ScreenProtection.COMPOSITION -> when (x) {
+                        in 0 until 80 -> 96
+                        in 240 until 320 -> 160
+                        else -> 235
+                    }
+                    null -> 160
+                }.toByte()
             }
-            // The changed source has a distinct shade so the decoder can
-            // distinguish unapproved content from previously approved frames.
+            // The entire new display uses the private shade so the receiver
+            // can distinguish unapproved content from buffered approved frames.
             val changedScreenY = ByteArray(320 * 240) { 235.toByte() }
             val syntheticU = ByteArray(160 * 120) { (if (redaction == null) 90 else 128).toByte() }
             val syntheticV = ByteArray(160 * 120) { (if (redaction == null) 130 else 128).toByte() }
@@ -601,6 +615,7 @@ class BrowserCallInteropTest {
                     shifted > -65 && shifted - raw > 12)
             }
             if (redaction != null) {
+                val composed = screenProtection == ScreenProtection.COMPOSITION
                 fun assertBrowserPicture(phase: String, whileSampling: () -> Unit = {}) {
                     screenPicture.set(null)
                     screenSamplerReady.set(false)
@@ -611,6 +626,7 @@ class BrowserCallInteropTest {
                           canvas.width = 32; canvas.height = 24;
                           const ctx = canvas.getContext('2d', { willReadFrequently: true });
                           const phase = '$phase';
+                          const composed = $composed;
                           const deadline = performance.now() + 4500;
                           let consecutive = 0;
                           const sample = () => {
@@ -624,7 +640,7 @@ class BrowserCallInteropTest {
                             }
                             const covered = peak < 60;
                             const approved = right >= 135 && right <= 200 &&
-                              left >= 135 && left <= 200 && centre < 60;
+                              (composed ? left >= 65 && left <= 125 : left >= 135 && left <= 200 && centre < 60);
                             const detail = ' (left=' + left + ', right=' + right + ', centre=' + centre + ', peak=' + peak + ')';
                             if (peak > 215) return Native.screenPicture('Unapproved content reached the browser' + detail);
                             if (phase === 'approved' ? approved : covered) {
@@ -661,8 +677,16 @@ class BrowserCallInteropTest {
                 val previewDeadline = SystemClock.elapsedRealtime() + 3_000
                 while (redaction.preview.value == null && SystemClock.elapsedRealtime() < previewDeadline) SystemClock.sleep(50)
                 val reference = checkNotNull(redaction.preview.value)
-                val areas = listOf(ScreenMask(.25f, .25f, .75f, .75f))
-                assertTrue(redaction.show(reference, areas))
+                val areas = if (composed) {
+                    listOf(ScreenMask(0f, 0f, .25f, 1f), ScreenMask(.75f, 0f, 1f, 1f))
+                } else {
+                    listOf(ScreenMask(.25f, .25f, .75f, .75f))
+                }
+                assertTrue(redaction.approve(reference, areas))
+                if (composed) {
+                    assertBrowserPicture("awaiting local start")
+                    assertTrue(redaction.startComposition())
+                }
                 assertBrowserPicture("approved")
 
                 // A receiver can still decode previously approved frames while
@@ -672,7 +696,7 @@ class BrowserCallInteropTest {
                     val resize = redaction.sourceChanging()
                     redaction.sourceReady(resize, 320 to 240)
                     screenSourceChanged.set(true)
-                    assertFalse("A prior preview must not authorise the changed capture", redaction.show(reference, areas))
+                    assertFalse("A prior preview must not authorise the changed capture", redaction.approve(reference, areas))
                 }
             }
             if (videoCase == VideoCase.UNSIGNALLED) return

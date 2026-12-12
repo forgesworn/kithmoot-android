@@ -352,17 +352,19 @@ class LocalMedia(
      * create the projection at all.
      */
     @Synchronized
-    fun startScreenShare(permission: Intent, shareAudio: Boolean = true, redact: Boolean = false): VideoTrack? {
+    fun startScreenShare(permission: Intent, shareAudio: Boolean = true, redact: Boolean = false, composeAreas: Boolean = false): VideoTrack? {
         screenTrack?.let { return it }
         val generation = ++screenGeneration
         capturedWidth = 0; capturedHeight = 0; capturedVisible = true
         // Screencast encoders favour text sharpness over frame rate.
         val source = factory.createVideoSource(true)
-        val redaction = if (redact) {
+        val protectedShare = redact || composeAreas
+        val redaction = if (protectedShare) {
             val displays = context.getSystemService(DisplayManager::class.java)
             ScreenShareRedaction(
                 source.capturerObserver,
                 readDisplayRotation = { displays?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation },
+                composeAreas = composeAreas,
                 // An idle screen may have no new frames to paint. Ask WebRTC
                 // to refresh the cover or sample its current texture on cue.
                 refreshCapture = { delay ->
@@ -415,7 +417,7 @@ class LocalMedia(
             RetainedVideoTrack.adopt(factory.createVideoTrack(trackId(Roles.SCREEN), source))
         } catch (failure: Exception) { stopScreenShare(); throw failure }
         screenTrack = track
-        val captureAudio = shareAudio && !redact
+        val captureAudio = shareAudio && !protectedShare
         if (captureAudio && androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             try {
                 playbackAudio.start(checkNotNull(capturer.mediaProjection))
