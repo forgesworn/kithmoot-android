@@ -47,6 +47,9 @@ class MessageTableUiTest {
             cell("Test calls").assertIsDisplayed()
             cell("Network").assertIsDisplayed()
             cell("23 ms").assertIsDisplayed()
+            val delay = cell("23 ms").fetchSemanticsNode().boundsInRoot
+            val network = cell("Wi-Fi").fetchSemanticsNode().boundsInRoot
+            org.junit.Assert.assertEquals(network.height, delay.height, 1f)
             cell("After the call").assertIsDisplayed()
             val table = ui.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange)
                 and hasAnyDescendant(hasText("Network")), useUnmergedTree = true)
@@ -76,7 +79,7 @@ class MessageTableUiTest {
             ui.onNodeWithText("York").assertIsDisplayed()
             capture("table-narrow.png")
             ui.onNodeWithText("Group 11").assertDoesNotExist()
-            ui.onNodeWithText("Show more rows (1 left)").performClick()
+            ui.onNodeWithText("Show last row").performClick()
             ui.onNodeWithText("Group 11").assertIsDisplayed()
             ui.onNodeWithText("Show fewer rows").performClick()
             ui.onNodeWithText("Group 11").assertDoesNotExist()
