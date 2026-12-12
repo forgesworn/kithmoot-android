@@ -64,6 +64,9 @@ import dev.forgesworn.kithmoot.session.MessageRef
 import dev.forgesworn.kithmoot.session.BroadcastGuestNotice
 import dev.forgesworn.kithmoot.session.BroadcastProducerNotice
 import dev.forgesworn.kithmoot.media.broadcast.ProgrammeReceiver
+import dev.forgesworn.kithmoot.media.broadcast.SpaceAudioOutput
+import dev.forgesworn.kithmoot.media.broadcast.requireSeparateSpaceOutput
+import dev.forgesworn.kithmoot.media.broadcast.spaceAudioDevices
 import dev.forgesworn.kithmoot.media.recording.RecordingOrigin
 import dev.forgesworn.kithmoot.media.recording.RecordingVideoKey
 import dev.forgesworn.kithmoot.media.recording.RecordingVideoLayout
@@ -151,6 +154,7 @@ import dev.forgesworn.kithmoot.ui.room.PublicProfile
 import dev.forgesworn.kithmoot.ui.room.decodePublicProfile
 
 import android.app.Application
+import android.media.AudioManager
 import android.content.Intent
 import dev.forgesworn.kithmoot.account.AccountSession
 import dev.forgesworn.kithmoot.account.ProjectRoomBrand
@@ -10800,29 +10804,44 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
-    fun prepareYouTubeBroadcast(channel: String) {
+    fun prepareYouTubeBroadcast(channel: String) = prepareBroadcast { it.prepareYouTube(channel.trim()) }
+
+    fun prepareSpaceBroadcast(link: String) = prepareBroadcast { it.prepareSpace(link.trim()) }
+
+    private fun prepareBroadcast(prepare: suspend (RoomBroadcastGuest) -> Unit) {
         val work = roomWork ?: return
         val mix = _room.value.roomMix ?: return
         runBroadcastAction(BroadcastOutputState.PREPARING) { guest ->
             val revision = work.prepareBroadcastRoles(mix.scope)
             check(guest.awaitProducerRoles(revision)) { "The room could not confirm the producer role. Try again." }
-            guest.prepareYouTube(channel.trim())
+            prepare(guest)
         }
     }
 
-    fun cancelYouTubeBroadcast(offer: String) {
+    fun cancelBroadcast(offer: String) {
         runBroadcastAction(BroadcastOutputState.PREPARING) { guest ->
-            check(guest.cancelYouTube(offer)) { "The room could not confirm cancellation. Try again." }
+            check(guest.cancelBroadcast(offer)) { "The room could not confirm cancellation. Try again." }
         }
     }
 
-    fun stopYouTubeBroadcast() {
+    fun stopBroadcast() {
         if (_room.value.broadcastOutput in setOf(BroadcastOutputState.CONNECTING, BroadcastOutputState.SENDING)) {
             broadcastOutputJob?.cancel()
         }
     }
 
-    fun startYouTubeBroadcast(offer: String, receiver: String, ticket: String) {
+    private sealed interface BroadcastDestination {
+        data class YouTube(val receiver: String, val ticket: String) : BroadcastDestination
+        data class Space(val device: Int) : BroadcastDestination
+    }
+
+    fun startYouTubeBroadcast(offer: String, receiver: String, ticket: String) =
+        startBroadcast(offer, BroadcastDestination.YouTube(receiver.trim(), ticket.trim()))
+
+    fun startSpaceBroadcast(offer: String, device: Int) =
+        startBroadcast(offer, BroadcastDestination.Space(device))
+
+    private fun startBroadcast(offer: String, destination: BroadcastDestination) {
         val live = session ?: return
         val media = engine ?: return
         val work = roomWork ?: return
@@ -10830,8 +10849,21 @@ class RoomViewModel @JvmOverloads constructor(
         val origin = RecordingOrigin(live.room.roomId, call, _room.value.name.take(256))
         val route = _room.value.route
         val network = networkPolicy.token()
+        val audioOnly = destination is BroadcastDestination.Space
         runBroadcastAction(BroadcastOutputState.CONNECTING) { guest ->
-            guest.produceYouTube(offer) { channel, admitted, permission ->
+            val usbOutput: (() -> Boolean)? = if (destination is BroadcastDestination.Space) {
+                val manager = checkNotNull(getApplication<Application>().getSystemService(AudioManager::class.java))
+                val selected = checkNotNull(manager.spaceAudioDevices().firstOrNull { it.id == destination.device }) {
+                    "Connect and select the USB broadcast audio interface."
+                }
+                manager.requireSeparateSpaceOutput(selected)
+                val connected = {
+                    manager.requireSeparateSpaceOutput(selected)
+                    manager.spaceAudioDevices().any { it.id == selected.id && it.address == selected.address }
+                }
+                connected
+            } else null
+            guest.produceBroadcast(offer, audioOnly) { url, admitted, permission ->
                 val endpoints = admitted.associateBy { it.device }
                 val local = endpoints[live.identity.devicePubkey]?.participant == live.identity.participant
                 fun routeCurrent(): Boolean {
@@ -10858,6 +10890,7 @@ class RoomViewModel @JvmOverloads constructor(
                     }
                     // The local tap contains one post-mix buffer. Suppress it
                     // if the shared mix assigns different gains to its components.
+                    if (audioOnly && roles.singleOrNull() != Roles.MIC) return 0.0
                     return roles.map { gain(live.identity.participant, it) }.distinct().singleOrNull() ?: 0.0
                 }
 
@@ -10865,37 +10898,53 @@ class RoomViewModel @JvmOverloads constructor(
                     val remote = media.remoteTracks.value.singleOrNull { it.track === track && it.receiving } ?: return 0.0
                     val endpoint = endpoints[remote.device] ?: return 0.0
                     val source = live.recordingRosterAuthority.source(call, remote.device, remote.trackId, remote.role) ?: return 0.0
-                    if (source.meaning.participant != endpoint.participant) return 0.0
+                    if (source.meaning.participant != endpoint.participant ||
+                        (audioOnly && source.key.role != Roles.MIC)) return 0.0
                     return gain(endpoint.participant, source.key.role)
                 }
 
-                val frames = media.programmeFrames(::allowed, sources = {
-                    check(allowed()) { "Broadcast permission ended." }
-                    val (allDevices, videos) = recordingVideoSnapshot(media, live, origin, requireRecordingNotice = false)
-                    val approved = allDevices.filter { it.allowed && endpoints[it.key.device]?.participant == it.key.participant }
-                    val share = approved.firstOrNull { it.screenOn }
-                    val layout = if (share == null) RecordingVideoLayout.GALLERY else RecordingVideoLayout.SCREEN_CAMERA
-                    val plan = RecordingVideoPlan(origin, layout, approved, share?.key, share?.name ?: "Screen share")
-                    val audio = buildMap {
-                        for (remote in media.remoteTracks.value) {
-                            val track = remote.track as? AudioTrack ?: continue
-                            val gain = audioGain(track)
-                            if (gain > 0) put(track, gain)
-                        }
+                fun audioSources(): Map<AudioTrack, Double> = buildMap {
+                    for (remote in media.remoteTracks.value) {
+                        val track = remote.track as? AudioTrack ?: continue
+                        val gain = audioGain(track)
+                        if (gain > 0) put(track, gain)
                     }
-                    WebRtcEngine.ProgrammeSources(plan, videos.filterKeys { it in plan.inputs }, audio, localGain())
-                }, audioGrant = { track ->
+                }
+
+                fun audioGrant(track: AudioTrack?): Any? {
                     val gain = if (track == null) localGain() else audioGain(track)
-                    if (gain <= 0) null else recordingAudioGrant(media, live, work, call, track)?.let { it to gain }
-                }, videoGrant = { key: RecordingVideoKey, track: VideoTrack ->
-                    if (endpoints[key.endpoint.device]?.participant != key.endpoint.participant) null
-                    else recordingVideoGrant(media, live, work, call, key, track)
-                })
-                ProgrammeReceiver(MetadataHttp.client()).send(receiver.trim(), ticket.trim(), channel, "video/mp4",
-                    frames, requirePermission = {
-                        check(routeCurrent() && permission.validate()) { "Broadcast permission ended." }
-                    },
-                    onSending = { _room.update { if (session === live) it.copy(broadcastOutput = BroadcastOutputState.SENDING) else it } })
+                    return if (gain <= 0) null else recordingAudioGrant(media, live, work, call, track)?.let { it to gain }
+                }
+
+                fun onSending() {
+                    _room.update { if (session === live) it.copy(broadcastOutput = BroadcastOutputState.SENDING) else it }
+                }
+
+                when (destination) {
+                    is BroadcastDestination.Space -> {
+                        val output = SpaceAudioOutput(destination.device, checkNotNull(usbOutput),
+                            permitted = { routeCurrent() && permission.validate() })
+                        media.programmeAudio(::allowed, output, ::audioSources, ::localGain, ::audioGrant, ::onSending)
+                    }
+                    is BroadcastDestination.YouTube -> {
+                        val frames = media.programmeFrames(::allowed, sources = {
+                            check(allowed()) { "Broadcast permission ended." }
+                            val (allDevices, videos) = recordingVideoSnapshot(media, live, origin, requireRecordingNotice = false)
+                            val approved = allDevices.filter { it.allowed && endpoints[it.key.device]?.participant == it.key.participant }
+                            val share = approved.firstOrNull { it.screenOn }
+                            val layout = if (share == null) RecordingVideoLayout.GALLERY else RecordingVideoLayout.SCREEN_CAMERA
+                            val plan = RecordingVideoPlan(origin, layout, approved, share?.key, share?.name ?: "Screen share")
+                            WebRtcEngine.ProgrammeSources(plan, videos.filterKeys { it in plan.inputs }, audioSources(), localGain())
+                        }, audioGrant = ::audioGrant, videoGrant = { key: RecordingVideoKey, track: VideoTrack ->
+                            if (endpoints[key.endpoint.device]?.participant != key.endpoint.participant) null
+                            else recordingVideoGrant(media, live, work, call, key, track)
+                        })
+                        ProgrammeReceiver(MetadataHttp.client()).send(destination.receiver, destination.ticket,
+                            url.substringAfterLast('/'), "video/mp4", frames, requirePermission = {
+                                check(routeCurrent() && permission.validate()) { "Broadcast permission ended." }
+                            }, onSending = ::onSending)
+                    }
+                }
             }
         }
     }

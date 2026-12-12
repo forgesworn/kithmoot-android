@@ -10,6 +10,7 @@ import dev.forgesworn.kithmoot.session.Roles
 import dev.forgesworn.kithmoot.session.RoomSession
 import dev.forgesworn.kithmoot.media.broadcast.ProgrammeEncoder
 import dev.forgesworn.kithmoot.media.recording.CallAudioCapture
+import dev.forgesworn.kithmoot.media.recording.PcmFileOutput
 import dev.forgesworn.kithmoot.media.recording.AacRecordingFile
 import dev.forgesworn.kithmoot.media.recording.ComposedAvRecordingFile
 import dev.forgesworn.kithmoot.media.recording.RecordingVideoScene
@@ -234,7 +235,8 @@ class WebRtcEngine(
     @Volatile internal var microphoneGate: MicrophoneGateSettings? = null
     private val recordingLock = Any()
     @Volatile private var audioRecording: CallAudioCapture? = null
-    @Volatile private var programmeCapture: CallAudioCapture? = null
+    private data class ProgrammeCapture(val audio: CallAudioCapture, val micOnly: Boolean)
+    @Volatile private var programmeCapture: ProgrammeCapture? = null
     private var recordingVideo: RecordingVideoScene? = null
     private var recordingInputs: Map<AudioTrack, Double> = emptyMap()
     private var recordingLocalAllowed = false
@@ -341,14 +343,16 @@ class WebRtcEngine(
                     val threshold = if (playbackAudio.microphone) microphoneGate?.thresholdDb?.value else null
                     captureGate.apply(buffer, channels, rate, bytes, threshold)
                 }
-                playbackAudio.fill(buffer, format, channels, rate, bytes,
+                val micOnly = playbackAudio.fill(buffer, format, channels, rate, bytes,
                     microphoneGate?.voiceMask?.value ?: VoiceMaskPreset.OFF)
                 // The buffer now contains exactly the outgoing, post-mute
                 // microphone/app mix. Never tap the raw microphone above.
                 val bits = if (format == android.media.AudioFormat.ENCODING_PCM_16BIT) 16 else 0
                 val frames = if (channels > 0) bytes / (2 * channels) else 0
                 audioRecording?.localSamples(buffer, bits, rate, channels, frames)
-                programmeCapture?.localSamples(buffer, bits, rate, channels, frames)
+                programmeCapture?.let { programme ->
+                    if (!programme.micOnly || micOnly) programme.audio.localSamples(buffer, bits, rate, channels, frames)
+                }
                 timestamp
             }
             // WebRTC's own echo canceller (AEC3) and noise suppressor, not the
@@ -463,27 +467,19 @@ class WebRtcEngine(
                 val encoder = ProgrammeEncoder(eglBase.eglBaseContext, scene, allowed) { fragment ->
                     check(trySend(fragment).isSuccess) { "The programme receiver is falling behind." }
                 }
-                CallAudioCapture(encoder, allowed, audioGrant).also { programmeCapture = it } to scene
+                CallAudioCapture(encoder, allowed, audioGrant).also { programmeCapture = ProgrammeCapture(it, false) } to scene
             }
             fun renewSources(start: Boolean = false) {
                 val current = sources()
                 synchronized(recordingLock) {
-                    check(programmeCapture === capture && allowed()) { "Broadcast permission ended." }
+                    check(programmeCapture?.audio === capture && allowed()) { "Broadcast permission ended." }
                     scene.setPlan(current.plan, current.video)
                     capture.setInputs(current.audio, current.localAudioGain > 0, current.localAudioGain)
                     if (start) capture.activate()
                 }
             }
             try {
-                val ready = withTimeoutOrNull(5_000) {
-                    while (!capture.prepared()) {
-                        capture.error()?.let { throw it }
-                        check(allowed()) { "Broadcast permission ended." }
-                        delay(25)
-                    }
-                    true
-                }
-                check(ready == true) { "The broadcast encoder did not start." }
+                awaitProgrammeCapture(capture, allowed)
                 renewSources(start = true)
                 while (isActive && allowed()) {
                     delay(100)
@@ -496,8 +492,56 @@ class WebRtcEngine(
         }
     }.buffer(4)
 
+    internal suspend fun programmeAudio(
+        permitted: () -> Boolean,
+        output: PcmFileOutput,
+        sources: () -> Map<AudioTrack, Double>,
+        localGain: () -> Double,
+        audioGrant: (AudioTrack?) -> Any?,
+        onSending: () -> Unit,
+    ) = withContext(MediaDispatcher) {
+        val allowed = { callActive && permitted() }
+        val capture = synchronized(recordingLock) {
+            check(allowed() && programmeCapture == null) { "This call's programme is unavailable." }
+            CallAudioCapture(output, allowed, audioGrant).also { programmeCapture = ProgrammeCapture(it, true) }
+        }
+        fun renewSources(start: Boolean = false) {
+            val audio = sources()
+            val gain = localGain()
+            synchronized(recordingLock) {
+                check(programmeCapture?.audio === capture && allowed()) { "Broadcast permission ended." }
+                capture.setInputs(audio, gain > 0, gain)
+                if (start) capture.activate()
+            }
+        }
+        try {
+            awaitProgrammeCapture(capture, allowed)
+            renewSources(start = true)
+            onSending()
+            while (isActive && allowed()) {
+                delay(100)
+                capture.error()?.let { throw it }
+                renewSources()
+            }
+        } finally {
+            discardProgrammeCapture(capture)
+        }
+    }
+
+    private suspend fun awaitProgrammeCapture(capture: CallAudioCapture, allowed: () -> Boolean) {
+        val ready = withTimeoutOrNull(5_000) {
+            while (!capture.prepared()) {
+                capture.error()?.let { throw it }
+                check(allowed()) { "Broadcast permission ended." }
+                delay(25)
+            }
+            true
+        }
+        check(ready == true) { "The broadcast output did not start." }
+    }
+
     private fun discardProgrammeCapture(expected: CallAudioCapture? = null) = synchronized(recordingLock) {
-        val capture = programmeCapture ?: return@synchronized
+        val capture = programmeCapture?.audio ?: return@synchronized
         if (expected != null && capture !== expected) return@synchronized
         programmeCapture = null
         runCatching { capture.discard() }.onFailure { Log.e("KithMootProgramme", "Discard failed", it) }
