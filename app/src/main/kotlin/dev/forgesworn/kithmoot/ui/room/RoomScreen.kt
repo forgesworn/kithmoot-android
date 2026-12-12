@@ -310,6 +310,7 @@ fun RoomScreen(
     callPrivacy: CallPrivacy = CallPrivacy(),
     privateFileRoute: Boolean = false,
     sendDeliveryReceipts: Boolean = true,
+    onSendDeliveryReceipts: ((Boolean) -> Unit)? = null,
 ) {
     RoomScreenContent(state, callPrivacy, privateFileRoute, sendDeliveryReceipts, videos, eglBase, audioActivity, microphoneGate, privateMicTestAvailable, modifier, RoomScreenActions(
         onToggleMic = onToggleMic,
@@ -322,6 +323,7 @@ fun RoomScreen(
         onRotateInvitation = onRotateInvitation,
         onRecoverExposedLink = onRecoverExposedLink,
         onMintOwnInvitation = onMintOwnInvitation,
+        onSendDeliveryReceipts = onSendDeliveryReceipts,
         onLeave = onLeave,
         onBack = onBack,
         showBack = showBack,
@@ -509,6 +511,7 @@ private class RoomScreenActions(
     val filesLine: String? = null,
     val bothyFiles: (@Composable () -> Unit)? = null,
     val onMintOwnInvitation: () -> Unit = {},
+    val onSendDeliveryReceipts: ((Boolean) -> Unit)? = null,
     val onSpryShare: (Boolean) -> Unit = {},
     val onAnswerMemberRelay: (Boolean) -> Unit = {},
     val roomBoard: (@Composable (onBack: () -> Unit, onInvite: () -> Unit) -> Unit)? = null,
@@ -826,6 +829,8 @@ private fun RoomScreenContent(
             state = state,
             privacyChecks = roomPrivacyChecks(state, routes),
             milestones = milestones,
+            deliveryReceipts = sendDeliveryReceipts,
+            onDeliveryReceipts = actions.onSendDeliveryReceipts,
             // An invitation retired while its page is open takes the page with it.
             page = if (infoPage == RoomInfoPage.INVITE && !(canInvite && shareAllowed())) RoomInfoPage.MAIN else infoPage,
             onPage = { infoPage = it },

@@ -73,7 +73,7 @@ class RoomWorkspaceUiTest {
             // Encrypted messages (30), restricted membership (15), hidden peer
             // IP (6) and no separate STUN discovery (3) score 54 on this route.
             ui.onNodeWithContentDescription("Room privacy level 2 of 11").performClick()
-            ui.onNodeWithText("Level 2 of 11").assertIsDisplayed()
+            ui.onNodeWithText("Current level 2 of 11").assertIsDisplayed()
             ui.onNodeWithText("Show settings and privacy details").performScrollTo().performClick()
             ui.onNodeWithText("Room privacy score · 54 / 100").performScrollTo().assertIsDisplayed()
             ui.onNodeWithText("Private history check").performScrollTo().assertIsDisplayed()

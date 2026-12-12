@@ -1368,6 +1368,7 @@ fun KithMootApp(
                     callPrivacy = callPrivacy ?: CallPrivacy(),
                     privateFileRoute = roomState.roomId in startState.linkConnectedRooms,
                     sendDeliveryReceipts = startState.sendDeliveryReceipts,
+                    onSendDeliveryReceipts = model::setSendDeliveryReceipts,
                     onCallDiagnostics = { model.launchDiagnostics(DiagnosticSymptom.CALL) },
                     onAnswerNodeAdmission = model::answerNodeAdmission,
                     onRemoveNodeMember = model::removeNodeMember,

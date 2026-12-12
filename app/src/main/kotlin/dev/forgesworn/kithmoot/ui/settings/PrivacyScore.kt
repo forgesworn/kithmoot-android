@@ -1,13 +1,10 @@
 package dev.forgesworn.kithmoot.ui.settings
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
@@ -22,14 +19,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -222,22 +216,6 @@ private fun scoreHue(score: Int): Float = 2f + score * 1.26f
 
 internal fun privacyScoreDescription(level: Int?, label: String = "Privacy level"): String =
     if (level == null) label else "$label $level of 11"
-
-@Composable
-internal fun PrivacyScoreCircle(level: Int?) {
-    val score = level?.let { (it - 1) * 10 }
-    val hue = scoreHue(score ?: 0)
-    val spread = if (score == null) 0f else .65f * minOf(score, 100 - score)
-    val neutral = MaterialTheme.colorScheme.surfaceVariant
-    val from = if (score == null) neutral else Color.hsl(hue - spread, .76f, .70f)
-    val to = if (score == null) neutral else Color.hsl(hue + spread, .76f, .70f)
-    Box(Modifier.size(32.dp).background(Brush.linearGradient(listOf(from, to)), CircleShape),
-        contentAlignment = Alignment.Center) {
-        Text(level?.toString() ?: "…", Modifier.clearAndSetSemantics {},
-            style = MaterialTheme.typography.labelLarge,
-            color = if (score == null) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xff1b2126))
-    }
-}
 
 @Composable
 internal fun PrivacyScoreButton(score: Int, onClick: () -> Unit) {
