@@ -9,9 +9,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Search
@@ -189,17 +191,33 @@ internal fun callElapsed(since: Long, now: Long): String {
     return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, rest) else "%d:%02d".format(minutes, rest)
 }
 
-/** A call is on and this device is not on it: who is on it, and Join.
- *  The button goes under the words when large text leaves no room beside them. */
+/** Keep the join choices together under the names on narrow screens. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun CallBanner(text: String, joinEnabled: Boolean, onJoin: () -> Unit) {
+internal fun CallBanner(
+    text: String,
+    joinEnabled: Boolean,
+    onJoin: () -> Unit,
+    onJoinWithoutAudio: (() -> Unit)? = null,
+    joinLabel: String = "Join",
+) {
     Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
         FlowRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(text, Modifier.align(Alignment.CenterVertically).padding(end = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
-            Button(onClick = onJoin, enabled = joinEnabled, modifier = Modifier.heightIn(min = 48.dp)) { Text("Join") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                if (onJoinWithoutAudio != null) {
+                    TextButton(onClick = onJoinWithoutAudio, enabled = joinEnabled,
+                        modifier = Modifier.heightIn(min = 48.dp).semantics {
+                            onClick(label = "Keep the microphone and sound off on this device", action = null)
+                        }) {
+                        Icon(Icons.AutoMirrored.Filled.VolumeOff, null, Modifier.size(18.dp))
+                        Text("Join without audio", Modifier.padding(start = 6.dp))
+                    }
+                }
+                Button(onClick = onJoin, enabled = joinEnabled, modifier = Modifier.heightIn(min = 48.dp)) { Text(joinLabel) }
+            }
         }
     }
 }

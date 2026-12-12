@@ -443,6 +443,13 @@ pubkey. There is no coordinator and no handover message, and the device that
 loses the claim releases the microphone rather than sitting on a hot mic
 nobody can hear.
 
+If another device nearby is already handling the call, choose **Join without
+audio** on the phone. You can watch the call or share a picture without
+opening the mic or playing call sound. The phone stays silent if the other
+device leaves. **Listen here** brings the sound to the phone and leaves the
+mic alone. The mic button can turn on the mic while sound stays off. Keep
+one device handling both in the same room to avoid feedback.
+
 ### On the cryptography
 
 NIP-44 v2 is implemented in this repository rather than taken from a Nostr SDK.

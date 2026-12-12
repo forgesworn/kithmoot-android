@@ -646,7 +646,14 @@ data class ContactRow(
 
 /** "<who> renamed the room to “<name>”", at the time the rename was sent. */
 /** What joining a recorded call was asked for, carried out on a yes. */
-enum class RecordingConsent { JOIN, JOIN_WITH_MIC, MICROPHONE, CAMERA }
+enum class RecordingConsent { JOIN, JOIN_WITH_MIC, JOIN_WITHOUT_AUDIO, MICROPHONE, CAMERA }
+
+/** A declined mic permission still allows listening. Only an explicit quiet join silences both. */
+enum class CallJoinAudio(val consent: RecordingConsent) {
+    WITH_MIC(RecordingConsent.JOIN_WITH_MIC),
+    LISTEN(RecordingConsent.JOIN),
+    WITHOUT_AUDIO(RecordingConsent.JOIN_WITHOUT_AUDIO),
+}
 
 /** Said wherever a control is locked, the same way every time. */
 const val MEETING_LOCKED = "This call is in meeting mode: only speakers can use a microphone, camera or screen share. Raise your hand to ask to speak."
@@ -836,13 +843,9 @@ data class RoomState(
      * remembered. Carried out the moment the engine exists, cleared by Leave
      * and by giving up on the epoch.
      */
-    val callJoinPending: Boolean = false,
-    /**
-     * A remembered [callJoinPending] join asked for the microphone too -
-     * answering a ringing call, rather than a manual Join. Carried out
-     * alongside [callJoinPending] once the engine exists, and cleared with it.
-     */
-    val callJoinMicPending: Boolean = false,
+    val pendingCallAudio: CallJoinAudio? = null,
+    /** Stays off across monitor changes, hold and media rebuilds until Listen here. */
+    val callSoundOff: Boolean = false,
     /**
      * Devices on the room's current call that are not this one.
      *
@@ -1015,6 +1018,17 @@ data class RoomState(
     /** When this device first knew the room, for scaling its countdown. */
     val startsAt: Long? = null,
 ) {
+    val callJoinPending: Boolean get() = pendingCallAudio != null
+
+    // An open room can already be receiving media before joining a call.
+    internal val joinBusy get() = onCall || callChanging || callJoinPending
+
+    internal fun withCallMedia(): RoomState {
+        val quiet = pendingCallAudio?.let { it == CallJoinAudio.WITHOUT_AUDIO } ?: callSoundOff
+        return copy(mediaStarting = false, mediaRunning = mediaRunning || callJoinPending,
+            pendingCallAudio = null, callSoundOff = quiet, listeningHere = !quiet && listeningHere)
+    }
+
     val canShareInvitation: Boolean get() = !privateConversation && movedOn == null && !conferenceEnded &&
         joinUrl.isNotBlank() && !privateConversationBusy &&
         (nativeHosting == null || nativeHosting.canShareInvitation && !nativeHostingBusy)
@@ -1661,7 +1675,7 @@ class RoomViewModel @JvmOverloads constructor(
     }
 
     /** The room list and archived messages are not needed to answer a live call. */
-    internal suspend fun openRoomForCallAnswer(id: String): Boolean {
+    internal suspend fun openRoomForCallAnswer(id: String, withoutAudio: Boolean = false): Boolean {
         if (!Regex("[a-f0-9]{64}").matches(id)) return false
         if (isOpenRoom(id)) return true
 
@@ -1692,7 +1706,7 @@ class RoomViewModel @JvmOverloads constructor(
                 start.first { !it.loadingRooms }
             }
             val saved = savedRooms.get(id) ?: throw RoomRecoveryException("This room is no longer saved on this device.")
-            openSaved(saved)
+            openSaved(saved, deferCallMedia = withoutAudio)
         }
         return try {
             combine(stage, room, start) { _, _, _ ->
@@ -6052,7 +6066,7 @@ class RoomViewModel @JvmOverloads constructor(
     private fun openingLine(name: String?, fallback: String): String =
         "Opening ${name?.takeIf { it.isNotBlank() } ?: fallback}…"
 
-    private suspend fun openSaved(saved: SavedRoom, projectContext: ProjectReference? = null, guest: GuestAdmissionAttempt? = null) {
+    private suspend fun openSaved(saved: SavedRoom, projectContext: ProjectReference? = null, guest: GuestAdmissionAttempt? = null, deferCallMedia: Boolean = false) {
         saved.nodeRoom?.let { node ->
             if (nodeStore.custody(saved.participant, saved.id)?.pendingClose != null) {
                 val actor = accountSigner
@@ -6070,7 +6084,7 @@ class RoomViewModel @JvmOverloads constructor(
             val who = savedIdentity(saved)
             open(deriveRoom(saved.secret), saved.secret, savedRoomRelays(saved), who, saved.secondary,
                 saved.joinUrl, saved.invitation, saved.host(epochSeconds()), saved.policy, saved,
-                anonymous = saved.anonymous, projectContext = projectContext, guest = guest)
+                anonymous = saved.anonymous, projectContext = projectContext, guest = guest, deferCallMedia = deferCallMedia)
         } finally { releaseTorOnlyEntry() }
     }
 
@@ -7623,6 +7637,7 @@ class RoomViewModel @JvmOverloads constructor(
         guest: GuestAdmissionAttempt? = null,
         ownerApprovedEpoch: OwnerApprovedRoomEpoch? = null,
         initialCallMode: NewRoomCallMode = NewRoomCallMode.OPEN,
+        deferCallMedia: Boolean = false,
     ) = gate.withLock {
         currentCoroutineContext().ensureActive()
         ensureGuestAdmissionCurrent(guest)
@@ -8192,7 +8207,11 @@ class RoomViewModel @JvmOverloads constructor(
             policy, projectContext, node, nodeRuntime, nativeEntry, quiet, cadenceAccess,
             standaloneConsent != null, epochAuthorityHost != null, announcedNode, nip77Ready,
             discardedOldQuiet, shared.refused.size, logoSeed?.record?.image,
-        ).copy(savedConversation = archive?.let { runCatching { it.load(openedEpoch.epoch) }.getOrNull() },
+        ).let { state ->
+            // An incoming quiet answer opens the room before joining. Even
+            // while consent is pending, do not start the usual room preview.
+            if (deferCallMedia) state.copy(mediaRunning = false, listeningHere = false) else state
+        }.copy(savedConversation = archive?.let { runCatching { it.load(openedEpoch.epoch) }.getOrNull() },
             composerDraft = composer, composerDraftSaveFailed = chatJournal != null && record.persistent && record.ends == null && !record.destruct && composer == null)
         if (record.viaAccount) scope.launch {
             live.credentialExpiry.collect { expiresAt ->
@@ -8838,8 +8857,7 @@ class RoomViewModel @JvmOverloads constructor(
                         _room.update {
                             it.copy(
                                 mediaStarting = false,
-                                callJoinPending = false,
-                                callJoinMicPending = false,
+                                pendingCallAudio = null,
                                 mediaFault = "This room did not finish its secure update, so audio and video could not start. Leave and open it again.",
                             )
                         }
@@ -8975,10 +8993,8 @@ class RoomViewModel @JvmOverloads constructor(
         opening = scope.launch {
             val begun = android.os.SystemClock.elapsedRealtime()
             Log.i(JOIN_LOG, "media build begins")
-            var remembered = false
-            var rememberedMicOn = false
             // A join waiting on this build when it found no relay: asked about a member's relay once the build has ended.
-            var askForJoin: Boolean? = null
+            var askForJoin: Pair<CallJoinAudio, Long>? = null
             val installed = mediaBuild.build(
                 held = { engine },
                 make = make@{
@@ -8993,7 +9009,7 @@ class RoomViewModel @JvmOverloads constructor(
                             return@make managed.engine
                         } catch (cancelled: CancellationException) { made?.dispose(); throw cancelled }
                         catch (_: Exception) {
-                            _room.update { it.copy(mediaStarting = false, callJoinPending = false, callJoinMicPending = false,
+                            _room.update { it.copy(mediaStarting = false, pendingCallAudio = null,
                                 mediaFault = "Your node's call relay is unavailable. Reopen the room to retry.") }
                             return@make null
                         }
@@ -9005,7 +9021,7 @@ class RoomViewModel @JvmOverloads constructor(
                         timedIo(spent) { dev.forgesworn.kithmoot.media.CallRelayStore(getApplication()).read() }
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) {
-                        _room.update { it.copy(mediaStarting = false, callJoinPending = false, callJoinMicPending = false,
+                        _room.update { it.copy(mediaStarting = false, pendingCallAudio = null,
                             mediaFault = "The saved call relay is unavailable. Save it again or remove it in Settings › Calls › Relay server, then reopen the room.",
                             callRelayConfigUnreadable = true) }
                         return@make null
@@ -9015,7 +9031,7 @@ class RoomViewModel @JvmOverloads constructor(
                         timedIo(spent) { dev.forgesworn.kithmoot.media.CallStunStore(getApplication()).read() }
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) {
-                        _room.update { it.copy(mediaStarting = false, callJoinPending = false, callJoinMicPending = false,
+                        _room.update { it.copy(mediaStarting = false, pendingCallAudio = null,
                             mediaFault = dev.forgesworn.kithmoot.media.CallStunConfig.UNREADABLE) }
                         return@make null
                     }
@@ -9053,8 +9069,8 @@ class RoomViewModel @JvmOverloads constructor(
                         Log.w(JOIN_LOG, "media not built: relay-only and no relay")
                         relayMissingFor = live
                         val pending = _room.value
-                        if (pending.callJoinPending) askForJoin = pending.callJoinMicPending
-                        _room.update { it.copy(mediaStarting = false, callJoinPending = false, callJoinMicPending = false, mediaFault = spryRefusal ?: HIDE_IP_NO_RELAY) }
+                        askForJoin = pending.pendingCallAudio?.let { it to joinRevision.get() }
+                        _room.update { it.copy(mediaStarting = false, pendingCallAudio = null, mediaFault = spryRefusal ?: HIDE_IP_NO_RELAY) }
                         return@make null
                     }
                     Log.i(JOIN_LOG, "ice resolved servers=${ice.size} turn=${ice.count { server -> server.urls.any { it.startsWith("turn") } }} relayOnly=$hideIp afterMs=${android.os.SystemClock.elapsedRealtime() - begun} ioWaitMs=${spent[0]} readMs=${spent[1]} resumeMs=${spent[2]}")
@@ -9068,8 +9084,7 @@ class RoomViewModel @JvmOverloads constructor(
                         Log.w(JOIN_LOG, "media failed to build after ${android.os.SystemClock.elapsedRealtime() - begun}ms", failure)
                         _room.update { it.copy(
                             mediaStarting = false,
-                            callJoinPending = false,
-                            callJoinMicPending = false,
+                            pendingCallAudio = null,
                             mediaFault = "Audio and video are unavailable on this device: " +
                                 (failure.message ?: failure::class.java.simpleName),
                         ) }
@@ -9095,26 +9110,25 @@ class RoomViewModel @JvmOverloads constructor(
                         // A Join pressed while there was nothing to join with.
                         // It was remembered rather than refused, and this is
                         // where it happens - no second tap, no timer.
-                        remembered = _room.value.callJoinPending
-                        rememberedMicOn = _room.value.callJoinMicPending
-                        val running = _room.value.mediaRunning || remembered
-                        media.setCallActive(running)
+                        val state = _room.value
+                        val installedState = state.withCallMedia()
+                        media.setCallActive(installedState.mediaRunning, installedState.callSoundOff)
                         media.start()
-                        _room.update { it.copy(mediaStarting = false, callJoinPending = false, callJoinMicPending = false, mediaRunning = running) }
+                        _room.update { it.withCallMedia() }
+                        state.pendingCallAudio?.let { audio ->
+                            Log.i(JOIN_LOG, "remembered join carried out now that media exists")
+                            adoptRoomCall(pressed = true)
+                            takeJoinRoles(live, audio)
+                        }
                         true
                     }
                 },
             )
             if (!installed) {
-                askForJoin?.let { micOn -> askMemberRelay(live, micOn) }
+                askForJoin?.let { (audio, revision) -> askMemberRelay(live, audio, revision) }
                 return@launch
             }
             val media = engine ?: return@launch
-            if (remembered) {
-                Log.i(JOIN_LOG, "remembered join carried out now that media exists")
-                adoptRoomCall(pressed = true)
-                takeJoinRoles(live, rememberedMicOn)
-            }
             // A default relay login lasts an hour and a room stays open far longer: renewed well inside its life,
             // as the web does (ICE_REFRESH_MS). A renewal that fails keeps the last good login.
             if (live.nodeRoom == null && defaultTurnAtBuild) iceSelector?.let { selector ->
@@ -9230,31 +9244,32 @@ class RoomViewModel @JvmOverloads constructor(
                 }
             }
             launch {
-                combine(media.localMedia.tracks, media.remoteTracks, live.localRoles, callHeld) { local, remote, roles, held ->
-                    val listeningHere = !held && media.callActive && (roles.monitorDevice == null || roles.holdsMonitor)
-                    _room.update { if (session === live) it.copy(listeningHere = listeningHere) else it }
+                combine(media.localMedia.tracks, media.remoteTracks, live.localRoles, callHeld, media.output) { local, remote, roles, held, output ->
+                    val listeningHere = output.listeningHere(roles, held)
+                    _room.update { if (session === live && engine === media && media.output.value === output) it.copy(listeningHere = listeningHere) else it }
                     !held && (local.any { it.microphoneOn } || (listeningHere && remote.any { it.track is AudioTrack }))
                 }.distinctUntilChanged().collect { active -> media.audioRouting.setActive(active && media.callActive) }
             }
             launch { dev.forgesworn.kithmoot.telecom.CallTelecom.audio.collect { media.audioRouting.handToTelecom(it) } }
             launch {
                 val mixAndVolume = combine(_room.map { it.roomMix }.distinctUntilChanged(), personalVolumeChanged, ::Pair)
-                combine(media.remoteTracks, live.participants, live.localRoles, callHeld, meetingState) { remote, people, roles, held, meeting ->
-                    val listeningHere = media.callActive && (roles.monitorDevice == null || roles.holdsMonitor)
+                val playback = combine(live.localRoles, media.output, ::Pair)
+                combine(media.remoteTracks, live.participants, playback, callHeld, meetingState) { remote, people, (roles, output), held, meeting ->
+                    val listeningHere = output.listeningHere(roles, held)
                     val byDevice = people.flatMap { person -> person.devices.map { it.device to person } }.toMap()
                     val mine = people.firstOrNull { it.participant == who.participant }?.devices?.map { it.device }?.toSet().orEmpty()
                     val callId = live.currentCall()?.id
-                    remote.filter { it.receiving }.mapNotNull { track ->
+                    output to remote.filter { it.receiving }.mapNotNull { track ->
                         val audio = track.track as? AudioTrack ?: return@mapNotNull null
                         val person = byDevice[track.device]
                         val role = track.role ?: person?.tracks?.firstOrNull { it.device == track.device && it.trackId == track.trackId }?.role
-                        val play = !held && shouldPlayRemoteAudio(track.device, mine, listeningHere, person, role, callId) &&
+                        val play = shouldPlayRemoteAudio(track.device, mine, listeningHere, person, role, callId) &&
                             !meetingGated(meeting.meeting, person?.participant)
                         val participant = person?.participant
                         val source = if (participant != null && (role == Roles.MIC || role == Roles.SCREEN_AUDIO)) "$participant:$role" else null
                         PlaybackInput(audio, play, participant, source)
                     }
-                }.combine(mixAndVolume) { inputs, (mix, _) -> inputs to mix }.collect { (inputs, mix) ->
+                }.combine(mixAndVolume) { (output, inputs), (mix, _) -> Triple(output, inputs, mix) }.collect { (output, inputs, mix) ->
                     val activeMix = mix?.takeIf { it.scope.call == live.currentCall()?.id }
                     val decisions = inputs.map { input ->
                         val personal = input.participant?.let(callVolume::gainFor)?.toDouble() ?: 1.0
@@ -9265,6 +9280,7 @@ class RoomViewModel @JvmOverloads constructor(
                         }
                         Triple(input.track, input.play, personal)
                     }
+                    media.playbackApplied(output)
                     // The recording uses this original call's authorised
                     // playback sources, including hold/monitor/meeting gates.
                     // Outgoing microphone mute and app mixing happen inside
@@ -9379,7 +9395,7 @@ class RoomViewModel @JvmOverloads constructor(
                     _videos.value = emptyMap()
                     _audioActivity.value = dev.forgesworn.kithmoot.media.CallAudioActivity()
                     try { live.leave() } finally { closeSession() }
-                    _room.update { it.copy(conferenceEnded = true, canRotateInvitation = false, onCall = false, mediaRunning = false,
+                    _room.update { it.copy(conferenceEnded = true, canRotateInvitation = false, onCall = false, mediaRunning = false, callSoundOff = false,
                         micOn = false, micMuted = false, cameraOn = false, screenOn = false, notice = ended) }
                     true
                 }
@@ -10047,8 +10063,9 @@ class RoomViewModel @JvmOverloads constructor(
         return true
     }
 
-    /** The member relay question on screen: whose relay, and whether the join had the microphone on. */
-    private data class MemberRelayAsk(val session: RoomSession, val host: String, val micOn: Boolean)
+    /** The member relay question on screen: whose relay and which audio choice to carry forward. */
+    private data class MemberRelayAsk(val session: RoomSession, val host: String, val audio: CallJoinAudio, val revision: Long)
+    private val joinRevision = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var memberRelayAsk: MemberRelayAsk? = null
     /** The session whose media build found no relay with Hide my IP address on. */
     @Volatile private var relayMissingFor: RoomSession? = null
@@ -10066,7 +10083,7 @@ class RoomViewModel @JvmOverloads constructor(
      * nobody; the host's own offer is waited for up to 3 seconds). Mirrors
      * `chooseMemberRelay` in the web client.
      */
-    private suspend fun askMemberRelay(live: RoomSession, micOn: Boolean): Boolean {
+    private suspend fun askMemberRelay(live: RoomSession, audio: CallJoinAudio, revision: Long): Boolean {
         if (session !== live || !display.getBoolean(HIDE_IP_ON_CALLS, false)) return false
         val blockedHost = suspend { try { spryAccess?.blocked() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null } }
         // A member's copy of the offer can arrive before the host's own, and
@@ -10079,9 +10096,13 @@ class RoomViewModel @JvmOverloads constructor(
         if (host == null || host == live.identity.participant) return false
         // The offer can arrive a moment before the host's roster entry with its name.
         withTimeoutOrNull(3000) { _room.first { state -> state.tiles.any { it.participant == host } } }
-        if (session !== live || memberRelayAsk != null) return session === live
-        memberRelayAsk = MemberRelayAsk(live, host, micOn)
-        _room.update { it.copy(memberRelayHost = personName(host)) }
+        synchronized(mediaControlLock) {
+            if (session !== live || memberRelayAsk != null || _room.value.joinBusy) return session === live
+            // An older lookup must not turn the mic on after a quiet press.
+            if (revision != joinRevision.get()) return true
+            memberRelayAsk = MemberRelayAsk(live, host, audio, revision)
+            _room.update { it.copy(memberRelayHost = personName(host)) }
+        }
         return true
     }
 
@@ -10099,13 +10120,16 @@ class RoomViewModel @JvmOverloads constructor(
             val access = spryAccess
             val kept = access != null && try { access.allowHost(ask.host); true }
                 catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
-            if (session !== live) return@launch
-            if (!kept) return@launch refusal()
-            if (engine != null) return@launch joinCall(ask.micOn)
-            val restart = mediaRestart?.takeIf { it.first === live }?.second ?: return@launch refusal()
-            relayMissingFor = null
-            _room.update { it.copy(mediaFault = null, callJoinPending = true, callJoinMicPending = ask.micOn) }
-            restart()
+            synchronized(mediaControlLock) {
+                if (session !== live || _room.value.joinBusy) return@launch
+                if (ask.revision != joinRevision.get()) return@launch
+                if (!kept) return@launch refusal()
+                if (engine != null) return@launch joinCall(ask.audio, expectedRevision = ask.revision)
+                val restart = mediaRestart?.takeIf { it.first === live }?.second ?: return@launch refusal()
+                relayMissingFor = null
+                _room.update { it.copy(mediaFault = null, pendingCallAudio = ask.audio) }
+                restart()
+            }
         }
     }
 
@@ -10133,6 +10157,7 @@ class RoomViewModel @JvmOverloads constructor(
         when (asked) {
             RecordingConsent.JOIN -> joinCall(micOn = false)
             RecordingConsent.JOIN_WITH_MIC -> joinCall(micOn = true)
+            RecordingConsent.JOIN_WITHOUT_AUDIO -> joinWithoutAudio()
             RecordingConsent.MICROPHONE -> toggleMicrophone()
             RecordingConsent.CAMERA -> toggleCamera()
         }
@@ -11119,7 +11144,7 @@ class RoomViewModel @JvmOverloads constructor(
         askedRecordingConsent = null
         // A remembered Join must not survive a Leave; it would put the person
         // straight back on the call they just left.
-        _room.update { it.copy(onCall = false, mediaRunning = false, callChanging = true, callJoinPending = false, callJoinMicPending = false,
+        _room.update { it.copy(onCall = false, mediaRunning = false, callChanging = true, pendingCallAudio = null,
             callProjectContext = null, callProjectContextCaptured = false) }
         // Shuts the self-heal until this leave has settled. Local media is
         // stopped below before the membership is cleared, but the track list
@@ -11160,7 +11185,7 @@ class RoomViewModel @JvmOverloads constructor(
                 // when the session has moved on.
                 leavingCall = false
                 if (session === live) {
-                    _room.update { it.copy(callChanging = false, micOn = false, micMuted = false, cameraOn = false, screenOn = false, listeningHere = false, mediaConnections = emptyMap(), mediaStuck = emptySet()) }
+                    _room.update { it.copy(callChanging = false, callSoundOff = false, micOn = false, micMuted = false, cameraOn = false, screenOn = false, listeningHere = false, mediaConnections = emptyMap(), mediaStuck = emptySet()) }
                 } else {
                     _room.update { it.copy(callChanging = false) }
                 }
@@ -11177,11 +11202,24 @@ class RoomViewModel @JvmOverloads constructor(
      *   for the RECORD_AUDIO permission ask; a refusal there still calls this
      *   with `micOn = false` rather than failing the join.
      */
-    fun joinCall(micOn: Boolean = false, expectedRoom: String? = null) = act {
+    fun joinCall(micOn: Boolean = false, expectedRoom: String? = null) =
+        joinCall(if (micOn) CallJoinAudio.WITH_MIC else CallJoinAudio.LISTEN, expectedRoom)
+
+    fun joinWithoutAudio(expectedRoom: String? = null) = joinCall(CallJoinAudio.WITHOUT_AUDIO, expectedRoom)
+
+    private fun joinCall(audio: CallJoinAudio, expectedRoom: String? = null, expectedRevision: Long? = null) = act {
         if (expectedRoom != null && !isOpenRoom(expectedRoom)) return@act
         if (chatOnly || _room.value.chatOnly) return@act
         if (_room.value.route.nearby) return@act note("Choose Internet only for audio and video calls while nearby chat is being qualified.")
-        if (askRecordingConsent(if (micOn) RecordingConsent.JOIN_WITH_MIC else RecordingConsent.JOIN)) return@act
+        if (_room.value.joinBusy || memberRelayAsk != null || _room.value.recordingConsent != null) return@act
+        if (expectedRevision != null && expectedRevision != joinRevision.get()) return@act
+        val revision = joinRevision.incrementAndGet()
+        if (audio == CallJoinAudio.WITHOUT_AUDIO) {
+            // Silence an already open room before any consent or relay question.
+            engine?.silencePreview()
+            _room.update { it.copy(callSoundOff = true, listeningHere = false) }
+        }
+        if (askRecordingConsent(audio.consent)) return@act
         val state = _room.value
         val live = session ?: return@act
         when (val decision = joinDecision(
@@ -11195,7 +11233,7 @@ class RoomViewModel @JvmOverloads constructor(
             is JoinDecision.Refuse -> {
                 // Hide my IP address with no relay, and another member's own relay on offer: ask once, naming them.
                 if (relayMissingFor === live) {
-                    viewModelScope.launch { if (!askMemberRelay(live, micOn)) note(decision.message) }
+                    viewModelScope.launch { if (!askMemberRelay(live, audio, revision)) note(decision.message) }
                     return@act
                 }
                 Log.i(JOIN_LOG, "call join refused reason=no-media")
@@ -11204,17 +11242,17 @@ class RoomViewModel @JvmOverloads constructor(
             is JoinDecision.WhenReady -> {
                 // Remembered, not refused. startMedia carries it out.
                 Log.i(JOIN_LOG, "call join remembered reason=media-not-ready-yet")
-                _room.update { it.copy(callJoinPending = true, callJoinMicPending = micOn) }
+                _room.update { it.copy(pendingCallAudio = audio) }
                 return@act
             }
             is JoinDecision.Now -> Unit
         }
         val media = engine ?: return@act
         Log.i(JOIN_LOG, "call join now")
-        _room.update { it.copy(onCall = true, mediaRunning = true) }
-        media.setCallActive(true)
+        media.setCallActive(true, soundOff = audio == CallJoinAudio.WITHOUT_AUDIO)
+        _room.update { it.copy(onCall = true, pendingCallAudio = audio).withCallMedia() }
         adoptRoomCall(pressed = true)
-        takeJoinRoles(live, micOn)
+        takeJoinRoles(live, audio)
     }
 
     /**
@@ -11237,7 +11275,10 @@ class RoomViewModel @JvmOverloads constructor(
      * speaker outright: a claim left by another of their devices that is not
      * on this call must not keep its sound from here.
      */
-    private fun takeJoinRoles(live: RoomSession, micOn: Boolean) {
+    private fun takeJoinRoles(live: RoomSession, audio: CallJoinAudio) {
+        // Even a weak claim would take over the speaker when another device leaves.
+        if (audio == CallJoinAudio.WITHOUT_AUDIO) return
+        val micOn = audio == CallJoinAudio.WITH_MIC
         val beside = dev.forgesworn.kithmoot.session.ownDeviceElsewhereOnCall(
             live.participants.value, live.identity.participant, live.identity.devicePubkey, live.currentCall()?.id,
         )
@@ -11298,7 +11339,11 @@ class RoomViewModel @JvmOverloads constructor(
         val media = if (plan.startMic) engine?.localMedia ?: return@act note(mediaMissing()) else null
         val heldSound = live.localRoles.value.holdsMonitor
         try { live.claimTogether(claims) } catch (e: IllegalStateException) { return@act note(e.message ?: "The handover did not go through.") }
-        if (media != null) startClaimedMicrophone(live, media, heldSound, muted = plan.startMuted)
+        if (Roles.MONITOR in claims && state.callSoundOff) {
+            engine?.listenHere() ?: return@act note(mediaMissing())
+            _room.update { it.copy(callSoundOff = false) }
+        }
+        if (media != null) startClaimedMicrophone(live, media, heldSound || Roles.MONITOR !in claims, muted = plan.startMuted)
     }
 
     /**
@@ -11370,9 +11415,11 @@ class RoomViewModel @JvmOverloads constructor(
                 // still holding the role and shut itself straight back off.
                 // The sound comes with it: a microphone here and the sound on
                 // another of this person's devices is an echo for everybody else.
+                // A deliberate quiet join keeps speaker and mic controls independent.
+                val quiet = _room.value.callSoundOff
                 val heldSound = live.localRoles.value.holdsMonitor
-                live.claimTogether(dev.forgesworn.kithmoot.ui.room.MIC_BUTTON_CLAIMS)
-                startClaimedMicrophone(live, media, heldSound)
+                live.claimTogether(if (quiet) setOf(Roles.MIC) else dev.forgesworn.kithmoot.ui.room.MIC_BUTTON_CLAIMS)
+                startClaimedMicrophone(live, media, heldSound || quiet)
             }
             MicrophoneAction.Mute -> media.setMicrophoneMuted(true)
             MicrophoneAction.Unmute -> media.setMicrophoneMuted(false)
@@ -14821,7 +14868,7 @@ class RoomViewModel @JvmOverloads constructor(
                 // nothing yet: the speaker comes here only if nothing of this
                 // person's holds it, as the web client's `currentClaims` does.
                 // A press takes its roles in takeJoinRoles instead.
-                if (!pressed && live.localRoles.value.monitorDevice == null) runCatching { live.claim(Roles.MONITOR) }
+                if (!pressed && !_room.value.callSoundOff && live.localRoles.value.monitorDevice == null) runCatching { live.claim(Roles.MONITOR) }
             }
             .onFailure { Log.w(JOIN_LOG, "call declaration could not be published") }
     }
