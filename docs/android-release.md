@@ -1,3 +1,16 @@
+## 0.6.248 (271) — Join without audio and renew call access
+
+Already on a call on another device nearby? Choose **Join without audio**
+on your phone to watch or share your screen with the mic and sound off.
+The phone stays silent if the other device leaves.
+
+Tap **Listen here** to hear the call without switching on the mic.
+The mic button works separately, so you can choose when to speak.
+
+Signed in with a bunker? While KithMoot is open, it renews call access
+for rooms where you chose **Ring me**. If the signer refuses and calls are
+at risk, the reason stays on screen. Tap **Confirm with your signer** to retry.
+
 ## 0.6.247 (270) — Share selected screen areas
 
 Choose **Combine screen areas** when sharing your screen to put two to four
