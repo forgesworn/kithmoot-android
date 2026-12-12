@@ -1504,6 +1504,7 @@ fun KithMootApp(
                         }
                     },
                     onLeaveCall = model::leaveCall,
+                    onJoinWithoutAudio = { model.joinWithoutAudio(expectedRoom = roomState.roomId) },
                     onJoinCall = {
                         // Start call and Join call switch the microphone on, as the web does (1 November 2026).
                         // A refusal, or no prompt over the lock screen, still joins, with the microphone off.
@@ -1709,6 +1710,11 @@ fun KithMootApp(
                             android.content.pm.PackageManager.PERMISSION_GRANTED
                         ) model.joinCall(micOn = true)
                         else answerWithMic.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onJoinWithoutAudio = {
+                        model.answerCallRingBanner()
+                        model.showCallView()
+                        model.joinWithoutAudio(expectedRoom = roomState.roomId)
                     },
                     onDismiss = model::dismissCallRingBanner,
                     // Clear of the status bar and the camera cutout, or Join sits

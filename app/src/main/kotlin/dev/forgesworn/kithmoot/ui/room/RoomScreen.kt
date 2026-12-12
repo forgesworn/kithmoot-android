@@ -311,6 +311,7 @@ fun RoomScreen(
     privateFileRoute: Boolean = false,
     sendDeliveryReceipts: Boolean = true,
     onSendDeliveryReceipts: ((Boolean) -> Unit)? = null,
+    onJoinWithoutAudio: (() -> Unit)? = null,
 ) {
     RoomScreenContent(state, callPrivacy, privateFileRoute, sendDeliveryReceipts, videos, eglBase, audioActivity, microphoneGate, privateMicTestAvailable, modifier, RoomScreenActions(
         onToggleMic = onToggleMic,
@@ -359,6 +360,7 @@ fun RoomScreen(
         onCallDiagnostics = onCallDiagnostics,
         onLeaveCall = onLeaveCall,
         onJoinCall = onJoinCall,
+        onJoinWithoutAudio = onJoinWithoutAudio,
         inPictureInPicture = inPictureInPicture,
         onPopOut = onPopOut,
         lockedCallOnly = lockedCallOnly,
@@ -461,6 +463,7 @@ private class RoomScreenActions(
     val onCallDiagnostics: (() -> Unit)?,
     val onLeaveCall: () -> Unit,
     val onJoinCall: () -> Unit,
+    val onJoinWithoutAudio: (() -> Unit)?,
     val inPictureInPicture: Boolean,
     val onPopOut: (() -> Unit)?,
     val lockedCallOnly: Boolean,
@@ -747,7 +750,10 @@ private fun RoomScreenContent(
         MicrophoneSetupDialog(state, microphoneGate, audioActivity, privateMicTestAvailable) { micSetupOpen = false }
     }
     // Joining opens the call: there is no Call tab to go to afterwards.
-    fun startOrJoin() { callOpen = true; workOpen = false; actions.onJoinCall() }
+    fun startOrJoin(join: () -> Unit = actions.onJoinCall) { callOpen = true; workOpen = false; join() }
+    val joinWithoutAudio = actions.onJoinWithoutAudio
+        ?.takeIf { stance == CallStance.JOIN && !state.callChanging && !state.callJoinPending }
+        ?.let { join -> { startOrJoin(join) } }
     val workAvailable = state.route.internet && !state.anonymous
     val agentRoom = state.roomId?.takeIf {
         workAvailable && !state.chatOnly && !state.privateConversation && state.nodeHosted == null &&
@@ -1020,8 +1026,9 @@ private fun RoomScreenContent(
                     val now = rememberNow()
                     val room = roomTitle(state)
                     val elapsed = state.currentCall?.let { " · ${callElapsed(it.since, now)}" }.orEmpty()
+                    val sound = if (state.callSoundOff) " · Sound off here" else ""
                     OnCallBar(
-                        text = if (state.callChanging) "Leaving call…" else "On a call in $room$elapsed",
+                        text = if (state.callChanging) "Leaving call…" else "On a call in $room$elapsed$sound",
                         mic = microphoneAction(state.micOn, state.micMuted),
                         leaving = state.callChanging,
                         onMic = toggleMic,
@@ -1032,13 +1039,14 @@ private fun RoomScreenContent(
                     AgentsAsk(Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                     if (state.onCall) AudioActivityPanel(audioActivity, state, microphoneGate)
                 }
-                state.callJoinPending || state.mediaStarting -> Text(if (state.callJoinPending) JOIN_PENDING_LABEL else "Audio and video are starting…",
+                state.callJoinPending || (state.mediaStarting && joinWithoutAudio == null) -> Text(if (state.callJoinPending) JOIN_PENDING_LABEL else "Audio and video are starting…",
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                     style = MaterialTheme.typography.bodyMedium)
                 state.callOtherDevices > 0 -> CallBanner(
                     text = callOnText(state),
                     joinEnabled = !state.callChanging && !state.callJoinPending,
-                    onJoin = ::startOrJoin,
+                    onJoin = { startOrJoin() },
+                    onJoinWithoutAudio = joinWithoutAudio,
                 )
             }
         }
@@ -1050,7 +1058,13 @@ private fun RoomScreenContent(
         // for joining from it, and for saying what is happening while it changes.
         val barLeaves = callShowing && state.onCall && !state.callChanging
         if (showCall && !barLeaves && callable) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (joinWithoutAudio != null) CallBanner(
+                text = if (state.mediaStarting) "Audio and video are starting…" else callStanceTitle(stance),
+                joinEnabled = true,
+                onJoin = { startOrJoin() },
+                onJoinWithoutAudio = joinWithoutAudio,
+                joinLabel = callStanceLabel(stance),
+            ) else Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     when {
                         state.callChanging -> "Leaving call…"
@@ -1468,7 +1482,20 @@ private fun relayLine(state: RoomState): String = when {
 internal fun CallStatusNotices(state: RoomState, onUseHere: (CallRoleChoice) -> Unit, onDiagnostics: (() -> Unit)?) {
     state.mediaFault?.let { FaultPanel(it, onDiagnostics) }
     val audioElsewhere = callAudioElsewhereLine(state.listeningHere, state.onCall && state.micElsewhere)
-    if (state.mediaRunning && audioElsewhere != null) Surface(
+    if (state.mediaRunning && state.onCall && state.callSoundOff) Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+    ) {
+        FlowRow(Modifier.padding(start = 16.dp, end = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            Text(if (state.micOn) "Sound off here" else "Mic and sound off here",
+                Modifier.align(Alignment.CenterVertically).semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { onUseHere(CallRoleChoice.SOUND_ONLY) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Listen here")
+            }
+        }
+    } else if (state.mediaRunning && !state.callSoundOff && audioElsewhere != null) Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {

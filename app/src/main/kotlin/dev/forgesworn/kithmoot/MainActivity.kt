@@ -85,7 +85,13 @@ class MainActivity : ComponentActivity() {
     private val notificationInvitation = MutableStateFlow<String?>(null)
     /** A room to open and join the call in, off an Answer press - the
      *  notification's action or [dev.forgesworn.kithmoot.ui.incoming.IncomingCallActivity]. */
-    private val answerCallRoom = MutableStateFlow<String?>(null)
+    private data class CallAnswer(val roomId: String, val withoutAudio: Boolean)
+    private val answerCallRoom = MutableStateFlow<CallAnswer?>(null)
+
+    private fun Intent.callAnswer() =
+        getStringExtra(dev.forgesworn.kithmoot.notifications.IncomingCallRinger.EXTRA_ROOM_ID)?.let { id ->
+            CallAnswer(id, getBooleanExtra(dev.forgesworn.kithmoot.notifications.IncomingCallActionReceiver.EXTRA_WITHOUT_AUDIO, false))
+        }
     /** True from Answer on the lock screen until that call is over: see [showOverLock]. */
     private val answeredOverLock = MutableStateFlow(false)
     /** An answer is opening its room and joining the call: no other prompt may cover it. */
@@ -151,7 +157,7 @@ class MainActivity : ComponentActivity() {
         else if (intent.action == dev.forgesworn.kithmoot.service.CredentialRenewal.ACTION_RENEW) renewRequested.value = true
         else if (intent.action == dev.forgesworn.kithmoot.notifications.IncomingCallActionReceiver.ACTION_ANSWER) {
             answered(intent)
-            answerCallRoom.value = intent.getStringExtra(dev.forgesworn.kithmoot.notifications.IncomingCallRinger.EXTRA_ROOM_ID)
+            answerCallRoom.value = intent.callAnswer()
         } else signetFrom(intent)?.let { signetReturn.value = it } ?: run { incoming.value = linkFrom(intent) }
 
         setContent {
@@ -296,7 +302,8 @@ class MainActivity : ComponentActivity() {
                     target.openNotificationRoom(id)
                 } }
                 // Collected for the same reason: an answer must run to the join.
-                LaunchedEffect(Unit) { answerCallRoom.filterNotNull().collect { id ->
+                LaunchedEffect(Unit) { answerCallRoom.filterNotNull().collect { answer ->
+                    val id = answer.roomId
                     answerCallRoom.value = null
                     model.forgetParkedRoom()
                     answering.value = true
@@ -304,14 +311,16 @@ class MainActivity : ComponentActivity() {
                     try {
                         if (visiting) backToCall()
                         val began = android.os.SystemClock.elapsedRealtime()
-                        val opened = withTimeoutOrNull(OVER_LOCK_JOIN_MS) { model.openRoomForCallAnswer(id) } == true
+                        val opened = withTimeoutOrNull(OVER_LOCK_JOIN_MS) { model.openRoomForCallAnswer(id, withoutAudio = answer.withoutAudio) } == true
                         android.util.Log.i("KithMootJoin", "answer room ${if (opened) "ready" else "unavailable"} afterMs=${android.os.SystemClock.elapsedRealtime() - began}")
                         if (!opened) {
                             model.showNotice(model.start.value.error ?: "Couldn’t open the room to answer. Open the room and try joining again.")
                             return@collect
                         }
                         model.showCallView()
-                        if (!model.room.value.onCall) {
+                        if (!model.room.value.onCall && answer.withoutAudio) {
+                            model.joinWithoutAudio(expectedRoom = id)
+                        } else if (!model.room.value.onCall) {
                             // Android cannot show the mic permission prompt over the lock screen.
                             val locked = getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
                             val micAllowed = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -562,7 +571,7 @@ class MainActivity : ComponentActivity() {
         if (intent.action == dev.forgesworn.kithmoot.service.CredentialRenewal.ACTION_RENEW) { renewRequested.value = true; return }
         if (intent.action == dev.forgesworn.kithmoot.notifications.IncomingCallActionReceiver.ACTION_ANSWER) {
             answered(intent)
-            answerCallRoom.value = intent.getStringExtra(dev.forgesworn.kithmoot.notifications.IncomingCallRinger.EXTRA_ROOM_ID); return
+            answerCallRoom.value = intent.callAnswer(); return
         }
         signetFrom(intent)?.let { signetReturn.value = it; return }
         linkFrom(intent)?.let { incoming.value = it }

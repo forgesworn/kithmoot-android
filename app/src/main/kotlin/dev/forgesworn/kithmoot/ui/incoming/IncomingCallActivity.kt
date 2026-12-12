@@ -59,6 +59,10 @@ class IncomingCallActivity : ComponentActivity() {
                 IncomingCallScreen(
                     roomName = roomName.ifBlank { "KithMoot" },
                     callerLabel = callerLabel(caller),
+                    onJoinWithoutAudio = {
+                        startActivity(IncomingCallActionReceiver.answerIntent(this, roomId, roomName, callId, withoutAudio = true))
+                        finish()
+                    },
                     onAnswer = { startActivity(IncomingCallActionReceiver.answerIntent(this, roomId, roomName, callId)); finish() },
                     onDecline = { sendAction(IncomingCallActionReceiver.ACTION_DECLINE); finish() },
                 )
@@ -97,7 +101,7 @@ class IncomingCallActivity : ComponentActivity() {
  * in with the microphone on and the camera off.
  */
 @Composable
-private fun IncomingCallScreen(roomName: String, callerLabel: String, onAnswer: () -> Unit, onDecline: () -> Unit) {
+private fun IncomingCallScreen(roomName: String, callerLabel: String, onAnswer: () -> Unit, onDecline: () -> Unit, onJoinWithoutAudio: () -> Unit) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         Column(
             Modifier.fillMaxSize().padding(24.dp),
@@ -114,9 +118,12 @@ private fun IncomingCallScreen(roomName: String, callerLabel: String, onAnswer: 
                 Text(if (roomName.isBlank() || roomName == callerLabel) "Private chat" else roomName, style = MaterialTheme.typography.bodyLarge,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
-            Row(Modifier.fillMaxWidth().padding(bottom = 24.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RingButton("Decline", Icons.Filled.CallEnd, androidx.compose.ui.graphics.Color(0xFFC62828), onDecline)
-                RingButton("Answer", Icons.Filled.Call, androidx.compose.ui.graphics.Color(0xFF2E7D32), onAnswer)
+            Column(Modifier.padding(bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    RingButton("Decline", Icons.Filled.CallEnd, androidx.compose.ui.graphics.Color(0xFFC62828), onDecline)
+                    RingButton("Answer", Icons.Filled.Call, androidx.compose.ui.graphics.Color(0xFF2E7D32), onAnswer)
+                }
+                androidx.compose.material3.TextButton(onClick = onJoinWithoutAudio) { Text("Join without audio") }
             }
         }
     }
