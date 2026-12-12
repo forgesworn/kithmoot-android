@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
@@ -64,6 +65,13 @@ fun PackMessageText(body: String, modifier: Modifier = Modifier, style: TextStyl
         }
         return
     }
+    val blocks = remember(body) { messageBlocks(body) }
+    if (blocks == null) InlineMessageText(body, modifier, style, color, linkColor)
+    else MessageBlocks(blocks, modifier, style, color, linkColor)
+}
+
+@Composable
+internal fun InlineMessageText(body: String, modifier: Modifier, style: TextStyle, color: Color, linkColor: Color) {
     // Links are split before artwork so emoji inside a URL stays copyable and tappable.
     val text = AnnotatedString.Builder()
     val codes = mutableSetOf<String>()
