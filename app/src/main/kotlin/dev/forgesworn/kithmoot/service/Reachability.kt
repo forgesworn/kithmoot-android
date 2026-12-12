@@ -24,8 +24,23 @@ fun reachabilityNoticeText(names: List<String>) = ReachabilityNoticeText(
     text = "Tap to confirm with your signer so you can answer calls in ${roomsPhrase(names)}.",
 )
 
-/** What the banner says and its one button. */
-data class ReachabilityBanner(val message: String, val detail: String, val action: String)
+/** What the banner says and its one button. [problem] is why the last try failed, for as long as that is so. */
+data class ReachabilityBanner(val message: String, val detail: String, val action: String, val problem: String? = null)
+
+/** Why [account]'s last renewal left rooms that cannot answer calls, in the signer's words where it gave any. */
+data class RenewalProblem(val account: String, val words: String) {
+    companion object {
+        /** A bunker writes its own refusal, and the banner stays up: one paragraph of it, no longer. */
+        private const val MAX_WORDS = 300
+
+        /** Null when there is nothing to say. */
+        fun of(account: String, words: String?): RenewalProblem? {
+            val line = words?.replace(Regex("[\\s\\p{Cntrl}]+"), " ")?.trim().orEmpty()
+            if (line.isEmpty()) return null
+            return RenewalProblem(account, if (line.length <= MAX_WORDS) line else line.take(MAX_WORDS - 1).trimEnd() + "…")
+        }
+    }
+}
 
 /**
  * The signer app's name when it is a name. The account keeps the phone's label

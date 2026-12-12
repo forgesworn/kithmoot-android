@@ -865,7 +865,11 @@ fun KithMootApp(
     val updates = (context.applicationContext as dev.forgesworn.kithmoot.KithMootApplication).updates
     val atRiskRooms by model.reachability.collectAsState()
     val confirmingCalls by model.renewingCalls.collectAsState()
+    val renewalProblem by model.renewalProblem.collectAsState()
     val ringingOff by model.ringingOff.collectAsState()
+    // However the rooms came right, an old reason must not come back with a later banner.
+    val noneAtRisk = atRiskRooms.isEmpty()
+    LaunchedEffect(model, noneAtRisk) { if (noneAtRisk) model.forgetRenewalProblem() }
     // What is stopping calls from ringing, and the one press that fixes it: ringing switched off,
     // or the signer having to confirm this phone again. Never both: with ringing off no credential matters.
     fun promptFor(inRoom: String?): dev.forgesworn.kithmoot.service.ReachabilityPrompt? = when {
@@ -873,7 +877,8 @@ fun KithMootApp(
             dev.forgesworn.kithmoot.service.ringingOffBanner(), busy = false, onAction = { model.turnBackgroundRingOn() })
         startState.account == null -> null
         else -> dev.forgesworn.kithmoot.service.reachabilityBanner(atRiskRooms, startState.account?.signerLabel, inRoom)?.let {
-            dev.forgesworn.kithmoot.service.ReachabilityPrompt(it, confirmingCalls) { model.renewCallCredentials() }
+            val problem = renewalProblem?.takeIf { failed -> failed.account == startState.account?.pubkey }?.words
+            dev.forgesworn.kithmoot.service.ReachabilityPrompt(it.copy(problem = problem), confirmingCalls) { model.renewCallCredentials() }
         }
     }
     val personaActions = remember(model, accountModel) {

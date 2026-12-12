@@ -77,4 +77,14 @@ class ReachabilityTest {
         assertEquals("This phone still can't answer calls in Untitled test. Try again.", renewalNotice(RenewalOutcome(1), listOf(untitledTest)))
         assertEquals("This phone still can't answer calls in 2 rooms. Try again.", renewalNotice(RenewalOutcome(0), listOf(untitledTest, standup)))
     }
+
+    @Test
+    fun `a signer's reason is kept as one short paragraph, and only when it gave one`() {
+        assertNull(RenewalProblem.of("a", null))
+        assertNull(RenewalProblem.of("a", " \n "))
+        assertEquals("The signer refused: unauthorised", RenewalProblem.of("a", " The signer refused:\n\tunauthorised ")!!.words)
+        val long = RenewalProblem.of("a", "x".repeat(5_000))!!.words
+        assertEquals(300, long.length)
+        assertTrue(long.endsWith("…"))
+    }
 }
