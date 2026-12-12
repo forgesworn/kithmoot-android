@@ -1,5 +1,8 @@
 package dev.forgesworn.kithmoot.ui.room
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -36,6 +39,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -52,11 +56,17 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ScreenRedactionEditor(controller: ScreenShareRedaction, onClose: () -> Unit) {
+internal fun ScreenRedactionEditor(
+    controller: ScreenShareRedaction,
+    onApproved: () -> Boolean,
+    onClose: () -> Unit,
+) {
     val state by controller.state.collectAsState()
     val currentPreview by controller.preview.collectAsState()
     val preview = currentPreview?.takeIf { it.geometry == state.geometry }
+    val context = LocalContext.current
     var requested by remember { mutableStateOf(false) }
+    var startControlUnavailable by remember { mutableStateOf(false) }
     val compose = controller.composeAreas
     val maximum = if (compose) MAX_COMPOSED_AREAS else ScreenShareRedaction.MAX_MASKS
     val editGeometry = state.geometry.takeIf { compose }
@@ -86,6 +96,14 @@ internal fun ScreenRedactionEditor(controller: ScreenShareRedaction, onClose: ()
             ) {
                 Text(if (compose) "Combine screen areas" else "Redact your screen share", style = MaterialTheme.typography.titleLarge)
                 Text("Your share is covered while you edit.")
+                if (startControlUnavailable) {
+                    Text("Allow KithMoot to display over other apps so you can start the share from the apps you chose.")
+                    TextButton(onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
+                        }
+                    }) { Text("Open Android settings") }
+                }
                 if (preview == null) {
                     Text("Take a preview, then open the content you want to share. Return to KithMoot after five seconds.")
                     if (requested) Text("If the preview shows the wrong content, take it again.")
@@ -119,15 +137,19 @@ internal fun ScreenRedactionEditor(controller: ScreenShareRedaction, onClose: ()
                     if (tiles.isNotEmpty()) {
                         Text("What the room will see")
                         CompositionPreview(preview, tiles)
-                        Text("After you start, return to your split-screen apps within five seconds. Your share stays covered while you switch.")
+                        Text("Return to your split-screen apps and tap Start area share when both are visible. The room sees a cover until you start.")
                     }
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = close) { Text("Keep covered") }
                     Button(
                         enabled = preview != null && (if (compose) tiles.isNotEmpty() else draft.isNotEmpty() && draft.all { it.valid }),
-                        onClick = { if (preview != null && controller.show(preview, draft, if (compose) 5_000 else 0)) onClose() },
-                    ) { Text(if (compose) "Show in 5 seconds" else "Show my share") }
+                        onClick = {
+                            if (preview != null && controller.approve(preview, draft)) {
+                                if (onApproved()) onClose() else startControlUnavailable = true
+                            }
+                        },
+                    ) { Text(if (compose) "Confirm areas" else "Show my share") }
                 }
             }
         }

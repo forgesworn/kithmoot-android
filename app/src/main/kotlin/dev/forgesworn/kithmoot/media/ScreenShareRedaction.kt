@@ -30,6 +30,7 @@ internal data class ScreenRedactionState(
     val geometry: ScreenRedactionGeometry? = null,
     val masks: List<ScreenMask> = emptyList(),
     val showing: Boolean = false,
+    val awaitingStart: Boolean = false,
 )
 
 internal data class ScreenRedactionPreview(val geometry: ScreenRedactionGeometry, val picture: Bitmap)
@@ -49,7 +50,6 @@ internal class ScreenShareRedaction(
     private val _preview = MutableStateFlow<ScreenRedactionPreview?>(null)
     val preview = _preview.asStateFlow()
     private var request: Long? = null
-    private var revealAt: Long? = null
     private var active = false
     private var expectedSize: Pair<Int, Int>? = null
     private var revision = 0L
@@ -59,10 +59,9 @@ internal class ScreenShareRedaction(
     @Synchronized
     fun sourceChanging(): Long {
         expectedSize = null
-        revealAt = null
         revision++
         val wasShowing = _state.value.showing
-        _state.value = _state.value.copy(geometry = null, showing = false,
+        _state.value = _state.value.copy(geometry = null, showing = false, awaitingStart = false,
             masks = if (composeAreas) emptyList() else _state.value.masks)
         _preview.value = null
         if (wasShowing) refreshCapture(0)
@@ -76,7 +75,7 @@ internal class ScreenShareRedaction(
 
     @Synchronized
     fun requestPreview(delayMillis: Long = 5_000) {
-        if (!active || _state.value.showing || revealAt != null) return
+        if (!active || _state.value.showing || _state.value.awaitingStart) return
         _preview.value = null
         request = elapsedRealtime() + delayMillis
         refreshCapture(delayMillis)
@@ -90,24 +89,37 @@ internal class ScreenShareRedaction(
 
     @Synchronized
     fun hide() {
-        revealAt = null
-        if (!_state.value.showing) return
-        _state.value = _state.value.copy(showing = false)
-        refreshCapture(0)
+        val previous = _state.value
+        _state.value = previous.copy(showing = false, awaitingStart = false)
+        if (previous.showing) refreshCapture(0)
     }
 
     @Synchronized
-    fun show(reference: ScreenRedactionPreview, masks: List<ScreenMask>, delayMillis: Long = 0): Boolean {
+    fun approve(reference: ScreenRedactionPreview, masks: List<ScreenMask>): Boolean {
         val geometry = reference.geometry
         if (!active || _preview.value !== reference || geometry != _state.value.geometry ||
             geometry.displayRotation != readDisplayRotation() || masks.size !in 1..MAX_MASKS ||
             masks.any { !it.valid } ||
             (composeAreas && screenComposition(geometry.uprightWidth, geometry.uprightHeight, masks).isEmpty())) return false
-        revealAt = if (delayMillis > 0) elapsedRealtime() + delayMillis else null
-        _state.value = ScreenRedactionState(geometry, masks.toList(), showing = revealAt == null)
+        _state.value = ScreenRedactionState(geometry, masks.toList(), showing = !composeAreas, awaitingStart = composeAreas)
         clearPreview()
-        refreshCapture(delayMillis)
+        if (!composeAreas) refreshCapture(0)
         return true
+    }
+
+    @Synchronized
+    fun startComposition(): Boolean {
+        val approved = _state.value
+        val geometry = approved.geometry ?: return false
+        if (!active || !approved.awaitingStart || geometry.displayRotation != readDisplayRotation()) return false
+        _state.value = approved.copy(showing = true, awaitingStart = false)
+        refreshCapture(0)
+        return true
+    }
+
+    @Synchronized
+    fun cancelCompositionStart() {
+        _state.value = _state.value.copy(awaitingStart = false)
     }
 
     @Synchronized
@@ -119,7 +131,6 @@ internal class ScreenShareRedaction(
     @Synchronized
     override fun onCapturerStopped() {
         active = false
-        revealAt = null
         clearPreview()
         _state.value = ScreenRedactionState()
         output.onCapturerStopped()
@@ -136,14 +147,9 @@ internal class ScreenShareRedaction(
                 ScreenRedactionGeometry(width, height, frame.rotation, displayRotation, revision)
             } else null
             if (_state.value.geometry != geometry) {
-                revealAt = null
-                _state.value = _state.value.copy(geometry = geometry, showing = false,
+                _state.value = _state.value.copy(geometry = geometry, showing = false, awaitingStart = false,
                     masks = if (composeAreas) emptyList() else _state.value.masks)
                 _preview.value = null
-            }
-            if (revealAt?.let { elapsedRealtime() >= it } == true) {
-                revealAt = null
-                _state.value = _state.value.copy(showing = true)
             }
             _state.value to request
         }

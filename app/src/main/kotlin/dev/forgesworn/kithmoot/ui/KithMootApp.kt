@@ -49,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -72,6 +73,7 @@ import dev.forgesworn.kithmoot.ui.room.ChatPane
 import dev.forgesworn.kithmoot.ui.room.ContactCardsSheet
 import dev.forgesworn.kithmoot.ui.room.NodePollDialog
 import dev.forgesworn.kithmoot.ui.room.RoomScreen
+import dev.forgesworn.kithmoot.ui.room.ScreenCompositionStartControl
 import dev.forgesworn.kithmoot.ui.room.ScreenRedactionEditor
 import dev.forgesworn.kithmoot.ui.room.RoomBoardEditor
 import dev.forgesworn.kithmoot.ui.room.RoomBoardSaveLauncher
@@ -535,6 +537,23 @@ fun KithMootApp(
     val redaction = screenRedaction
     val redactionState = if (redaction == null) null else redaction.state.collectAsState().value
     var redactionEditorOpen by remember(redaction) { mutableStateOf(redaction != null) }
+    val compositionStart = remember(redaction, context) {
+        if (redaction?.composeAreas == true) (context as? Activity)?.let(::ScreenCompositionStartControl) else null
+    }
+    DisposableEffect(redaction, compositionStart) {
+        onDispose {
+            compositionStart?.close()
+            redaction?.cancelCompositionStart()
+        }
+    }
+    LaunchedEffect(compositionStart, redactionState?.awaitingStart, stage, lockedCallOnly, inPictureInPicture, callAnswering) {
+        if (stage != Stage.ROOM || lockedCallOnly || inPictureInPicture || callAnswering) {
+            compositionStart?.close()
+            redaction?.cancelCompositionStart()
+        } else if (redaction?.state?.value?.awaitingStart != true) {
+            compositionStart?.close()
+        }
+    }
     var cardsOpen by remember { mutableStateOf(false) }
     var expandedScreen by remember { mutableStateOf<dev.forgesworn.kithmoot.ui.room.SharedScreen?>(null) }
 
@@ -813,7 +832,18 @@ fun KithMootApp(
     if (redaction != null && redactionEditorOpen && stage == Stage.ROOM &&
         !lockedCallOnly && !inPictureInPicture && !callAnswering
     ) {
-        ScreenRedactionEditor(redaction, onClose = { redactionEditorOpen = false })
+        ScreenRedactionEditor(
+            redaction,
+            onApproved = {
+                if (!redaction.composeAreas || compositionStart?.open { redaction.startComposition() } == true) {
+                    true
+                } else {
+                    redaction.cancelCompositionStart()
+                    false
+                }
+            },
+            onClose = { redactionEditorOpen = false },
+        )
     }
 
     LaunchedEffect(stage) { if (stage != Stage.ROOM) { expandedScreen = null; searchOpen = false } }

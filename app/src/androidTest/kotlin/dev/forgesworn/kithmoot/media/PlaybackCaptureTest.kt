@@ -107,35 +107,38 @@ class PlaybackCaptureTest {
             assertEquals(masked, frames.single())
             val preview = checkNotNull(capture.preview.value)
             val areas = listOf(ScreenMask(0f, 0f, .25f, 1f), ScreenMask(.75f, 0f, 1f, 1f))
-            assertTrue(capture.show(preview, areas, delayMillis = 5_000))
-            now += 4_999
+            assertTrue(capture.approve(preview, areas))
+            assertTrue(capture.state.value.awaitingStart)
+            now += 60_000
+            bands(raw.dataY, raw.strideY, 128, 64, 240, 240, 240)
             capture.onFrameCaptured(frame)
-            assertEquals("The share stays covered while switching windows", masked, frames.last())
-            now++
+            assertEquals("The share stays covered even after a slow switch", masked, frames.last())
+            bands(raw.dataY, raw.strideY, 128, 64, 67, 240, 183)
+            assertTrue(capture.startComposition())
             capture.onFrameCaptured(frame)
             assertEquals(Triple(setOf(32, 67, 183), setOf(128, 42, 99), setOf(128, 77, 151)), frames.last())
 
             val revision = capture.sourceChanging()
             capture.onFrameCaptured(frame)
             assertEquals("Resizing covers a live share", masked, frames.last())
-            assertFalse(capture.show(preview, areas))
+            assertFalse(capture.approve(preview, areas))
             capture.sourceReady(revision, 128 to 64)
             capture.requestPreview(0)
             capture.onFrameCaptured(frame)
-            assertTrue(capture.show(checkNotNull(capture.preview.value), areas, delayMillis = 5_000))
+            assertTrue(capture.approve(checkNotNull(capture.preview.value), areas))
             capture.hide()
-            now += 5_000
+            assertFalse(capture.startComposition())
             capture.onFrameCaptured(frame)
-            assertEquals("Covering again cancels the scheduled reveal", masked, frames.last())
+            assertEquals("Covering again cancels the pending start", masked, frames.last())
 
             capture.requestPreview(0)
             capture.onFrameCaptured(frame)
-            assertTrue(capture.show(checkNotNull(capture.preview.value), areas, delayMillis = 5_000))
+            assertTrue(capture.approve(checkNotNull(capture.preview.value), areas))
             capture.sourceChanging()
-            now += 5_000
+            assertFalse(capture.startComposition())
             capture.onFrameCaptured(frame)
-            assertEquals("Resizing cancels the scheduled reveal", masked, frames.last())
-            assertFalse(capture.show(preview, areas))
+            assertEquals("Resizing cancels the pending start", masked, frames.last())
+            assertFalse(capture.approve(preview, areas))
         } finally {
             capture.onCapturerStopped()
             frame.release()
@@ -238,7 +241,7 @@ class PlaybackCaptureTest {
                     val preview = withTimeout(5_000) { controller.preview.first { it != null } }!!
                     assertTrue("The private preview shows the white target source",
                         Color.red(preview.picture.getPixel(preview.picture.width / 4, preview.picture.height / 4)) > 200)
-                    assertTrue(controller.show(preview, listOf(ScreenMask(.10f, .10f, .45f, .45f))))
+                    assertTrue(controller.approve(preview, listOf(ScreenMask(.10f, .10f, .45f, .45f))))
                     withTimeout(5_000) { while ((samples.get()?.second ?: 0) < 170) delay(20) }
                     assertEquals("The outgoing track still covers the chosen area", 32, samples.get()?.first)
                     controller.hide()

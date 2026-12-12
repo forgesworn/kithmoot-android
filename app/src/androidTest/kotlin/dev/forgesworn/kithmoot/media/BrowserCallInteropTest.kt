@@ -682,7 +682,11 @@ class BrowserCallInteropTest {
                 } else {
                     listOf(ScreenMask(.25f, .25f, .75f, .75f))
                 }
-                assertTrue(redaction.show(reference, areas))
+                assertTrue(redaction.approve(reference, areas))
+                if (composed) {
+                    assertBrowserPicture("awaiting local start")
+                    assertTrue(redaction.startComposition())
+                }
                 assertBrowserPicture("approved")
 
                 // A receiver can still decode previously approved frames while
@@ -692,7 +696,7 @@ class BrowserCallInteropTest {
                     val resize = redaction.sourceChanging()
                     redaction.sourceReady(resize, 320 to 240)
                     screenSourceChanged.set(true)
-                    assertFalse("A prior preview must not authorise the changed capture", redaction.show(reference, areas))
+                    assertFalse("A prior preview must not authorise the changed capture", redaction.approve(reference, areas))
                 }
             }
             if (videoCase == VideoCase.UNSIGNALLED) return
