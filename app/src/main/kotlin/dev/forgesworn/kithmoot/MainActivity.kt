@@ -36,6 +36,7 @@ import dev.forgesworn.kithmoot.ui.Stage
 import dev.forgesworn.kithmoot.ui.KithMootApp
 import dev.forgesworn.kithmoot.ui.RoomViewModel
 import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -353,6 +354,10 @@ class MainActivity : ComponentActivity() {
                             dev.forgesworn.kithmoot.service.CredentialRenewal.renewQuietly(applicationContext)
                         }
                     }
+                }
+                // A bunker is asked only while KithMoot is on screen, and days before a call would need it.
+                LaunchedEffect(model) {
+                    visible.collectLatest { shown -> if (shown) model.keepBunkerCallCredentials() }
                 }
                 val link by incoming.collectAsState()
                 LaunchedEffect(link) {

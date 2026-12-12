@@ -23,6 +23,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The paths through quiet renewal that end without renewing anything must still say so. */
@@ -179,6 +180,42 @@ class RenewalHostTest {
         renewQuietlyVia(host, now)
         assertEquals(0, host.quietAsked)
         assertEquals(listOf(listOf("Untitled test")), host.notified)
+    }
+
+    private fun bunker(pubkey: String = me.pubkey) = NostrAccount(pubkey, "bunker", bunkerUri = "bunker://x")
+
+    @Test fun `a bunker on screen renews a room days before it would be at risk`() = runTest {
+        val host = FakeHost(Result.success(bunker()), quietSigner = null, expiresIn = RING_CREDENTIAL_RENEW_BELOW - 60)
+        assertEquals(RenewalOutcome(1), renewBunkerVia(host, me, now))
+        assertEquals(listOf(host.room.id), host.kept)
+        assertEquals(emptyList(), host.notified)
+    }
+
+    @Test fun `a bunker is not asked while nothing is due, or for an account that is not its own`() = runTest {
+        // TimedOutSigner stands for any contact at all: asking it would come back as an outcome.
+        val fresh = FakeHost(Result.success(bunker()), quietSigner = null, expiresIn = RING_CREDENTIAL_RENEW_BELOW + 60)
+        assertNull(renewBunkerVia(fresh, TimedOutSigner(key), now))
+        assertNull(renewBunkerVia(FakeHost(Result.success(nip55()), quietSigner = null), TimedOutSigner(key), now))
+        assertNull(renewBunkerVia(FakeHost(Result.success(bunker("f".repeat(64))), quietSigner = null), TimedOutSigner(key), now))
+        assertNull(renewBunkerVia(FakeHost(Result.success(null), quietSigner = null), TimedOutSigner(key), now))
+    }
+
+    @Test fun `a bunker that does not answer or refuses says why, without throwing`() = runTest {
+        val silent = FakeHost(Result.success(bunker()), quietSigner = null)
+        assertEquals("My Signet didn't answer. Open it, unlock it, then try again.", renewBunkerVia(silent, TimedOutSigner(key), now)!!.signerRefusal)
+        assertEquals(listOf("Untitled test"), silent.published!!.first.map { it.name }, "the banner stays")
+        val refusing = FakeHost(Result.success(bunker()), quietSigner = null)
+        assertEquals(RenewalOutcome(0, "The signer is locked."), renewBunkerVia(refusing, LockedSigner(key), now))
+    }
+
+    @Test fun `a renewal that is cancelled stops, and is not taken for a room that would not renew`() = runTest {
+        val host = FakeHost(Result.success(bunker()), quietSigner = null)
+        val cancelled = object : ParticipantSigner by me {
+            override suspend fun sign(kind: Int, createdAt: Long, tags: List<List<String>>, content: String): NostrEvent =
+                throw kotlinx.coroutines.CancellationException("gone")
+        }
+        kotlin.test.assertFailsWith<kotlinx.coroutines.CancellationException> { renewRooms(host, cancelled, now) }
+        assertNull(host.published)
     }
 
     @Test fun `an account that cannot be read still says which rooms cannot ring`() = runTest {
