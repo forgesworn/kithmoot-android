@@ -136,20 +136,38 @@ data class ChatMessage(
     val poll: ChatPoll? = null,
 )
 
+/** NIP-40 Unix seconds, matching the web reader. Only an absent tag means
+ * no deadline. Invalid or ambiguous values are already expired. */
+internal fun chatEventDeadline(event: NostrEvent): Long? {
+    var deadline: Long? = null
+    for (tag in event.tags) {
+        if (tag.firstOrNull() != "expiration") continue
+        if (deadline != null || tag.size != 2) return 0L
+        val seconds = tag[1]
+        if (seconds.length !in 1..16 || seconds.any { it !in '0'..'9' }) return 0L
+        deadline = seconds.toLong()
+        if (deadline > 9_007_199_254_740_991L) return 0L
+    }
+    return deadline
+}
+
 /** After authenticating an owned message, retain its original authority
  * window before entering a transport guard. Renewed session credentials or
  * admission proofs must not extend an already signed, restored message.
  * Decryption happens here, never inside the cheap dispatch/ACK callback.
  */
 internal fun originalChatPublicationDeadline(event: NostrEvent, roomId: String, roomKey: ByteArray): Long {
+    val roomDeadline = chatEventDeadline(event) ?: Long.MAX_VALUE
+    if (roomDeadline == 0L) return 0L
     val address = deriveChatChannel(roomId, roomKey)
     val outer = Json.parseToJsonElement(Nip44.decrypt(event.content, address.key)).jsonObject
     // In envelope 2 the message, and so its credential and proof, is the `body` string; see `decodeChatEvent`.
     val json = openChatEnvelope2(outer)?.let { Json.parseToJsonElement(it.body).jsonObject } ?: outer
+    // Never retry a timed message as ordinary chat, even while its outer tag is live.
+    if ("disappearsAt" in json) return 0L
     val credential = NostrEvent.fromJson(json.getValue("credential").jsonObject)
     val credentialDeadline = credential.tagValue("expiration")?.toLongOrNull() ?: 0L
     val proofDeadline = json["proof"]?.let { requireNotNull(KindredProof.fromJson(it.jsonObject)).expiresAt } ?: Long.MAX_VALUE
-    val roomDeadline = event.tagValue("expiration")?.let { it.toLongOrNull() ?: 0L } ?: Long.MAX_VALUE
     return minOf(credentialDeadline, proofDeadline, roomDeadline)
 }
 
@@ -413,12 +431,16 @@ fun decodeChatEvent(
     val address = deriveChatChannel(roomId,roomKey,channel)
     when {
         event.kind != KIND_CHAT -> null
+        chatEventDeadline(event)?.let { it == 0L || it <= now } == true -> null
         event.tagValue("d")?.hexEquals(address.id) != true -> null
         !Events.verify(event) -> null
         else -> {
             val outer = Json.parseToJsonElement(Nip44.decrypt(event.content, address.key)).jsonObject
             val envelope2 = openChatEnvelope2(outer)
             val json = if (envelope2 != null) Json.parseToJsonElement(envelope2.body).jsonObject else outer
+            // Until history and notifications enforce per-message expiry, refuse even live
+            // timed bodies. Raw ownership checks still need the envelope for deletion.
+            require("disappearsAt" !in json)
             // This is a boundary: `participant` is a free-text JSON field
             // with nothing forcing lower case. Canonicalise it here, once,
             // same as `decodeRosterEvent` - see `normaliseHex`.
