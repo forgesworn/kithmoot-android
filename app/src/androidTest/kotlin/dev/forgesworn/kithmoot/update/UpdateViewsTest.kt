@@ -13,9 +13,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
+import dev.forgesworn.kithmoot.BuildConfig
 import dev.forgesworn.kithmoot.MainActivity
 import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
 import org.junit.Rule
@@ -23,6 +25,26 @@ import org.junit.Test
 
 class UpdateViewsTest {
     @get:Rule val ui = createEmptyComposeRule()
+
+    @Test fun installedNotesRemainSeparateFromAnOfferedUpdate() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                KithMootTheme(textScale = 1.5f) {
+                    Column(Modifier.width(280.dp)) {
+                        InstalledReleaseNotes()
+                        UpdateReleaseNotes(listOf("An offered update"))
+                    }
+                }
+            } }
+            ui.onNodeWithText("What’s new in ${BuildConfig.VERSION_NAME}").performClick()
+            ui.onNodeWithText(BuildConfig.INSTALLED_RELEASE_TITLE).assertIsDisplayed()
+            ui.onNodeWithText("Android ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}").assertIsDisplayed()
+            ui.onNodeWithText(BuildConfig.INSTALLED_RELEASE_SUMMARY).performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("Close").performClick()
+            ui.onAllNodesWithText(BuildConfig.INSTALLED_RELEASE_TITLE).assertCountEquals(0)
+            ui.onNodeWithText("An offered update").assertIsDisplayed()
+        }
+    }
 
     @Test fun twoAndThreeReleaseNotesAreShownInOrder() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
