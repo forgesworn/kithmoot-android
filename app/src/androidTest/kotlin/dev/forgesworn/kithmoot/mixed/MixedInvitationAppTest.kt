@@ -321,7 +321,7 @@ class MixedInvitationAppTest {
         val nonce = ready.text("loopNonce").also { require(it.matches(Regex("[0-9a-f]{64}"))) }
         val staleSpools = java.io.File(app.cacheDir, "metadata-spools")
         check(!staleSpools.exists() || staleSpools.deleteRecursively())
-        quiesceMetadataAttempts()
+        withIdleMetadataTransport { Unit }
         val allowed = setOf("target", "witness-check", "admin-review", "admin-accept", "admin-response", "admin-registration-review", "admin-roles", "admin-restart-refusal",
             "send", "receive", "receive-probe", "drive", "snapshot", "metadata-control", "ordinary-join", "ordinary-new-identity-join", "ordinary-confirm-admission", "ordinary-send",
             "ordinary-receive", "ordinary-restart-check", "ordinary-snapshot", "ordinary-removed-check")
@@ -407,7 +407,11 @@ class MixedInvitationAppTest {
                                 }
                                 "finish" -> {
                                     require(input.isEmpty() && window == null)
-                                    val receipt = dev.forgesworn.kithmoot.lab.MetadataObserver.finish()
+                                    // Background requests can start after disarm while the controller reads
+                                    // the spool. Drain only outside the measurement. A failed finish is final.
+                                    val receipt = withTimeout(10_000) {
+                                        withIdleMetadataTransport { dev.forgesworn.kithmoot.lab.MetadataObserver.finish() }
+                                    }
                                     finished = true; receipt
                                 }
                                 else -> error("Unsupported bounded metadata command")
@@ -1350,14 +1354,24 @@ class MixedInvitationAppTest {
             put("leaf", member.leaf); put("persona", member.persona); put("device", member.device); put("admin", member.admin)
         }) } })
     }
-    private suspend fun quiesceMetadataAttempts() {
+    private suspend fun <T : Any> withIdleMetadataTransport(action: () -> T): T {
         val runtime = app.vmlsBoxes as? VmlsRuntime
         val quiet = runtime?.let { VmlsRuntime::class.java.getDeclaredField("quiet").apply { isAccessible = true }.get(it) as java.util.concurrent.atomic.AtomicBoolean }
         val previous = quiet?.get()
-        val pending = dev.forgesworn.kithmoot.lab.MetadataObserver::class.java.getDeclaredField("pendingAttempts").apply { isAccessible = true }
+        val observer = dev.forgesworn.kithmoot.lab.MetadataObserver
+        val pending = observer.javaClass.getDeclaredField("pendingAttempts").apply { isAccessible = true }
+        val lock = observer.javaClass.getDeclaredField("lock").apply { isAccessible = true }.get(observer)
         try {
             quiet?.set(true)
-            await { pending.getInt(dev.forgesworn.kithmoot.lab.MetadataObserver) == 0 }
+            var result: T? = null
+            await {
+                // Use the observer's own monitor so a new attempt cannot race the idle check.
+                synchronized(lock) {
+                    if (pending.getInt(observer) == 0) result = action()
+                    result != null
+                }
+            }
+            return checkNotNull(result)
         } finally { if (previous != null) quiet?.set(previous) }
     }
     private class EventAuditList(private val backing: MutableList<Any>) : MutableList<Any> by backing {

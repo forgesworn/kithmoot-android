@@ -193,6 +193,24 @@ class MetadataTransportTest {
         } finally { MetadataObserver.cleanup(); root.deleteRecursively() }
     }
 
+    @Test fun backgroundAttemptAfterCleanDisarmMustDrainBeforeFinish() {
+        if (!enabled) { assertThrows(IllegalStateException::class.java) { MetadataObserver.arm(spec()) }; return }
+        val root = java.nio.file.Files.createTempDirectory("kithmoot-drain-").toFile()
+        val directory = java.io.File(root, "records")
+        try {
+            MetadataObserver.arm(spec().copy(spoolDirectory = directory.absolutePath))
+            val terminal = MetadataObserver.disarm(stage, window)
+            assertTrue(terminal.getValue("captureBoundaryComplete").jsonPrimitive.boolean)
+            requireNotNull(MetadataObserver.attempt()).use { attempt ->
+                assertNull(attempt.lease)
+                assertThrows(IllegalStateException::class.java) { MetadataObserver.finish() }
+                assertTrue(directory.exists())
+            }
+            assertTrue(MetadataObserver.finish().getValue("noPersistedManifest").jsonPrimitive.boolean)
+            assertFalse(directory.exists())
+        } finally { MetadataObserver.cleanup(); root.deleteRecursively() }
+    }
+
     @Test fun failedFinishWithLeaseReportsCleanupAndDeletesSpool() {
         if(!enabled){assertThrows(IllegalStateException::class.java){MetadataObserver.arm(spec())};return}
         val root = java.nio.file.Files.createTempDirectory("kithmoot-failed-finish-").toFile()
