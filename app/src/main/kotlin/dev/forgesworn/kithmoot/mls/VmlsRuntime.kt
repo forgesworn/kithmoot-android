@@ -912,12 +912,8 @@ class VmlsRuntime(
         val c = inspectAdminInvitation(now().toULong(), decodePrivate(authorization), revokedCredentials(persona)).also(::checkAdminInvitationInspection).context
         require(c.inviterPersona.contentEquals(trustedInviter.hexToBytes())) { "The invitation does not match the independently selected inviter." }
         val engine = engine(persona) ?: error("Vault unavailable.")
+        InvitationDevelopmentPolicy.requirePrivateReturn(c.returnRoute)
         InvitationDevelopmentPolicy.requireSingleHome(c.groupHome, c.joinerHome)
-        val returnNode = (c.returnRoute as? VmlsReturnRoute.LinkMailbox)?.node
-        if (returnNode != null) {
-            InvitationDevelopmentPolicy.requireSingleHome(c.groupHome, returnNode)
-            check(store.route(persona, returnNode.toHex()) != null) { "The return node requires its own existing authorized route." }
-        }
         require(c.joinerPersona.contentEquals(persona.hexToBytes()) && c.joinerDevice.contentEquals(engine.device.device.hexToBytes()) && c.joinerRz.contentEquals(engine.rz.hexToBytes())) { "The invitation targets a different persona, device or rendezvous key." }
         check(store.route(persona, c.joinerHome.toHex()) != null) { "The intended leaf home is not independently paired." }
         "Profile: ${c.profile}\nPolicy: ${c.policy}\nAdmin set: ${c.adminSetCommitment.toHex()}\nInviter: ${c.inviterPersona.toHex()}\nInviter device: ${c.inviterDevice.toHex()}\nInviter rendezvous: ${c.inviterRz.toHex()}\nGroup: ${c.groupId.toHex()}\nGroup home: ${c.groupHome.toHex()}\nInstallation: ${c.groupInstallation.toHex()}\nTarget persona: ${c.joinerPersona.toHex()}\nTarget device: ${c.joinerDevice.toHex()}\nTarget rendezvous: ${c.joinerRz.toHex()}\nTarget leaf home: ${c.joinerHome.toHex()}\nReturn: ${when (val route = c.returnRoute) { VmlsReturnRoute.PrivateOob -> "authenticated private OOB"; is VmlsReturnRoute.LinkMailbox -> route.node.toHex() }}\nExpires: ${c.expiresAt}\nOnly current designated device admins may Add/Remove. This grants no node storage rights."
@@ -933,12 +929,8 @@ class VmlsRuntime(
         require(inspected.context.inviterPersona.contentEquals(trustedInviter.hexToBytes()))
         val engine = engine(persona) ?: error("Vault unavailable.")
         val c = inspected.context
+        InvitationDevelopmentPolicy.requirePrivateReturn(c.returnRoute)
         InvitationDevelopmentPolicy.requireSingleHome(c.groupHome, c.joinerHome)
-        val returnNode = (c.returnRoute as? VmlsReturnRoute.LinkMailbox)?.node
-        if (returnNode != null) {
-            InvitationDevelopmentPolicy.requireSingleHome(c.groupHome, returnNode)
-            check(store.route(persona, returnNode.toHex()) != null) { "The return node requires its own existing authorized route." }
-        }
         require(c.joinerPersona.contentEquals(persona.hexToBytes()) && c.joinerDevice.contentEquals(engine.device.device.hexToBytes()) && c.joinerRz.contentEquals(engine.rz.hexToBytes()))
         check(store.route(persona, c.joinerHome.toHex()) != null) { "Pair and authorize this device at its leaf home first." }
         val id = engine.join.acceptAdminInvitation(engine.host, persona, binding(engine.device, c.joinerHome.toHex(), now()), bytes, trustedInviter.hexToBytes(), now()).released().toHex()
@@ -951,6 +943,7 @@ class VmlsRuntime(
         val out = engine.host.step(persona, session.hexToBytes()) { s ->
             check(s.inner.profile() == VmlsGroupProfile.INVITATION_ADMINS2)
             EngineStep(null, s.inner.invitationResponse(now().toULong())) }.released()
+        InvitationDevelopmentPolicy.requirePrivateExport(out.destination)
         Base64.getEncoder().encodeToString(out.envelope)
     }
     override suspend fun importPrivateAdminInvitationResponse(persona: String, session: String, authorization: String, response: String): String = rounding.withLock {
@@ -1006,7 +999,8 @@ class VmlsRuntime(
         check(!quiet.get())
         val engine = engine(persona) ?: error("Vault unavailable.")
         val raw = decodePrivate(authorization)
-        inspectAdminInvitation(now().toULong(), raw, revokedCredentials(persona)).also(::checkAdminInvitationInspection)
+        val inspected = inspectAdminInvitation(now().toULong(), raw, revokedCredentials(persona)).also(::checkAdminInvitationInspection)
+        InvitationDevelopmentPolicy.requirePrivateReturn(inspected.context.returnRoute)
         return engine.join.adminInvitationIntroduction(persona, raw, now()).use { introduction ->
             introduction.openAdminInvitationCapability(engine.sessions.platform, now().toULong(), decodePrivate(response)).use { cap -> call(engine, cap) }
         }

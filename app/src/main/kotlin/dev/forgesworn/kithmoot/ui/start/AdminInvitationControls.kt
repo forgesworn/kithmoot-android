@@ -30,6 +30,7 @@ internal fun AdminInvitationControls(boxes: VmlsBoxes, persona: String, signer: 
     var targetRendezvous by remember { mutableStateOf("") }
     var targetHome by remember { mutableStateOf("") }
     var trustedInviter by remember { mutableStateOf("") }
+    val inviterKeyValid = remember(trustedInviter) { trustedInviter.matches(Regex("[0-9a-f]{64}")) }
     var authenticated by remember(persona, trustedInviter) { mutableStateOf(false) }
     var authorization by remember(persona) { mutableStateOf("") }
     var response by remember(persona) { mutableStateOf("") }
@@ -92,14 +93,14 @@ internal fun AdminInvitationControls(boxes: VmlsBoxes, persona: String, signer: 
                 Text("I selected this persona through an authenticated contact or private ceremony, independently of the invitation.")
             }
             key(persona, session, trustedInviter, authenticated) {
-                AdminTransferCodes(authorization, null, !busy, authenticated && trustedInviter.isNotEmpty()) {
+                AdminTransferCodes(authorization, null, !busy, authenticated && inviterKeyValid) {
                     authorization = it; review = ""; response = ""
                 }
             }
-            Button({ run { boxes.reviewPrivateAdminInvitation(persona, trustedInviter, authorization).also { review = it } } }, enabled = !busy && authenticated) { Text("Review intended context") }
+            Button({ run { boxes.reviewPrivateAdminInvitation(persona, trustedInviter, authorization).also { review = it } } }, enabled = !busy && authenticated && inviterKeyValid) { Text("Review intended context") }
             if (review.isNotEmpty()) {
                 SelectionContainer { Text(review) }
-                Button({ run { boxes.acceptPrivateAdminInvitation(persona, trustedInviter, authorization, name).also { session = it } } }, enabled = !busy && authenticated) { Text("Confirm context and accept invitation") }
+                Button({ run { boxes.acceptPrivateAdminInvitation(persona, trustedInviter, authorization, name).also { session = it } } }, enabled = !busy && authenticated && inviterKeyValid) { Text("Confirm context and accept invitation") }
             }
             Button({ run { boxes.exportPrivateAdminInvitationResponse(persona, session).also { response = it }; "Original protected response ready for private return." } }, enabled = !busy) { Text("Export original response / retry") }
             OutlinedTextField(response, { response = it.trim() }, label = { Text("Private response bytes (base64)") }, maxLines = 6)
