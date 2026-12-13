@@ -555,6 +555,10 @@ class MixedInvitationAppTest {
             runStep(name, input).also { check(app.vmlsBoxes?.consent?.value == null) { "Offline route operation requested an approval." } }
         } else driver.run(kind) { live(); runStep(name, input) }
         live()
+        if (name == "witness-check") return buildJsonObject {
+            witnessResult().forEach { (key, value) -> put(key, value) }
+            put("witnessChecks", result.getValue("witnessChecks"))
+        }
         if (name.startsWith("witness-")) return witnessResult()
         if (name == "guest-home-pair") check(result.getValue("device").jsonPrimitive.content == driver.credential?.device &&
             (core.vault.device(core.vault.context("dev.forgesworn.kithmoot", expected)) as? VaultResult.Ok)?.value?.device == driver.credential?.device)
@@ -735,7 +739,23 @@ class MixedInvitationAppTest {
                 val enrolled = witness.state.value.enrolment as WitnessEnrolment.Enrolled
                 return buildJsonObject { put("enrolLine", enrolled.line); put("box", enrolled.box) }
             }
-            "witness-check" -> { witness.checkNow(persona); awaitWitness { it.status == CoordinationStatus.Active } }
+            "witness-check" -> {
+                // A disconnected check completes Pending. Waiting on that state
+                // alone will never issue a new read after the route returns.
+                val attempts = if (input["afterRouteRestart"]?.jsonPrimitive?.boolean == true) 3 else 1
+                for (attempt in 1..attempts) {
+                    check(model.vmlsSigner() === signer && app.accounts.load()?.pubkey == persona && app.restoreWitness === witness)
+                    val request = witness.startCheckNow(persona)
+                    request.join()
+                    val state = witness.state.value
+                    check(!request.isCancelled && state.persona == persona && !state.busy && state.error == null &&
+                        state.enrolment is WitnessEnrolment.Enrolled)
+                    if (state.status == CoordinationStatus.Active) return buildJsonObject { put("witnessChecks", attempt) }
+                    check(state.status == CoordinationStatus.Pending(refused = false)) { "Witness refused or fenced this device." }
+                    if (attempt < attempts) delay(1_000L * attempt)
+                }
+                error("Witness remained unavailable.")
+            }
             "guest-home-pair" -> return result("device", boxes.pairPrivateInvitationHome(signer, input.text("code")) { model.vmlsSigner() === signer && app.accounts.load()?.pubkey == persona })
             "node-check" -> {
                 boxes.check(persona, input.text("box"))

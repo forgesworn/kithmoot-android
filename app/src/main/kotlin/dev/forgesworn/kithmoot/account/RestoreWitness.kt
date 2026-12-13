@@ -102,7 +102,10 @@ class RestoreWitness(
     }
 
     /** "Check now": asks the witness again. */
-    fun checkNow(persona: String) = act(persona) { refresh(it, check = true) }
+    fun checkNow(persona: String) { startCheckNow(persona) }
+
+    /** Wait for this request specifically, even when the old status was already Active. */
+    internal fun startCheckNow(persona: String) = startAction(persona) { refresh(it, check = true) }
 
     /** Replaces this installation: the keeper must then retire its subject at the box. */
     fun replace(persona: String) = act(persona) { p ->
@@ -164,6 +167,10 @@ class RestoreWitness(
     }
 
     private fun act(persona: String?, work: suspend (String) -> Unit) {
+        startAction(persona, work)
+    }
+
+    private fun startAction(persona: String?, work: suspend (String) -> Unit) =
         scope.launch {
             acting.withLock {
                 _state.update { it.copy(busy = true, error = null) }
@@ -178,7 +185,6 @@ class RestoreWitness(
                 }
             }
         }
-    }
 
     private fun <T> VaultResult<T>.refusedAs(message: String): T = when (this) {
         is VaultResult.Ok -> value

@@ -22,6 +22,36 @@ class RestoreWitnessTickTest {
 
     private fun bytes(n: Int) = ByteArray(n).also(random::nextBytes)
 
+    @Test fun `a fresh manual check distinguishes a lost route from recovery and refusal`() = runBlocking<Unit> {
+        val server = FakeWitnessServer(bytes(32))
+        val stores = MemoryCoordinatedStores()
+        val vault = MlsVault.coordinated(VaultCoordination(stores, WitnessChannels { _, _, _ -> server.channel }, FakeVaultWitness()), now = { clock })
+        var key = bytes(32)
+        while (runCatching { Schnorr.publicKey(key) }.isFailure) key = bytes(32)
+        val persona = Schnorr.publicKey(key).toHex()
+        val subject = bytes(32)
+        val genesis = (vault.beginCoordination(persona, subject, server.key) as VaultResult.Ok).value
+        server.enrol(genesis.subject, genesis.initialDigest)
+        assertEquals(CoordinationStatus.Active, vault.coordinationStatus(persona, check = true))
+        val links = PersonaLinks(object : LinkTransportRuntime {
+            override fun start(state: LinkTransportState): LinkTransportSession = error("The tick opens no Link session")
+        }, quiet = { false })
+        val tick = RestoreWitness(vault, links, AtomicBoolean(false), this, now = { clock })
+
+        tick.startCheckNow(persona).join()
+        assertEquals(CoordinationStatus.Active, tick.state.value.status)
+        server.mode = FakeWitnessServer.Mode.Down
+        tick.startCheckNow(persona).join()
+        assertEquals(CoordinationStatus.Pending(refused = false), tick.state.value.status)
+        server.mode = FakeWitnessServer.Mode.Up
+        tick.startCheckNow(persona).join()
+        assertEquals(CoordinationStatus.Active, tick.state.value.status)
+        server.mode = FakeWitnessServer.Mode.Refuse
+        tick.startCheckNow(persona).join()
+        assertEquals(CoordinationStatus.Pending(refused = true), tick.state.value.status)
+        assertEquals(false, tick.state.value.busy)
+    }
+
     @Test fun `the banner is read from the witness afresh every fifteen minutes, and from memory between`() = runBlocking<Unit> {
         val server = FakeWitnessServer(bytes(32))
         val stores = MemoryCoordinatedStores()
