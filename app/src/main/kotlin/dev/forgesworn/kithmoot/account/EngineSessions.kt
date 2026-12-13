@@ -36,8 +36,10 @@ import java.security.SecureRandom
  * the persona's x-only `rz`; neither secret half crosses.
  */
 class EngineSessions(deviceKey: ByteArray, rendezvousKey: ByteArray, random: SecureRandom = SecureRandom(),
-    private val invitationAccess: InvitationAccessPolicy = InvitationAccessPolicy.current()) : SessionOpener<EngineSession> {
-    val platform: VmlsPlatform = sessionCall { VmlsPlatform(deviceKey.copyOf(), rendezvousKey.copyOf(), Random(random)) }
+    private val invitationAccess: InvitationAccessPolicy = InvitationAccessPolicy.current(),
+    revokedCredentialIds: List<ByteArray> = emptyList()) : SessionOpener<EngineSession> {
+    val platform: VmlsPlatform = sessionCall { VmlsPlatform.newWithRevocations(
+        deviceKey.copyOf(), rendezvousKey.copyOf(), revokedCredentialIds, Random(random)) }
 
     override fun open(session: ByteArray, plaintext: ByteArray, highWater: Long): EngineSession {
         require(highWater > 0)

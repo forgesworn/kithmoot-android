@@ -73,6 +73,25 @@ class CoordinatedMlsVaultTest {
     private suspend fun enrolDevice(v: MlsVault = vault, signer: Signer = alice): EnrolledDevice =
         (v.enrol(v.context(principal, signer.pubkey), signer, now + 7 * 86_400) as VaultResult.Ok).value
 
+    @Test fun `signed revocation changes the promoted engine policy once and survives restart`() = runBlocking<Unit> {
+        val genesis = enrolAtBox()
+        val device = enrolDevice()
+        val original = (vault.engineIdentity(ctx) as VaultResult.Ok).value
+        val expected = LeafBinding.verifyPersonCredential(requireNotNull(device.credential), now, alice.pubkey)
+        val target = listOf(listOf("e", expected.id))
+        val forged = Signer().sign(5, now, target, "")
+        assertEquals(refused(VaultRefusal.Unauthorised), vault.observeCredentialTombstone(ctx, expected, forged))
+        assertEquals(original, (vault.engineIdentity(ctx) as VaultResult.Ok).value)
+        val signed = alice.sign(5, now, target, "")
+        repeat(2) { assertEquals(VaultResult.Ok(Unit), vault.observeCredentialTombstone(ctx, expected, signed)) }
+        assertEquals(2L, server.subjects.getValue(genesis.subject).seq)
+        assertTrue(original.revoked.isEmpty())
+        val changed = original.copy(revoked = setOf(expected.id))
+        assertEquals(changed, (vault.engineIdentity(ctx) as VaultResult.Ok).value)
+        val reopened = vault()
+        assertEquals(changed, (reopened.engineIdentity(reopened.context(principal, alice.pubkey)) as VaultResult.Ok).value)
+    }
+
     // ---- genesis and covered writes ----
 
     @Test fun `genesis is over the empty persona and the device enrolment is the first witnessed advance`() = runBlocking<Unit> {

@@ -228,7 +228,7 @@ class VmlsRuntime(
     }
 
     /** The persona's engine, rebuilt when its device or rendezvous key changes. */
-    private class Engine(val device: EnrolledDevice, val rz: String, val sessions: EngineSessions, val host: SessionHost<EngineSession>, val join: EngineJoin)
+    private class Engine(val device: EnrolledDevice, val revoked: Set<String>, val rz: String, val sessions: EngineSessions, val host: SessionHost<EngineSession>, val join: EngineJoin)
     private val engines = HashMap<String, Engine>()
 
     /** One driver per persona and box, its events gathered for the round that raised them. */
@@ -2618,20 +2618,26 @@ class VmlsRuntime(
     /** Null while the persona lacks a witness-confirmed vault, an enrolled device or a rendezvous key. */
     private suspend fun engine(persona: String): Engine? {
         if (need(persona) != null) return null
-        val device = (vault.device(vault.sessionContext(PRINCIPAL, persona)) as? VaultResult.Ok)?.value ?: return null
+        val ctx = vault.sessionContext(PRINCIPAL, persona)
         val rz = rendezvousKey(persona) ?: return null
+        val (device, revoked) = (vault.engineIdentity(ctx) as? VaultResult.Ok)?.value ?: return null
         synchronized(this) {
+            if (!vault.isCurrent(ctx)) return null
             engines[persona]?.let { kept ->
-                if (kept.device == device && kept.rz == rz) return kept
+                if (kept.device == device && kept.rz == rz && kept.revoked == revoked &&
+                    device.credentialId !in revoked) return kept
+                engines.remove(persona)
                 kept.host.closeAll()
                 ownDevices.remove(persona)
                 drivers.keys.removeAll { it.startsWith("$persona:") }
                 live.keys.removeAll { it.startsWith("$persona:") }
             }
-            val sessions = EngineSessions(device.device.hexToBytes(), rz.hexToBytes(), invitationAccess = invitationAccess)
+            if (device.credentialId in revoked) return null
+            val sessions = EngineSessions(device.device.hexToBytes(), rz.hexToBytes(), invitationAccess = invitationAccess,
+                revokedCredentialIds = revoked.map { it.hexToBytes() })
             val host = SessionHost(vault, sessions)
             val join = EngineJoin(vault, sessions, PRINCIPAL, prompt, clock = now) { rendezvous(persona) }
-            return Engine(device, rz, sessions, host, join).also { engines[persona] = it }
+            return Engine(device, revoked, rz, sessions, host, join).also { engines[persona] = it }
         }
     }
 

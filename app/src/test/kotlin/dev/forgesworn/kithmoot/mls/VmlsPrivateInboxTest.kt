@@ -104,6 +104,24 @@ class VmlsPrivateInboxTest {
         fun untils() = frames.filter { it[0].jsonPrimitive.content == "REQ" }.map { it[2].jsonObject.getValue("until").jsonPrimitive.long }
     }
 
+    @Test fun `credential sync observes only the selected issuer after private AUTH and preserves the shared allowance`() = runTest {
+        val f = Fixture(this)
+        val memberContext = f.vault.context("private-test", f.member.pubkey)
+        val issued = (f.vault.enrol(memberContext, f.member, f.clock + 86400) as VaultResult.Ok).value
+        val known = dev.forgesworn.kithmoot.vmls.LeafBinding.verifyPersonCredential(
+            requireNotNull(issued.credential), f.clock, f.member.pubkey)
+        val signed = f.member.sign(5, f.clock, listOf(listOf("e", known.id)), "")
+        val wrap = VmlsCredentialSync.seal(f.member, f.keeper.pubkey, known, signed, f.clock) { true }
+        f.events += wrap
+        f.clock++
+        assertTrue(f.channel().observePrivately(f.ctx, f.signer, f.consent(), f.reader, known))
+        assertEquals(listOf(known.id), (f.vault.revokedCredentialIds(f.ctx) as VaultResult.Ok).value.map { it.toHex() })
+        assertEquals(listOf("AUTH", "REQ", "CLOSE"), f.frames.map { it[0].jsonPrimitive.content })
+        assertFalse(f.channel().observePrivately(f.ctx, f.signer, f.consent(), f.reader, known))
+        assertEquals(1, f.opens)
+        assertEquals(0, f.publicIo)
+    }
+
     @Test fun `supported signer approval beyond five seconds leaves a separate full stored-page window`() = runTest {
         val f = Fixture(this); f.events += f.wrap(f.clock - 1)
         f.onSign = { delay(6_000) }

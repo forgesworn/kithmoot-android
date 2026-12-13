@@ -129,6 +129,30 @@ class VmlsPrivateInboxPublisherTest {
         fun commands() = frames.map { it[0].jsonPrimitive.content }
     }
 
+    @Test fun `only a matching keeper inbox acknowledgement confirms deposit of the sealed kind five`() = runTest {
+        val f = Fixture(this); f.initialise()
+        val known = dev.forgesworn.kithmoot.vmls.LeafBinding.verifyPersonCredential(
+            requireNotNull(f.device.credential), f.clock, f.member.pubkey)
+        val signed = f.member.sign(5, f.clock, listOf(listOf("e", known.id)), "")
+        val wrap = VmlsCredentialSync.seal(f.member, f.keeper.pubkey, known, signed, f.clock) { true }
+        val destination = VmlsPrivateRequestDestination(f.route.routeId, LinkRelayAddress.canonicalForNode(f.route.box),
+            f.route.box, f.keeper.pubkey, f.target.permission.id, f.device.device)
+        suspend fun deposit() = VmlsCredentialSync.deposit(f.ctx, f.vault, destination, f.target.permission,
+            KeeperInboxConsentPrompt { ConsentDecision.Approve }, wrap, f.publisher) { f.active }
+        f.eventAccepted = false
+        assertFalse(deposit())
+        f.restart()
+        f.eventAccepted = true
+        assertTrue(deposit())
+        assertEquals(listOf("AUTH", "EVENT", "AUTH", "EVENT"), f.commands())
+        assertEquals(f.frames[1][1], f.frames[3][1])
+        assertEquals(signed, VmlsCredentialSync.open(wrap, f.keeper, known, f.clock) { true })
+        f.routeAvailable = false
+        assertFalse(deposit())
+        assertEquals(2, f.opens)
+        assertEquals(0, f.publicIo)
+    }
+
     @Test fun `protected exact private intent precedes root crypto and device AUTH OK precedes one private EVENT ACK`() = runTest {
         val f = Fixture(this); f.initialise()
         f.onEncrypt = {

@@ -210,7 +210,7 @@ class SessionHost<S : HostedSession>(private val vault: MlsVault, private val op
     }
 
     private suspend fun <R> commit(
-        coord: PersonaCoordination<EnrolledDevice>, persona: String, key: String, id: String,
+        coord: PersonaCoordination<EngineIdentity>, persona: String, key: String, id: String,
         handle: S, step: EngineStep<R>, previous: Long, previousHash: ByteArray?, began: Long, invitationContext: ByteArray? = null,
     ): Hosted<R> {
         val snapshot = step.snapshot ?: run {

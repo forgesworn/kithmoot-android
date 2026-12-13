@@ -379,6 +379,28 @@ class VmlsRevocationChannel(
         VmlsInboxResult(book, complete)
     }
 
+    /** One authenticated page for a previously verified credential. The same
+     * witnessed page allowance covers public, urgent and credential checks.
+     * An inconclusive page never clears policy or consumes urgent requests. */
+    internal suspend fun observePrivately(ctx: VaultContext, signer: ParticipantSigner,
+        consent: VmlsPrivateInboxConsent, reader: VmlsPrivateInboxReader,
+        known: dev.forgesworn.kithmoot.vmls.PersonCredential): Boolean = lock.withLock {
+        val live = { consent.allowed() && allowed() && vault.isCurrent(ctx) }
+        check(live() && consent.route.persona == ctx.persona && signer.pubkey == ctx.persona)
+        val book = read(ctx, live)
+        if (!reserve(ctx, book, live)) return@withLock false
+        val query = filter(ctx, now())
+        val page = reader.page(consent.route, signer, query, live) ?: return@withLock false
+        check(live() && page.size <= 64)
+        for (wrap in pageEvents(page, ctx.persona, query.since!!, query.until!!).take(8)) {
+            val tombstone = VmlsCredentialSync.open(wrap, signer, known, now(), live) ?: continue
+            check(live())
+            val observed = vault.observeCredentialTombstone(ctx, known, tombstone)
+            return@withLock live() && observed is VaultResult.Ok
+        }
+        false
+    }
+
     /** This branch cannot call the public directory/carrier factories. */
     suspend fun pollPrivate(ctx: VaultContext, signer: ParticipantSigner, consent: VmlsPrivateInboxConsent,
         mode: VmlsInboxMode, reader: VmlsPrivateInboxReader,
