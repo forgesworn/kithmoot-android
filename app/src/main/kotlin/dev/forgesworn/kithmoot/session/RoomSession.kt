@@ -2283,8 +2283,8 @@ class RoomSession(
             else if (now() >= offerBefore) return PendingPublication.EXPIRED
             return PendingPublication.BLOCKED
         } catch (_: PublicationUnconfirmedException) {
-            // A mesh offer has no durable receipt. begin() already persisted UNKNOWN;
-            // never turn it into REFUSED or restore the earlier unsent state.
+            // A mesh offer or a lost relay reply has no receipt. begin() persisted UNKNOWN.
+            // Never turn it into REFUSED or restore the earlier unsent state.
             return PendingPublication.UNCONFIRMED
         } catch (timeout: TimeoutCancellationException) {
             // No relay answered in time: it may have arrived, and stays UNKNOWN. When it was
