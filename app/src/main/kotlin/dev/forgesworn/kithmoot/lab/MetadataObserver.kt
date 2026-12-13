@@ -132,11 +132,15 @@ internal object MetadataObserver {
         attempt.use { owned ->
             owned.lease?.safe { session ->
                 fun value(bytes: ByteArray, kind: String) = session.observe("out","native","native-route","native://link",null,"http-value",bytes,"native-inner",kind)
-                value(request.routeId.toByteArray(Charsets.UTF_8),"native-route-id")
-                value(request.method.toByteArray(Charsets.UTF_8),"native-method")
-                value(request.path.toByteArray(Charsets.UTF_8),"native-path")
-                value(request.authorization.toByteArray(Charsets.UTF_8),"native-authorization")
-                value(request.body,"native-body-offered")
+                // One ordered offer even when the witness and home workers run concurrently.
+                // No transport work runs while holding the observation lock.
+                synchronized(session) {
+                    value(request.routeId.toByteArray(Charsets.UTF_8),"native-route-id")
+                    value(request.method.toByteArray(Charsets.UTF_8),"native-method")
+                    value(request.path.toByteArray(Charsets.UTF_8),"native-path")
+                    value(request.authorization.toByteArray(Charsets.UTF_8),"native-authorization")
+                    value(request.body,"native-body-offered")
+                }
             }
             return try { send().also { response -> owned.lease?.safe { session ->
                 session.observe("in","native","native-route","native://link",null,"http-value",response.body,"native-inner","native-body-returned")

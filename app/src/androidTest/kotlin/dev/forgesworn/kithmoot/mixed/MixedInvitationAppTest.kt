@@ -245,7 +245,7 @@ class MixedInvitationAppTest {
 
     private val productSteps = setOf("witness-state", "witness-prepare", "witness-pair", "witness-genesis", "witness-check",
         "guest-home-pair", "provision-target", "provision", "target", "keeper-deposit", "keeper-request", "admin-node-check", "admin-review", "admin-accept", "admin-response",
-        "admin-create", "admin-issue", "admin-import-response", "admin-registration-request", "admin-register", "admin-receipt-add", "admin-remove", "admin-roles", "admin-role-change",
+        "admin-create", "admin-issue", "admin-import-response", "admin-registration-request", "admin-registration-review", "admin-register", "admin-receipt-add", "admin-remove", "admin-roles", "admin-role-change",
         "admin-raw-send", "admin-raw-welcome", "admin-welcome-outbox", "admin-watch", "admin-raw-process", "admin-restart-refusal", "send", "receive", "drive", "update", "snapshot", "restart-check", "metadata-control", "offline-drive")
     @Test fun run_private_product_step() = runBlocking {
         val name = step
@@ -262,7 +262,10 @@ class MixedInvitationAppTest {
         }
         val sessionHold = armSessionHold(input)
         try {
-            val result = withTimeout(240_000) { runProductStep(name, input) }.let { stepped ->
+            val result = withTimeout(240_000) {
+                if ("deliveryObservation" in input) observeDeliveryStep(name, input)
+                else runProductStep(name, input)
+            }.let { stepped ->
                 if (welcomeTap == null && sessionHold == null) stepped else {
                     welcomeTap?.let { check(app.vmlsBoxes === it.first) { "WelcomeTap runtime=replaced" } }
                     sessionHold?.let { check(app.vmlsBoxes === it.first) { "SessionHold runtime=replaced" } }
@@ -581,6 +584,61 @@ class MixedInvitationAppTest {
     }
 
     /** Lab session hold (M1b historical-key check): one session's box traffic never leaves, armed before the Activity and so before any round. */
+    // Each normal instrumentation launch still opens the saved app state afresh.
+    // Only the lab controller receives the bounded, value-free observation.
+    private suspend fun observeDeliveryStep(name: String, input: JsonObject): JsonObject {
+        check(dev.forgesworn.kithmoot.BuildConfig.DEBUG && dev.forgesworn.kithmoot.BuildConfig.LAB_METADATA_OBSERVER)
+        require(URI(control).port == 28440 && name in setOf("witness-check", "admin-review", "admin-accept",
+            "admin-response", "admin-registration-review", "drive", "receive", "send", "snapshot",
+            "keeper-request", "admin-roles", "keeper-deposit"))
+        require(input.keys.none { it in setOf("welcomeTap", "sessionHold", "crashBeforeAck") })
+        val spec = input.getValue("deliveryObservation").jsonObject
+        require(spec.keys == setOf("windowId", "terms", "saltHex", "signerOrigin", "relay", "start", "end"))
+        val id = validConsentToken(spec.text("windowId"))
+        val stage = "delivery-$name"
+        val salt = validConsentToken(spec.text("saltHex")).hexToBytes()
+        val terms = spec.getValue("terms").jsonObject.mapValues { (_, value) ->
+            require(value is JsonPrimitive && value.isString)
+            value.content
+        }
+        check(terms["bobRootHex"] == input.text("expectedPersona") && terms["bobDevice"] == input.text("expectedDevice"))
+        require(spec.text("start") != spec.text("end"))
+        val root = java.io.File(app.cacheDir, "metadata-spools")
+        check(root.isDirectory || root.mkdir())
+        val directory = java.io.File(root, id)
+        val observer = dev.forgesworn.kithmoot.lab.MetadataObserver
+        suspend fun edge(phase: String) = metadataControl(buildJsonObject {
+            put("phase", phase); put("controlId", spec.text(phase)); put("relay", spec.text("relay"))
+        })
+        try {
+            withIdleMetadataTransport {
+                observer.arm(dev.forgesworn.kithmoot.lab.MetadataObserver.Spec(id, stage, terms, salt, "bob",
+                    240_000L, listOf("control", "inspect", "control"), spec.text("signerOrigin"), directory.absolutePath))
+            }
+        } finally { salt.fill(0) }
+        var finished = false
+        try {
+            edge("start")
+            val result = runProductStep(name, JsonObject(input - "deliveryObservation"))
+            edge("end")
+            val snapshot = withIdleMetadataTransport { observer.disarm(stage, id) }
+            val chunks = snapshot.getValue("spool").jsonObject.getValue("chunks").jsonArray
+            for (index in chunks.indices) {
+                val ack = exchange("result", buildJsonObject {
+                    put("step", "delivery-chunk"); put("windowId", id)
+                    put("chunk", observer.chunk(stage, id, index))
+                })
+                check(ack["index"]?.jsonPrimitive?.int == index)
+            }
+            withIdleMetadataTransport { observer.finish() }
+            finished = true
+            check("deliveryObservation" !in result)
+            return JsonObject(result + ("deliveryObservation" to snapshot))
+        } finally {
+            if (!finished) observer.cleanup()
+        }
+    }
+
     private fun armSessionHold(input: JsonObject): Pair<VmlsRuntime, SessionHoldTap>? = input["sessionHold"]?.jsonObject?.let { spec ->
         check(spec.keys == setOf("ids")) { "SessionHold spec" }
         val runtime = checkNotNull(app.vmlsBoxes as? VmlsRuntime) { "SessionHold runtime=absent" }

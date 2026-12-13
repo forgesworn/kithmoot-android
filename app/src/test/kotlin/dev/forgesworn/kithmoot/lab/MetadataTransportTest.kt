@@ -35,6 +35,40 @@ class MetadataTransportTest {
         assertThrows(IllegalStateException::class.java) { MetadataObserver.arm(spec()) }
     } }
 
+    @Test fun concurrentNativeOffersStayTogetherWithoutSerialisingNetworkCalls() {
+        val workers = java.util.concurrent.Executors.newFixedThreadPool(2)
+        val bothSending = CountDownLatch(2)
+        val response = dev.forgesworn.kithmoot.relay.LinkJsonResponse(200, byteArrayOf(1),
+            dev.forgesworn.kithmoot.relay.LinkPathState("ok", null, null, "test"))
+        arm()
+        val snapshot = try {
+            val calls = listOf("witness", "home").map { route ->
+                workers.submit<dev.forgesworn.kithmoot.relay.LinkJsonResponse> {
+                    val req = dev.forgesworn.kithmoot.relay.LinkJsonRequest(route, "POST", "/$route", "", route.toByteArray())
+                    MetadataObserver.nativeRequest(req) {
+                        bothSending.countDown()
+                        check(bothSending.await(10, TimeUnit.SECONDS))
+                        response
+                    }
+                }
+            }
+            calls.forEach { assertSame(response, it.get(15, TimeUnit.SECONDS)) }
+            end()
+        } finally {
+            workers.shutdownNow()
+            if (enabled) MetadataObserver.cleanup()
+        }
+        if (snapshot == null) return
+        val rows = records(snapshot)
+        assertEquals(12, rows.size)
+        val offers = rows.filter { it.getValue("direction").jsonPrimitive.content == "out" }
+        for (block in offers.chunked(5)) {
+            assertEquals(listOf("native-route-id", "native-method", "native-path", "native-authorization", "native-body-offered"),
+                block.map { it.getValue("valueKind").jsonPrimitive.content })
+            assertEquals(block.first()["wireDigest"], block.last()["wireDigest"])
+        }
+    }
+
     @Test fun oneShotUsesRealWriteOnceAndReturnsExactResponseObject() {
         val server = MockWebServer();server.enqueue(MockResponse().setBody("unaltered response"));server.start()
         val calls = AtomicInteger();val original = AtomicReference<Response>()
