@@ -39,7 +39,7 @@ internal fun AdminInvitationControls(boxes: VmlsBoxes, persona: String, signer: 
     var roles by remember(persona, session) { mutableStateOf<dev.forgesworn.kithmoot.mls.ExperimentalAdminRoles?>(null) }
     var roleIntent by remember(persona, session) { mutableStateOf<Pair<dev.forgesworn.kithmoot.mls.ExperimentalAdminRoles, dev.forgesworn.kithmoot.mls.ExperimentalAdminDevice>?>(null) }
     var removeLeaf by remember { mutableStateOf("") }
-    var review by remember { mutableStateOf("") }
+    var review by remember(persona, authorization, trustedInviter, authenticated) { mutableStateOf("") }
     fun run(action: suspend () -> String) {
         if (busy) return
         busy = true
@@ -82,14 +82,19 @@ internal fun AdminInvitationControls(boxes: VmlsBoxes, persona: String, signer: 
             OutlinedTextField(targetRendezvous, { targetRendezvous = it.trim() }, label = { Text("Intended rendezvous key") })
             OutlinedTextField(targetHome, { targetHome = it.trim() }, label = { Text("Intended leaf home") })
             Button({ run {
-                boxes.issuePrivateAdminInvitation(persona, session, ExperimentalInvitationTarget(targetPersona, targetDevice, targetRendezvous, targetHome, System.currentTimeMillis() / 1000 + 6 * 3600)).also { authorization = it }
-                "Invitation protected. Select and copy it only into the authenticated private ceremony."
+                boxes.issuePrivateAdminInvitation(persona, session, ExperimentalInvitationTarget(targetPersona, targetDevice, targetRendezvous, targetHome, System.currentTimeMillis() / 1000 + 6 * 3600)).also { authorization = it; response = "" }
+                "Invitation protected. Share it only with the intended person in private."
             } }, enabled = !busy) { Text("Issue private invitation") }
-            OutlinedTextField(authorization, { authorization = it.trim(); review = "" }, label = { Text("Private invitation bytes (base64)") }, maxLines = 6)
-            OutlinedTextField(trustedInviter, { trustedInviter = it.trim() }, label = { Text("Inviter persona from independent trusted source") })
+            OutlinedTextField(authorization, { authorization = it.trim(); review = ""; response = "" }, enabled = !busy, label = { Text("Private invitation bytes (base64)") }, maxLines = 6)
+            OutlinedTextField(trustedInviter, { trustedInviter = it.trim() }, enabled = !busy, label = { Text("Inviter persona from independent trusted source") })
             Row {
-                Checkbox(authenticated, { authenticated = it })
-                Text("I selected this persona through an authenticated contact or private ceremony, independently of the pasted invitation.")
+                Checkbox(authenticated, { authenticated = it }, enabled = !busy)
+                Text("I selected this persona through an authenticated contact or private ceremony, independently of the invitation.")
+            }
+            key(persona, session, trustedInviter, authenticated) {
+                AdminTransferCodes(authorization, null, !busy, authenticated && trustedInviter.isNotEmpty()) {
+                    authorization = it; review = ""; response = ""
+                }
             }
             Button({ run { boxes.reviewPrivateAdminInvitation(persona, trustedInviter, authorization).also { review = it } } }, enabled = !busy && authenticated) { Text("Review intended context") }
             if (review.isNotEmpty()) {
@@ -98,6 +103,9 @@ internal fun AdminInvitationControls(boxes: VmlsBoxes, persona: String, signer: 
             }
             Button({ run { boxes.exportPrivateAdminInvitationResponse(persona, session).also { response = it }; "Original protected response ready for private return." } }, enabled = !busy) { Text("Export original response / retry") }
             OutlinedTextField(response, { response = it.trim() }, label = { Text("Private response bytes (base64)") }, maxLines = 6)
+            key(persona, session) {
+                AdminTransferCodes(response, authorization, !busy, authorization.isNotEmpty()) { response = it }
+            }
             Button({ run { boxes.importPrivateAdminInvitationResponse(persona, session, authorization, response) } }, enabled = !busy) { Text("Durably accept response") }
             Button({ run { boxes.exportAdminInvitationRegistrationRequest(persona, session, authorization, response).also { registrationRequest = it }; "Copy this minimal request privately to an independently authorized node keeper." } }, enabled = !busy) { Text("Export keeper registration request") }
             OutlinedTextField(registrationRequest, { registrationRequest = it.trim(); registrationReview = "" }, label = { Text("Private keeper request (base64)") }, maxLines = 4)

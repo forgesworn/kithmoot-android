@@ -869,11 +869,15 @@ class MixedInvitationAppTest {
             "admin-issue" -> return observedAdminInvitationConsent(boxes, input) {
                 result("authorization", boxes.issuePrivateAdminInvitation(persona, input.text("session"), ExperimentalInvitationTarget(input.text("persona"), input.text("device"), input.text("rendezvous"), input.text("leafHome"), input.long("expiresAt"))))
             }
-            "admin-review" -> return result("review", boxes.reviewPrivateAdminInvitation(persona, input.text("inviter"), input.text("authorization")))
+            "admin-review" -> return result("review", boxes.reviewPrivateAdminInvitation(persona, input.text("inviter"), input.invitationFromScreen()))
             "admin-accept" -> return observedConsent(boxes, input) {
-                result("session", boxes.acceptPrivateAdminInvitation(persona, input.text("inviter"), input.text("authorization"), input.text("name")))
+                result("session", boxes.acceptPrivateAdminInvitation(persona, input.text("inviter"), input.invitationFromScreen(), input.text("name")))
             }
-            "admin-response" -> return result("response", boxes.exportPrivateAdminInvitationResponse(persona, input.text("session")))
+            "admin-response" -> {
+                val original = if ("invitationScreens" in input) input.invitationFromScreen() else null
+                val response = boxes.exportPrivateAdminInvitationResponse(persona, input.text("session"))
+                return if (original == null) result("response", response) else responseScreens(original, response)
+            }
             "admin-import-response" -> { boxes.importPrivateAdminInvitationResponse(persona, input.text("session"), input.text("authorization"), input.text("response")); return result("status", "recorded") }
             "admin-registration-request" -> return result("request", boxes.exportAdminInvitationRegistrationRequest(persona, input.text("session"), input.text("authorization"), input.text("response")))
             // Registration is intentionally the same independent storage-only ceremony.

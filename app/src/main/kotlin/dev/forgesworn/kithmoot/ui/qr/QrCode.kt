@@ -31,7 +31,7 @@ fun QrCode(text: String, contentDescription: String, modifier: Modifier = Modifi
     }
 }
 
-private fun encodeQrBitmap(text: String, sizePx: Int): Bitmap? = runCatching {
+internal fun encodeQrBitmap(text: String, sizePx: Int): Bitmap? = runCatching {
     require(text.isNotBlank()) { "QR text is required" }
     require(sizePx in 64..2048) { "QR size is out of bounds" }
     val qr = encode(text, EncodeOptions(ecc = ErrorCorrection.M))

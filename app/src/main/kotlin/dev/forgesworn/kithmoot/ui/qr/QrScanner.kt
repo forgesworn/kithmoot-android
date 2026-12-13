@@ -58,6 +58,7 @@ fun QrScanner(
     onDecoded: (String) -> Unit,
     prompt: String,
     modifier: Modifier = Modifier,
+    continuous: Boolean = false,
 ) {
     val context = LocalContext.current
     var hasCameraPermission by remember {
@@ -126,7 +127,10 @@ fun QrScanner(
                                 imageProxy.close()
                             }
                             if (value != null && accepted.compareAndSet(false, true)) {
-                                executor.execute { if (!disposed.get()) onDecoded(value) }
+                                executor.execute {
+                                    if (!disposed.get()) onDecoded(value)
+                                    if (continuous) accepted.set(false)
+                                }
                             }
                         }
                         if (disposed.get()) {
