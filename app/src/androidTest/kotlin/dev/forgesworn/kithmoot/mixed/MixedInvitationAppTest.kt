@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.forgesworn.kithmoot.session.RoomEpochState
+import dev.forgesworn.kithmoot.session.RoomSession
 import dev.forgesworn.kithmoot.KithMootApplication
 import dev.forgesworn.kithmoot.MainActivity
 import dev.forgesworn.kithmoot.account.*
@@ -317,7 +319,7 @@ class MixedInvitationAppTest {
         check(!staleSpools.exists() || staleSpools.deleteRecursively())
         quiesceMetadataAttempts()
         val allowed = setOf("target", "witness-check", "admin-review", "admin-accept", "admin-response", "admin-registration-review", "admin-roles", "admin-restart-refusal",
-            "send", "receive", "receive-probe", "drive", "snapshot", "metadata-control", "ordinary-join", "ordinary-new-identity-join", "ordinary-send",
+            "send", "receive", "receive-probe", "drive", "snapshot", "metadata-control", "ordinary-join", "ordinary-new-identity-join", "ordinary-confirm-admission", "ordinary-send",
             "ordinary-receive", "ordinary-restart-check", "ordinary-snapshot", "ordinary-removed-check")
         var window: String? = null
         var pendingTerminal: JsonObject? = null
@@ -938,16 +940,33 @@ class MixedInvitationAppTest {
             await { fresh.start.value.account == null && !fresh.start.value.signingIn }
             check(fresh.stage.value == Stage.START)
             val joined = ordinaryStep("ordinary-join", input, fresh, persona)
-            val live = RoomViewModel::class.java.getDeclaredField("session").apply { isAccessible = true }.get(fresh) as? dev.forgesworn.kithmoot.session.RoomSession
-                ?: return joined
-            val publicationAllowed = dev.forgesworn.kithmoot.session.RoomSession::class.java.getDeclaredField("publicationAllowed").apply { isAccessible = true }
-            val keeperStartupHeld = dev.forgesworn.kithmoot.session.RoomSession::class.java.getDeclaredField("keeperStartupHeld").apply { isAccessible = true }
-            try {
-                await { publicationAllowed.getBoolean(live) && !keeperStartupHeld.getBoolean(live) && fresh.room.value.roomUpdate != "updating" }
-            } catch (failure: Throwable) {
-                throw IllegalStateException("OrdinaryNewIdentityJoin publication=${publicationAllowed.getBoolean(live)} held=${keeperStartupHeld.getBoolean(live)} update=${fresh.room.value.roomUpdate} tiles=${fresh.room.value.tiles.size} guest=${fresh.guestAdmission.value != null} busy=${fresh.start.value.busy} errorPresent=${fresh.start.value.error != null} epoch=${live.epochState.value.javaClass.simpleName}", failure)
+            check(joined.text("status") == "room-open" && fresh.room.value.roomId == id)
+            val live = RoomViewModel::class.java.getDeclaredField("session").apply { isAccessible = true }.get(fresh) as RoomSession
+            // Yield to the browser while publication is held. Waiting for Active here would
+            // prevent the harness from servicing the actual member approval.
+            await { (live.epochState.value as? RoomEpochState.RecoveryNeeded)?.waitingToBeLetIn == true }
+            check(fresh.room.value.selfParticipant.matches(Regex("[0-9a-f]{64}")) && fresh.room.value.selfParticipant != persona)
+            check(fresh.room.value.roomId == id && fresh.start.value.account == null)
+            return buildJsonObject {
+                put("status", "waiting-for-member")
+                put("roomSha256", digest(id))
+                put("shareUrlSha256", joined.text("shareUrlSha256"))
+                put("participantSha256", digest(fresh.room.value.selfParticipant))
             }
-            return joined
+        }
+        if (name == "ordinary-confirm-admission") {
+            val room = input.text("room")
+            val participant = input.text("participantSha256")
+            val live = RoomViewModel::class.java.getDeclaredField("session").apply { isAccessible = true }.get(model) as RoomSession
+            val publicationAllowed = RoomSession::class.java.getDeclaredField("publicationAllowed").apply { isAccessible = true }
+            val keeperStartupHeld = RoomSession::class.java.getDeclaredField("keeperStartupHeld").apply { isAccessible = true }
+            await {
+                live.epochState.value is RoomEpochState.Active && publicationAllowed.getBoolean(live) &&
+                    !keeperStartupHeld.getBoolean(live) && model.room.value.roomUpdate !in setOf("updating", "letin")
+            }
+            check(model.start.value.account == null && model.room.value.roomId == room &&
+                digest(model.room.value.selfParticipant) == participant && model.room.value.selfParticipant != persona)
+            return buildJsonObject { put("status", "active"); put("snapshot", snapshot()) }
         }
         when (name) {
             "ordinary-join" -> {
