@@ -60,6 +60,9 @@ internal fun safeProductFailureTrace(failure: Throwable): String {
     val ordinarySend = causes.mapNotNull { current ->
         Regex("OrdinarySend stage=(START|ROOM) pending=([0-9]+) sending=(true|false) errorPresent=(true|false)(?: preview=([ -~]{0,80}))?").matchEntire(current.message.orEmpty())
     }.firstOrNull()
+    val replacementStage = causes.mapNotNull { current ->
+        Regex("ReplacementStage (leave|forget|signout|restart|join|request|confirm)").matchEntire(current.message.orEmpty())?.groupValues?.get(1)
+    }.firstOrNull()
     val ordinaryNewIdentityJoin = causes.mapNotNull { current ->
         Regex("OrdinaryNewIdentityJoin publication=(true|false) held=(true|false) update=([a-z]+|null) tiles=([0-9]+) guest=(true|false) busy=(true|false) errorPresent=(true|false) epoch=([A-Za-z]+)").matchEntire(current.message.orEmpty())
     }.firstOrNull()
@@ -82,6 +85,7 @@ internal fun safeProductFailureTrace(failure: Throwable): String {
     return listOfNotNull(stage?.let { "stage=$it" }, http?.let { "http=$it" },
         metadataControl?.let { "metadata-opened=${it.groupValues[1]},metadata-eosed=${it.groupValues[2]},metadata-closed=${it.groupValues[3]}" },
         ordinarySend?.let { "ordinary-stage=${it.groupValues[1]},ordinary-pending=${it.groupValues[2]},ordinary-sending=${it.groupValues[3]},ordinary-error=${it.groupValues[4]},ordinary-preview=${it.groupValues[5]}" },
+        replacementStage?.let { "replacement-stage=$it" },
         ordinaryNewIdentityJoin?.let { "new-identity-publication=${it.groupValues[1]},new-identity-held=${it.groupValues[2]},new-identity-update=${it.groupValues[3]},new-identity-tiles=${it.groupValues[4]},new-identity-guest=${it.groupValues[5]},new-identity-busy=${it.groupValues[6]},new-identity-error=${it.groupValues[7]},new-identity-epoch=${it.groupValues[8]}" },
         ordinaryOpenSavedRoom?.let { "ordinary-open-stage=${it.groupValues[1]},ordinary-room-matches=${it.groupValues[2]},ordinary-busy=${it.groupValues[3]},ordinary-saved-room=${it.groupValues[4]},ordinary-account-present=${it.groupValues[5]},ordinary-open-error=${it.groupValues[6]}" },
         welcome?.let {
@@ -895,6 +899,20 @@ class MixedInvitationAppTest {
         }
     }
 
+    private suspend fun <T> replacementStep(
+        step: String, model: RoomViewModel? = null, live: RoomSession? = null, action: suspend () -> T,
+    ): T = try {
+        action()
+    } catch (timeout: TimeoutCancellationException) {
+        val detail = if (model == null || live == null) timeout else {
+            fun flag(name: String) = RoomSession::class.java.getDeclaredField(name).apply { isAccessible = true }.getBoolean(live)
+            IllegalStateException("OrdinaryNewIdentityJoin publication=${flag("publicationAllowed")} held=${flag("keeperStartupHeld")} " +
+                "update=${model.room.value.roomUpdate} tiles=${model.room.value.tiles.size} guest=${model.guestAdmission.value != null} " +
+                "busy=${model.start.value.busy} errorPresent=${model.start.value.error != null} epoch=${live.epochState.value.javaClass.simpleName}", timeout)
+        }
+        throw IllegalStateException("ReplacementStage $step", detail)
+    }
+
     /** Ordinary room actions use the same ViewModel entry, composer and saved-room reopen as the UI. */
     private suspend fun ordinaryStep(name: String, input: JsonObject, model: RoomViewModel, persona: String): JsonObject {
         fun digest(value: String) = Digests.sha256(value.toByteArray(Charsets.UTF_8)).toHex()
@@ -948,23 +966,34 @@ class MixedInvitationAppTest {
             val id = input.text("room").also { require(it.matches(Regex("[0-9a-f]{64}"))) }
             if (model.stage.value == Stage.ROOM) {
                 activityScenario.onActivity { model.leave() }
-                await { model.stage.value == Stage.START && !model.start.value.busy }
+                replacementStep("leave") { await { model.stage.value == Stage.START && !model.start.value.busy } }
             }
             activityScenario.onActivity { model.forgetRoom(id) }
-            await { model.start.value.savedRooms.none { it.id == id } && !model.start.value.busy }
+            replacementStep("forget") { await { model.start.value.savedRooms.none { it.id == id } && !model.start.value.busy } }
             activityScenario.onActivity { model.signOutFromAccountMenu() }
-            await { model.start.value.account == null && !model.start.value.signingIn }
+            replacementStep("signout") { await { model.start.value.account == null && !model.start.value.signingIn } }
             launchedActivity?.close()
             launchedActivity = null
             val fresh = model()
-            await { fresh.start.value.account == null && !fresh.start.value.signingIn }
+            replacementStep("restart") { await { fresh.start.value.account == null && !fresh.start.value.signingIn } }
             check(fresh.stage.value == Stage.START)
-            val joined = ordinaryStep("ordinary-join", input, fresh, persona)
+            val joined = replacementStep("join") { ordinaryStep("ordinary-join", input, fresh, persona) }
             check(joined.text("status") == "room-open" && fresh.room.value.roomId == id)
             val live = RoomViewModel::class.java.getDeclaredField("session").apply { isAccessible = true }.get(fresh) as RoomSession
-            // Yield to the browser while publication is held. Waiting for Active here would
-            // prevent the harness from servicing the actual member approval.
-            await { (live.epochState.value as? RoomEpochState.RecoveryNeeded)?.waitingToBeLetIn == true }
+            // The room keeps listening for a member grant after a signed
+            // "unknown". The later waiting screen can appear only once the
+            // recovery subscription has already closed.
+            val unknown = RoomSession::class.java.getDeclaredField("unknownHere").apply { isAccessible = true }
+            val allowed = RoomSession::class.java.getDeclaredField("publicationAllowed").apply { isAccessible = true }
+            replacementStep("request", fresh, live) {
+                withTimeout(45_000) {
+                    await {
+                        val phase = live.epochState.value
+                        check(phase !is RoomEpochState.Removed && phase !is RoomEpochState.Closed)
+                        phase is RoomEpochState.Updating && !allowed.getBoolean(live) && unknown.getBoolean(live)
+                    }
+                }
+            }
             check(fresh.room.value.selfParticipant.matches(Regex("[0-9a-f]{64}")) && fresh.room.value.selfParticipant != persona)
             check(fresh.room.value.roomId == id && fresh.start.value.account == null)
             return buildJsonObject {
@@ -980,9 +1009,12 @@ class MixedInvitationAppTest {
             val live = RoomViewModel::class.java.getDeclaredField("session").apply { isAccessible = true }.get(model) as RoomSession
             val publicationAllowed = RoomSession::class.java.getDeclaredField("publicationAllowed").apply { isAccessible = true }
             val keeperStartupHeld = RoomSession::class.java.getDeclaredField("keeperStartupHeld").apply { isAccessible = true }
-            await {
-                live.epochState.value is RoomEpochState.Active && publicationAllowed.getBoolean(live) &&
-                    !keeperStartupHeld.getBoolean(live) && model.room.value.roomUpdate !in setOf("updating", "letin")
+            replacementStep("confirm", model, live) {
+                await {
+                    val active = live.epochState.value as? RoomEpochState.Active
+                    active != null && active.epoch > 0 && publicationAllowed.getBoolean(live) &&
+                        !keeperStartupHeld.getBoolean(live) && model.room.value.roomUpdate !in setOf("updating", "letin")
+                }
             }
             check(model.start.value.account == null && model.room.value.roomId == room &&
                 digest(model.room.value.selfParticipant) == participant && model.room.value.selfParticipant != persona)
