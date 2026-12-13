@@ -1152,6 +1152,60 @@ class RelayPoolTest {
         LocalSigner(ByteArray(32) { 7 }).sign(kind, 1799995000, listOf(listOf("d", "room")), text)
 
     @Test
+    fun `a dropped chat socket releases its wait as unconfirmed and the same event can be offered again`() = runTest {
+        val sockets = FakeSocketFactory()
+        val pool = RelayPool(relays.take(1), sockets, backgroundScope, now = { currentTime }, random = Random(1))
+        pool.start(); runCurrent()
+        val first = sockets.opened.single(); first.open(); runCurrent()
+        val message = signed("lost reply")
+        val sending = backgroundScope.async {
+            assertFailsWith<PublicationUnconfirmedException> {
+                pool.publishConfirmedBounded(message, pool.publicationGeneration(), Long.MAX_VALUE, { true }, 75_000, false)
+            }
+        }
+        runCurrent()
+        assertEquals(1, first.publishedFrames().size)
+        first.drop(); runCurrent()
+        assertTrue(sending.isCompleted, "The only socket that could answer has closed")
+        sending.await()
+        assertFalse(pool.relayAccepted(message.id))
+        advanceTimeBy(3_000); runCurrent()
+        val next = sockets.opened.last(); next.open(); runCurrent()
+        assertTrue(next.publishedFrames().isEmpty())
+        val retry = backgroundScope.async {
+            pool.publishConfirmedBounded(message, pool.publicationGeneration(), Long.MAX_VALUE, { true }, 75_000, false)
+        }
+        runCurrent()
+        assertEquals(first.publishedFrames(), next.publishedFrames())
+        next.deliverOk(message.id, true); runCurrent()
+        assertTrue(retry.await())
+        pool.stop()
+    }
+
+    @Test
+    fun `one lost chat reply neither overrides another relay's OK nor turns a partial refusal into a definite refusal`() = runTest {
+        for (accepted in listOf(true, false)) {
+            val sockets = FakeSocketFactory()
+            val pool = RelayPool(relays.take(2), sockets, backgroundScope, now = { currentTime }, random = Random(1))
+            pool.start(); runCurrent()
+            val (first, second) = sockets.opened
+            first.open(); second.open(); runCurrent()
+            val message = signed("two relays")
+            val result = backgroundScope.async {
+                runCatching { pool.publishConfirmedBounded(message, pool.publicationGeneration(), Long.MAX_VALUE, { true }, 75_000, false) }
+            }
+            runCurrent()
+            first.drop(); runCurrent()
+            assertFalse(result.isCompleted)
+            second.deliverOk(message.id, accepted); runCurrent()
+            assertTrue(result.isCompleted)
+            if (accepted) assertTrue(result.await().getOrThrow())
+            else assertTrue(result.await().exceptionOrNull() is PublicationUnconfirmedException)
+            pool.stop()
+        }
+    }
+
+    @Test
     fun `evidence for a write shows the relay's OK, then what it returned when asked back`() = runTest {
         val sockets = FakeSocketFactory()
         val url = relays.first()
