@@ -980,17 +980,22 @@ class MixedInvitationAppTest {
             val joined = replacementStep("join") { ordinaryStep("ordinary-join", input, fresh, persona) }
             check(joined.text("status") == "room-open" && fresh.room.value.roomId == id)
             val live = RoomViewModel::class.java.getDeclaredField("session").apply { isAccessible = true }.get(fresh) as RoomSession
-            // The room keeps listening for a member grant after a signed
-            // "unknown". The later waiting screen can appear only once the
-            // recovery subscription has already closed.
-            val unknown = RoomSession::class.java.getDeclaredField("unknownHere").apply { isAccessible = true }
+            // A member can answer even if the keeper never sends "unknown".
+            // Hand off only while the update holds publication. The host still
+            // has to receive a real request for this participant in this room.
             val allowed = RoomSession::class.java.getDeclaredField("publicationAllowed").apply { isAccessible = true }
             replacementStep("request", fresh, live) {
+                var retried = false
                 withTimeout(45_000) {
                     await {
                         val phase = live.epochState.value
                         check(phase !is RoomEpochState.Removed && phase !is RoomEpochState.Closed)
-                        phase is RoomEpochState.Updating && !allowed.getBoolean(live) && unknown.getBoolean(live)
+                        if (!retried && phase is RoomEpochState.RecoveryNeeded && !phase.waitingToBeLetIn &&
+                            fresh.room.value.roomUpdate == "recovery" && !allowed.getBoolean(live)) {
+                            retried = true
+                            activityScenario.onActivity { fresh.retryRoomUpdate() }
+                        }
+                        phase is RoomEpochState.Updating && phase.epoch > 0 && !allowed.getBoolean(live)
                     }
                 }
             }
