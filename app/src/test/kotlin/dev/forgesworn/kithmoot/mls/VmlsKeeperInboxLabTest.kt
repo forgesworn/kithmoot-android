@@ -12,7 +12,8 @@ import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
 
 /** Opt-in local socket exchange with the web client and Bothy's lab door.
- * Only the bearer and the vault witness are synthetic. */
+ * The lab forwards sockets to the selected door. Signers, storage and
+ * the coordination witness are disposable test implementations. */
 class VmlsKeeperInboxLabTest {
     @Test fun receiveWebDeletionAndReplyOverThePrivateDoor() = runBlocking<Unit> {
         val dir = System.getenv("VMLS_INBOX_LAB")?.let { File(it) } ?: return@runBlocking
@@ -24,7 +25,9 @@ class VmlsKeeperInboxLabTest {
             val root = LocalSigner(ByteArray(32) { 1 })
             val keeper = LocalSigner(ByteArray(32) { 4 })
             val sockets = OkHttpRelaySockets(client)
-            val route = VmlsBoxRoute(keeper.pubkey, "11".repeat(32), "keeper-lab", "Synthetic local box")
+            val box = System.getenv("VMLS_INBOX_NODE") ?: "11".repeat(32)
+            require(box.matches(Regex("[a-f0-9]{64}")))
+            val route = VmlsBoxRoute(keeper.pubkey, box, "keeper-lab", "Synthetic local box")
             val url = LinkRelayAddress.canonicalForNode(route.box)
             val allowed = { address: String, routeId: String -> address == url && routeId == route.routeId }
             val open = { address: String, routeId: String, listener: RelaySocketListener, current: () -> Boolean ->
@@ -44,14 +47,40 @@ class VmlsKeeperInboxLabTest {
             assertEquals(listOf(listOf("e", known.id)), signed.tags)
 
             val witness = FakeWitnessServer(Digests.sha256("inbox-lab-witness".toByteArray()))
-            val vault = MlsVault.coordinated(VaultCoordination(MemoryCoordinatedStores(),
-                WitnessChannels { _, _, _ -> witness.channel }, FakeVaultWitness()), now = clock)
+            val stores = MemoryCoordinatedStores()
+            val verifier = FakeVaultWitness()
+            fun reopen() = MlsVault.coordinated(VaultCoordination(stores,
+                WitnessChannels { _, _, _ -> witness.channel }, verifier), now = clock)
+            val vault = reopen()
+            // Check through the keeper's normal consent, page budget and vault
+            // promotion path. A direct signature check alone cannot prove this.
+            val keeperCtx = vault.context("inbox-lab", keeper.pubkey)
+            val keeperGenesis = assertIs<VaultResult.Ok<CoordinationGenesis>>(vault.beginCoordination(keeper.pubkey,
+                Digests.sha256("inbox-lab-keeper".toByteArray()), witness.key)).value
+            witness.enrol(keeperGenesis.subject, keeperGenesis.initialDigest)
+            assertEquals(CoordinationStatus.Active, vault.coordinationStatus(keeper.pubkey, check = true))
+            assertIs<VaultResult.Ok<EnrolledDevice>>(vault.enrol(keeperCtx, keeper, at + 86400))
+            val before = (vault.engineIdentity(keeperCtx) as VaultResult.Ok).value
+            assertTrue(before.revoked.isEmpty())
+            val channel = VmlsRevocationChannel(vault, { _, _ -> error("Unexpected public carrier") },
+                { error("Unexpected directory request") }, { true }, clock)
+            val consent = VmlsPrivateInboxConsent(route) { allowed(url, route.routeId) }
+            assertTrue(channel.observePrivately(keeperCtx, keeper, consent, reader, known))
+            val expected = before.copy(revoked = setOf(known.id))
+            assertEquals(expected, (vault.engineIdentity(keeperCtx) as VaultResult.Ok).value)
+            val reopened = reopen()
+            assertEquals(CoordinationStatus.Active, reopened.coordinationStatus(keeper.pubkey, check = true))
+            val next = reopened.context("inbox-lab", keeper.pubkey)
+            assertEquals(expected, (reopened.engineIdentity(next) as VaultResult.Ok).value)
+            // Keep the sender's device independent of the keeper's policy.
+
             val ctx = vault.context("inbox-lab", root.pubkey)
             val genesis = assertIs<VaultResult.Ok<CoordinationGenesis>>(vault.beginCoordination(root.pubkey,
                 Digests.sha256("inbox-lab-subject".toByteArray()), witness.key)).value
             witness.enrol(genesis.subject, genesis.initialDigest)
             assertEquals(CoordinationStatus.Active, vault.coordinationStatus(root.pubkey, check = true))
             val device = assertIs<VaultResult.Ok<EnrolledDevice>>(vault.enrol(ctx, root, at + 86400)).value.device
+            assertTrue((vault.engineIdentity(ctx) as VaultResult.Ok).value.revoked.isEmpty())
             suspend fun permission(status: String, time: Long) = keeper.sign(24242, time, listOf(
                 listOf("t", "keeper-inbox-deposit"), listOf("server", url), listOf("device", device),
                 listOf("grant", "02".repeat(16)), listOf("expiration", (at + 3600).toString()),
