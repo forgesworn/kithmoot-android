@@ -50,7 +50,7 @@ private val safeProductFailureFrames = setOf(
 internal fun safeProductFailureTrace(failure: Throwable): String {
     val causes = generateSequence(failure as Throwable?) { current -> current.cause?.takeIf { it !== current } }
     val stage = causes.mapNotNull { current ->
-        Regex("Approval stage: (start|cam-lifetime|cam-details|cam-permissions|cam-credential|cam-provision|admin-navigation|admin-consent)")
+        Regex("Approval stage: (start|cam-lifetime|cam-details|cam-permissions|cam-credential|cam-provision|cam-encrypt|cam-seal|admin-navigation|admin-consent)")
             .matchEntire(current.message.orEmpty())?.groupValues?.get(1)
     }.firstOrNull()
     val http = causes.mapNotNull { current -> Regex("HTTP ([0-9]{3})").matchEntire(current.message.orEmpty())?.groupValues?.get(1) }.firstOrNull()
@@ -244,7 +244,7 @@ class MixedInvitationAppTest {
     }.toString().removeSuffix("/")
 
     private val productSteps = setOf("witness-state", "witness-prepare", "witness-pair", "witness-genesis", "witness-check",
-        "guest-home-pair", "provision-target", "provision", "target", "keeper-deposit", "admin-node-check", "admin-review", "admin-accept", "admin-response",
+        "guest-home-pair", "provision-target", "provision", "target", "keeper-deposit", "keeper-request", "admin-node-check", "admin-review", "admin-accept", "admin-response",
         "admin-create", "admin-issue", "admin-import-response", "admin-registration-request", "admin-register", "admin-receipt-add", "admin-remove", "admin-roles", "admin-role-change",
         "admin-raw-send", "admin-raw-welcome", "admin-welcome-outbox", "admin-watch", "admin-raw-process", "admin-restart-refusal", "send", "receive", "drive", "update", "snapshot", "restart-check", "metadata-control", "offline-drive")
     @Test fun run_private_product_step() = runBlocking {
@@ -546,7 +546,7 @@ class MixedInvitationAppTest {
             try { check(current == null) { "A protected child already exists; inspect instead of reprovisioning." } }
             finally { current?.wipe() }
         }
-        if (name == "guest-home-pair" || name in setOf("keeper-deposit", "admin-node-check", "admin-accept", "admin-response", "admin-create", "admin-issue",
+        if (name == "guest-home-pair" || name in setOf("keeper-deposit", "keeper-request", "admin-node-check", "admin-accept", "admin-response", "admin-create", "admin-issue",
             "admin-import-response", "admin-registration-request", "admin-register", "admin-receipt-add", "admin-remove", "admin-role-change",
             "admin-raw-send", "admin-raw-welcome", "admin-welcome-outbox", "admin-watch", "admin-raw-process", "admin-restart-refusal", "send", "receive", "receive-probe", "drive", "update", "snapshot", "restart-check", "offline-drive")) {
             require(home != null)
@@ -558,7 +558,7 @@ class MixedInvitationAppTest {
         val driver = ProductApprovalDriver(expected, saved.npub, home, target, existingDevice, ::live,
             { app.vmlsBoxes?.consent?.value }, { System.currentTimeMillis() / 1000 },
             { app.vmlsBoxes?.adminInvitationConsent?.value }, { input }, adminRoom, { app.vmlsBoxes?.keeperConsent?.value })
-        val kind = when (name) { "keeper-deposit" -> "keeper-deposit"; "guest-home-pair" -> "device"; "provision" -> "provision"; "admin-issue" -> "admin-invitation"; else -> "none" }
+        val kind = when (name) { "keeper-deposit", "keeper-request" -> name; "guest-home-pair" -> "device"; "provision" -> "provision"; "admin-issue" -> "admin-invitation"; else -> "none" }
         val result = if (name == "offline-drive") {
             runStep(name, input).also { check(app.vmlsBoxes?.consent?.value == null) { "Offline route operation requested an approval." } }
         } else driver.run(kind) { live(); runStep(name, input) }
@@ -769,6 +769,62 @@ class MixedInvitationAppTest {
                     check(state.status == CoordinationStatus.Pending(refused = false)) { "Witness refused or fenced this device." }
                 }
                 error("Witness remained unavailable.")
+            }
+            "keeper-request" -> {
+                // Only the old device is synthetic. The app owns the active
+                // account, witnessed outbox, signer, consent and private route.
+                val home = input.text("expectedHomeBox")
+                val session = input.text("session")
+                val keeper = input.text("keeper")
+                val device = input.text("expectedDevice")
+                val now = System.currentTimeMillis() / 1000
+                val signed = dev.forgesworn.kithmoot.protocol.NostrEvent.fromJson(input.getValue("credential"))
+                val lost = dev.forgesworn.kithmoot.vmls.LeafBinding.verifyPersonCredential(signed, now, persona)
+                check(lost.id == signed.id && lost.device != device && lost.device == input.text("lostDevice"))
+                val permission = input.text("permission")
+                val route = input.text("routeId")
+                val live = { model.vmlsSigner() === signer && app.accounts.load()?.pubkey == persona }
+                // The Android room view can list only remote members.
+                // Bind the transmitter to the engine's own committed leaf.
+                val roles = boxes.currentAdminRoles(persona, session)
+                val own = roles.devices.single { it.leaf == roles.ownLeaf }
+                check(own.persona == persona && own.device == device && roles.devices.size == 2)
+                check(roles.devices.any { it.persona == keeper && it.admin && it.leaf != own.leaf })
+                check(roles.devices.none { it.device == lost.device })
+                withTimeout(30_000) { await { boxes.state.value.boxes.any { it.box == home && it.routeId == route } } }
+                val request = dev.forgesworn.kithmoot.protocol.VmlsRevocationRequest(persona, keeper, lost.device,
+                    listOf(session), listOf(home), now, now + 3600)
+                val revision = input.long("revision")
+                val key = RevocationBook.key(request)
+                if (revision == 0L) {
+                    // The disposable lab supplies previous-device history, never
+                    // signing authority. Retain through the normal journal before
+                    // selecting a transport. No mutation of the room or roster.
+                    check(boxes.requestOutbox(persona).isEmpty())
+                    val initial = VmlsRevocationChannel(core.vault, { _, _ -> error("Unexpected public carrier") },
+                        { error("Unexpected public directory") }, live, { System.currentTimeMillis() / 1000 })
+                    val ctx = core.vault.sessionContext("dev.forgesworn.kithmoot", persona)
+                    check(initial.retain(ctx, request) == key)
+                }
+                val before = boxes.requestOutbox(persona).single { it.first == key }.second
+                check(!before.earlierPublicAttempt && before.revision == revision && !before.sent &&
+                    before.request.sessions == request.sessions && before.request.boxes == request.boxes)
+                boxes.sendPrivateRequest(persona, signer, key, home, permission, revision, live)
+                val after = boxes.requestOutbox(persona).single { it.first == key }.second
+                val destination = requireNotNull(after.privateDestination)
+                check(destination.permissionId == input.text("permissionId") && destination.routeId == route &&
+                    destination.keeper == keeper && destination.transmittingDevice == device && destination.node == home)
+                check(after.attempted && !after.earlierPublicAttempt && (revision == 0L || before.privateWrap == after.privateWrap))
+                val raw = requireNotNull(after.privateWrap)
+                val event = dev.forgesworn.kithmoot.protocol.NostrEvent.fromJson(Json.parseToJsonElement(raw))
+                check(if (after.sent) after.privateEventId == event.id else after.privateEventId == null)
+                return buildJsonObject {
+                    put("acknowledged", after.sent); put("revision", after.revision)
+                    put("ownLeafSha256", Digests.sha256(roles.ownLeaf.toByteArray()).toHex())
+                    put("operationSha256", Digests.sha256(key.toByteArray()).toHex())
+                    put("wrapSha256", Digests.sha256(raw.toByteArray()).toHex())
+                    put("peer", event.pubkey); put("ciphertextSha256", Digests.sha256(event.content.toByteArray()).toHex())
+                }
             }
             "keeper-deposit" -> {
                 val home = input.text("expectedHomeBox")

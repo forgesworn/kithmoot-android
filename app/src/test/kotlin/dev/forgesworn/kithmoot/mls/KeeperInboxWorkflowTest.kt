@@ -254,16 +254,50 @@ class KeeperInboxWorkflowTest {
         } finally { f.close() }
     }
 
+    @Test fun exactPrivateRequestRetryAfterLostAcknowledgement() = runBlocking<Unit> {
+        val f = Fixture(); f.initialise()
+        try {
+            val key = f.channel.retain(f.ctx, f.request())
+            val permit = f.memberPermission()
+            suspend fun send(revision: Long, permission: String = permit) =
+                f.runtime.sendPrivateRequest(f.account.pubkey, f.signer, key, f.route.box, permission, revision) { f.live }
+            suspend fun attempt(revision: Long): String {
+                val pending = async { send(revision) }
+                val consent = withTimeout(5000) { f.runtime.keeperConsent.filterNotNull().first() }
+                f.runtime.answerKeeperConsent(consent, ConsentDecision.Approve)
+                return pending.await()
+            }
+            f.closeWithoutEventAck = true
+            assertTrue(attempt(0).contains("unconfirmed"))
+            val lost = f.runtime.requestOutbox(f.account.pubkey).single().second
+            assertFalse(lost.sent); assertNull(lost.privateEventId)
+            assertEquals(f.exact.single(), assertNotNull(lost.privateWrap))
+            f.clock += 61
+            assertFailsWith<IllegalArgumentException> { send(lost.revision, f.memberPermission()) }
+            assertEquals(1, f.opens)
+            f.closeWithoutEventAck = false
+            assertTrue(attempt(lost.revision).contains("ACKed"))
+            val delivered = f.runtime.requestOutbox(f.account.pubkey).single().second
+            assertEquals(lost.copy(sent = true, privateEventId = f.wire.last().id), delivered)
+            assertEquals(listOf(lost.privateWrap, lost.privateWrap), f.exact)
+            assertTrue(send(delivered.revision).contains("ACKed"))
+            assertEquals(listOf(22242, 1059, 22242, 1059), f.wire.map { it.kind })
+            assertEquals(listOf(13), f.rootKinds)
+            assertEquals(0, f.publicIo)
+        } finally { f.close() }
+    }
+
     @Test fun `runtime consent denial and actual cancellation preserve unconfirmed intent with no AUTH or public IO`() = runBlocking<Unit> {
         val f = Fixture(); f.initialise()
         try {
             val key = f.channel.retain(f.ctx, f.request())
-            val first = async { f.runtime.sendPrivateRequest(f.account.pubkey, f.signer, key, f.route.box, f.memberPermission(), 0) { f.live } }
+            val permission = f.memberPermission()
+            val first = async { f.runtime.sendPrivateRequest(f.account.pubkey, f.signer, key, f.route.box, permission, 0) { f.live } }
             val consent = withTimeout(5000) { f.runtime.keeperConsent.filterNotNull().first() }
             f.runtime.answerKeeperConsent(consent, ConsentDecision.Deny)
             assertTrue(first.await().contains("unconfirmed")); assertTrue(f.wire.isEmpty()); assertEquals(0, f.publicIo)
             val revision = f.runtime.requestOutbox(f.account.pubkey).single().second.revision
-            val cancel = async { f.runtime.sendPrivateRequest(f.account.pubkey, f.signer, key, f.route.box, f.memberPermission(), revision) { f.live } }
+            val cancel = async { f.runtime.sendPrivateRequest(f.account.pubkey, f.signer, key, f.route.box, permission, revision) { f.live } }
             withTimeout(5000) { f.runtime.keeperConsent.filterNotNull().first() }
             cancel.cancelAndJoin(); assertNull(f.runtime.keeperConsent.value)
             assertFalse(f.runtime.requestOutbox(f.account.pubkey).single().second.sent)

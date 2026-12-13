@@ -1178,14 +1178,26 @@ class VmlsRuntime(
         val transmitter = (vault.device(ctx) as? VaultResult.Ok)?.value?.device ?: error("Confirm this phone's MLS device first.")
         val permit = KeeperInboxPermissionJson.preview(permissionJson, route, entry.request.keeper, transmitter, now())
         check(live()); require(entry.revision == revision)
-        val at = now(); val request = entry.request.copy(createdAt = at, expiration = at + VMLS_REQUEST_SECONDS)
+        // Retrying an unconfirmed private deposit must keep the original
+        // timestamp, destination, permission and exact encrypted bytes. A
+        // separate explicit switch from a public attempt starts a new send.
+        val retry = entry.privateDestination != null
+        val at = now()
+        val request = if (retry) entry.request else entry.request.copy(createdAt = at, expiration = at + VMLS_REQUEST_SECONDS)
+        if (retry) {
+            require(entry.privateDestination == VmlsPrivateRequestDestination(route.routeId,
+                LinkRelayAddress.canonicalForNode(route.box), route.box, entry.request.keeper, permit.id, transmitter)) {
+                "Select the original private route and permission to retry."
+            }
+            check(entry.sent || entry.privateWrap != null) { "No encrypted copy was retained. Start a new request." }
+        }
         val sent = requests.sendPrivately(ctx, signer, request, VmlsPrivateInboxTarget(route, entry.request.keeper, permit), keeperPrompt,
-            VmlsPrivateInboxPublisher(link, now), live, resend = entry.attempted, expectedRevision = revision)
+            VmlsPrivateInboxPublisher(link, now), live, resend = entry.attempted && !retry, expectedRevision = revision)
         check(live()); if (sent) markRequested(persona, request)
         val book = requests.entries(ctx)
         synchronized(this) { requestBooks[persona] = book }; publishRooms()
         if (sent) "Selected Bothy ACKed the private request; keeper receipt or action is not confirmed."
-        else "Private attempt is unconfirmed. An explicit retry creates a fresh envelope; no public fallback was used."
+        else "Private attempt is unconfirmed. Retry with the same encrypted request and permission. No public fallback was used."
     }
     override suspend fun sendPublicRequest(persona: String, signer: ParticipantSigner, key: String, revision: Long, current: () -> Boolean): String = withContext(begun(persona)) {
         require(signer.pubkey == persona)

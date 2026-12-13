@@ -88,7 +88,12 @@ fun KeeperInboxControls(boxes: VmlsBoxes, persona: String, transmitter: String?,
     if (input.isNotBlank() && parsed.isFailure) Text(parsed.exceptionOrNull()?.message ?: "Select a request and matching route/permission.", color = MaterialTheme.colorScheme.error)
     Button({ val request = selected ?: return@Button; val selectedRoute = route ?: return@Button; val json = input
         run { actor, live -> boxes.sendPrivateRequest(persona, actor, request.first, selectedRoute.box, json, request.second.revision, live) }
-    }, enabled = !working && parsed.isSuccess && selected != null) { Text(if (selected?.second?.attempted == true) "Explicit fresh private retry" else "Send privately to selected Bothy") }
+    }, enabled = !working && parsed.isSuccess && selected != null &&
+        (selected.second.privateDestination == null || !selected.second.sent)) { Text(when {
+        selected?.second?.privateDestination == null -> "Send privately to selected Bothy"
+        selected.second.sent -> "Private deposit confirmed"
+        else -> "Retry same private request"
+    }) }
     TextButton({ confirmPublic = true }, enabled = !working && selected != null) { Text("Separate public relay action…") }
     if (confirmPublic) AlertDialog(onDismissRequest = { confirmPublic = false }, title = { Text("Use public directory and DM relays?") },
         text = { Text("This separate action reveals public relay connection metadata and delivery timing. It may switch a retained private attempt to Public. No public fallback is automatic.") },

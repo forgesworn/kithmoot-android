@@ -128,7 +128,7 @@ internal class ProductApprovalDriver(
     }
     private suspend fun approveCam(type: String) {
         mark("cam-$type")
-        val method = when (type) { "permissions" -> "get_public_key"; "credential" -> "sign_event"; else -> "Provision one rendezvous child" }
+        val method = when (type) { "permissions" -> "get_public_key"; "credential", "seal" -> "sign_event"; "encrypt" -> "nip44_encrypt"; else -> "Provision one rendezvous child" }
         check(sheet(method)); check(type !in approved)
         when (type) {
             "permissions" -> {
@@ -141,6 +141,26 @@ internal class ProductApprovalDriver(
                 once(method)
                 check(ProductApprovalReview.credential(details(), root, clock()) == first)
                 credential = first
+            }
+            "encrypt", "seal" -> {
+                val expected = adminInput()
+                check(expected.long("revision") == 0L && root != expected.text("keeper"))
+                fun checkDetails(text: String) {
+                    val note = ProductApprovalReview.NOTE
+                    if (type == "encrypt") {
+                        check(text == note + "Counterparty public key: ${expected.text("keeper")}\nMessage contents are not shown in this preview.")
+                    } else {
+                        check(id("kindValue")?.text?.toString() == "13")
+                        val at = text.removePrefix(note).lines()[2].substringAfter("Created at (Unix seconds): ").toLong()
+                        check(at in (clock() - 172_980)..(clock() + 120))
+                        check(text == note + "Kind: 13\nAuthor: $root\nCreated at (Unix seconds): $at\nContent:\n" +
+                            "Hidden: this event carries private, encrypted or app-specific data.\nTags: 0\n" + ProductApprovalReview.END)
+                    }
+                }
+                val first = details()
+                checkDetails(first)
+                once(method)
+                check(details() == first)
             }
             "provision" -> {
                 check(target != null && id("approvalLifetimePicker")?.isVisibleToUser != true)
@@ -250,6 +270,10 @@ internal class ProductApprovalDriver(
                     method == "get_public_key" && kind in setOf("device", "admin-invitation") && "permissions" !in approved -> approveCam("permissions")
                     method == "sign_event" && kind == "device" && "credential" !in approved -> approveCam("credential")
                     method == "Provision one rendezvous child" && kind == "provision" && "provision" !in approved -> approveCam("provision")
+                    method == "nip44_encrypt" && kind == "keeper-request" && approved.isEmpty() -> approveCam("encrypt")
+                    method == "sign_event" && kind == "keeper-request" && approved == listOf("encrypt") -> approveCam("seal")
+                    keeperConsent() != null && kind == "keeper-request" &&
+                        (approved == listOf("encrypt", "seal") || (adminInput().long("revision") > 0 && approved.isEmpty())) -> reviewKeeperSend()
                     keeperConsent() != null && kind == "keeper-deposit" && approved.isEmpty() -> reviewKeeperSend()
                     consent() != null -> allowVault(requireNotNull(consent()))
                     adminConsent() != null -> allowAdmin(requireNotNull(adminConsent()))
