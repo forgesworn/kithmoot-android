@@ -244,7 +244,7 @@ class MixedInvitationAppTest {
     }.toString().removeSuffix("/")
 
     private val productSteps = setOf("witness-state", "witness-prepare", "witness-pair", "witness-genesis", "witness-check",
-        "guest-home-pair", "provision-target", "provision", "target", "admin-node-check", "admin-review", "admin-accept", "admin-response",
+        "guest-home-pair", "provision-target", "provision", "target", "keeper-deposit", "admin-node-check", "admin-review", "admin-accept", "admin-response",
         "admin-create", "admin-issue", "admin-import-response", "admin-registration-request", "admin-register", "admin-receipt-add", "admin-remove", "admin-roles", "admin-role-change",
         "admin-raw-send", "admin-raw-welcome", "admin-welcome-outbox", "admin-watch", "admin-raw-process", "admin-restart-refusal", "send", "receive", "drive", "update", "snapshot", "restart-check", "metadata-control", "offline-drive")
     @Test fun run_private_product_step() = runBlocking {
@@ -546,7 +546,7 @@ class MixedInvitationAppTest {
             try { check(current == null) { "A protected child already exists; inspect instead of reprovisioning." } }
             finally { current?.wipe() }
         }
-        if (name == "guest-home-pair" || name in setOf("admin-node-check", "admin-accept", "admin-response", "admin-create", "admin-issue",
+        if (name == "guest-home-pair" || name in setOf("keeper-deposit", "admin-node-check", "admin-accept", "admin-response", "admin-create", "admin-issue",
             "admin-import-response", "admin-registration-request", "admin-register", "admin-receipt-add", "admin-remove", "admin-role-change",
             "admin-raw-send", "admin-raw-welcome", "admin-welcome-outbox", "admin-watch", "admin-raw-process", "admin-restart-refusal", "send", "receive", "receive-probe", "drive", "update", "snapshot", "restart-check", "offline-drive")) {
             require(home != null)
@@ -557,8 +557,8 @@ class MixedInvitationAppTest {
         val adminRoom = if (name == "admin-issue") adminRoomScope(requireNotNull(app.vmlsBoxes), expected, input.text("session")) else null
         val driver = ProductApprovalDriver(expected, saved.npub, home, target, existingDevice, ::live,
             { app.vmlsBoxes?.consent?.value }, { System.currentTimeMillis() / 1000 },
-            { app.vmlsBoxes?.adminInvitationConsent?.value }, { input }, adminRoom)
-        val kind = when (name) { "guest-home-pair" -> "device"; "provision" -> "provision"; "admin-issue" -> "admin-invitation"; else -> "none" }
+            { app.vmlsBoxes?.adminInvitationConsent?.value }, { input }, adminRoom, { app.vmlsBoxes?.keeperConsent?.value })
+        val kind = when (name) { "keeper-deposit" -> "keeper-deposit"; "guest-home-pair" -> "device"; "provision" -> "provision"; "admin-issue" -> "admin-invitation"; else -> "none" }
         val result = if (name == "offline-drive") {
             runStep(name, input).also { check(app.vmlsBoxes?.consent?.value == null) { "Offline route operation requested an approval." } }
         } else driver.run(kind) { live(); runStep(name, input) }
@@ -770,6 +770,17 @@ class MixedInvitationAppTest {
                 }
                 error("Witness remained unavailable.")
             }
+            "keeper-deposit" -> {
+                val home = input.text("expectedHomeBox")
+                val dest = VmlsPrivateRequestDestination(input.text("routeId"),
+                    dev.forgesworn.kithmoot.relay.LinkRelayAddress.canonicalForNode(home), home, input.text("keeper"),
+                    input.text("permissionId"), input.text("expectedDevice"))
+                val wrap = dev.forgesworn.kithmoot.protocol.NostrEvent.fromJson(input.getValue("wrap"))
+                val accepted = (boxes as VmlsRuntime).depositPrivateCredential(signer, dest, input.text("permission"), wrap) {
+                    model.vmlsSigner() === signer && app.accounts.load()?.pubkey == persona
+                }
+                return buildJsonObject { put("acknowledged", accepted); put("wrapId", wrap.id) }
+            }
             "guest-home-pair" -> return result("device", boxes.pairPrivateInvitationHome(signer, input.text("code")) { model.vmlsSigner() === signer && app.accounts.load()?.pubkey == persona })
             "node-check" -> {
                 boxes.check(persona, input.text("box"))
@@ -882,7 +893,10 @@ class MixedInvitationAppTest {
                     }
                 }
             }
-            "target" -> Unit
+            "target" -> if (input["keeperRoute"]?.jsonPrimitive?.boolean == true) {
+                val home = input.text("expectedHomeBox")
+                await { boxes.state.value.boxes.any { it.box == home && it.routeId.isNotEmpty() } }
+            }
             else -> error("Unknown bounded app step")
         }
         val device = (core.vault.device(core.vault.context("dev.forgesworn.kithmoot", persona)) as? VaultResult.Ok)?.value
@@ -898,6 +912,9 @@ class MixedInvitationAppTest {
             roundEventNames?.let { names -> put("roundEventNames", buildJsonArray { names.forEach { add(it) } }) }
             if (name == "snapshot" && input["engineObservation"]?.jsonPrimitive?.boolean == true) {
                 put("engineObservation", adminEngineObservation(boxes, persona, input.text("session")))
+            }
+            if (name == "target" && input["keeperRoute"]?.jsonPrimitive?.boolean == true) {
+                put("keeperRouteId", boxes.state.value.boxes.single { it.box == input.text("expectedHomeBox") }.routeId)
             }
             put("boxErrorPresent", boxes.state.value.error != null)
             put("boxes", buildJsonArray { boxes.state.value.boxes.forEach { add(buildJsonObject { put("box", it.box); put("vmls", it.vmls) }) } })

@@ -197,6 +197,45 @@ class KeeperInboxWorkflowTest {
         assertFailsWith<IllegalArgumentException> { KeeperInboxPermissionJson.read(" ".repeat(8193)) }
     }
 
+    @Test fun exactCredentialDepositAfterUncertainReply() = runBlocking<Unit> {
+        val f = Fixture(InvitationAccessPolicy(true, "admin2", "private-invitations", false, false))
+        try {
+            f.initialise()
+            val permit = f.memberPermission()
+            val event = Events.sign(ByteArray(32) { 5 }, 1059, f.clock, listOf(listOf("p", f.otherKeeper.pubkey)), "opaque")
+            val dest = VmlsPrivateRequestDestination(f.route.routeId, LinkRelayAddress.canonicalForNode(f.route.box),
+                f.route.box, f.otherKeeper.pubkey, KeeperInboxPermissionJson.read(permit).id, f.device.device)
+            suspend fun send(d: VmlsPrivateRequestDestination = dest) =
+                f.runtime.depositPrivateCredential(f.signer, d, permit, event) { f.live }
+            assertFalse(send(dest.copy(routeId = "replaced")))
+            assertFalse(send(dest.copy(permissionId = "77".repeat(32))))
+            f.live = false
+            assertFalse(send())
+            f.live = true
+            assertEquals(0, f.opens)
+            suspend fun attempt(decision: ConsentDecision): Boolean {
+                val result = async { send() }
+                val consent = withTimeout(5000) { f.runtime.keeperConsent.filterNotNull().first() }
+                assertEquals(dest.permissionId, consent.permissionId)
+                assertEquals(dest.keeper, consent.keeper)
+                assertEquals(dest.transmittingDevice, consent.device)
+                f.runtime.answerKeeperConsent(consent, decision)
+                return result.await()
+            }
+            assertFalse(attempt(ConsentDecision.Deny))
+            assertTrue(f.wire.isEmpty())
+            f.closeWithoutEventAck = true
+            assertFalse(attempt(ConsentDecision.Approve))
+            f.closeWithoutEventAck = false
+            assertTrue(attempt(ConsentDecision.Approve))
+            assertEquals(listOf(event.toCompactJson(), event.toCompactJson()), f.exact)
+            assertEquals(listOf(22242, 1059, 22242, 1059), f.wire.map { it.kind })
+            assertEquals(0, f.publicIo)
+            assertTrue(f.rootKinds.isEmpty())
+            assertNull(f.runtime.keeperConsent.value)
+        } finally { f.close() }
+    }
+
     @Test fun `runtime sends retained private request through fresh real typed consent and direct device AUTH`() = runBlocking<Unit> {
         val f = Fixture(); f.initialise()
         try {

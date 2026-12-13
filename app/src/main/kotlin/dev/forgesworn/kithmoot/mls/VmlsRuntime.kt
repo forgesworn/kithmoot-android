@@ -1146,6 +1146,28 @@ class VmlsRuntime(
         keeperOperationCurrent(external) && !quiet.get() && vault.isCurrent(ctx) &&
             (route == null || (store.route(ctx.persona, route.box) == route && link.privateInboxRouteCurrent(LinkRelayAddress.canonicalForNode(route.box), route.routeId)))
     }
+    /** A previously sealed deletion stays bound to the original permission,
+     * route and transmitting device. A true result only confirms deposit. */
+    internal suspend fun depositPrivateCredential(signer: ParticipantSigner, destination: VmlsPrivateRequestDestination,
+        permissionJson: String, retained: dev.forgesworn.kithmoot.protocol.NostrEvent, current: () -> Boolean): Boolean {
+        requireAdminInvitationPreview()
+        val persona = signer.pubkey
+        val event = retained.copy(tags = retained.tags.map { it.toList() })
+        return withContext(begun(persona)) {
+            val route = store.route(persona, destination.node) ?: return@withContext false
+            if (route.routeId != destination.routeId || route.persona != persona) return@withContext false
+            val ctx = requestContext(persona)
+            val live = workflowCurrent(ctx, { current() && signer.pubkey == persona }, currentCoroutineContext(), route)
+            if (!live()) return@withContext false
+            val permission = KeeperInboxPermissionJson.preview(permissionJson, route, destination.keeper,
+                destination.transmittingDevice, now())
+            if (permission.id != destination.permissionId || !live()) return@withContext false
+            val device = (vault.device(ctx) as? VaultResult.Ok)?.value ?: return@withContext false
+            if (device.device != destination.transmittingDevice || !live()) return@withContext false
+            VmlsCredentialSync.deposit(ctx, vault, destination, permission, keeperPrompt, event, VmlsPrivateInboxPublisher(link, now), live)
+        }
+    }
+
     override suspend fun sendPrivateRequest(persona: String, signer: ParticipantSigner, key: String, box: String, permissionJson: String,
         revision: Long, current: () -> Boolean): String = withContext(begun(persona)) {
         require(signer.pubkey == persona)

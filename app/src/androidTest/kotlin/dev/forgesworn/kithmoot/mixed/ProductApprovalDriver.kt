@@ -15,6 +15,7 @@ internal class ProductApprovalDriver(
     private val consent: () -> ConsentScope?, private val clock: () -> Long,
     private val adminConsent: () -> AdminInvitationConsent? = { null }, private val adminInput: () -> JsonObject = { buildJsonObject {} },
     private val adminRoom: JsonObject? = null,
+    private val keeperConsent: () -> dev.forgesworn.kithmoot.account.KeeperInboxConsent? = { null },
 ) {
     private val ui = InstrumentationRegistry.getInstrumentation().uiAutomation
     private val cam = "dev.forgesworn.cambium"
@@ -218,6 +219,25 @@ internal class ProductApprovalDriver(
         try { until { adminConsent() != scope } }
         catch (timeout: TimeoutCancellationException) { throw IllegalStateException("Admin invitation dismissal wait timed out", timeout) }
     }
+    private suspend fun reviewKeeperSend() {
+        val scope = requireNotNull(keeperConsent())
+        val input = adminInput()
+        val permit = dev.forgesworn.kithmoot.mls.KeeperInboxPermissionJson.read(input.text("permission"))
+        check(scope.principal == app && scope.persona == root && scope.device == existingDevice && scope.box == home)
+        check(scope.keeper == input.text("keeper") && scope.permissionId == input.text("permissionId") &&
+            scope.permissionId == permit.id && scope.grant == permit.tagValue("grant") && scope.destination == permit.tagValue("server"))
+        val details = "Account ${scope.persona}\nTransmitting device ${scope.device}\nKeeper ${scope.keeper}\nNode ${scope.box}\nDestination ${scope.destination}\nGrant ${scope.grant}\nPermission ${scope.permissionId}\nDeadline ${java.time.Instant.ofEpochSecond(scope.expiresAt)}"
+        val approve = input.getValue("approve").jsonPrimitive.boolean
+        val button = if (approve) "Allow this send only" else "Deny"
+        until { visibleText("Identify this transmitting device once?") && visibleText(button) &&
+            nodes(app).any { it.text?.toString() == details } }
+        checkRoot()
+        check(keeperConsent() === scope && scope.isCurrent() && scope.expiresAt > clock())
+        click(nodes(app).single { it.isVisibleToUser && it.isEnabled && it.text?.toString() == button })
+        approved += if (approve) "keeper-allow-once" else "keeper-denied"
+        until { keeperConsent() !== scope }
+    }
+
     private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
     private fun JsonObject.long(key: String) = getValue(key).jsonPrimitive.long
     suspend fun <T> run(kind: String, action: suspend () -> T): T = coroutineScope {
@@ -230,6 +250,7 @@ internal class ProductApprovalDriver(
                     method == "get_public_key" && kind in setOf("device", "admin-invitation") && "permissions" !in approved -> approveCam("permissions")
                     method == "sign_event" && kind == "device" && "credential" !in approved -> approveCam("credential")
                     method == "Provision one rendezvous child" && kind == "provision" && "provision" !in approved -> approveCam("provision")
+                    keeperConsent() != null && kind == "keeper-deposit" && approved.isEmpty() -> reviewKeeperSend()
                     consent() != null -> allowVault(requireNotNull(consent()))
                     adminConsent() != null -> allowAdmin(requireNotNull(adminConsent()))
                     else -> delay(50)
