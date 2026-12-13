@@ -1,0 +1,78 @@
+package dev.forgesworn.kithmoot.mls
+
+import dev.forgesworn.kithmoot.account.*
+import dev.forgesworn.kithmoot.crypto.*
+import dev.forgesworn.kithmoot.protocol.*
+import dev.forgesworn.kithmoot.relay.*
+import dev.forgesworn.kithmoot.vmls.LeafBinding
+import java.io.File
+import kotlin.test.*
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
+import okhttp3.OkHttpClient
+
+/** Opt-in local socket exchange with the web client and Bothy's lab door.
+ * Only the bearer and the vault witness are synthetic. */
+class VmlsKeeperInboxLabTest {
+    @Test fun receiveWebDeletionAndReplyOverThePrivateDoor() = runBlocking<Unit> {
+        val dir = System.getenv("VMLS_INBOX_LAB")?.let { File(it) } ?: return@runBlocking
+        val port = requireNotNull(System.getenv("VMLS_INBOX_PORT")).toInt()
+        require(port in 1024..65535)
+        val client = OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY)
+            .followRedirects(false).followSslRedirects(false).build()
+        try {
+            val root = LocalSigner(ByteArray(32) { 1 })
+            val keeper = LocalSigner(ByteArray(32) { 4 })
+            val sockets = OkHttpRelaySockets(client)
+            val route = VmlsBoxRoute(keeper.pubkey, "11".repeat(32), "keeper-lab", "Synthetic local box")
+            val url = LinkRelayAddress.canonicalForNode(route.box)
+            val allowed = { address: String, routeId: String -> address == url && routeId == route.routeId }
+            val open = { address: String, routeId: String, listener: RelaySocketListener, current: () -> Boolean ->
+                check(allowed(address, routeId) && current())
+                sockets.open("ws://127.0.0.1:$port/events", listener)
+            }
+            val clock = { System.currentTimeMillis() / 1000 }
+            val at = clock()
+            val known = LeafBinding.verifyPersonCredential(NostrEvent.fromJson(
+                Json.parseToJsonElement(dir.resolve("credential.json").readText())), at, root.pubkey)
+            val reader = VmlsPrivateInboxReader(open)
+            val filter = Filter(kinds = listOf(1059), tags = mapOf("#p" to listOf(keeper.pubkey)),
+                since = at - 9 * 86400, until = at, limit = 64)
+            val received = assertNotNull(reader.page(route, keeper, filter) { true }).single()
+            val signed = assertNotNull(VmlsCredentialSync.open(received, keeper, known, clock()) { true })
+            assertEquals("device revoked", signed.content)
+            assertEquals(listOf(listOf("e", known.id)), signed.tags)
+
+            val witness = FakeWitnessServer(Digests.sha256("inbox-lab-witness".toByteArray()))
+            val vault = MlsVault.coordinated(VaultCoordination(MemoryCoordinatedStores(),
+                WitnessChannels { _, _, _ -> witness.channel }, FakeVaultWitness()), now = clock)
+            val ctx = vault.context("inbox-lab", root.pubkey)
+            val genesis = assertIs<VaultResult.Ok<CoordinationGenesis>>(vault.beginCoordination(root.pubkey,
+                Digests.sha256("inbox-lab-subject".toByteArray()), witness.key)).value
+            witness.enrol(genesis.subject, genesis.initialDigest)
+            assertEquals(CoordinationStatus.Active, vault.coordinationStatus(root.pubkey, check = true))
+            val device = assertIs<VaultResult.Ok<EnrolledDevice>>(vault.enrol(ctx, root, at + 86400)).value.device
+            suspend fun permission(status: String, time: Long) = keeper.sign(24242, time, listOf(
+                listOf("t", "keeper-inbox-deposit"), listOf("server", url), listOf("device", device),
+                listOf("grant", "02".repeat(16)), listOf("expiration", (at + 3600).toString()),
+                listOf("status", status)), "")
+            val active = permission("active", at)
+            val revoked = permission("revoked", at + 1)
+            val installer = VmlsKeeperPermissionPublisher(open, routeAllowed = allowed)
+            assertTrue(installer.publish(route, keeper, active.toCompactJson()) { true })
+            val reply = root.sign(5, clock(), listOf(listOf("e", known.id)), "")
+            val wrap = VmlsCredentialSync.seal(root, keeper.pubkey, known, reply, clock()) { true }
+            val destination = VmlsPrivateRequestDestination(route.routeId, url, route.box,
+                keeper.pubkey, active.id, device)
+            val publisher = VmlsPrivateInboxPublisher(open, routeAllowed = allowed)
+            suspend fun deposit() = VmlsCredentialSync.deposit(ctx, vault, destination, active,
+                KeeperInboxConsentPrompt { ConsentDecision.Approve }, wrap, publisher) { true }
+            assertTrue(deposit())
+            assertTrue(installer.publish(route, keeper, revoked.toCompactJson()) { true })
+            assertFalse(deposit())
+        } finally {
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+    }
+}
