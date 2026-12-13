@@ -1017,8 +1017,15 @@ class MixedInvitationAppTest {
             replacementStep("confirm", model, live) {
                 await {
                     val active = live.epochState.value as? RoomEpochState.Active
+                    val view = model.room.value
+                    check(model.start.value.account == null && view.roomId == room &&
+                        digest(view.selfParticipant) == participant && view.selfParticipant != persona)
+                    // The roster is collected separately from the epoch. Both
+                    // must show the replacement before the controller proceeds.
                     active != null && active.epoch > 0 && publicationAllowed.getBoolean(live) &&
-                        !keeperStartupHeld.getBoolean(live) && model.room.value.roomUpdate !in setOf("updating", "letin")
+                        !keeperStartupHeld.getBoolean(live) && view.roomUpdate !in setOf("updating", "letin") &&
+                        view.tiles.any { it.participant == view.selfParticipant } &&
+                        view.tiles.none { it.participant == persona }
                 }
             }
             check(model.start.value.account == null && model.room.value.roomId == room &&
