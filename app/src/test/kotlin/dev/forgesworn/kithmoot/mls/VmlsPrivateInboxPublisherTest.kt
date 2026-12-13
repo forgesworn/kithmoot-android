@@ -324,6 +324,64 @@ class VmlsPrivateInboxPublisherTest {
         assertEquals(f.target.permission.id, saved.privateDestination!!.permissionId)
     }
 
+    @Test fun `interrupted Admin2 signing resumes only from the original confirmed source before any deposit`() = runTest {
+        val f = Fixture(this); f.initialise()
+        val original = f.request()
+        val leaf = "79".repeat(32)
+        val destination = VmlsPrivateRequestDestination(f.route.routeId, LinkRelayAddress.canonicalForNode(f.route.box),
+            f.route.box, f.keeper.pubkey, f.target.permission.id, f.device.device)
+        val key = f.channel.retainAdminStorage(f.ctx, original, leaf, destination) { true }
+        var approvals = 0
+        val consent = KeeperInboxConsentPrompt { approvals++; ConsentDecision.Approve }
+        suspend fun send(revision: Long, source: String? = leaf, target: VmlsPrivateInboxTarget = f.target,
+            signer: ParticipantSigner = f.signer) = f.channel.sendPrivately(f.ctx, signer, original, target, consent,
+                f.publisher, { f.active }, expectedRevision = revision, verifiedStorageLeaf = source)
+        val interrupted = object : ParticipantSigner by f.signer {
+            override suspend fun sign(kind: Int, createdAt: Long, tags: List<List<String>>, content: String): NostrEvent {
+                assertEquals(13, kind)
+                throw CancellationException("Signing interrupted")
+            }
+        }
+        assertFailsWith<CancellationException> { send(0, signer = interrupted) }
+        f.restart(); f.clock += 61
+        val kept = f.entry()
+        assertEquals(leaf, kept.adminStorageLeaf); assertEquals(destination, kept.privateDestination)
+        assertEquals(original, kept.request); assertFalse(kept.sent); assertNull(kept.privateWrap)
+        assertFalse(kept.attempted); assertEquals(0L, kept.revision)
+        assertEquals(1, f.encryptions); assertEquals(0, approvals); assertEquals(0, f.opens)
+        assertFails { send(kept.revision, source = null) }
+        assertFails { send(kept.revision, source = "88".repeat(32)) }
+        assertFails { send(kept.revision, target = VmlsPrivateInboxTarget(f.route, f.keeper.pubkey, f.permission())) }
+        assertFails { f.channel.send(f.ctx, f.signer, original, resend = true) }
+        assertEquals(1, f.encryptions); assertEquals(0, f.opens); assertEquals(0, approvals)
+        f.eventAccepted = false
+        assertFalse(send(kept.revision))
+        val sealed = f.entry()
+        assertEquals(original, sealed.request); assertFalse(sealed.sent); assertEquals(1L, sealed.revision)
+        val bytes = assertNotNull(sealed.privateWrap)
+        assertEquals(2, f.encryptions); assertEquals(1, approvals)
+        f.restart(); f.clock += 61; f.eventAccepted = true
+        assertFails { send(0) }
+        assertTrue(send(sealed.revision))
+        val ack = f.channel.entries(f.ctx).outbox.getValue(key)
+        assertEquals(bytes, ack.privateWrap); assertTrue(ack.sent)
+        assertTrue(send(ack.revision))
+        assertEquals(listOf(bytes, bytes), f.frames.filter { it[0].jsonPrimitive.content == "EVENT" }
+            .map { NostrEvent.fromJson(it[1]).toCompactJson() })
+        assertEquals(2, f.encryptions); assertEquals(listOf(13), f.rootKinds)
+        assertEquals(2, f.opens); assertEquals(2, approvals); assertEquals(0, f.publicIo)
+    }
+
+    @Test fun `missing bytes in a legacy reservation never authorise a fresh private wrap`() = runTest {
+        val f = Fixture(this); f.initialise()
+        f.onEncrypt = { throw CancellationException("Interrupted legacy signer") }
+        assertFailsWith<CancellationException> { f.send() }
+        f.restart(); f.onEncrypt = {}
+        assertFalse(f.send())
+        assertNull(f.entry().privateWrap); assertEquals(1, f.encryptions)
+        assertEquals(0, f.opens); assertEquals(0, f.publicIo)
+    }
+
     @Test fun `uncertain private AUTH retries the exact retained wrap without fresh root crypto`() = runTest {
         val f = Fixture(this); f.initialise(); f.authAccepted = false
         assertFalse(f.send())

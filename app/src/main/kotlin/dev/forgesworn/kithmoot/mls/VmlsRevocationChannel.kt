@@ -273,7 +273,12 @@ class VmlsRevocationChannel(
             check(ctx, current)
             require(wrap.tags == listOf(listOf("p", destination.keeper)))
             if (prepared.privateWrap == null) {
-                prepared = prepared.copy(privateWrap = wrap.toCompactJson())
+                // Only the sealed bytes can reach the publisher. For Admin2,
+                // make them durable together with the first attempt marker.
+                prepared = if (prepared.adminStorageLeaf != null) {
+                    check(!prepared.attempted && prepared.revision == 0L)
+                    prepared.copy(attempted = true, revision = 1, privateWrap = wrap.toCompactJson())
+                } else prepared.copy(privateWrap = wrap.toCompactJson())
                 book.outbox[key] = prepared
                 write(ctx, book, current, destination.transmittingDevice)
                 check(ctx, current)
@@ -298,8 +303,9 @@ class VmlsRevocationChannel(
             check(!resend && destination != null && old.privateDestination == destination && old.request == request) {
                 "Storage requests must use the original private route and permission."
             }
-            if (old.attempted) return old
-            return old.copy(attempted = true, revision = 1).also { book.outbox[key] = it }
+            // The private destination and exact request are already witnessed.
+            // If signing is cancelled, keep that same reviewable intent.
+            return old
         }
         check(old == null || !old.attempted || old.privateDestination == destination || resend) { "This request already attempted a different transport. Choose an explicit retry." }
         check(resend || destination == null || old == null || !old.attempted || old.request == request) { "This private request changed. Choose an explicit retry." }
