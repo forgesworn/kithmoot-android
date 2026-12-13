@@ -1,3 +1,9 @@
+## 0.6.250 (273) — Recover chat sooner after a disconnect
+
+If your connection drops while you’re sending a message, KithMoot can retry
+when the relay reconnects. The message stays pending until a relay confirms
+it. You can leave it in the chat without typing it again.
+
 ## 0.6.249 (272) — Post polls with the keyboard open
 
 Tap **Poll** in a room chat and add or edit your choices. **Post poll** stays

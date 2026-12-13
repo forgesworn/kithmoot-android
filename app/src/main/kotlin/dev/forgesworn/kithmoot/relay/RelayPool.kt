@@ -589,7 +589,7 @@ class RelayPool(
     override suspend fun publishConfirmedBounded(event: NostrEvent, generation: Long, publishBefore: Long,
         stillAllowed: () -> Boolean, timeoutMs: Long, retryRestricted: Boolean): Boolean =
         publishConfirmedAtGeneration(event, generation, stillAllowed, timeoutMs,
-            retryRestricted = retryRestricted && event.kind == KIND_CHAT)
+            retryRestricted = retryRestricted && event.kind == KIND_CHAT, boundedChat = event.kind == KIND_CHAT)
 
     /** Guarded original retirement/rekey only, available after queue reset
      * while ordinary publication is held. Relay OK is not a member receipt. */
@@ -613,7 +613,7 @@ class RelayPool(
 
     private suspend fun publishConfirmedAtGeneration(event: NostrEvent, generation: Long,
         stillAllowed: () -> Boolean, timeoutMs: Long, keeperControl: Boolean = false,
-        retryRestricted: Boolean = false): Boolean = withTimeout(timeoutMs) {
+        retryRestricted: Boolean = false, boundedChat: Boolean = false): Boolean = withTimeout(timeoutMs) {
         val operation = currentCoroutineContext().job
         if (!(if (keeperControl) started && keeperResetReady else !publicationBlocked) || generation != publicationGeneration() || !stillAllowed())
             throw PublicationNotOfferedException("Room publication is blocked during a secure update")
@@ -633,7 +633,7 @@ class RelayPool(
                 if (open.isEmpty()) "No relay is connected" else "The connected relays are not taking this message now")
             check(event.id !in publications) { "Event publication is already pending" }
             trackWrite(event)
-            publication = Publication(targets.map { it.url }.toSet())
+            publication = Publication(targets.map { it.url }.toSet(), boundedChat)
             publications[event.id] = publication
             // Enqueue under the same lock that begins a rekey. There is no
             // window in which an old event can slip out after that boundary.
@@ -1156,6 +1156,9 @@ class RelayPool(
         synchronized(lock) { readBackChecked.remove(link.url); kept.remove(link.url); readBacks.values.filter { it.url == link.url }.forEach { it.result.complete(null) } }
         // Every live REQ is sent again on reopening; what it said before is kept on show until then.
         synchronized(lock) { refusedReads.remove(link.url) }
+        // The outbox can retry after reconnection only once the previous
+        // offer has finished. A closed socket cannot return its missing OK.
+        synchronized(lock) { publications.values.toList().forEach { it.disconnected(link.url) } }
         synchronized(lock) { storedQueries.values.forEach { it.failed(link.url) } }
         synchronized(lock) { negentropyQueries.values.filter { it.url == link.url }.forEach { it.fail("NIP-77 relay closed") } }
         synchronized(lock) { nip77FetchQueries.values.filter { it.url == link.url }.forEach { it.fail("NIP-77 relay closed") } }
@@ -1629,13 +1632,29 @@ class RelayPool(
         }
     }
 
-    private class Publication(private val pending: Set<String>) {
+    private class Publication(private val pending: Set<String>, private val boundedChat: Boolean) {
         val result = CompletableDeferred<Boolean>()
-        private val rejected = mutableSetOf<String>()
+        private val finished = mutableSetOf<String>()
+        private var lostReply = false
+
         fun acknowledge(url: String, accepted: Boolean) {
             if (url !in pending) return
             if (accepted) result.complete(true)
-            else if (rejected.add(url) && rejected.containsAll(pending)) result.complete(false)
+            else finish(url, lost = false)
+        }
+
+        fun disconnected(url: String) {
+            if (boundedChat && url in pending) finish(url, lost = true)
+        }
+
+        // Under the pool lock. Other relays can still confirm this offer.
+        // Only explicit refusals from every target prove it was rejected.
+        private fun finish(url: String, lost: Boolean) {
+            if (!finished.add(url)) return
+            if (lost) lostReply = true
+            if (finished.size < pending.size) return
+            if (lostReply) result.completeExceptionally(PublicationUnconfirmedException())
+            else result.complete(false)
         }
     }
 
