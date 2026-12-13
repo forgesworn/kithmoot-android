@@ -750,17 +750,23 @@ class MixedInvitationAppTest {
             "witness-check" -> {
                 // A disconnected check completes Pending. Waiting on that state
                 // alone will never issue a new read after the route returns.
-                val attempts = if (input["afterRouteRestart"]?.jsonPrimitive?.boolean == true) 3 else 1
-                for (attempt in 1..attempts) {
+                // The Link relay client backs off for up to 30 seconds. An
+                // unavailable reply can be immediate while it reconnects.
+                // Count the time spent in each read towards the next slot.
+                val offsets = if (input["afterRouteRestart"]?.jsonPrimitive?.boolean == true)
+                    longArrayOf(0, 10_000, 31_000) else longArrayOf(0)
+                val started = System.nanoTime()
+                for ((index, offset) in offsets.withIndex()) {
+                    val remaining = offset - (System.nanoTime() - started) / 1_000_000L
+                    if (remaining > 0) delay(remaining)
                     check(model.vmlsSigner() === signer && app.accounts.load()?.pubkey == persona && app.restoreWitness === witness)
                     val request = witness.startCheckNow(persona)
                     request.join()
                     val state = witness.state.value
                     check(!request.isCancelled && state.persona == persona && !state.busy && state.error == null &&
                         state.enrolment is WitnessEnrolment.Enrolled)
-                    if (state.status == CoordinationStatus.Active) return buildJsonObject { put("witnessChecks", attempt) }
+                    if (state.status == CoordinationStatus.Active) return buildJsonObject { put("witnessChecks", index + 1) }
                     check(state.status == CoordinationStatus.Pending(refused = false)) { "Witness refused or fenced this device." }
-                    if (attempt < attempts) delay(1_000L * attempt)
                 }
                 error("Witness remained unavailable.")
             }
