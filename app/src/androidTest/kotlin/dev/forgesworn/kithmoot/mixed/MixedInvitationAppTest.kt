@@ -540,7 +540,7 @@ class MixedInvitationAppTest {
         }
         val target = input["expectedTargetDevice"]?.jsonPrimitive?.content
         if (name == "provision") {
-            check(input.long("index") == 0L && target != null && saved.clientSecretKey != null &&
+            check(input.long("index") == (if (input["secondInstallation"]?.jsonPrimitive?.booleanOrNull == true) 1L else 0L) && target != null && saved.clientSecretKey != null &&
                 Schnorr.publicKeyHex(requireNotNull(saved.clientSecretKey)) == target)
             val current = app.rendezvous.active(expected, requireNotNull(target))
             try { check(current == null) { "A protected child already exists; inspect instead of reprovisioning." } }
@@ -771,16 +771,21 @@ class MixedInvitationAppTest {
                 error("Witness remained unavailable.")
             }
             "keeper-request" -> {
-                // Only the old device is synthetic. The app owns the active
-                // account, witnessed outbox, signer, consent and private route.
+                // The two-installation case must use the app's roster and
+                // protected request workflow, with no injected credential.
                 val home = input.text("expectedHomeBox")
                 val session = input.text("session")
                 val keeper = input.text("keeper")
                 val device = input.text("expectedDevice")
                 val now = System.currentTimeMillis() / 1000
-                val signed = dev.forgesworn.kithmoot.protocol.NostrEvent.fromJson(input.getValue("credential"))
-                val lost = dev.forgesworn.kithmoot.vmls.LeafBinding.verifyPersonCredential(signed, now, persona)
-                check(lost.id == signed.id && lost.device != device && lost.device == input.text("lostDevice"))
+                val fromRoster = input["fromRoster"]?.jsonPrimitive?.booleanOrNull == true
+                val lostDevice = input.text("lostDevice")
+                check(lostDevice != device)
+                if (fromRoster) check("credential" !in input) else {
+                    val signed = dev.forgesworn.kithmoot.protocol.NostrEvent.fromJson(input.getValue("credential"))
+                    val lost = dev.forgesworn.kithmoot.vmls.LeafBinding.verifyPersonCredential(signed, now, persona)
+                    check(lost.id == signed.id && lost.device == lostDevice)
+                }
                 val permission = input.text("permission")
                 val route = input.text("routeId")
                 val live = { model.vmlsSigner() === signer && app.accounts.load()?.pubkey == persona }
@@ -788,15 +793,20 @@ class MixedInvitationAppTest {
                 // Bind the transmitter to the engine's own committed leaf.
                 val roles = boxes.currentAdminRoles(persona, session)
                 val own = roles.devices.single { it.leaf == roles.ownLeaf }
-                check(own.persona == persona && own.device == device && roles.devices.size == 2)
+                check(own.persona == persona && own.device == device && roles.devices.size == (if (fromRoster) 3 else 2))
                 check(roles.devices.any { it.persona == keeper && it.admin && it.leaf != own.leaf })
-                check(roles.devices.none { it.device == lost.device })
+                val other = roles.devices.singleOrNull { it.device == lostDevice }
+                if (fromRoster) check(other?.persona == persona && other.leaf == input.text("lostLeaf")) else check(other == null)
                 withTimeout(30_000) { await { boxes.state.value.boxes.any { it.box == home && it.routeId == route } } }
-                val request = dev.forgesworn.kithmoot.protocol.VmlsRevocationRequest(persona, keeper, lost.device,
+                val request = dev.forgesworn.kithmoot.protocol.VmlsRevocationRequest(persona, keeper, lostDevice,
                     listOf(session), listOf(home), now, now + 3600)
                 val revision = input.long("revision")
                 val key = RevocationBook.key(request)
-                if (revision == 0L) {
+                if (revision == 0L && fromRoster) {
+                    check(boxes.requestOutbox(persona).isEmpty())
+                    check(boxes.prepareAdminStorageRequest(signer, session, requireNotNull(other).leaf, lostDevice,
+                        home, route, keeper, permission, live) == key)
+                } else if (revision == 0L) {
                     // The disposable lab supplies previous-device history, never
                     // signing authority. Retain through the normal journal before
                     // selecting a transport. No mutation of the room or roster.
@@ -807,6 +817,8 @@ class MixedInvitationAppTest {
                     check(initial.retain(ctx, request) == key)
                 }
                 val before = boxes.requestOutbox(persona).single { it.first == key }.second
+                if (fromRoster) check(before.adminStorageLeaf == input.text("lostLeaf") &&
+                    before.privateDestination?.permissionId == input.text("permissionId"))
                 check(!before.earlierPublicAttempt && before.revision == revision && !before.sent &&
                     before.request.sessions == request.sessions && before.request.boxes == request.boxes)
                 boxes.sendPrivateRequest(persona, signer, key, home, permission, revision, live)
@@ -821,6 +833,7 @@ class MixedInvitationAppTest {
                 return buildJsonObject {
                     put("acknowledged", after.sent); put("revision", after.revision)
                     put("ownLeafSha256", Digests.sha256(roles.ownLeaf.toByteArray()).toHex())
+                    after.adminStorageLeaf?.let { put("sourceLeafSha256", Digests.sha256(it.toByteArray()).toHex()) }
                     put("operationSha256", Digests.sha256(key.toByteArray()).toHex())
                     put("wrapSha256", Digests.sha256(raw.toByteArray()).toHex())
                     put("peer", event.pubkey); put("ciphertextSha256", Digests.sha256(event.content.toByteArray()).toHex())

@@ -10,6 +10,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
 import kotlin.test.*
+import dev.forgesworn.vmls.ffi.VmlsMember
+import dev.forgesworn.vmls.ffi.VmlsMemberInfo
 
 class KeeperInboxWorkflowTest {
     private class Memory : RoomStorage { private var value: ByteArray? = null; override fun read() = value?.copyOf(); override fun write(value: ByteArray) { this.value = value.copyOf() }; override fun reset() { value = null } }
@@ -105,6 +107,7 @@ class KeeperInboxWorkflowTest {
                 { f.runtime.importPrivateAdminInvitationResponse(f.account.pubkey, id, "AA==", "AA==") },
                 { f.runtime.exportAdminInvitationRegistrationRequest(f.account.pubkey, id, "AA==", "AA==") },
                 { f.runtime.addPrivateAdminInvitationMember(f.account.pubkey, id, "AA==", "AA==", "AA==") },
+                { f.runtime.prepareAdminStorageRequest(f.signer, id, id, id, id, "test", id, "{}") { true } },
                 { f.runtime.removeAdminInvitationMember(f.account.pubkey, id, id) },
                 { f.runtime.currentAdminRoles(f.account.pubkey, id) },
                 { f.runtime.changeAdminRole(f.account.pubkey, id, id, true, id) },
@@ -251,6 +254,57 @@ class KeeperInboxWorkflowTest {
             val retained = f.runtime.requestOutbox(f.account.pubkey).single().second
             assertTrue(retained.sent); assertEquals(1, retained.revision); assertFalse(retained.earlierPublicAttempt)
             assertFailsWith<IllegalArgumentException> { f.runtime.sendPrivateRequest(f.account.pubkey, f.signer, key, f.route.box, f.memberPermission(), 0) { true } }
+        } finally { f.close() }
+    }
+
+    @Test fun storageTargetsRequireTwoCurrentCommittedDevicesOnOneNode() {
+        fun code(i: Int) = ByteArray(32) { i.toByte() }
+        val own = VmlsMemberInfo(VmlsMember(code(1), code(2), code(3)), code(4), 101uL, true, false)
+        val other = VmlsMemberInfo(VmlsMember(code(5), code(2), code(6)), code(4), 102uL, false, false)
+        val node = code(4).toHex()
+        val destination = VmlsPrivateRequestDestination("test", LinkRelayAddress.canonicalForNode(node), node,
+            code(7).toHex(), code(8).toHex(), code(3).toHex())
+        fun verify(vararg rows: VmlsMemberInfo) = storageMemberExpiry(rows.toList(), code(1).toHex(), code(2).toHex(),
+            code(5).toHex(), code(6).toHex(), destination, 100)
+        assertEquals(101uL, verify(own, other))
+        assertFails { verify(own) }
+        assertFails { verify(own, other, other.copy(member = other.member.copy(leafId = code(9)))) }
+        for (row in listOf(own, other)) {
+            for (changed in listOf(row.copy(own = !row.own), row.copy(pending = true), row.copy(homeBox = code(9)),
+                row.copy(bindingExpiresAt = 100uL), row.copy(member = row.member.copy(device = code(9))),
+                row.copy(member = row.member.copy(identity = code(9))), row.copy(member = row.member.copy(leafId = code(9))))) {
+                assertFails { if (row.own) verify(changed, other) else verify(own, changed) }
+            }
+        }
+    }
+
+    @Test fun storageRequestIsPrivateAndBoundAcrossReload() = runBlocking<Unit> {
+        val f = Fixture(); f.initialise()
+        try {
+            val req = f.request()
+            val leaf = "86".repeat(32)
+            val permission = f.memberPermission()
+            val permit = KeeperInboxPermissionJson.preview(permission, f.route, req.keeper, f.device.device, f.clock)
+            val dest = VmlsPrivateRequestDestination(f.route.routeId, LinkRelayAddress.canonicalForNode(f.route.box),
+                f.route.box, req.keeper, permit.id, f.device.device)
+            val key = f.channel.retainAdminStorage(f.ctx, req, leaf, dest) { true }
+            val book = f.channel.entries(f.ctx)
+            val entry = book.outbox.getValue(key)
+            assertEquals(leaf, entry.adminStorageLeaf); assertEquals(dest, entry.privateDestination)
+            assertFalse(entry.attempted); assertFalse(entry.earlierPublicAttempt)
+            assertEquals(entry, f.runtime.requestOutbox(req.sender).single().second)
+            val encoded = book.encode().decodeToString()
+            assertTrue(encoded.contains("\"version\":5"))
+            assertFails { RevocationBook.decode(encoded.replace("\"version\":5", "\"version\":4").encodeToByteArray()) }
+            assertFails { RevocationBook.decode(encoded.replace(leaf, "bad").encodeToByteArray()) }
+            assertFails { f.channel.retainAdminStorage(f.ctx, req, "77".repeat(32), dest) { true } }
+            assertFails { f.channel.retainAdminStorage(f.ctx, req, leaf, dest.copy(routeId = "other")) { true } }
+            assertFails { f.channel.retainAdminStorage(f.ctx, req.copy(sessions = listOf("22".repeat(32))), leaf, dest) { true } }
+            assertFails { f.channel.send(f.ctx, f.signer, req, resend = true) }
+            assertFails { f.runtime.sendPublicRequest(req.sender, f.signer, key, 0) { true } }
+            assertFails { f.runtime.sendPrivateRequest(req.sender, f.signer, key, f.route.box, permission, 0) { true } }
+            assertEquals(entry, f.channel.entries(f.ctx).outbox[key])
+            assertEquals(0, f.publicIo); assertEquals(0, f.opens); assertEquals(0, f.signCalls)
         } finally { f.close() }
     }
 

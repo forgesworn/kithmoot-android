@@ -213,6 +213,10 @@ interface VmlsBoxes {
     fun requestOwnDevice(persona: String, signer: ParticipantSigner?, session: String, device: String) {}
     val keeperConsent: StateFlow<dev.forgesworn.kithmoot.account.KeeperInboxConsent?> get() = kotlinx.coroutines.flow.MutableStateFlow(null)
     fun answerKeeperConsent(scope: dev.forgesworn.kithmoot.account.KeeperInboxConsent, decision: ConsentDecision) {}
+    /** Prepare storage withdrawal for another committed device. No MLS membership action. */
+    suspend fun prepareAdminStorageRequest(signer: ParticipantSigner, session: String, leaf: String, device: String,
+        box: String, routeId: String, expectedKeeper: String, permissionJson: String,
+        current: () -> Boolean): String = error("Private group storage requests unavailable.")
     suspend fun requestOutbox(persona: String): List<Pair<String, RevocationEntry>> = emptyList()
     suspend fun permissionRecords(persona: String): List<KeeperPermissionRecord> = emptyList()
     suspend fun sendPrivateRequest(persona: String, signer: ParticipantSigner, key: String, box: String, permissionJson: String,

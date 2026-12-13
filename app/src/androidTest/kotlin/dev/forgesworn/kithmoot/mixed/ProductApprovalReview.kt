@@ -37,10 +37,10 @@ internal object ProductApprovalReview {
     }
 
     fun provision(text: String, root: String, target: String, index: Long, now: Long): Provision {
-        require(point(root) && point(target) && index == 0L) { "Provision scope refused." }
+        require(point(root) && point(target) && index in 0L..1L) { "Provision scope refused." }
         val lines = text.split('\n')
         require(lines.size == 7 && lines[0] == "Provision one rendezvous child" && lines[1] == "Identity: $root" &&
-            lines[2] == "Target device: $target" && lines[3] == "Index: 0" &&
+            lines[2] == "Target device: $target" && lines[3] == "Index: $index" &&
             lines[6] == "One approval only. Heartwood must also approve this exact request. Only its encrypted envelope is returned.") { "Provision preview refused." }
         val nonce = lines[4].removePrefix("Nonce: ")
         val expires = lines[5].removePrefix("Expires: ").toLongOrNull()

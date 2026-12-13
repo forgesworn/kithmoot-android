@@ -1168,6 +1168,49 @@ class VmlsRuntime(
         }
     }
 
+    // Caller holds rounding through the protected write or deposit. Never derive
+    // storage authority from the inviter, the admin list or an untrusted permission.
+    private suspend fun verifyStorageMembers(persona: String, session: String, leaf: String, device: String,
+        destination: VmlsPrivateRequestDestination): ULong {
+        requireAdminInvitationPreview()
+        require(listOf(persona, session, leaf, device).all { MlsVault.HEX64.matches(it) } && persona != destination.keeper)
+        val room = store.room(persona, session) ?: error("Open the original private group first.")
+        check(room.box == destination.node && room.keeperIdentity == null)
+        val engine = engine(persona) ?: error("Vault unavailable.")
+        check(engine.device.device == destination.transmittingDevice)
+        return engine.host.step(persona, session.hexToBytes()) { s ->
+            check(s.phase() == Phase.Active && s.inner.profile() == VmlsGroupProfile.INVITATION_ADMINS2)
+            val roles = s.inner.getCurrentAdminRolesV1()
+            check(roles.version == 1U && roles.policy == "designated-leaf-admins/1" && roles.profile == VmlsGroupProfile.INVITATION_ADMINS2)
+            val expires = storageMemberExpiry(s.inner.members(), roles.ownLeafId.toHex(), persona, leaf, device, destination, now())
+            EngineStep(null, expires)
+        }.released()
+    }
+
+    override suspend fun prepareAdminStorageRequest(signer: ParticipantSigner, session: String, leaf: String, device: String,
+        box: String, routeId: String, expectedKeeper: String, permissionJson: String,
+        current: () -> Boolean): String {
+        requireAdminInvitationPreview()
+        val persona = signer.pubkey
+        return withContext(begun(persona)) {
+            val ctx = requestContext(persona)
+            val route = store.route(persona, box) ?: error("Select a saved Bothy route.")
+            require(route.routeId == routeId && expectedKeeper != persona)
+            val live = workflowCurrent(ctx, { current() && signer.pubkey == persona }, currentCoroutineContext(), route)
+            check(live())
+            val transmitter = (vault.device(ctx) as? VaultResult.Ok)?.value?.device ?: error("Confirm this phone first.")
+            val permit = KeeperInboxPermissionJson.preview(permissionJson, route, expectedKeeper, transmitter, now())
+            val destination = VmlsPrivateRequestDestination(routeId, LinkRelayAddress.canonicalForNode(box), box, expectedKeeper, permit.id, transmitter)
+            rounding.withLock {
+                check(live())
+                val expires = verifyStorageMembers(persona, session, leaf, device, destination)
+                val at = now()
+                val request = VmlsRevocationRequest(persona, expectedKeeper, device, listOf(session), listOf(box), at, at + VMLS_REQUEST_SECONDS)
+                requests.retainAdminStorage(ctx, request, leaf, destination) { live() && now().toULong() < expires }
+            }
+        }
+    }
+
     override suspend fun sendPrivateRequest(persona: String, signer: ParticipantSigner, key: String, box: String, permissionJson: String,
         revision: Long, current: () -> Boolean): String = withContext(begun(persona)) {
         require(signer.pubkey == persona)
@@ -1181,9 +1224,9 @@ class VmlsRuntime(
         // Retrying an unconfirmed private deposit must keep the original
         // timestamp, destination, permission and exact encrypted bytes. A
         // separate explicit switch from a public attempt starts a new send.
-        val retry = entry.privateDestination != null
+        val retry = entry.privateDestination != null && entry.attempted
         val at = now()
-        val request = if (retry) entry.request else entry.request.copy(createdAt = at, expiration = at + VMLS_REQUEST_SECONDS)
+        val request = if (retry || entry.adminStorageLeaf != null) entry.request else entry.request.copy(createdAt = at, expiration = at + VMLS_REQUEST_SECONDS)
         if (retry) {
             require(entry.privateDestination == VmlsPrivateRequestDestination(route.routeId,
                 LinkRelayAddress.canonicalForNode(route.box), route.box, entry.request.keeper, permit.id, transmitter)) {
@@ -1191,9 +1234,20 @@ class VmlsRuntime(
             }
             check(entry.sent || entry.privateWrap != null) { "No encrypted copy was retained. Start a new request." }
         }
-        val sent = requests.sendPrivately(ctx, signer, request, VmlsPrivateInboxTarget(route, entry.request.keeper, permit), keeperPrompt,
-            VmlsPrivateInboxPublisher(link, now), live, resend = entry.attempted && !retry, expectedRevision = revision)
-        check(live()); if (sent) markRequested(persona, request)
+        suspend fun deposit(valid: () -> Boolean) = requests.sendPrivately(ctx, signer, request,
+            VmlsPrivateInboxTarget(route, entry.request.keeper, permit), keeperPrompt,
+            VmlsPrivateInboxPublisher(link, now), valid, resend = entry.attempted && !retry,
+            expectedRevision = revision, verifiedStorageLeaf = entry.adminStorageLeaf)
+        val sent = if (entry.adminStorageLeaf == null) deposit(live) else rounding.withLock {
+            val destination = requireNotNull(entry.privateDestination)
+            require(destination.permissionId == permit.id && destination.node == route.box &&
+                destination.routeId == route.routeId && destination.transmittingDevice == transmitter)
+            check(live())
+            val expires = verifyStorageMembers(persona, request.sessions.single(), entry.adminStorageLeaf, request.device, destination)
+            deposit { live() && signer.pubkey == persona && now().toULong() < expires }
+        }
+        check(live())
+        if (sent && entry.adminStorageLeaf == null) markRequested(persona, request)
         val book = requests.entries(ctx)
         synchronized(this) { requestBooks[persona] = book }; publishRooms()
         if (sent) "Selected Bothy ACKed the private request; keeper receipt or action is not confirmed."
@@ -1203,7 +1257,7 @@ class VmlsRuntime(
         require(signer.pubkey == persona)
         val ctx = requestContext(persona); val live = workflowCurrent(ctx, current, currentCoroutineContext())
         check(live()); val entry = requests.entries(ctx).outbox[key] ?: error("Request no longer retained.")
-        require(entry.revision == revision)
+        require(entry.revision == revision && entry.adminStorageLeaf == null) { "Private group storage requests cannot use public relays." }
         val at = now(); val request = entry.request.copy(createdAt = at, expiration = at + VMLS_REQUEST_SECONDS)
         val guarded = object : ParticipantSigner by signer {
             override suspend fun nip44Encrypt(peer: String, plaintext: String): String { check(live()); return signer.nip44Encrypt(peer, plaintext).also { check(live()) } }

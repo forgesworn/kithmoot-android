@@ -164,7 +164,7 @@ internal class ProductApprovalDriver(
             }
             "provision" -> {
                 check(target != null && id("approvalLifetimePicker")?.isVisibleToUser != true)
-                val first = ProductApprovalReview.provision(id("requestSummary")?.text?.toString().orEmpty(), root, target, 0, clock())
+                val first = ProductApprovalReview.provision(id("requestSummary")?.text?.toString().orEmpty(), root, target, adminInput().long("index"), clock())
                 provision = first
             }
         }
@@ -172,7 +172,7 @@ internal class ProductApprovalDriver(
         check(sheet(method)); checkRoot()
         if (type != "provision") check(hasText(id("approvalLifetimePicker"), "This request only"))
         if (type == "permissions") check(id("permissionsValue")?.text?.toString() == ProductApprovalReview.PERMISSIONS)
-        if (type == "provision") check(ProductApprovalReview.provision(id("requestSummary")?.text?.toString().orEmpty(), root, requireNotNull(target), 0, clock()) == provision)
+        if (type == "provision") check(ProductApprovalReview.provision(id("requestSummary")?.text?.toString().orEmpty(), root, requireNotNull(target), adminInput().long("index"), clock()) == provision)
         click(requireNotNull(id("approveButton"))); approved += type
         until { id("approveButton")?.isVisibleToUser != true || id("approveButton")?.isEnabled == false || id("methodValue")?.text?.toString() != method }
     }

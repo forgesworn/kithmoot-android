@@ -29,6 +29,8 @@ data class RevocationEntry(
     val attempted: Boolean = true,
     val revision: Long = 1,
     val privateWrap: String? = null,
+    /** A private-only storage withdrawal pinned to a native Admin2 leaf. */
+    val adminStorageLeaf: String? = null,
 )
 class RevocationBook(
     val inbox: MutableMap<String, RevocationEntry> = linkedMapOf(),
@@ -44,7 +46,8 @@ class RevocationBook(
     val keeperPermissions: MutableMap<String, KeeperPermissionRecord> = linkedMapOf(),
 ) {
     fun encode(): ByteArray = buildJsonObject {
-        put("version", 4)
+        // Older readers must refuse a journal containing private-only requests.
+        put("version", if (outbox.values.any { it.adminStorageLeaf != null }) 5 else 4)
         fun entries(values: Map<String, RevocationEntry>) = buildJsonObject {
             values.forEach { (key, e) -> put(key, buildJsonObject {
                 put("rumor", e.request.rumor()); put("decision", e.decision.name); put("sent", e.sent); put("deferredUntil", e.deferredUntil)
@@ -53,6 +56,7 @@ class RevocationBook(
                 put("attempted", e.attempted); put("revision", e.revision)
                 e.privateEventId?.let { put("privateEventId", it) }
                 e.privateWrap?.let { put("privateWrap", it) }
+                e.adminStorageLeaf?.let { put("adminStorageLeaf", it) }
             }) }
         }
         put("inbox", entries(inbox)); put("outbox", entries(outbox))
@@ -72,7 +76,7 @@ class RevocationBook(
             require(bytes.size <= MlsVault.MAX_REQUEST_BYTES)
             val o = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
             val version = o.getValue("version").jsonPrimitive.also { require(!it.isString) }.int
-            require(version in 1..4)
+            require(version in 1..5)
             if (version < 3) require("keeperPermissions" !in o)
             else require(o["keeperPermissions"] is JsonObject && o["publicAttempts"] is JsonArray) { "Incomplete protected keeper workflow journal." }
             // Version 1 readers ignore these fields and would treat private sends as Public.
@@ -107,10 +111,18 @@ class RevocationBook(
                 require(destination == null || !sent || privateEvent != null)
                 val attempted = if (version < 3) true else e.getValue("attempted").jsonPrimitive.boolean
                 val revision = if (version < 3) 1L else e.getValue("revision").jsonPrimitive.long
-                require(revision in 0..9_007_199_254_740_991L && (attempted || (!sent && destination == null && privateEvent == null && privateWrap == null)))
+                val leaf = e["adminStorageLeaf"]?.jsonPrimitive?.also { require(it.isString) }?.content
+                if (leaf != null) {
+                    require(version == 5 && name == "outbox" && MlsVault.HEX64.matches(leaf))
+                    require(destination != null && destination.transmittingDevice != request.device &&
+                        request.sessions.size == 1 && request.boxes == listOf(destination.node) && request.sender != request.keeper)
+                    require(revision == (if (attempted) 1L else 0L) && (!sent || privateWrap != null))
+                }
+                require(revision in 0..9_007_199_254_740_991L &&
+                    (attempted || (!sent && (destination == null || leaf != null) && privateEvent == null && privateWrap == null)))
                 RevocationEntry(request, RevocationDecision.valueOf(e.getValue("decision").jsonPrimitive.content), sent,
                     e["deferredUntil"]?.jsonPrimitive?.long ?: 0, destination,
-                    (destination == null && attempted) || e["earlierPublicAttempt"]?.jsonPrimitive?.boolean == true, privateEvent, attempted, revision, privateWrap)
+                    (destination == null && attempted) || e["earlierPublicAttempt"]?.jsonPrimitive?.boolean == true, privateEvent, attempted, revision, privateWrap, leaf)
             }
             val seen = o.getValue("seen").jsonObject.also { require(it.size <= 1024) }.mapValuesTo(linkedMapOf()) { (id, at) ->
                 require(Regex("[0-9a-f]{64}").matches(id)); at.jsonPrimitive.long.also { require(it >= 0) }
@@ -128,6 +140,7 @@ class RevocationBook(
                     until.jsonPrimitive.long.also { require(it >= 0) }
                 }
             val outbox = entries("outbox")
+            require(version != 5 || outbox.values.any { it.adminStorageLeaf != null })
             val publicAttempts = o["publicAttempts"]?.jsonArray?.also { require(it.size <= 128) }?.mapTo(linkedSetOf()) {
                 val key = it.jsonPrimitive.also { p -> require(p.isString) }.content
                 require(Regex("[0-9a-f]{64}:[0-9a-f]{64}:[0-9a-f]{64}").matches(key)); key
@@ -220,7 +233,8 @@ class VmlsRevocationChannel(
     /** Explicit private send. It cannot reach public directories or carrier factories. */
     suspend fun sendPrivately(ctx: VaultContext, signer: ParticipantSigner, request: VmlsRevocationRequest,
         target: VmlsPrivateInboxTarget, prompt: KeeperInboxConsentPrompt, publisher: VmlsPrivateInboxPublisher,
-        operationCurrent: () -> Boolean, resend: Boolean = false, expectedRevision: Long? = null): Boolean {
+        operationCurrent: () -> Boolean, resend: Boolean = false, expectedRevision: Long? = null,
+        verifiedStorageLeaf: String? = null): Boolean {
         val caller = currentCoroutineContext()
         caller.ensureActive()
         val frozenRequest = request.copy(sessions = request.sessions.toList(), boxes = request.boxes.toList())
@@ -244,6 +258,7 @@ class VmlsRevocationChannel(
             val key = RevocationBook.key(frozenRequest)
             val retained = book.outbox[key]?.takeIf { it.request.expiration > now() }
             check(expectedRevision == null || retained?.revision == expectedRevision) { "The request changed. Review its current revision." }
+            check(retained?.adminStorageLeaf == verifiedStorageLeaf) { "Review the current device in the original group." }
             var prepared = reserveSend(book, frozenRequest, destination, resend)
             // The same protected change validates the current device and records intent before root crypto or Link IO.
             val device = checkNotNull(write(ctx, book, current, destination.transmittingDevice))
@@ -279,6 +294,13 @@ class VmlsRevocationChannel(
         val key = RevocationBook.key(request)
         check(key in book.outbox || book.outbox.size < 128) { "The request journal is full." }
         val old = book.outbox[key]
+        if (old?.adminStorageLeaf != null) {
+            check(!resend && destination != null && old.privateDestination == destination && old.request == request) {
+                "Storage requests must use the original private route and permission."
+            }
+            if (old.attempted) return old
+            return old.copy(attempted = true, revision = 1).also { book.outbox[key] = it }
+        }
         check(old == null || !old.attempted || old.privateDestination == destination || resend) { "This request already attempted a different transport. Choose an explicit retry." }
         check(resend || destination == null || old == null || !old.attempted || old.request == request) { "This private request changed. Choose an explicit retry." }
         if (!resend && old?.attempted == true && destination != null) return old
@@ -295,6 +317,31 @@ class VmlsRevocationChannel(
         book.outbox[key] = entry
         check(book.encode().size <= MlsVault.MAX_REQUEST_BYTES - RESERVE_BYTES) { "The request journal is full. Try again after older requests expire." }
         return entry
+    }
+
+    /** The runtime supplies the current native leaf and independently confirmed destination. */
+    internal suspend fun retainAdminStorage(ctx: VaultContext, request: VmlsRevocationRequest, leaf: String,
+        destination: VmlsPrivateRequestDestination, current: () -> Boolean): String = lock.withLock {
+        require(request.sender == ctx.persona && request.keeper != ctx.persona && destination.keeper == request.keeper)
+        require(request.device != destination.transmittingDevice && request.sessions.size == 1 &&
+            request.boxes == listOf(destination.node) && MlsVault.HEX64.matches(leaf) && request.expiration > now())
+        val key = RevocationBook.key(request)
+        val book = read(ctx, current)
+        val old = book.outbox[key]?.takeIf { it.request.expiration > now() }
+        if (old != null) {
+            check(old.adminStorageLeaf == leaf && old.privateDestination == destination && old.request.sessions == request.sessions) {
+                "An existing request has a different source or destination. Review it first."
+            }
+            return@withLock key
+        }
+        book.outbox.entries.removeAll { it.value.request.expiration <= now() }
+        check(book.outbox.size < 128)
+        book.outbox[key] = RevocationEntry(request.copy(sessions = request.sessions.toList(), boxes = request.boxes.toList()),
+            privateDestination = destination, earlierPublicAttempt = key in book.publicAttempts, attempted = false,
+            revision = 0, adminStorageLeaf = leaf)
+        check(book.encode().size <= MlsVault.MAX_REQUEST_BYTES - RESERVE_BYTES)
+        write(ctx, book, current, destination.transmittingDevice)
+        key
     }
 
     /** Retain verified local roster evidence without selecting any transport. */
