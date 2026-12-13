@@ -41,8 +41,11 @@ class VmlsKeeperInboxLabTest {
             val reader = VmlsPrivateInboxReader(open)
             val filter = Filter(kinds = listOf(1059), tags = mapOf("#p" to listOf(keeper.pubkey)),
                 since = at - 9 * 86400, until = at, limit = 64)
-            val received = assertNotNull(reader.page(route, keeper, filter) { true }).single()
-            val signed = assertNotNull(VmlsCredentialSync.open(received, keeper, known, clock()) { true })
+            val received = assertNotNull(reader.page(route, keeper, filter) { true })
+            assertEquals(2, received.size)
+            val signed = received.mapNotNull { event ->
+                VmlsCredentialSync.open(event, keeper, known, clock()) { true }
+            }.single()
             assertEquals("device revoked", signed.content)
             assertEquals(listOf(listOf("e", known.id)), signed.tags)
 
@@ -65,6 +68,20 @@ class VmlsKeeperInboxLabTest {
             val channel = VmlsRevocationChannel(vault, { _, _ -> error("Unexpected public carrier") },
                 { error("Unexpected directory request") }, { true }, clock)
             val consent = VmlsPrivateInboxConsent(route) { allowed(url, route.routeId) }
+            // A request from the verified sender enters the pending queue.
+            // It cannot change the engine policy or bypass the shared page rate.
+            val urgent = channel.pollPrivate(keeperCtx, keeper, consent, VmlsInboxMode.LATEST, reader) { request ->
+                request.sender == known.identity && request.keeper == keeper.pubkey &&
+                    request.device == known.device && request.boxes == listOf(box) &&
+                    request.sessions == listOf("d1".repeat(32))
+            }
+            assertTrue(urgent.complete && !urgent.limited)
+            assertEquals(RevocationDecision.PENDING, urgent.book.inbox.values.single().decision)
+            assertEquals(before, (vault.engineIdentity(keeperCtx) as VaultResult.Ok).value)
+            assertFalse(channel.observePrivately(keeperCtx, keeper, consent, reader, known))
+            val remaining = urgent.book.nextPollAt - clock()
+            assertTrue(remaining in 1L..60L)
+            kotlinx.coroutines.delay(remaining * 1000L)
             assertTrue(channel.observePrivately(keeperCtx, keeper, consent, reader, known))
             val expected = before.copy(revoked = setOf(known.id))
             assertEquals(expected, (vault.engineIdentity(keeperCtx) as VaultResult.Ok).value)
@@ -72,8 +89,10 @@ class VmlsKeeperInboxLabTest {
             assertEquals(CoordinationStatus.Active, reopened.coordinationStatus(keeper.pubkey, check = true))
             val next = reopened.context("inbox-lab", keeper.pubkey)
             assertEquals(expected, (reopened.engineIdentity(next) as VaultResult.Ok).value)
-            // Keep the sender's device independent of the keeper's policy.
+            val journal = assertNotNull((reopened.revocationRequests(next) as VaultResult.Ok).value)
+            assertEquals(RevocationDecision.PENDING, RevocationBook.decode(journal).inbox.values.single().decision)
 
+            // Keep the sender's device independent of the keeper's policy.
             val ctx = vault.context("inbox-lab", root.pubkey)
             val genesis = assertIs<VaultResult.Ok<CoordinationGenesis>>(vault.beginCoordination(root.pubkey,
                 Digests.sha256("inbox-lab-subject".toByteArray()), witness.key)).value
