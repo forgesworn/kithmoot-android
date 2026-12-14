@@ -19,6 +19,9 @@ internal class NodeManagedCall private constructor(val engine: WebRtcEngine, pri
     private var requestRecovery: ((String?) -> Unit)? = null
     internal fun recoverNetwork() { requestRecovery?.invoke(null) }
     private val closed = AtomicBoolean(false)
+    /** True once this call has stopped for good. Its engine can never open a link again,
+     * so whoever holds it must drop it and build another. */
+    val ended: Boolean get() = closed.get()
     private val shutdown = NodeCallShutdown(stop = {
         closed.set(true)
         unregisterNetwork?.invoke(); unregisterNetwork = null; requestRecovery = null

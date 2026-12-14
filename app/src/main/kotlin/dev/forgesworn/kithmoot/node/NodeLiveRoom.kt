@@ -48,9 +48,11 @@ internal class NodeLiveRoom private constructor(
         }
         access.start(scope); inbox?.start()
     }
-    suspend fun call(context: Context, session: RoomSession): NodeManagedCall {
+    /** [onCallUnavailable] is told when this call alone has ended itself: its credentials ran
+     * out or could not be renewed. The room may be perfectly well. */
+    suspend fun call(context: Context, session: RoomSession, onCallUnavailable: () -> Unit = onUnavailable): NodeManagedCall {
         check(permitted())
-        return NodeManagedCall.create(context, session, device, access, client, scope, onUnavailable, now,
+        return NodeManagedCall.create(context, session, device, access, client, scope, onCallUnavailable, now,
             reconnectSignalling = { transport.reconnect(); inbox?.reconnect() }, awaitSignalling = transport::awaitReady)
     }
     fun close() {

@@ -9059,6 +9059,34 @@ class RoomViewModel @JvmOverloads constructor(
         return value
     }
 
+    /**
+     * Drops the engine of a node call that has ended itself and builds another.
+     *
+     * Called under [mediaControlLock], when the call says it has ended and
+     * again at Join. Without it the room keeps an engine whose call access is
+     * closed: Join then "succeeds" onto a call that reaches nobody, until the
+     * app is restarted. Returns true when a fresh engine is now being built.
+     */
+    private fun rebuildEndedNodeCall(live: RoomSession): Boolean {
+        val managed = nodeManagedCall
+        val media = engine
+        if (!dev.forgesworn.kithmoot.ui.room.nodeCallNeedsRebuilding(session === live && live.nodeRoom != null,
+                managed?.ended == true, media != null && managed?.engine === media)) return false
+        val wasOnCall = _room.value.onCall
+        Log.i(JOIN_LOG, "node call ended itself onCall=$wasOnCall; rebuilding")
+        if (wasOnCall) leaveCall()
+        stopNativeRecording()
+        engine?.let(::disposeRoomMedia)
+        engine = null
+        _videos.value = emptyMap()
+        _audioActivity.value = dev.forgesworn.kithmoot.media.CallAudioActivity()
+        _room.update { it.copy(micOn = false, micMuted = false, cameraOn = false, screenOn = false, mediaFault = null,
+            notice = if (wasOnCall) dev.forgesworn.kithmoot.ui.room.NODE_CALL_LAPSED else it.notice) }
+        val restart = mediaRestart?.takeIf { it.first === live }?.second ?: return false
+        restart()
+        return true
+    }
+
     private fun startMedia(live: RoomSession, scope: CoroutineScope, who: RoomIdentity) {
         if (session !== live || savedRoom?.route?.nearby == true) return
         mediaRestart = live to { startMedia(live, scope, who) }
@@ -9076,7 +9104,9 @@ class RoomViewModel @JvmOverloads constructor(
                         val runtime = nodeLiveRoom ?: return@make null
                         var made: dev.forgesworn.kithmoot.node.NodeManagedCall? = null
                         try {
-                            val managed = withContext(Dispatchers.Default) { runtime.call(getApplication(), live).also { made = it } }
+                            val managed = withContext(Dispatchers.Default) {
+                                runtime.call(getApplication(), live) { act { rebuildEndedNodeCall(live) } }.also { made = it }
+                            }
                             if (session !== live || nodeLiveRoom !== runtime) { managed.dispose(); return@make null }
                             nodeManagedCall = managed
                             _room.update { it.copy(callHasRelay = true) }
@@ -11370,8 +11400,15 @@ class RoomViewModel @JvmOverloads constructor(
             _room.update { it.copy(callSoundOff = true, listeningHere = false) }
         }
         if (askRecordingConsent(audio.consent)) return@act
-        val state = _room.value
         val live = session ?: return@act
+        // A node call that ended itself while nobody was looking: build a fresh
+        // one and carry this Join out when it is ready.
+        if (!_room.value.onCall && rebuildEndedNodeCall(live)) {
+            Log.i(JOIN_LOG, "call join remembered reason=node-call-rebuilding")
+            _room.update { it.copy(pendingCallAudio = audio) }
+            return@act
+        }
+        val state = _room.value
         when (val decision = joinDecision(
             onCall = state.onCall,
             changing = state.callChanging,

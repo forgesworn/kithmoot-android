@@ -2,6 +2,7 @@ package dev.forgesworn.kithmoot.ui.room
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -103,5 +104,20 @@ class CallControlTest {
     fun `only a press of Join starts a call`() {
         assertEquals("fresh", callToDeclare(visible = null, remembered = null, pressed = true) { "fresh" })
         assertNull(callToDeclare(visible = null, remembered = null, pressed = false) { "fresh" })
+    }
+
+    @Test fun aNodeCallThatEndedItselfIsRebuiltOnlyWhileItsEngineIsStillTheRoomsEngine() {
+        // The fault this guards: the engine was kept, and every later Join reached nobody.
+        assertTrue(nodeCallNeedsRebuilding(sameRoom = true, callEnded = true, engineIsThatCalls = true))
+        // A working call is left alone.
+        assertFalse(nodeCallNeedsRebuilding(sameRoom = true, callEnded = false, engineIsThatCalls = true))
+        // The room has moved on, or the engine was already replaced: nothing here to drop.
+        assertFalse(nodeCallNeedsRebuilding(sameRoom = false, callEnded = true, engineIsThatCalls = true))
+        assertFalse(nodeCallNeedsRebuilding(sameRoom = true, callEnded = true, engineIsThatCalls = false))
+    }
+
+    @Test fun aJoinPressedWhileTheNodeCallIsBeingRebuiltIsRememberedNotRefused() {
+        // What the rebuild leaves behind: no engine, no fault, a build under way.
+        assertEquals(JoinDecision.WhenReady, joinDecision(onCall = false, changing = false, mediaReady = false, mediaStarting = true, mediaFault = null))
     }
 }
