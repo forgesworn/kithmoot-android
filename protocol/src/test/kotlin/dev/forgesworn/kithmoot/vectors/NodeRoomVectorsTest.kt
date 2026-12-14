@@ -116,6 +116,15 @@ class NodeRoomVectorsTest {
         assertEquals(requestId, encoded.requestId); assertEquals(requestEnd, encoded.expiresAt); assertEquals(requestEvent, encoded.event.toJson())
     }
 
+    @Test fun anAskMadeToEndSoonerIsStillReadByTheKeeper() {
+        // What a client does so that a fast phone clock stays inside the node relay's limit.
+        val decoded = requireNotNull(NodeAdmissions.readRequest(node, key("authority"), requestEvent, now))
+        val sooner = NodeAdmissions.request(node, key("device"), decoded.credential, now, decoded.name, lifetime = NODE_ASK_SECONDS - NODE_ASK_CLOCK_MARGIN_SECONDS)
+        assertEquals(now + 540, sooner.expiresAt)
+        val read = requireNotNull(NodeAdmissions.readRequest(node, key("authority"), sooner.event.toJson(), now))
+        assertEquals(decoded.device, read.device)
+    }
+
     @Test fun decryptsAndReproducesTheGrantedAndDeniedAnswersWithoutLosingFields() {
         val allowed = NodeAdmissions.readAnswer(node, key("device"), vector.getValue("answer"), requestId, requestEnd, now) as NodeRoomAdmission
         assertArrayEquals(key("secret"), allowed.secret); assertEquals(vector.getValue("grant"), allowed.grant)
