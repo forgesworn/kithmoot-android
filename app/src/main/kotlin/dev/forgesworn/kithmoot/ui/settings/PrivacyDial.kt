@@ -70,6 +70,7 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+// Fixed artwork: the dial is an instrument with its own panel and lamps, the same in every theme (as on the web).
 private val ampGold = Color(0xffffdba1)
 private val ampGreen = Color(0xff8bdab0)
 private val ampPanel = Color(0xff1b1611)

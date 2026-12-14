@@ -29,6 +29,7 @@ internal fun DestructEffect(onFinished: () -> Unit) {
         if (reduced) delay(3200) else { progress.animateTo(1f, tween(2200)); delay(1000) }
         onFinished()
     }
+    // Fixed artwork with its own ground, the same in every theme (as on the web).
     val ink = Color(0xffffcf92)
     Box(Modifier.fillMaxSize().background(Color(0xff101114).copy(alpha = .96f)), contentAlignment = Alignment.Center) {
         if (!reduced) Canvas(Modifier.fillMaxSize()) {

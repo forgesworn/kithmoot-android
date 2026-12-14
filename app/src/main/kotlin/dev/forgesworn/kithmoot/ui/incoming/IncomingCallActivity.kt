@@ -17,7 +17,11 @@ import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.notifications.IncomingCallActionReceiver
 import dev.forgesworn.kithmoot.notifications.IncomingCallRinger
 import dev.forgesworn.kithmoot.ui.room.callerLabel
+import dev.forgesworn.kithmoot.ui.theme.Appearance
 import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
+import dev.forgesworn.kithmoot.ui.theme.kithMoot
+import dev.forgesworn.kithmoot.ui.theme.Palette
+import dev.forgesworn.kithmoot.ui.theme.TextSize
 
 /**
  * The full-screen intent target for a ringing call: shown over the lock
@@ -50,7 +54,7 @@ class IncomingCallActivity : ComponentActivity() {
         readExtras(intent)
 
         setContent {
-            KithMootTheme {
+            KithMootTheme(textScale = TextSize.load(this).scale, appearance = Appearance.load(this), palette = Palette.load(this)) {
                 val active by IncomingCallRinger.active.collectAsState()
                 LaunchedEffect(active) {
                     val current = active
@@ -97,7 +101,7 @@ class IncomingCallActivity : ComponentActivity() {
 
 /**
  * The ring screen (design-calm-shell 6.5): what is ringing, who, and where,
- * then Decline in red and Answer in green, 72 dp each. Answer goes straight
+ * then Decline in the danger colour and Answer in the live colour (and each says its word), 72 dp each. Answer goes straight
  * in with the microphone on and the camera off.
  */
 @Composable
@@ -120,8 +124,9 @@ private fun IncomingCallScreen(roomName: String, callerLabel: String, onAnswer: 
             }
             Column(Modifier.padding(bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    RingButton("Decline", Icons.Filled.CallEnd, androidx.compose.ui.graphics.Color(0xFFC62828), onDecline)
-                    RingButton("Answer", Icons.Filled.Call, androidx.compose.ui.graphics.Color(0xFF2E7D32), onAnswer)
+                    // Both buttons say their word as well as showing a colour.
+                    RingButton("Decline", Icons.Filled.CallEnd, MaterialTheme.kithMoot.dangerFill, MaterialTheme.kithMoot.onDangerFill, onDecline)
+                    RingButton("Answer", Icons.Filled.Call, MaterialTheme.kithMoot.ok, MaterialTheme.kithMoot.onLive, onAnswer)
                 }
                 androidx.compose.material3.TextButton(onClick = onJoinWithoutAudio) { Text("Join without audio") }
             }
@@ -130,13 +135,14 @@ private fun IncomingCallScreen(roomName: String, callerLabel: String, onAnswer: 
 }
 
 @Composable
-private fun RingButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, colour: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
+private fun RingButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, colour: androidx.compose.ui.graphics.Color,
+    ink: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         androidx.compose.material3.FilledIconButton(
             onClick = onClick,
             modifier = Modifier.size(72.dp),
             colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(containerColor = colour,
-                contentColor = androidx.compose.ui.graphics.Color.White),
+                contentColor = ink),
         ) { androidx.compose.material3.Icon(icon, contentDescription = label, modifier = Modifier.size(32.dp)) }
         Spacer(Modifier.height(8.dp))
         Text(label, style = MaterialTheme.typography.labelLarge)

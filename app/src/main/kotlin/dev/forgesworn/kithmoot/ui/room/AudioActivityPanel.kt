@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material3.MaterialTheme
+import dev.forgesworn.kithmoot.ui.theme.kithMoot
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -110,7 +111,10 @@ internal fun AudioSignal(label: String, level: Double?, status: String?, modifie
     val displayState = if (!away) state else if (state == "Quiet" || state == "Waiting") "Away" else "Away · $state"
     val speaking = state == "Speaking"
     val height = if (status == null && value != null) (sqrt(value) * 2).coerceAtMost(1.0).toFloat() else 0f
-    val ink = if (speaking) Color(0xFF52D5FF) else Color.White
+    // The trace sits on the tile ground, so its inks follow the theme: the speaking ink from the tokens, the rest the text colour.
+    val ink = if (speaking) MaterialTheme.kithMoot.speakInk else MaterialTheme.colorScheme.onSurface
+    val rule = MaterialTheme.colorScheme.onSurface
+    val ground = MaterialTheme.kithMoot.tileBg
     val shape = RoundedCornerShape(8.dp)
     val frame = if (showLabel) Modifier.background(MaterialTheme.colorScheme.surfaceContainer, shape)
         .border(1.dp, if (speaking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, shape)
@@ -118,13 +122,13 @@ internal fun AudioSignal(label: String, level: Double?, status: String?, modifie
 
     @Composable
     fun Meter(modifier: Modifier) {
-        Canvas(modifier.background(Color(0xFF1B1B1F), RoundedCornerShape(3.dp))
+        Canvas(modifier.background(ground, RoundedCornerShape(3.dp))
             .testTag(if (reducedMotion) "audio-level" else "audio-trace")) {
             if (reducedMotion) {
-                drawRect(Color.White.copy(alpha = 0.15f), topLeft = Offset(0f, size.height / 3), size = Size(size.width, size.height / 3))
+                drawRect(rule.copy(alpha = 0.15f), topLeft = Offset(0f, size.height / 3), size = Size(size.width, size.height / 3))
                 drawRect(ink, topLeft = Offset(0f, size.height / 3), size = Size(size.width * height, size.height / 3))
             } else {
-                drawLine(Color.White.copy(alpha = 0.25f), Offset(0f, size.height / 2), Offset(size.width, size.height / 2))
+                drawLine(rule.copy(alpha = 0.25f), Offset(0f, size.height / 2), Offset(size.width, size.height / 2))
                 if (speaking && waveform.size > 1) {
                     val path = Path()
                     val peaks = waveform.take(256)

@@ -40,7 +40,8 @@ data class MarkAuthor(
     val label: String,
 )
 
-/** Mirrors the web client's `MARK_COLOURS`. Picked to stay legible over
+/** Fixed colours, never taken from the look chosen on this phone: other people see these marks
+ *  on a shared screen. Mirrors the web client's `MARK_COLOURS`. Picked to stay legible over
  *  arbitrary screen content: a dark halo under a fairly light, saturated line. */
 val MARK_COLOURS: List<String> = listOf("#ffd447", "#5ec8ff", "#ff6b9d", "#7ee787", "#c792ea", "#ff9f5b", "#8fa6ff")
 
