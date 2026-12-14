@@ -102,7 +102,7 @@ class MlsVault(
         SessionEpoch(stores.open(EPOCH, "$AAD_PREFIX|epoch||$RECORD_VERSION".toByteArray(Charsets.US_ASCII)), random)
     }
     @Volatile private var epoch: String? = null
-    private val personas = ConcurrentHashMap<String, PersonaCoordination<EnrolledDevice>>()
+    private val personas = ConcurrentHashMap<String, PersonaCoordination<EngineIdentity>>()
     private val boxTimes = BoxRequestTimes()
 
     private fun generation(): Generation = Generation(boot, appGeneration(), bumps, epoch())
@@ -282,7 +282,10 @@ class MlsVault(
 
     /** The persona's enrolled device, without its key. */
     suspend fun device(ctx: VaultContext): VaultResult<EnrolledDevice> {
-        if (coordination != null) return coordinatedDevice(ctx)
+        if (coordination != null) return when (val result = engineIdentity(ctx)) {
+            is VaultResult.Ok -> VaultResult.Ok(result.value.device)
+            is VaultResult.Refused -> result
+        }
         return legacyDevice(ctx)
     }
 
@@ -291,10 +294,11 @@ class MlsVault(
      * the snapshot taken at the last promotion, so it stays available while
      * the persona is pending. The first read in a process opens the persona.
      */
-    private suspend fun coordinatedDevice(ctx: VaultContext): VaultResult<EnrolledDevice> {
+    internal suspend fun engineIdentity(ctx: VaultContext): VaultResult<EngineIdentity> {
         if (!current(ctx)) return refuse(VaultRefusal.Stale)
         val persona = coord(ctx.persona)
         val snapshot = persona.snapshot ?: persona.store.lock.withLock { persona.open(); persona.snapshot }
+        if (!current(ctx)) return refuse(VaultRefusal.Stale)
         if (snapshot?.fenced != null) return refuse(VaultRefusal.RestoreFenced)
         return snapshot?.view?.let { VaultResult.Ok(it) } ?: refuse(VaultRefusal.Unauthorised)
     }
@@ -332,12 +336,24 @@ class MlsVault(
 
     /** Records a credential as revoked (a root-signed tombstone the app saw). */
     suspend fun revokeCredential(ctx: VaultContext, credentialId: String): VaultResult<Unit> = refusing {
-        update(ctx.persona) { record ->
-            if (!current(ctx)) return@update refuse(VaultRefusal.Stale)
-            if (!HEX64.matches(credentialId)) return@update refuse(VaultRefusal.Malformed)
-            if (credentialId !in record.revoked) record.revoked.add(credentialId)
-            null
+        change(ctx.persona) { stored ->
+            if (!current(ctx)) return@change Change.Keep(refuse(VaultRefusal.Stale))
+            if (!HEX64.matches(credentialId)) return@change Change.Keep(refuse(VaultRefusal.Malformed))
+            val record = stored ?: PersonaRecord(ctx.persona)
+            if (credentialId in record.revoked) return@change Change.Keep(VaultResult.Ok(Unit))
+            record.revoked.add(credentialId)
+            Change.Write(record, VaultResult.Ok(Unit))
         }
+    }
+
+    /** For authenticated private sync only. The caller supplies the previously
+     * verified credential from the trusted membership or vault record. */
+    internal suspend fun observeCredentialTombstone(ctx: VaultContext,
+        expected: dev.forgesworn.kithmoot.vmls.PersonCredential, event: NostrEvent): VaultResult<Unit> {
+        if (!current(ctx)) return refuse(VaultRefusal.Stale)
+        if (!dev.forgesworn.kithmoot.vmls.CredentialTombstone.verifies(event, expected, now()))
+            return refuse(VaultRefusal.Unauthorised)
+        return revokeCredential(ctx, expected.id)
     }
 
     /** The current revoked credential ids, decoded for the native invitation checks. */
@@ -1227,13 +1243,13 @@ class MlsVault(
      * witness round trip: the MLS session host's way in (P3-03b-3a). The lock
      * is not reentrant: [work] must not call the vault for the same persona.
      */
-    internal suspend fun <T> underPersona(persona: String, work: suspend (PersonaCoordination<EnrolledDevice>) -> T): T {
+    internal suspend fun <T> underPersona(persona: String, work: suspend (PersonaCoordination<EngineIdentity>) -> T): T {
         require(HEX64.matches(persona))
         val coordinated = coord(persona)
         return coordinated.store.lock.withLock { work(coordinated) }
     }
 
-    private suspend fun coord(persona: String): PersonaCoordination<EnrolledDevice> {
+    private suspend fun coord(persona: String): PersonaCoordination<EngineIdentity> {
         val coordinated = coordination ?: throw IllegalStateException("This vault is not coordinated")
         personas[persona]?.let { return it }
         val name = locked { coordName(persona).also { indexed(it, persona) } }
@@ -1244,7 +1260,11 @@ class MlsVault(
                 plain?.let { bytes ->
                     val record = guarded { PersonaRecord.decode(bytes, persona) }
                     try {
-                        record.device?.let { EnrolledDevice(persona, it.device, it.credentialId, it.credentialExpiresAt, it.credential) }
+                        record.device?.let {
+                            require(record.revoked.all { id -> HEX64.matches(id) })
+                            EngineIdentity(EnrolledDevice(persona, it.device, it.credentialId, it.credentialExpiresAt, it.credential),
+                                record.revoked.toSet())
+                        }
                     } finally {
                         record.device?.wipe()
                     }
@@ -1939,3 +1959,7 @@ class AdminInvitationSignInput(val operation: ByteArray, val body: ByteArray, va
 data class AdminInvitationConsent(val principal: String, val persona: String, val device: String, val credentialId: String, val deadline: Long, val context: AdminInvitationSigningContext)
 fun interface AdminInvitationConsentPrompt { suspend fun ask(scope: AdminInvitationConsent): ConsentDecision }
 class AdminInvitationSignReply internal constructor(val operation: String, val digest: String, val device: String, val signature: String)
+
+/** One promoted view. A new tombstone invalidates a cached native platform
+ * even if neither the device nor the rendezvous key has changed. */
+internal data class EngineIdentity(val device: EnrolledDevice, val revoked: Set<String>)

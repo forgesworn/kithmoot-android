@@ -10,6 +10,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
 import kotlin.test.*
+import dev.forgesworn.vmls.ffi.VmlsMember
+import dev.forgesworn.vmls.ffi.VmlsMemberInfo
 
 class KeeperInboxWorkflowTest {
     private class Memory : RoomStorage { private var value: ByteArray? = null; override fun read() = value?.copyOf(); override fun write(value: ByteArray) { this.value = value.copyOf() }; override fun reset() { value = null } }
@@ -105,6 +107,7 @@ class KeeperInboxWorkflowTest {
                 { f.runtime.importPrivateAdminInvitationResponse(f.account.pubkey, id, "AA==", "AA==") },
                 { f.runtime.exportAdminInvitationRegistrationRequest(f.account.pubkey, id, "AA==", "AA==") },
                 { f.runtime.addPrivateAdminInvitationMember(f.account.pubkey, id, "AA==", "AA==", "AA==") },
+                { f.runtime.prepareAdminStorageRequest(f.signer, id, id, id, id, "test", id, "{}") { true } },
                 { f.runtime.removeAdminInvitationMember(f.account.pubkey, id, id) },
                 { f.runtime.currentAdminRoles(f.account.pubkey, id) },
                 { f.runtime.changeAdminRole(f.account.pubkey, id, id, true, id) },
@@ -197,6 +200,45 @@ class KeeperInboxWorkflowTest {
         assertFailsWith<IllegalArgumentException> { KeeperInboxPermissionJson.read(" ".repeat(8193)) }
     }
 
+    @Test fun exactCredentialDepositAfterUncertainReply() = runBlocking<Unit> {
+        val f = Fixture(InvitationAccessPolicy(true, "admin2", "private-invitations", false, false))
+        try {
+            f.initialise()
+            val permit = f.memberPermission()
+            val event = Events.sign(ByteArray(32) { 5 }, 1059, f.clock, listOf(listOf("p", f.otherKeeper.pubkey)), "opaque")
+            val dest = VmlsPrivateRequestDestination(f.route.routeId, LinkRelayAddress.canonicalForNode(f.route.box),
+                f.route.box, f.otherKeeper.pubkey, KeeperInboxPermissionJson.read(permit).id, f.device.device)
+            suspend fun send(d: VmlsPrivateRequestDestination = dest) =
+                f.runtime.depositPrivateCredential(f.signer, d, permit, event) { f.live }
+            assertFalse(send(dest.copy(routeId = "replaced")))
+            assertFalse(send(dest.copy(permissionId = "77".repeat(32))))
+            f.live = false
+            assertFalse(send())
+            f.live = true
+            assertEquals(0, f.opens)
+            suspend fun attempt(decision: ConsentDecision): Boolean {
+                val result = async { send() }
+                val consent = withTimeout(5000) { f.runtime.keeperConsent.filterNotNull().first() }
+                assertEquals(dest.permissionId, consent.permissionId)
+                assertEquals(dest.keeper, consent.keeper)
+                assertEquals(dest.transmittingDevice, consent.device)
+                f.runtime.answerKeeperConsent(consent, decision)
+                return result.await()
+            }
+            assertFalse(attempt(ConsentDecision.Deny))
+            assertTrue(f.wire.isEmpty())
+            f.closeWithoutEventAck = true
+            assertFalse(attempt(ConsentDecision.Approve))
+            f.closeWithoutEventAck = false
+            assertTrue(attempt(ConsentDecision.Approve))
+            assertEquals(listOf(event.toCompactJson(), event.toCompactJson()), f.exact)
+            assertEquals(listOf(22242, 1059, 22242, 1059), f.wire.map { it.kind })
+            assertEquals(0, f.publicIo)
+            assertTrue(f.rootKinds.isEmpty())
+            assertNull(f.runtime.keeperConsent.value)
+        } finally { f.close() }
+    }
+
     @Test fun `runtime sends retained private request through fresh real typed consent and direct device AUTH`() = runBlocking<Unit> {
         val f = Fixture(); f.initialise()
         try {
@@ -215,16 +257,101 @@ class KeeperInboxWorkflowTest {
         } finally { f.close() }
     }
 
+    @Test fun storageTargetsRequireTwoCurrentCommittedDevicesOnOneNode() {
+        fun code(i: Int) = ByteArray(32) { i.toByte() }
+        val own = VmlsMemberInfo(VmlsMember(code(1), code(2), code(3)), code(4), 101uL, true, false)
+        val other = VmlsMemberInfo(VmlsMember(code(5), code(2), code(6)), code(4), 102uL, false, false)
+        val node = code(4).toHex()
+        val destination = VmlsPrivateRequestDestination("test", LinkRelayAddress.canonicalForNode(node), node,
+            code(7).toHex(), code(8).toHex(), code(3).toHex())
+        fun verify(vararg rows: VmlsMemberInfo) = storageMemberExpiry(rows.toList(), code(1).toHex(), code(2).toHex(),
+            code(5).toHex(), code(6).toHex(), destination, 100)
+        assertEquals(101uL, verify(own, other))
+        assertFails { verify(own) }
+        assertFails { verify(own, other, other.copy(member = other.member.copy(leafId = code(9)))) }
+        for (row in listOf(own, other)) {
+            for (changed in listOf(row.copy(own = !row.own), row.copy(pending = true), row.copy(homeBox = code(9)),
+                row.copy(bindingExpiresAt = 100uL), row.copy(member = row.member.copy(device = code(9))),
+                row.copy(member = row.member.copy(identity = code(9))), row.copy(member = row.member.copy(leafId = code(9))))) {
+                assertFails { if (row.own) verify(changed, other) else verify(own, changed) }
+            }
+        }
+    }
+
+    @Test fun storageRequestIsPrivateAndBoundAcrossReload() = runBlocking<Unit> {
+        val f = Fixture(); f.initialise()
+        try {
+            val req = f.request()
+            val leaf = "86".repeat(32)
+            val permission = f.memberPermission()
+            val permit = KeeperInboxPermissionJson.preview(permission, f.route, req.keeper, f.device.device, f.clock)
+            val dest = VmlsPrivateRequestDestination(f.route.routeId, LinkRelayAddress.canonicalForNode(f.route.box),
+                f.route.box, req.keeper, permit.id, f.device.device)
+            val key = f.channel.retainAdminStorage(f.ctx, req, leaf, dest) { true }
+            val book = f.channel.entries(f.ctx)
+            val entry = book.outbox.getValue(key)
+            assertEquals(leaf, entry.adminStorageLeaf); assertEquals(dest, entry.privateDestination)
+            assertFalse(entry.attempted); assertFalse(entry.earlierPublicAttempt)
+            assertEquals(entry, f.runtime.requestOutbox(req.sender).single().second)
+            val encoded = book.encode().decodeToString()
+            assertTrue(encoded.contains("\"version\":5"))
+            assertFails { RevocationBook.decode(encoded.replace("\"version\":5", "\"version\":4").encodeToByteArray()) }
+            assertFails { RevocationBook.decode(encoded.replace(leaf, "bad").encodeToByteArray()) }
+            assertFails { f.channel.retainAdminStorage(f.ctx, req, "77".repeat(32), dest) { true } }
+            assertFails { f.channel.retainAdminStorage(f.ctx, req, leaf, dest.copy(routeId = "other")) { true } }
+            assertFails { f.channel.retainAdminStorage(f.ctx, req.copy(sessions = listOf("22".repeat(32))), leaf, dest) { true } }
+            assertFails { f.channel.send(f.ctx, f.signer, req, resend = true) }
+            assertFails { f.runtime.sendPublicRequest(req.sender, f.signer, key, 0) { true } }
+            assertFails { f.runtime.sendPrivateRequest(req.sender, f.signer, key, f.route.box, permission, 0) { true } }
+            assertEquals(entry, f.channel.entries(f.ctx).outbox[key])
+            assertEquals(0, f.publicIo); assertEquals(0, f.opens); assertEquals(0, f.signCalls)
+        } finally { f.close() }
+    }
+
+    @Test fun exactPrivateRequestRetryAfterLostAcknowledgement() = runBlocking<Unit> {
+        val f = Fixture(); f.initialise()
+        try {
+            val key = f.channel.retain(f.ctx, f.request())
+            val permit = f.memberPermission()
+            suspend fun send(revision: Long, permission: String = permit) =
+                f.runtime.sendPrivateRequest(f.account.pubkey, f.signer, key, f.route.box, permission, revision) { f.live }
+            suspend fun attempt(revision: Long): String {
+                val pending = async { send(revision) }
+                val consent = withTimeout(5000) { f.runtime.keeperConsent.filterNotNull().first() }
+                f.runtime.answerKeeperConsent(consent, ConsentDecision.Approve)
+                return pending.await()
+            }
+            f.closeWithoutEventAck = true
+            assertTrue(attempt(0).contains("unconfirmed"))
+            val lost = f.runtime.requestOutbox(f.account.pubkey).single().second
+            assertFalse(lost.sent); assertNull(lost.privateEventId)
+            assertEquals(f.exact.single(), assertNotNull(lost.privateWrap))
+            f.clock += 61
+            assertFailsWith<IllegalArgumentException> { send(lost.revision, f.memberPermission()) }
+            assertEquals(1, f.opens)
+            f.closeWithoutEventAck = false
+            assertTrue(attempt(lost.revision).contains("ACKed"))
+            val delivered = f.runtime.requestOutbox(f.account.pubkey).single().second
+            assertEquals(lost.copy(sent = true, privateEventId = f.wire.last().id), delivered)
+            assertEquals(listOf(lost.privateWrap, lost.privateWrap), f.exact)
+            assertTrue(send(delivered.revision).contains("ACKed"))
+            assertEquals(listOf(22242, 1059, 22242, 1059), f.wire.map { it.kind })
+            assertEquals(listOf(13), f.rootKinds)
+            assertEquals(0, f.publicIo)
+        } finally { f.close() }
+    }
+
     @Test fun `runtime consent denial and actual cancellation preserve unconfirmed intent with no AUTH or public IO`() = runBlocking<Unit> {
         val f = Fixture(); f.initialise()
         try {
             val key = f.channel.retain(f.ctx, f.request())
-            val first = async { f.runtime.sendPrivateRequest(f.account.pubkey, f.signer, key, f.route.box, f.memberPermission(), 0) { f.live } }
+            val permission = f.memberPermission()
+            val first = async { f.runtime.sendPrivateRequest(f.account.pubkey, f.signer, key, f.route.box, permission, 0) { f.live } }
             val consent = withTimeout(5000) { f.runtime.keeperConsent.filterNotNull().first() }
             f.runtime.answerKeeperConsent(consent, ConsentDecision.Deny)
             assertTrue(first.await().contains("unconfirmed")); assertTrue(f.wire.isEmpty()); assertEquals(0, f.publicIo)
             val revision = f.runtime.requestOutbox(f.account.pubkey).single().second.revision
-            val cancel = async { f.runtime.sendPrivateRequest(f.account.pubkey, f.signer, key, f.route.box, f.memberPermission(), revision) { f.live } }
+            val cancel = async { f.runtime.sendPrivateRequest(f.account.pubkey, f.signer, key, f.route.box, permission, revision) { f.live } }
             withTimeout(5000) { f.runtime.keeperConsent.filterNotNull().first() }
             cancel.cancelAndJoin(); assertNull(f.runtime.keeperConsent.value)
             assertFalse(f.runtime.requestOutbox(f.account.pubkey).single().second.sent)

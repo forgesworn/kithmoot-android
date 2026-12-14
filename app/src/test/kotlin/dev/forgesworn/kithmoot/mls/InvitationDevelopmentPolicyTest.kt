@@ -1,5 +1,7 @@
 package dev.forgesworn.kithmoot.mls
 
+import dev.forgesworn.vmls.ffi.VmlsDestination
+import dev.forgesworn.vmls.ffi.VmlsReturnRoute
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
 
@@ -15,5 +17,22 @@ class InvitationDevelopmentPolicyTest {
         InvitationDevelopmentPolicy.requireSingleHome(home, home.copyOf())
         assertFailsWith<IllegalArgumentException> { InvitationDevelopmentPolicy.requireSingleHome(home, ByteArray(32) { 2 }) }
         assertFailsWith<IllegalArgumentException> { InvitationDevelopmentPolicy.requireSingleHome(home, byteArrayOf(1)) }
+    }
+
+    @Test fun `same home cannot convert mailbox rights into an in-person return`() {
+        val home = ByteArray(32) { 7 }
+        val context = ByteArray(32) { 4 }
+        InvitationDevelopmentPolicy.requireSingleHome(home, home)
+        InvitationDevelopmentPolicy.requirePrivateReturn(VmlsReturnRoute.PrivateOob)
+        InvitationDevelopmentPolicy.requirePrivateExport(VmlsDestination.InvitationOob(context))
+        assertFailsWith<IllegalArgumentException> {
+            InvitationDevelopmentPolicy.requirePrivateReturn(VmlsReturnRoute.LinkMailbox(home))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            InvitationDevelopmentPolicy.requirePrivateExport(VmlsDestination.InvitationMailbox(context, home))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            InvitationDevelopmentPolicy.requirePrivateExport(VmlsDestination.InvitationOob(ByteArray(0)))
+        }
     }
 }

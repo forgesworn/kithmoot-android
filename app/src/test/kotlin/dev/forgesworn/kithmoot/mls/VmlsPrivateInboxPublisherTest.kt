@@ -129,6 +129,30 @@ class VmlsPrivateInboxPublisherTest {
         fun commands() = frames.map { it[0].jsonPrimitive.content }
     }
 
+    @Test fun `only a matching keeper inbox acknowledgement confirms deposit of the sealed kind five`() = runTest {
+        val f = Fixture(this); f.initialise()
+        val known = dev.forgesworn.kithmoot.vmls.LeafBinding.verifyPersonCredential(
+            requireNotNull(f.device.credential), f.clock, f.member.pubkey)
+        val signed = f.member.sign(5, f.clock, listOf(listOf("e", known.id)), "")
+        val wrap = VmlsCredentialSync.seal(f.member, f.keeper.pubkey, known, signed, f.clock) { true }
+        val destination = VmlsPrivateRequestDestination(f.route.routeId, LinkRelayAddress.canonicalForNode(f.route.box),
+            f.route.box, f.keeper.pubkey, f.target.permission.id, f.device.device)
+        suspend fun deposit() = VmlsCredentialSync.deposit(f.ctx, f.vault, destination, f.target.permission,
+            KeeperInboxConsentPrompt { ConsentDecision.Approve }, wrap, f.publisher) { f.active }
+        f.eventAccepted = false
+        assertFalse(deposit())
+        f.restart()
+        f.eventAccepted = true
+        assertTrue(deposit())
+        assertEquals(listOf("AUTH", "EVENT", "AUTH", "EVENT"), f.commands())
+        assertEquals(f.frames[1][1], f.frames[3][1])
+        assertEquals(signed, VmlsCredentialSync.open(wrap, f.keeper, known, f.clock) { true })
+        f.routeAvailable = false
+        assertFalse(deposit())
+        assertEquals(2, f.opens)
+        assertEquals(0, f.publicIo)
+    }
+
     @Test fun `protected exact private intent precedes root crypto and device AUTH OK precedes one private EVENT ACK`() = runTest {
         val f = Fixture(this); f.initialise()
         f.onEncrypt = {
@@ -298,6 +322,64 @@ class VmlsPrivateInboxPublisherTest {
         val saved = f.channel.entries(f.ctx).outbox.getValue(RevocationBook.key(secondRequest))
         assertEquals(listOf("34".repeat(32)), saved.request.sessions)
         assertEquals(f.target.permission.id, saved.privateDestination!!.permissionId)
+    }
+
+    @Test fun `interrupted Admin2 signing resumes only from the original confirmed source before any deposit`() = runTest {
+        val f = Fixture(this); f.initialise()
+        val original = f.request()
+        val leaf = "79".repeat(32)
+        val destination = VmlsPrivateRequestDestination(f.route.routeId, LinkRelayAddress.canonicalForNode(f.route.box),
+            f.route.box, f.keeper.pubkey, f.target.permission.id, f.device.device)
+        val key = f.channel.retainAdminStorage(f.ctx, original, leaf, destination) { true }
+        var approvals = 0
+        val consent = KeeperInboxConsentPrompt { approvals++; ConsentDecision.Approve }
+        suspend fun send(revision: Long, source: String? = leaf, target: VmlsPrivateInboxTarget = f.target,
+            signer: ParticipantSigner = f.signer) = f.channel.sendPrivately(f.ctx, signer, original, target, consent,
+                f.publisher, { f.active }, expectedRevision = revision, verifiedStorageLeaf = source)
+        val interrupted = object : ParticipantSigner by f.signer {
+            override suspend fun sign(kind: Int, createdAt: Long, tags: List<List<String>>, content: String): NostrEvent {
+                assertEquals(13, kind)
+                throw CancellationException("Signing interrupted")
+            }
+        }
+        assertFailsWith<CancellationException> { send(0, signer = interrupted) }
+        f.restart(); f.clock += 61
+        val kept = f.entry()
+        assertEquals(leaf, kept.adminStorageLeaf); assertEquals(destination, kept.privateDestination)
+        assertEquals(original, kept.request); assertFalse(kept.sent); assertNull(kept.privateWrap)
+        assertFalse(kept.attempted); assertEquals(0L, kept.revision)
+        assertEquals(1, f.encryptions); assertEquals(0, approvals); assertEquals(0, f.opens)
+        assertFails { send(kept.revision, source = null) }
+        assertFails { send(kept.revision, source = "88".repeat(32)) }
+        assertFails { send(kept.revision, target = VmlsPrivateInboxTarget(f.route, f.keeper.pubkey, f.permission())) }
+        assertFails { f.channel.send(f.ctx, f.signer, original, resend = true) }
+        assertEquals(1, f.encryptions); assertEquals(0, f.opens); assertEquals(0, approvals)
+        f.eventAccepted = false
+        assertFalse(send(kept.revision))
+        val sealed = f.entry()
+        assertEquals(original, sealed.request); assertFalse(sealed.sent); assertEquals(1L, sealed.revision)
+        val bytes = assertNotNull(sealed.privateWrap)
+        assertEquals(2, f.encryptions); assertEquals(1, approvals)
+        f.restart(); f.clock += 61; f.eventAccepted = true
+        assertFails { send(0) }
+        assertTrue(send(sealed.revision))
+        val ack = f.channel.entries(f.ctx).outbox.getValue(key)
+        assertEquals(bytes, ack.privateWrap); assertTrue(ack.sent)
+        assertTrue(send(ack.revision))
+        assertEquals(listOf(bytes, bytes), f.frames.filter { it[0].jsonPrimitive.content == "EVENT" }
+            .map { NostrEvent.fromJson(it[1]).toCompactJson() })
+        assertEquals(2, f.encryptions); assertEquals(listOf(13), f.rootKinds)
+        assertEquals(2, f.opens); assertEquals(2, approvals); assertEquals(0, f.publicIo)
+    }
+
+    @Test fun `missing bytes in a legacy reservation never authorise a fresh private wrap`() = runTest {
+        val f = Fixture(this); f.initialise()
+        f.onEncrypt = { throw CancellationException("Interrupted legacy signer") }
+        assertFailsWith<CancellationException> { f.send() }
+        f.restart(); f.onEncrypt = {}
+        assertFalse(f.send())
+        assertNull(f.entry().privateWrap); assertEquals(1, f.encryptions)
+        assertEquals(0, f.opens); assertEquals(0, f.publicIo)
     }
 
     @Test fun `uncertain private AUTH retries the exact retained wrap without fresh root crypto`() = runTest {

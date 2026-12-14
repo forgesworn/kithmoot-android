@@ -15,6 +15,7 @@ internal class ProductApprovalDriver(
     private val consent: () -> ConsentScope?, private val clock: () -> Long,
     private val adminConsent: () -> AdminInvitationConsent? = { null }, private val adminInput: () -> JsonObject = { buildJsonObject {} },
     private val adminRoom: JsonObject? = null,
+    private val keeperConsent: () -> dev.forgesworn.kithmoot.account.KeeperInboxConsent? = { null },
 ) {
     private val ui = InstrumentationRegistry.getInstrumentation().uiAutomation
     private val cam = "dev.forgesworn.cambium"
@@ -127,7 +128,7 @@ internal class ProductApprovalDriver(
     }
     private suspend fun approveCam(type: String) {
         mark("cam-$type")
-        val method = when (type) { "permissions" -> "get_public_key"; "credential" -> "sign_event"; else -> "Provision one rendezvous child" }
+        val method = when (type) { "permissions" -> "get_public_key"; "credential", "seal" -> "sign_event"; "encrypt" -> "nip44_encrypt"; else -> "Provision one rendezvous child" }
         check(sheet(method)); check(type !in approved)
         when (type) {
             "permissions" -> {
@@ -141,9 +142,29 @@ internal class ProductApprovalDriver(
                 check(ProductApprovalReview.credential(details(), root, clock()) == first)
                 credential = first
             }
+            "encrypt", "seal" -> {
+                val expected = adminInput()
+                check(expected.long("revision") == 0L && root != expected.text("keeper"))
+                fun checkDetails(text: String) {
+                    val note = ProductApprovalReview.NOTE
+                    if (type == "encrypt") {
+                        check(text == note + "Counterparty public key: ${expected.text("keeper")}\nMessage contents are not shown in this preview.")
+                    } else {
+                        check(id("kindValue")?.text?.toString() == "13")
+                        val at = text.removePrefix(note).lines()[2].substringAfter("Created at (Unix seconds): ").toLong()
+                        check(at in (clock() - 172_980)..(clock() + 120))
+                        check(text == note + "Kind: 13\nAuthor: $root\nCreated at (Unix seconds): $at\nContent:\n" +
+                            "Hidden: this event carries private, encrypted or app-specific data.\nTags: 0\n" + ProductApprovalReview.END)
+                    }
+                }
+                val first = details()
+                checkDetails(first)
+                once(method)
+                check(details() == first)
+            }
             "provision" -> {
                 check(target != null && id("approvalLifetimePicker")?.isVisibleToUser != true)
-                val first = ProductApprovalReview.provision(id("requestSummary")?.text?.toString().orEmpty(), root, target, 0, clock())
+                val first = ProductApprovalReview.provision(id("requestSummary")?.text?.toString().orEmpty(), root, target, adminInput().long("index"), clock())
                 provision = first
             }
         }
@@ -151,7 +172,7 @@ internal class ProductApprovalDriver(
         check(sheet(method)); checkRoot()
         if (type != "provision") check(hasText(id("approvalLifetimePicker"), "This request only"))
         if (type == "permissions") check(id("permissionsValue")?.text?.toString() == ProductApprovalReview.PERMISSIONS)
-        if (type == "provision") check(ProductApprovalReview.provision(id("requestSummary")?.text?.toString().orEmpty(), root, requireNotNull(target), 0, clock()) == provision)
+        if (type == "provision") check(ProductApprovalReview.provision(id("requestSummary")?.text?.toString().orEmpty(), root, requireNotNull(target), adminInput().long("index"), clock()) == provision)
         click(requireNotNull(id("approveButton"))); approved += type
         until { id("approveButton")?.isVisibleToUser != true || id("approveButton")?.isEnabled == false || id("methodValue")?.text?.toString() != method }
     }
@@ -218,6 +239,25 @@ internal class ProductApprovalDriver(
         try { until { adminConsent() != scope } }
         catch (timeout: TimeoutCancellationException) { throw IllegalStateException("Admin invitation dismissal wait timed out", timeout) }
     }
+    private suspend fun reviewKeeperSend() {
+        val scope = requireNotNull(keeperConsent())
+        val input = adminInput()
+        val permit = dev.forgesworn.kithmoot.mls.KeeperInboxPermissionJson.read(input.text("permission"))
+        check(scope.principal == app && scope.persona == root && scope.device == existingDevice && scope.box == home)
+        check(scope.keeper == input.text("keeper") && scope.permissionId == input.text("permissionId") &&
+            scope.permissionId == permit.id && scope.grant == permit.tagValue("grant") && scope.destination == permit.tagValue("server"))
+        val details = "Account ${scope.persona}\nTransmitting device ${scope.device}\nKeeper ${scope.keeper}\nNode ${scope.box}\nDestination ${scope.destination}\nGrant ${scope.grant}\nPermission ${scope.permissionId}\nDeadline ${java.time.Instant.ofEpochSecond(scope.expiresAt)}"
+        val approve = input.getValue("approve").jsonPrimitive.boolean
+        val button = if (approve) "Allow this send only" else "Deny"
+        until { visibleText("Identify this transmitting device once?") && visibleText(button) &&
+            nodes(app).any { it.text?.toString() == details } }
+        checkRoot()
+        check(keeperConsent() === scope && scope.isCurrent() && scope.expiresAt > clock())
+        click(nodes(app).single { it.isVisibleToUser && it.isEnabled && it.text?.toString() == button })
+        approved += if (approve) "keeper-allow-once" else "keeper-denied"
+        until { keeperConsent() !== scope }
+    }
+
     private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
     private fun JsonObject.long(key: String) = getValue(key).jsonPrimitive.long
     suspend fun <T> run(kind: String, action: suspend () -> T): T = coroutineScope {
@@ -230,6 +270,11 @@ internal class ProductApprovalDriver(
                     method == "get_public_key" && kind in setOf("device", "admin-invitation") && "permissions" !in approved -> approveCam("permissions")
                     method == "sign_event" && kind == "device" && "credential" !in approved -> approveCam("credential")
                     method == "Provision one rendezvous child" && kind == "provision" && "provision" !in approved -> approveCam("provision")
+                    method == "nip44_encrypt" && kind == "keeper-request" && approved.isEmpty() -> approveCam("encrypt")
+                    method == "sign_event" && kind == "keeper-request" && approved == listOf("encrypt") -> approveCam("seal")
+                    keeperConsent() != null && kind == "keeper-request" &&
+                        (approved == listOf("encrypt", "seal") || (adminInput().long("revision") > 0 && approved.isEmpty())) -> reviewKeeperSend()
+                    keeperConsent() != null && kind == "keeper-deposit" && approved.isEmpty() -> reviewKeeperSend()
                     consent() != null -> allowVault(requireNotNull(consent()))
                     adminConsent() != null -> allowAdmin(requireNotNull(adminConsent()))
                     else -> delay(50)

@@ -72,11 +72,45 @@ fun KeeperInboxControls(boxes: VmlsBoxes, persona: String, transmitter: String?,
     Text("Retained member requests", style = MaterialTheme.typography.titleSmall)
     requests.forEach { (key, entry) ->
         TextButton({ selectedKey = key; input = "" }, enabled = !working) { Text("${if (selectedKey == key) "Selected: " else ""}lost device ${entry.request.device.take(12)}… · keeper ${entry.request.keeper.take(12)}…") }
-        Text("Revision ${entry.revision}: " + when { !entry.attempted -> "retained, no transport selected"; entry.sent -> "${if (entry.privateDestination == null) "Public relay" else "Bothy"} ACKed; keeper action unknown"; else -> "attempt unconfirmed; explicit retry required" }, style = MaterialTheme.typography.bodySmall)
+        Text("Revision ${entry.revision}: " + when { !entry.attempted && entry.adminStorageLeaf != null -> "private storage request ready for review"; !entry.attempted -> "retained, no transport selected"; entry.sent -> "${if (entry.privateDestination == null) "Public relay" else "Bothy"} ACKed; keeper action unknown"; else -> "attempt unconfirmed; explicit retry required" }, style = MaterialTheme.typography.bodySmall)
         Text(if (entry.earlierPublicAttempt) "A public delivery attempt is retained for this request." else "No public attempt is retained here; this is not proof of no historical traffic.", style = MaterialTheme.typography.bodySmall)
     }
     val selected = requests.singleOrNull { it.first == selectedKey }
+    val rooms by boxes.rooms.collectAsState()
+    val candidates = rooms.filter { it.box == route?.box && it.canSend }.flatMap { room ->
+        room.members.filter { !it.invited && it.identity == persona && it.device != transmitter }.map { room to it }
+    }
+    var keeper by remember(persona, selectedBox) { mutableStateOf("") }
+    val adminStorage = dev.forgesworn.kithmoot.BuildConfig.INVITATION_PROFILE == "admin2" &&
+        route != null && transmitter != null && candidates.isNotEmpty()
+    if (adminStorage) {
+        Text("Withdraw storage access for another device", style = MaterialTheme.typography.titleSmall)
+        Text("Verify the storage keeper separately. A group admin may have no authority over storage. Preparing a request leaves membership and access unchanged.")
+        OutlinedTextField(keeper, { keeper = it.trim().take(65) }, enabled = !working, singleLine = true,
+            label = { Text("Expected storage keeper (64 lowercase hex)") }, modifier = Modifier.fillMaxWidth())
+    }
     OutlinedTextField(input, { input = it.take(8193) }, label = { Text("Paste signed keeper-inbox-deposit Event JSON") }, modifier = Modifier.fillMaxWidth(), enabled = !working, maxLines = 5)
+    if (adminStorage && route != null && transmitter != null) {
+        val validPermission = remember(input, route, transmitter, keeper) {
+            keeper != persona && runCatching {
+                KeeperInboxPermissionJson.preview(input, route, keeper, transmitter, System.currentTimeMillis() / 1000)
+            }.isSuccess
+        }
+        candidates.forEach { (room, member) ->
+            Text(room.name + " · " + member.device, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+            TextButton({
+                val expected = keeper
+                val json = input
+                run { actor, live ->
+                    val key = boxes.prepareAdminStorageRequest(actor, room.session, member.leaf, member.device,
+                        route.box, route.routeId, expected, json, live)
+                    check(live())
+                    selectedKey = key
+                    "Review the retained private request before sending. No group removal was requested."
+                }
+            }, enabled = !working && validPermission) { Text("Prepare private storage request") }
+        }
+    }
     val parsed = remember(input, route, selected, transmitter) { runCatching {
         require(route != null && selected != null && transmitter != null)
         KeeperInboxPermissionJson.preview(input, route, selected.second.request.keeper, transmitter, System.currentTimeMillis() / 1000)
@@ -85,11 +119,19 @@ fun KeeperInboxControls(boxes: VmlsBoxes, persona: String, transmitter: String?,
         Text("Keeper: ${e.pubkey}\nTransmitting device: ${e.tagValue("device")}\nNode: ${route!!.box}\nGrant: ${e.tagValue("grant")}\nExpires: ${Instant.ofEpochSecond(e.tagValue("expiration")!!.toLong())}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
         Text("This permission names the transmitting phone, independently of the lost device in the request. Fresh device identification is asked on each send.", style = MaterialTheme.typography.bodySmall)
     }
-    if (input.isNotBlank() && parsed.isFailure) Text(parsed.exceptionOrNull()?.message ?: "Select a request and matching route/permission.", color = MaterialTheme.colorScheme.error)
+    if (input.isNotBlank() && parsed.isFailure && (selected != null || !adminStorage)) Text(parsed.exceptionOrNull()?.message ?: "Select a request and matching route/permission.", color = MaterialTheme.colorScheme.error)
+    selected?.second?.takeIf { it.adminStorageLeaf != null }?.let {
+        Text("Storage only. Group membership stays unchanged.\nDevice ${it.request.device}\nKeeper ${it.request.keeper}", style = MaterialTheme.typography.bodySmall)
+    }
     Button({ val request = selected ?: return@Button; val selectedRoute = route ?: return@Button; val json = input
         run { actor, live -> boxes.sendPrivateRequest(persona, actor, request.first, selectedRoute.box, json, request.second.revision, live) }
-    }, enabled = !working && parsed.isSuccess && selected != null) { Text(if (selected?.second?.attempted == true) "Explicit fresh private retry" else "Send privately to selected Bothy") }
-    TextButton({ confirmPublic = true }, enabled = !working && selected != null) { Text("Separate public relay action…") }
+    }, enabled = !working && parsed.isSuccess && selected != null &&
+        (selected.second.privateDestination == null || !selected.second.sent)) { Text(when {
+        selected?.second?.privateDestination == null || !selected.second.attempted -> "Send privately to selected Bothy"
+        selected.second.sent -> "Private deposit confirmed"
+        else -> "Retry same private request"
+    }) }
+    TextButton({ confirmPublic = true }, enabled = !working && selected != null && selected.second.adminStorageLeaf == null) { Text("Separate public relay action…") }
     if (confirmPublic) AlertDialog(onDismissRequest = { confirmPublic = false }, title = { Text("Use public directory and DM relays?") },
         text = { Text("This separate action reveals public relay connection metadata and delivery timing. It may switch a retained private attempt to Public. No public fallback is automatic.") },
         confirmButton = { TextButton({ confirmPublic = false; val request = selected ?: return@TextButton

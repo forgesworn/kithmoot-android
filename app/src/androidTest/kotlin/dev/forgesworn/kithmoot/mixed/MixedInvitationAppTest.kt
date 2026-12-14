@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.forgesworn.kithmoot.session.RoomEpochState
+import dev.forgesworn.kithmoot.session.RoomSession
 import dev.forgesworn.kithmoot.KithMootApplication
 import dev.forgesworn.kithmoot.MainActivity
 import dev.forgesworn.kithmoot.account.*
@@ -48,7 +50,7 @@ private val safeProductFailureFrames = setOf(
 internal fun safeProductFailureTrace(failure: Throwable): String {
     val causes = generateSequence(failure as Throwable?) { current -> current.cause?.takeIf { it !== current } }
     val stage = causes.mapNotNull { current ->
-        Regex("Approval stage: (start|cam-lifetime|cam-details|cam-permissions|cam-credential|cam-provision|admin-navigation|admin-consent)")
+        Regex("Approval stage: (start|cam-lifetime|cam-details|cam-permissions|cam-credential|cam-provision|cam-encrypt|cam-seal|admin-navigation|admin-consent)")
             .matchEntire(current.message.orEmpty())?.groupValues?.get(1)
     }.firstOrNull()
     val http = causes.mapNotNull { current -> Regex("HTTP ([0-9]{3})").matchEntire(current.message.orEmpty())?.groupValues?.get(1) }.firstOrNull()
@@ -57,6 +59,9 @@ internal fun safeProductFailureTrace(failure: Throwable): String {
     }.firstOrNull()
     val ordinarySend = causes.mapNotNull { current ->
         Regex("OrdinarySend stage=(START|ROOM) pending=([0-9]+) sending=(true|false) errorPresent=(true|false)(?: preview=([ -~]{0,80}))?").matchEntire(current.message.orEmpty())
+    }.firstOrNull()
+    val replacementStage = causes.mapNotNull { current ->
+        Regex("ReplacementStage (leave|forget|signout|restart|join|request|confirm)").matchEntire(current.message.orEmpty())?.groupValues?.get(1)
     }.firstOrNull()
     val ordinaryNewIdentityJoin = causes.mapNotNull { current ->
         Regex("OrdinaryNewIdentityJoin publication=(true|false) held=(true|false) update=([a-z]+|null) tiles=([0-9]+) guest=(true|false) busy=(true|false) errorPresent=(true|false) epoch=([A-Za-z]+)").matchEntire(current.message.orEmpty())
@@ -80,6 +85,7 @@ internal fun safeProductFailureTrace(failure: Throwable): String {
     return listOfNotNull(stage?.let { "stage=$it" }, http?.let { "http=$it" },
         metadataControl?.let { "metadata-opened=${it.groupValues[1]},metadata-eosed=${it.groupValues[2]},metadata-closed=${it.groupValues[3]}" },
         ordinarySend?.let { "ordinary-stage=${it.groupValues[1]},ordinary-pending=${it.groupValues[2]},ordinary-sending=${it.groupValues[3]},ordinary-error=${it.groupValues[4]},ordinary-preview=${it.groupValues[5]}" },
+        replacementStage?.let { "replacement-stage=$it" },
         ordinaryNewIdentityJoin?.let { "new-identity-publication=${it.groupValues[1]},new-identity-held=${it.groupValues[2]},new-identity-update=${it.groupValues[3]},new-identity-tiles=${it.groupValues[4]},new-identity-guest=${it.groupValues[5]},new-identity-busy=${it.groupValues[6]},new-identity-error=${it.groupValues[7]},new-identity-epoch=${it.groupValues[8]}" },
         ordinaryOpenSavedRoom?.let { "ordinary-open-stage=${it.groupValues[1]},ordinary-room-matches=${it.groupValues[2]},ordinary-busy=${it.groupValues[3]},ordinary-saved-room=${it.groupValues[4]},ordinary-account-present=${it.groupValues[5]},ordinary-open-error=${it.groupValues[6]}" },
         welcome?.let {
@@ -238,15 +244,38 @@ class MixedInvitationAppTest {
     }.toString().removeSuffix("/")
 
     private val productSteps = setOf("witness-state", "witness-prepare", "witness-pair", "witness-genesis", "witness-check",
-        "guest-home-pair", "provision-target", "provision", "target", "admin-node-check", "admin-review", "admin-accept", "admin-response",
-        "admin-create", "admin-issue", "admin-import-response", "admin-registration-request", "admin-register", "admin-receipt-add", "admin-remove", "admin-roles", "admin-role-change",
-        "admin-raw-send", "admin-raw-welcome", "admin-raw-process", "admin-restart-refusal", "send", "receive", "drive", "update", "snapshot", "restart-check", "metadata-control", "offline-drive")
+        "guest-home-pair", "provision-target", "provision", "target", "keeper-deposit", "keeper-request", "admin-node-check", "admin-review", "admin-accept", "admin-response",
+        "admin-create", "admin-issue", "admin-import-response", "admin-registration-request", "admin-registration-review", "admin-register", "admin-receipt-add", "admin-remove", "admin-roles", "admin-role-change",
+        "admin-raw-send", "admin-raw-welcome", "admin-welcome-outbox", "admin-watch", "admin-raw-process", "admin-restart-refusal", "send", "receive", "drive", "update", "snapshot", "restart-check", "metadata-control", "offline-drive")
     @Test fun run_private_product_step() = runBlocking {
         val name = step
         require(name in productSteps && URI(control).rawPath.matches(Regex("/[0-9a-f]{64}")))
         val input = exchange("step", buildJsonObject { put("step", name) })
+        // Lab Welcome-mailbox fault (M1b lost-Welcome reply): armed before the Activity, and so before any round.
+        // Never restored: the Activity outlives the result until the rule closes it, and an untapped app round
+        // in that window could deposit the Welcome. The process ends with the instrumentation.
+        val welcomeTap = input["welcomeTap"]?.jsonObject?.let { spec ->
+            check(spec.keys == setOf("mailbox", "mode")) { "WelcomeTap spec" }
+            val runtime = checkNotNull(app.vmlsBoxes as? VmlsRuntime) { "WelcomeTap runtime=absent" }
+            val tap = WelcomeDepositTap(spec.getValue("mailbox").jsonPrimitive.content, WelcomeDepositTap.modeOf(spec.getValue("mode").jsonPrimitive.content))
+            Triple(runtime, tap, WelcomeDepositTap.install(runtime, tap))
+        }
+        val sessionHold = armSessionHold(input)
         try {
-            val result = withTimeout(240_000) { runProductStep(name, input) }
+            val result = withTimeout(240_000) {
+                if ("deliveryObservation" in input) observeDeliveryStep(name, input)
+                else runProductStep(name, input)
+            }.let { stepped ->
+                if (welcomeTap == null && sessionHold == null) stepped else {
+                    welcomeTap?.let { check(app.vmlsBoxes === it.first) { "WelcomeTap runtime=replaced" } }
+                    sessionHold?.let { check(app.vmlsBoxes === it.first) { "SessionHold runtime=replaced" } }
+                    buildJsonObject {
+                        stepped.forEach { (key, value) -> put(key, value) }
+                        welcomeTap?.let { put("welcomeTap", it.second.report()) }
+                        sessionHold?.let { put("sessionHold", it.second.report()) }
+                    }
+                }
+            }
             if (input["crashBeforeAck"]?.jsonPrimitive?.boolean == true) {
                 exchange("result", buildJsonObject {
                     put("step", "crash-before-ack"); put("ok", true)
@@ -295,9 +324,9 @@ class MixedInvitationAppTest {
         val nonce = ready.text("loopNonce").also { require(it.matches(Regex("[0-9a-f]{64}"))) }
         val staleSpools = java.io.File(app.cacheDir, "metadata-spools")
         check(!staleSpools.exists() || staleSpools.deleteRecursively())
-        quiesceMetadataAttempts()
+        withIdleMetadataTransport { Unit }
         val allowed = setOf("target", "witness-check", "admin-review", "admin-accept", "admin-response", "admin-registration-review", "admin-roles", "admin-restart-refusal",
-            "send", "receive", "receive-probe", "drive", "snapshot", "metadata-control", "ordinary-join", "ordinary-new-identity-join", "ordinary-send",
+            "send", "receive", "receive-probe", "drive", "snapshot", "metadata-control", "ordinary-join", "ordinary-new-identity-join", "ordinary-confirm-admission", "ordinary-send",
             "ordinary-receive", "ordinary-restart-check", "ordinary-snapshot", "ordinary-removed-check")
         var window: String? = null
         var pendingTerminal: JsonObject? = null
@@ -381,7 +410,11 @@ class MixedInvitationAppTest {
                                 }
                                 "finish" -> {
                                     require(input.isEmpty() && window == null)
-                                    val receipt = dev.forgesworn.kithmoot.lab.MetadataObserver.finish()
+                                    // Background requests can start after disarm while the controller reads
+                                    // the spool. Drain only outside the measurement. A failed finish is final.
+                                    val receipt = withTimeout(10_000) {
+                                        withIdleMetadataTransport { dev.forgesworn.kithmoot.lab.MetadataObserver.finish() }
+                                    }
                                     finished = true; receipt
                                 }
                                 else -> error("Unsupported bounded metadata command")
@@ -510,15 +543,15 @@ class MixedInvitationAppTest {
         }
         val target = input["expectedTargetDevice"]?.jsonPrimitive?.content
         if (name == "provision") {
-            check(input.long("index") == 0L && target != null && saved.clientSecretKey != null &&
+            check(input.long("index") == (if (input["secondInstallation"]?.jsonPrimitive?.booleanOrNull == true) 1L else 0L) && target != null && saved.clientSecretKey != null &&
                 Schnorr.publicKeyHex(requireNotNull(saved.clientSecretKey)) == target)
             val current = app.rendezvous.active(expected, requireNotNull(target))
             try { check(current == null) { "A protected child already exists; inspect instead of reprovisioning." } }
             finally { current?.wipe() }
         }
-        if (name == "guest-home-pair" || name in setOf("admin-node-check", "admin-accept", "admin-response", "admin-create", "admin-issue",
+        if (name == "guest-home-pair" || name in setOf("keeper-deposit", "keeper-request", "admin-node-check", "admin-accept", "admin-response", "admin-create", "admin-issue",
             "admin-import-response", "admin-registration-request", "admin-register", "admin-receipt-add", "admin-remove", "admin-role-change",
-            "admin-raw-send", "admin-raw-welcome", "admin-raw-process", "admin-restart-refusal", "send", "receive", "receive-probe", "drive", "update", "snapshot", "restart-check", "offline-drive")) {
+            "admin-raw-send", "admin-raw-welcome", "admin-welcome-outbox", "admin-watch", "admin-raw-process", "admin-restart-refusal", "send", "receive", "receive-probe", "drive", "update", "snapshot", "restart-check", "offline-drive")) {
             require(home != null)
             validConsentToken(input.text("consentToken"))
         }
@@ -527,12 +560,16 @@ class MixedInvitationAppTest {
         val adminRoom = if (name == "admin-issue") adminRoomScope(requireNotNull(app.vmlsBoxes), expected, input.text("session")) else null
         val driver = ProductApprovalDriver(expected, saved.npub, home, target, existingDevice, ::live,
             { app.vmlsBoxes?.consent?.value }, { System.currentTimeMillis() / 1000 },
-            { app.vmlsBoxes?.adminInvitationConsent?.value }, { input }, adminRoom)
-        val kind = when (name) { "guest-home-pair" -> "device"; "provision" -> "provision"; "admin-issue" -> "admin-invitation"; else -> "none" }
+            { app.vmlsBoxes?.adminInvitationConsent?.value }, { input }, adminRoom, { app.vmlsBoxes?.keeperConsent?.value })
+        val kind = when (name) { "keeper-deposit", "keeper-request" -> name; "guest-home-pair" -> "device"; "provision" -> "provision"; "admin-issue" -> "admin-invitation"; else -> "none" }
         val result = if (name == "offline-drive") {
             runStep(name, input).also { check(app.vmlsBoxes?.consent?.value == null) { "Offline route operation requested an approval." } }
         } else driver.run(kind) { live(); runStep(name, input) }
         live()
+        if (name == "witness-check") return buildJsonObject {
+            witnessResult().forEach { (key, value) -> put(key, value) }
+            put("witnessChecks", result.getValue("witnessChecks"))
+        }
         if (name.startsWith("witness-")) return witnessResult()
         if (name == "guest-home-pair") check(result.getValue("device").jsonPrimitive.content == driver.credential?.device &&
             (core.vault.device(core.vault.context("dev.forgesworn.kithmoot", expected)) as? VaultResult.Ok)?.value?.device == driver.credential?.device)
@@ -546,12 +583,83 @@ class MixedInvitationAppTest {
         }
     }
 
+    /** Lab session hold (M1b historical-key check): one session's box traffic never leaves, armed before the Activity and so before any round. */
+    // Each normal instrumentation launch still opens the saved app state afresh.
+    // Only the lab controller receives the bounded, value-free observation.
+    private suspend fun observeDeliveryStep(name: String, input: JsonObject): JsonObject {
+        check(dev.forgesworn.kithmoot.BuildConfig.DEBUG && dev.forgesworn.kithmoot.BuildConfig.LAB_METADATA_OBSERVER)
+        require(URI(control).port == 28440 && name in setOf("witness-check", "admin-review", "admin-accept",
+            "admin-response", "admin-registration-review", "drive", "receive", "send", "snapshot",
+            "keeper-request", "admin-roles", "keeper-deposit"))
+        require(input.keys.none { it in setOf("welcomeTap", "sessionHold", "crashBeforeAck") })
+        val spec = input.getValue("deliveryObservation").jsonObject
+        require(spec.keys == setOf("windowId", "terms", "saltHex", "signerOrigin", "relay", "start", "end"))
+        val id = validConsentToken(spec.text("windowId"))
+        val stage = "delivery-$name"
+        val salt = validConsentToken(spec.text("saltHex")).hexToBytes()
+        val terms = spec.getValue("terms").jsonObject.mapValues { (_, value) ->
+            require(value is JsonPrimitive && value.isString)
+            value.content
+        }
+        check(terms["bobRootHex"] == input.text("expectedPersona") && terms["bobDevice"] == input.text("expectedDevice"))
+        require(spec.text("start") != spec.text("end"))
+        val root = java.io.File(app.cacheDir, "metadata-spools")
+        check(root.isDirectory || root.mkdir())
+        val directory = java.io.File(root, id)
+        val observer = dev.forgesworn.kithmoot.lab.MetadataObserver
+        suspend fun edge(phase: String) = metadataControl(buildJsonObject {
+            put("phase", phase); put("controlId", spec.text(phase)); put("relay", spec.text("relay"))
+        })
+        try {
+            withIdleMetadataTransport {
+                observer.arm(dev.forgesworn.kithmoot.lab.MetadataObserver.Spec(id, stage, terms, salt, "bob",
+                    240_000L, listOf("control", "inspect", "control"), spec.text("signerOrigin"), directory.absolutePath))
+            }
+        } finally { salt.fill(0) }
+        var finished = false
+        try {
+            edge("start")
+            val result = runProductStep(name, JsonObject(input - "deliveryObservation"))
+            edge("end")
+            val snapshot = withIdleMetadataTransport { observer.disarm(stage, id) }
+            val chunks = snapshot.getValue("spool").jsonObject.getValue("chunks").jsonArray
+            for (index in chunks.indices) {
+                val ack = exchange("result", buildJsonObject {
+                    put("step", "delivery-chunk"); put("windowId", id)
+                    put("chunk", observer.chunk(stage, id, index))
+                })
+                check(ack["index"]?.jsonPrimitive?.int == index)
+            }
+            withIdleMetadataTransport { observer.finish() }
+            finished = true
+            check("deliveryObservation" !in result)
+            return JsonObject(result + ("deliveryObservation" to snapshot))
+        } finally {
+            if (!finished) observer.cleanup()
+        }
+    }
+
+    private fun armSessionHold(input: JsonObject): Pair<VmlsRuntime, SessionHoldTap>? = input["sessionHold"]?.jsonObject?.let { spec ->
+        check(spec.keys == setOf("ids")) { "SessionHold spec" }
+        val runtime = checkNotNull(app.vmlsBoxes as? VmlsRuntime) { "SessionHold runtime=absent" }
+        val hold = SessionHoldTap(spec.getValue("ids").jsonArray.map { it.jsonPrimitive.content })
+        installTransportWrapper(runtime) { hold.wrap(it) }
+        runtime to hold
+    }
+
     @Test fun run_private_app_step() = runBlocking {
         val name = step
         val input = exchange("step", buildJsonObject { put("step", name) })
+        val sessionHold = armSessionHold(input)
         try {
             withTimeout(240_000) {
-                exchange("result", buildJsonObject { put("step", name); put("ok", true); put("result", runStep(name, input)) })
+                val result = runStep(name, input).let { stepped ->
+                    if (sessionHold == null) stepped else {
+                        check(app.vmlsBoxes === sessionHold.first) { "SessionHold runtime=replaced" }
+                        buildJsonObject { stepped.forEach { (key, value) -> put(key, value) }; put("sessionHold", sessionHold.second.report()) }
+                    }
+                }
+                exchange("result", buildJsonObject { put("step", name); put("ok", true); put("result", result) })
             }
         } catch (failure: Throwable) {
             runCatching { exchange("result", buildJsonObject { put("step", name); put("ok", false); put("failure", failure.javaClass.simpleName); put("refusal", refusalDto(name, failure)) }) }
@@ -611,6 +719,12 @@ class MixedInvitationAppTest {
             activityScenario.onActivity { model.setAccountNetworkMode(dev.forgesworn.kithmoot.account.AccountNetworkMode.PRIVATE_INVITATIONS) }
             await { model.start.value.accountNetworkMode == dev.forgesworn.kithmoot.account.AccountNetworkMode.PRIVATE_INVITATIONS }
             return buildJsonObject { put("mode", "private-invitations"); put("persona", persona) }
+        }
+        // The same product preference, back to Nostr: private invitations pause ordinary rooms.
+        if (name == "account-network-nostr") {
+            activityScenario.onActivity { model.setAccountNetworkMode(dev.forgesworn.kithmoot.account.AccountNetworkMode.NOSTR) }
+            await { model.start.value.accountNetworkMode == dev.forgesworn.kithmoot.account.AccountNetworkMode.NOSTR }
+            return buildJsonObject { put("mode", "nostr"); put("persona", persona) }
         }
         if (name == "signer-challenge") {
             check(dev.forgesworn.kithmoot.BuildConfig.DEBUG &&
@@ -691,7 +805,109 @@ class MixedInvitationAppTest {
                 val enrolled = witness.state.value.enrolment as WitnessEnrolment.Enrolled
                 return buildJsonObject { put("enrolLine", enrolled.line); put("box", enrolled.box) }
             }
-            "witness-check" -> { witness.checkNow(persona); awaitWitness { it.status == CoordinationStatus.Active } }
+            "witness-check" -> {
+                // A disconnected check completes Pending. Waiting on that state
+                // alone will never issue a new read after the route returns.
+                // The Link relay client backs off for up to 30 seconds. An
+                // unavailable reply can be immediate while it reconnects.
+                // Count the time spent in each read towards the next slot.
+                val offsets = if (input["afterRouteRestart"]?.jsonPrimitive?.boolean == true)
+                    longArrayOf(0, 10_000, 31_000) else longArrayOf(0)
+                val started = System.nanoTime()
+                for ((index, offset) in offsets.withIndex()) {
+                    val remaining = offset - (System.nanoTime() - started) / 1_000_000L
+                    if (remaining > 0) delay(remaining)
+                    check(model.vmlsSigner() === signer && app.accounts.load()?.pubkey == persona && app.restoreWitness === witness)
+                    val request = witness.startCheckNow(persona)
+                    request.join()
+                    val state = witness.state.value
+                    check(!request.isCancelled && state.persona == persona && !state.busy && state.error == null &&
+                        state.enrolment is WitnessEnrolment.Enrolled)
+                    if (state.status == CoordinationStatus.Active) return buildJsonObject { put("witnessChecks", index + 1) }
+                    check(state.status == CoordinationStatus.Pending(refused = false)) { "Witness refused or fenced this device." }
+                }
+                error("Witness remained unavailable.")
+            }
+            "keeper-request" -> {
+                // The two-installation case must use the app's roster and
+                // protected request workflow, with no injected credential.
+                val home = input.text("expectedHomeBox")
+                val session = input.text("session")
+                val keeper = input.text("keeper")
+                val device = input.text("expectedDevice")
+                val now = System.currentTimeMillis() / 1000
+                val fromRoster = input["fromRoster"]?.jsonPrimitive?.booleanOrNull == true
+                val lostDevice = input.text("lostDevice")
+                check(lostDevice != device)
+                if (fromRoster) check("credential" !in input) else {
+                    val signed = dev.forgesworn.kithmoot.protocol.NostrEvent.fromJson(input.getValue("credential"))
+                    val lost = dev.forgesworn.kithmoot.vmls.LeafBinding.verifyPersonCredential(signed, now, persona)
+                    check(lost.id == signed.id && lost.device == lostDevice)
+                }
+                val permission = input.text("permission")
+                val route = input.text("routeId")
+                val live = { model.vmlsSigner() === signer && app.accounts.load()?.pubkey == persona }
+                // The Android room view can list only remote members.
+                // Bind the transmitter to the engine's own committed leaf.
+                val roles = boxes.currentAdminRoles(persona, session)
+                val own = roles.devices.single { it.leaf == roles.ownLeaf }
+                check(own.persona == persona && own.device == device && roles.devices.size == (if (fromRoster) 3 else 2))
+                check(roles.devices.any { it.persona == keeper && it.admin && it.leaf != own.leaf })
+                val other = roles.devices.singleOrNull { it.device == lostDevice }
+                if (fromRoster) check(other?.persona == persona && other.leaf == input.text("lostLeaf")) else check(other == null)
+                withTimeout(30_000) { await { boxes.state.value.boxes.any { it.box == home && it.routeId == route } } }
+                val request = dev.forgesworn.kithmoot.protocol.VmlsRevocationRequest(persona, keeper, lostDevice,
+                    listOf(session), listOf(home), now, now + 3600)
+                val revision = input.long("revision")
+                val key = RevocationBook.key(request)
+                if (revision == 0L && fromRoster) {
+                    check(boxes.requestOutbox(persona).isEmpty())
+                    check(boxes.prepareAdminStorageRequest(signer, session, requireNotNull(other).leaf, lostDevice,
+                        home, route, keeper, permission, live) == key)
+                } else if (revision == 0L) {
+                    // The disposable lab supplies previous-device history, never
+                    // signing authority. Retain through the normal journal before
+                    // selecting a transport. No mutation of the room or roster.
+                    check(boxes.requestOutbox(persona).isEmpty())
+                    val initial = VmlsRevocationChannel(core.vault, { _, _ -> error("Unexpected public carrier") },
+                        { error("Unexpected public directory") }, live, { System.currentTimeMillis() / 1000 })
+                    val ctx = core.vault.sessionContext("dev.forgesworn.kithmoot", persona)
+                    check(initial.retain(ctx, request) == key)
+                }
+                val before = boxes.requestOutbox(persona).single { it.first == key }.second
+                if (fromRoster) check(before.adminStorageLeaf == input.text("lostLeaf") &&
+                    before.privateDestination?.permissionId == input.text("permissionId"))
+                check(!before.earlierPublicAttempt && before.revision == revision && !before.sent &&
+                    before.request.sessions == request.sessions && before.request.boxes == request.boxes)
+                boxes.sendPrivateRequest(persona, signer, key, home, permission, revision, live)
+                val after = boxes.requestOutbox(persona).single { it.first == key }.second
+                val destination = requireNotNull(after.privateDestination)
+                check(destination.permissionId == input.text("permissionId") && destination.routeId == route &&
+                    destination.keeper == keeper && destination.transmittingDevice == device && destination.node == home)
+                check(after.attempted && !after.earlierPublicAttempt && (revision == 0L || before.privateWrap == after.privateWrap))
+                val raw = requireNotNull(after.privateWrap)
+                val event = dev.forgesworn.kithmoot.protocol.NostrEvent.fromJson(Json.parseToJsonElement(raw))
+                check(if (after.sent) after.privateEventId == event.id else after.privateEventId == null)
+                return buildJsonObject {
+                    put("acknowledged", after.sent); put("revision", after.revision)
+                    put("ownLeafSha256", Digests.sha256(roles.ownLeaf.toByteArray()).toHex())
+                    after.adminStorageLeaf?.let { put("sourceLeafSha256", Digests.sha256(it.toByteArray()).toHex()) }
+                    put("operationSha256", Digests.sha256(key.toByteArray()).toHex())
+                    put("wrapSha256", Digests.sha256(raw.toByteArray()).toHex())
+                    put("peer", event.pubkey); put("ciphertextSha256", Digests.sha256(event.content.toByteArray()).toHex())
+                }
+            }
+            "keeper-deposit" -> {
+                val home = input.text("expectedHomeBox")
+                val dest = VmlsPrivateRequestDestination(input.text("routeId"),
+                    dev.forgesworn.kithmoot.relay.LinkRelayAddress.canonicalForNode(home), home, input.text("keeper"),
+                    input.text("permissionId"), input.text("expectedDevice"))
+                val wrap = dev.forgesworn.kithmoot.protocol.NostrEvent.fromJson(input.getValue("wrap"))
+                val accepted = (boxes as VmlsRuntime).depositPrivateCredential(signer, dest, input.text("permission"), wrap) {
+                    model.vmlsSigner() === signer && app.accounts.load()?.pubkey == persona
+                }
+                return buildJsonObject { put("acknowledged", accepted); put("wrapId", wrap.id) }
+            }
             "guest-home-pair" -> return result("device", boxes.pairPrivateInvitationHome(signer, input.text("code")) { model.vmlsSigner() === signer && app.accounts.load()?.pubkey == persona })
             "node-check" -> {
                 boxes.check(persona, input.text("box"))
@@ -711,11 +927,15 @@ class MixedInvitationAppTest {
             "admin-issue" -> return observedAdminInvitationConsent(boxes, input) {
                 result("authorization", boxes.issuePrivateAdminInvitation(persona, input.text("session"), ExperimentalInvitationTarget(input.text("persona"), input.text("device"), input.text("rendezvous"), input.text("leafHome"), input.long("expiresAt"))))
             }
-            "admin-review" -> return result("review", boxes.reviewPrivateAdminInvitation(persona, input.text("inviter"), input.text("authorization")))
+            "admin-review" -> return result("review", boxes.reviewPrivateAdminInvitation(persona, input.text("inviter"), input.invitationFromScreen()))
             "admin-accept" -> return observedConsent(boxes, input) {
-                result("session", boxes.acceptPrivateAdminInvitation(persona, input.text("inviter"), input.text("authorization"), input.text("name")))
+                result("session", boxes.acceptPrivateAdminInvitation(persona, input.text("inviter"), input.invitationFromScreen(), input.text("name")))
             }
-            "admin-response" -> return result("response", boxes.exportPrivateAdminInvitationResponse(persona, input.text("session")))
+            "admin-response" -> {
+                val original = if ("invitationScreens" in input) input.invitationFromScreen() else null
+                val response = boxes.exportPrivateAdminInvitationResponse(persona, input.text("session"))
+                return if (original == null) result("response", response) else responseScreens(original, response)
+            }
             "admin-import-response" -> { boxes.importPrivateAdminInvitationResponse(persona, input.text("session"), input.text("authorization"), input.text("response")); return result("status", "recorded") }
             "admin-registration-request" -> return result("request", boxes.exportAdminInvitationRegistrationRequest(persona, input.text("session"), input.text("authorization"), input.text("response")))
             // Registration is intentionally the same independent storage-only ceremony.
@@ -725,6 +945,8 @@ class MixedInvitationAppTest {
             "admin-remove" -> { boxes.removeAdminInvitationMember(persona, input.text("session"), input.text("leaf")); return result("status", "recorded") }
             "admin-raw-send" -> return observedConsent(boxes, input) { adminRawSend(boxes, persona, input) }
             "admin-raw-welcome" -> return observedConsent(boxes, input) { adminRawWelcome(boxes, persona, input) }
+            "admin-welcome-outbox" -> return observedConsent(boxes, input) { adminWelcomeOutbox(boxes, persona, input) }
+            "admin-watch" -> return observedConsent(boxes, input) { adminWatch(boxes, persona, input) }
             "admin-raw-process" -> return observedConsent(boxes, input) { adminRawProcess(boxes, persona, input) }
             "admin-restart-refusal" -> return observedConsent(boxes, input) { adminRestartRefusal(boxes, persona, input) }
             "admin-roles" -> return adminRoles(boxes.currentAdminRoles(persona, input.text("session")))
@@ -802,7 +1024,10 @@ class MixedInvitationAppTest {
                     }
                 }
             }
-            "target" -> Unit
+            "target" -> if (input["keeperRoute"]?.jsonPrimitive?.boolean == true) {
+                val home = input.text("expectedHomeBox")
+                await { boxes.state.value.boxes.any { it.box == home && it.routeId.isNotEmpty() } }
+            }
             else -> error("Unknown bounded app step")
         }
         val device = (core.vault.device(core.vault.context("dev.forgesworn.kithmoot", persona)) as? VaultResult.Ok)?.value
@@ -819,6 +1044,9 @@ class MixedInvitationAppTest {
             if (name == "snapshot" && input["engineObservation"]?.jsonPrimitive?.boolean == true) {
                 put("engineObservation", adminEngineObservation(boxes, persona, input.text("session")))
             }
+            if (name == "target" && input["keeperRoute"]?.jsonPrimitive?.boolean == true) {
+                put("keeperRouteId", boxes.state.value.boxes.single { it.box == input.text("expectedHomeBox") }.routeId)
+            }
             put("boxErrorPresent", boxes.state.value.error != null)
             put("boxes", buildJsonArray { boxes.state.value.boxes.forEach { add(buildJsonObject { put("box", it.box); put("vmls", it.vmls) }) } })
             put("rooms", buildJsonArray { boxes.rooms.value.forEach { room -> add(buildJsonObject {
@@ -827,6 +1055,20 @@ class MixedInvitationAppTest {
                 put("messages", buildJsonArray { room.messages.forEach { add(buildJsonObject { put("mine", it.mine); put("sha256", Digests.sha256(it.body.toByteArray()).toHex()) }) } })
             }) } })
         }
+    }
+
+    private suspend fun <T> replacementStep(
+        step: String, model: RoomViewModel? = null, live: RoomSession? = null, action: suspend () -> T,
+    ): T = try {
+        action()
+    } catch (timeout: TimeoutCancellationException) {
+        val detail = if (model == null || live == null) timeout else {
+            fun flag(name: String) = RoomSession::class.java.getDeclaredField(name).apply { isAccessible = true }.getBoolean(live)
+            IllegalStateException("OrdinaryNewIdentityJoin publication=${flag("publicationAllowed")} held=${flag("keeperStartupHeld")} " +
+                "update=${model.room.value.roomUpdate} tiles=${model.room.value.tiles.size} guest=${model.guestAdmission.value != null} " +
+                "busy=${model.start.value.busy} errorPresent=${model.start.value.error != null} epoch=${live.epochState.value.javaClass.simpleName}", timeout)
+        }
+        throw IllegalStateException("ReplacementStage $step", detail)
     }
 
     /** Ordinary room actions use the same ViewModel entry, composer and saved-room reopen as the UI. */
@@ -882,28 +1124,71 @@ class MixedInvitationAppTest {
             val id = input.text("room").also { require(it.matches(Regex("[0-9a-f]{64}"))) }
             if (model.stage.value == Stage.ROOM) {
                 activityScenario.onActivity { model.leave() }
-                await { model.stage.value == Stage.START && !model.start.value.busy }
+                replacementStep("leave") { await { model.stage.value == Stage.START && !model.start.value.busy } }
             }
             activityScenario.onActivity { model.forgetRoom(id) }
-            await { model.start.value.savedRooms.none { it.id == id } && !model.start.value.busy }
+            replacementStep("forget") { await { model.start.value.savedRooms.none { it.id == id } && !model.start.value.busy } }
             activityScenario.onActivity { model.signOutFromAccountMenu() }
-            await { model.start.value.account == null && !model.start.value.signingIn }
+            replacementStep("signout") { await { model.start.value.account == null && !model.start.value.signingIn } }
             launchedActivity?.close()
             launchedActivity = null
             val fresh = model()
-            await { fresh.start.value.account == null && !fresh.start.value.signingIn }
+            replacementStep("restart") { await { fresh.start.value.account == null && !fresh.start.value.signingIn } }
             check(fresh.stage.value == Stage.START)
-            val joined = ordinaryStep("ordinary-join", input, fresh, persona)
-            val live = RoomViewModel::class.java.getDeclaredField("session").apply { isAccessible = true }.get(fresh) as? dev.forgesworn.kithmoot.session.RoomSession
-                ?: return joined
-            val publicationAllowed = dev.forgesworn.kithmoot.session.RoomSession::class.java.getDeclaredField("publicationAllowed").apply { isAccessible = true }
-            val keeperStartupHeld = dev.forgesworn.kithmoot.session.RoomSession::class.java.getDeclaredField("keeperStartupHeld").apply { isAccessible = true }
-            try {
-                await { publicationAllowed.getBoolean(live) && !keeperStartupHeld.getBoolean(live) && fresh.room.value.roomUpdate != "updating" }
-            } catch (failure: Throwable) {
-                throw IllegalStateException("OrdinaryNewIdentityJoin publication=${publicationAllowed.getBoolean(live)} held=${keeperStartupHeld.getBoolean(live)} update=${fresh.room.value.roomUpdate} tiles=${fresh.room.value.tiles.size} guest=${fresh.guestAdmission.value != null} busy=${fresh.start.value.busy} errorPresent=${fresh.start.value.error != null} epoch=${live.epochState.value.javaClass.simpleName}", failure)
+            val joined = replacementStep("join") { ordinaryStep("ordinary-join", input, fresh, persona) }
+            check(joined.text("status") == "room-open" && fresh.room.value.roomId == id)
+            val live = RoomViewModel::class.java.getDeclaredField("session").apply { isAccessible = true }.get(fresh) as RoomSession
+            // A member can answer even if the keeper never sends "unknown".
+            // Hand off only while the update holds publication. The host still
+            // has to receive a real request for this participant in this room.
+            val allowed = RoomSession::class.java.getDeclaredField("publicationAllowed").apply { isAccessible = true }
+            replacementStep("request", fresh, live) {
+                var retried = false
+                withTimeout(45_000) {
+                    await {
+                        val phase = live.epochState.value
+                        check(phase !is RoomEpochState.Removed && phase !is RoomEpochState.Closed)
+                        if (!retried && phase is RoomEpochState.RecoveryNeeded && !phase.waitingToBeLetIn &&
+                            fresh.room.value.roomUpdate == "recovery" && !allowed.getBoolean(live)) {
+                            retried = true
+                            activityScenario.onActivity { fresh.retryRoomUpdate() }
+                        }
+                        phase is RoomEpochState.Updating && phase.epoch > 0 && !allowed.getBoolean(live)
+                    }
+                }
             }
-            return joined
+            check(fresh.room.value.selfParticipant.matches(Regex("[0-9a-f]{64}")) && fresh.room.value.selfParticipant != persona)
+            check(fresh.room.value.roomId == id && fresh.start.value.account == null)
+            return buildJsonObject {
+                put("status", "waiting-for-member")
+                put("roomSha256", digest(id))
+                put("shareUrlSha256", joined.text("shareUrlSha256"))
+                put("participantSha256", digest(fresh.room.value.selfParticipant))
+            }
+        }
+        if (name == "ordinary-confirm-admission") {
+            val room = input.text("room")
+            val participant = input.text("participantSha256")
+            val live = RoomViewModel::class.java.getDeclaredField("session").apply { isAccessible = true }.get(model) as RoomSession
+            val publicationAllowed = RoomSession::class.java.getDeclaredField("publicationAllowed").apply { isAccessible = true }
+            val keeperStartupHeld = RoomSession::class.java.getDeclaredField("keeperStartupHeld").apply { isAccessible = true }
+            replacementStep("confirm", model, live) {
+                await {
+                    val active = live.epochState.value as? RoomEpochState.Active
+                    val view = model.room.value
+                    check(model.start.value.account == null && view.roomId == room &&
+                        digest(view.selfParticipant) == participant && view.selfParticipant != persona)
+                    // The roster is collected separately from the epoch. Both
+                    // must show the replacement before the controller proceeds.
+                    active != null && active.epoch > 0 && publicationAllowed.getBoolean(live) &&
+                        !keeperStartupHeld.getBoolean(live) && view.roomUpdate !in setOf("updating", "letin") &&
+                        view.tiles.any { it.participant == view.selfParticipant } &&
+                        view.tiles.none { it.participant == persona }
+                }
+            }
+            check(model.start.value.account == null && model.room.value.roomId == room &&
+                digest(model.room.value.selfParticipant) == participant && model.room.value.selfParticipant != persona)
+            return buildJsonObject { put("status", "active"); put("snapshot", snapshot()) }
         }
         when (name) {
             "ordinary-join" -> {
@@ -1223,14 +1508,24 @@ class MixedInvitationAppTest {
             put("leaf", member.leaf); put("persona", member.persona); put("device", member.device); put("admin", member.admin)
         }) } })
     }
-    private suspend fun quiesceMetadataAttempts() {
+    private suspend fun <T : Any> withIdleMetadataTransport(action: () -> T): T {
         val runtime = app.vmlsBoxes as? VmlsRuntime
         val quiet = runtime?.let { VmlsRuntime::class.java.getDeclaredField("quiet").apply { isAccessible = true }.get(it) as java.util.concurrent.atomic.AtomicBoolean }
         val previous = quiet?.get()
-        val pending = dev.forgesworn.kithmoot.lab.MetadataObserver::class.java.getDeclaredField("pendingAttempts").apply { isAccessible = true }
+        val observer = dev.forgesworn.kithmoot.lab.MetadataObserver
+        val pending = observer.javaClass.getDeclaredField("pendingAttempts").apply { isAccessible = true }
+        val lock = observer.javaClass.getDeclaredField("lock").apply { isAccessible = true }.get(observer)
         try {
             quiet?.set(true)
-            await { pending.getInt(dev.forgesworn.kithmoot.lab.MetadataObserver) == 0 }
+            var result: T? = null
+            await {
+                // Use the observer's own monitor so a new attempt cannot race the idle check.
+                synchronized(lock) {
+                    if (pending.getInt(observer) == 0) result = action()
+                    result != null
+                }
+            }
+            return checkNotNull(result)
         } finally { if (previous != null) quiet?.set(previous) }
     }
     private class EventAuditList(private val backing: MutableList<Any>) : MutableList<Any> by backing {
@@ -1637,6 +1932,50 @@ class MixedInvitationAppTest {
         }
         require(first.second == 1) { first.third }
         return first.first
+    }
+    /** Lab read of the protected outbox: every Welcome record for one package, without requiring one (M1b lost-Welcome reply). */
+    private suspend fun adminWelcomeOutbox(boxes: VmlsBoxes, persona: String, input: JsonObject): JsonObject {
+        boxes.open(persona)
+        val host = adminEngineHost(boxes, persona)
+        val packageId = input.text("packageId").also { require(it.matches(Regex("[0-9a-f]{64}"))) }
+        val result = host.step(persona, input.text("session").hexToBytes()) { opened ->
+            val candidates = opened.outbox().filter { val d = it.destination; d is Destination.Welcome && d.packageId.toHex() == packageId }
+            val distinct = candidates.distinctBy { it.mailbox.contentToString() + it.envelope.contentToString() }
+            EngineStep(null, buildJsonObject {
+                put("packageId", packageId); put("candidateCount", candidates.size); put("distinctWelcomeCount", distinct.size)
+                put("phase", opened.phase().javaClass.simpleName); put("epoch", opened.epoch()?.toString() ?: "none")
+                distinct.singleOrNull()?.let { welcome ->
+                    put("recordId", welcome.recordId.toHex()); put("mailbox", rawBytes(welcome.mailbox)); put("envelope", rawBytes(welcome.envelope))
+                    put("envelopeSha256", Digests.sha256(welcome.envelope).toHex())
+                }
+            })
+        }
+        return (result as? Hosted.Released)?.value ?: error("The protected vault held or refused the Welcome outbox read.")
+    }
+    /** Lab read of one session's watch list: every id its rounds name at the box, by kind (M1b historical-key check). */
+    private suspend fun adminWatch(boxes: VmlsBoxes, persona: String, input: JsonObject): JsonObject {
+        boxes.open(persona)
+        val host = adminEngineHost(boxes, persona)
+        val result = host.step(persona, input.text("session").hexToBytes()) { opened ->
+            val watched = opened.watchList()
+            EngineStep(null, buildJsonObject {
+                put("phase", opened.phase().javaClass.simpleName); put("epoch", opened.epoch()?.toString() ?: "none")
+                put("ownLeaf", opened.inner.ownLeafId().toHex())
+                put("watched", buildJsonArray {
+                    watched.forEach { watch ->
+                        add(buildJsonObject {
+                            put("id", watch.mailbox.toHex())
+                            when (val kind = watch.kind) {
+                                is Watched.Kind.Mailbox -> { put("kind", "mailbox"); put("retained", kind.retained) }
+                                Watched.Kind.Welcome -> put("kind", "welcome")
+                                is Watched.Kind.Slot -> { put("kind", "slot"); put("attempt", kind.attempt) }
+                            }
+                        })
+                    }
+                })
+            })
+        }
+        return (result as? Hosted.Released)?.value ?: error("The protected vault held or refused the watch read.")
     }
     private fun rawMessageEvents(events: List<VmlsEvent>) = buildJsonArray {
         events.filterIsInstance<VmlsEvent.Message>().forEach { message ->

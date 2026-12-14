@@ -228,7 +228,7 @@ class VmlsRuntime(
     }
 
     /** The persona's engine, rebuilt when its device or rendezvous key changes. */
-    private class Engine(val device: EnrolledDevice, val rz: String, val sessions: EngineSessions, val host: SessionHost<EngineSession>, val join: EngineJoin)
+    private class Engine(val device: EnrolledDevice, val revoked: Set<String>, val rz: String, val sessions: EngineSessions, val host: SessionHost<EngineSession>, val join: EngineJoin)
     private val engines = HashMap<String, Engine>()
 
     /** One driver per persona and box, its events gathered for the round that raised them. */
@@ -912,12 +912,8 @@ class VmlsRuntime(
         val c = inspectAdminInvitation(now().toULong(), decodePrivate(authorization), revokedCredentials(persona)).also(::checkAdminInvitationInspection).context
         require(c.inviterPersona.contentEquals(trustedInviter.hexToBytes())) { "The invitation does not match the independently selected inviter." }
         val engine = engine(persona) ?: error("Vault unavailable.")
+        InvitationDevelopmentPolicy.requirePrivateReturn(c.returnRoute)
         InvitationDevelopmentPolicy.requireSingleHome(c.groupHome, c.joinerHome)
-        val returnNode = (c.returnRoute as? VmlsReturnRoute.LinkMailbox)?.node
-        if (returnNode != null) {
-            InvitationDevelopmentPolicy.requireSingleHome(c.groupHome, returnNode)
-            check(store.route(persona, returnNode.toHex()) != null) { "The return node requires its own existing authorized route." }
-        }
         require(c.joinerPersona.contentEquals(persona.hexToBytes()) && c.joinerDevice.contentEquals(engine.device.device.hexToBytes()) && c.joinerRz.contentEquals(engine.rz.hexToBytes())) { "The invitation targets a different persona, device or rendezvous key." }
         check(store.route(persona, c.joinerHome.toHex()) != null) { "The intended leaf home is not independently paired." }
         "Profile: ${c.profile}\nPolicy: ${c.policy}\nAdmin set: ${c.adminSetCommitment.toHex()}\nInviter: ${c.inviterPersona.toHex()}\nInviter device: ${c.inviterDevice.toHex()}\nInviter rendezvous: ${c.inviterRz.toHex()}\nGroup: ${c.groupId.toHex()}\nGroup home: ${c.groupHome.toHex()}\nInstallation: ${c.groupInstallation.toHex()}\nTarget persona: ${c.joinerPersona.toHex()}\nTarget device: ${c.joinerDevice.toHex()}\nTarget rendezvous: ${c.joinerRz.toHex()}\nTarget leaf home: ${c.joinerHome.toHex()}\nReturn: ${when (val route = c.returnRoute) { VmlsReturnRoute.PrivateOob -> "authenticated private OOB"; is VmlsReturnRoute.LinkMailbox -> route.node.toHex() }}\nExpires: ${c.expiresAt}\nOnly current designated device admins may Add/Remove. This grants no node storage rights."
@@ -933,12 +929,8 @@ class VmlsRuntime(
         require(inspected.context.inviterPersona.contentEquals(trustedInviter.hexToBytes()))
         val engine = engine(persona) ?: error("Vault unavailable.")
         val c = inspected.context
+        InvitationDevelopmentPolicy.requirePrivateReturn(c.returnRoute)
         InvitationDevelopmentPolicy.requireSingleHome(c.groupHome, c.joinerHome)
-        val returnNode = (c.returnRoute as? VmlsReturnRoute.LinkMailbox)?.node
-        if (returnNode != null) {
-            InvitationDevelopmentPolicy.requireSingleHome(c.groupHome, returnNode)
-            check(store.route(persona, returnNode.toHex()) != null) { "The return node requires its own existing authorized route." }
-        }
         require(c.joinerPersona.contentEquals(persona.hexToBytes()) && c.joinerDevice.contentEquals(engine.device.device.hexToBytes()) && c.joinerRz.contentEquals(engine.rz.hexToBytes()))
         check(store.route(persona, c.joinerHome.toHex()) != null) { "Pair and authorize this device at its leaf home first." }
         val id = engine.join.acceptAdminInvitation(engine.host, persona, binding(engine.device, c.joinerHome.toHex(), now()), bytes, trustedInviter.hexToBytes(), now()).released().toHex()
@@ -951,6 +943,7 @@ class VmlsRuntime(
         val out = engine.host.step(persona, session.hexToBytes()) { s ->
             check(s.inner.profile() == VmlsGroupProfile.INVITATION_ADMINS2)
             EngineStep(null, s.inner.invitationResponse(now().toULong())) }.released()
+        InvitationDevelopmentPolicy.requirePrivateExport(out.destination)
         Base64.getEncoder().encodeToString(out.envelope)
     }
     override suspend fun importPrivateAdminInvitationResponse(persona: String, session: String, authorization: String, response: String): String = rounding.withLock {
@@ -1006,7 +999,8 @@ class VmlsRuntime(
         check(!quiet.get())
         val engine = engine(persona) ?: error("Vault unavailable.")
         val raw = decodePrivate(authorization)
-        inspectAdminInvitation(now().toULong(), raw, revokedCredentials(persona)).also(::checkAdminInvitationInspection)
+        val inspected = inspectAdminInvitation(now().toULong(), raw, revokedCredentials(persona)).also(::checkAdminInvitationInspection)
+        InvitationDevelopmentPolicy.requirePrivateReturn(inspected.context.returnRoute)
         return engine.join.adminInvitationIntroduction(persona, raw, now()).use { introduction ->
             introduction.openAdminInvitationCapability(engine.sessions.platform, now().toULong(), decodePrivate(response)).use { cap -> call(engine, cap) }
         }
@@ -1146,6 +1140,71 @@ class VmlsRuntime(
         keeperOperationCurrent(external) && !quiet.get() && vault.isCurrent(ctx) &&
             (route == null || (store.route(ctx.persona, route.box) == route && link.privateInboxRouteCurrent(LinkRelayAddress.canonicalForNode(route.box), route.routeId)))
     }
+    /** A previously sealed deletion stays bound to the original permission,
+     * route and transmitting device. A true result only confirms deposit. */
+    internal suspend fun depositPrivateCredential(signer: ParticipantSigner, destination: VmlsPrivateRequestDestination,
+        permissionJson: String, retained: dev.forgesworn.kithmoot.protocol.NostrEvent, current: () -> Boolean): Boolean {
+        requireAdminInvitationPreview()
+        val persona = signer.pubkey
+        val event = retained.copy(tags = retained.tags.map { it.toList() })
+        return withContext(begun(persona)) {
+            val route = store.route(persona, destination.node) ?: return@withContext false
+            if (route.routeId != destination.routeId || route.persona != persona) return@withContext false
+            val ctx = requestContext(persona)
+            val live = workflowCurrent(ctx, { current() && signer.pubkey == persona }, currentCoroutineContext(), route)
+            if (!live()) return@withContext false
+            val permission = KeeperInboxPermissionJson.preview(permissionJson, route, destination.keeper,
+                destination.transmittingDevice, now())
+            if (permission.id != destination.permissionId || !live()) return@withContext false
+            val device = (vault.device(ctx) as? VaultResult.Ok)?.value ?: return@withContext false
+            if (device.device != destination.transmittingDevice || !live()) return@withContext false
+            VmlsCredentialSync.deposit(ctx, vault, destination, permission, keeperPrompt, event, VmlsPrivateInboxPublisher(link, now), live)
+        }
+    }
+
+    // Caller holds rounding through the protected write or deposit. Never derive
+    // storage authority from the inviter, the admin list or an untrusted permission.
+    private suspend fun verifyStorageMembers(persona: String, session: String, leaf: String, device: String,
+        destination: VmlsPrivateRequestDestination): ULong {
+        requireAdminInvitationPreview()
+        require(listOf(persona, session, leaf, device).all { MlsVault.HEX64.matches(it) } && persona != destination.keeper)
+        val room = store.room(persona, session) ?: error("Open the original private group first.")
+        check(room.box == destination.node && room.keeperIdentity == null)
+        val engine = engine(persona) ?: error("Vault unavailable.")
+        check(engine.device.device == destination.transmittingDevice)
+        return engine.host.step(persona, session.hexToBytes()) { s ->
+            check(s.phase() == Phase.Active && s.inner.profile() == VmlsGroupProfile.INVITATION_ADMINS2)
+            val roles = s.inner.getCurrentAdminRolesV1()
+            check(roles.version == 1U && roles.policy == "designated-leaf-admins/1" && roles.profile == VmlsGroupProfile.INVITATION_ADMINS2)
+            val expires = storageMemberExpiry(s.inner.members(), roles.ownLeafId.toHex(), persona, leaf, device, destination, now())
+            EngineStep(null, expires)
+        }.released()
+    }
+
+    override suspend fun prepareAdminStorageRequest(signer: ParticipantSigner, session: String, leaf: String, device: String,
+        box: String, routeId: String, expectedKeeper: String, permissionJson: String,
+        current: () -> Boolean): String {
+        requireAdminInvitationPreview()
+        val persona = signer.pubkey
+        return withContext(begun(persona)) {
+            val ctx = requestContext(persona)
+            val route = store.route(persona, box) ?: error("Select a saved Bothy route.")
+            require(route.routeId == routeId && expectedKeeper != persona)
+            val live = workflowCurrent(ctx, { current() && signer.pubkey == persona }, currentCoroutineContext(), route)
+            check(live())
+            val transmitter = (vault.device(ctx) as? VaultResult.Ok)?.value?.device ?: error("Confirm this phone first.")
+            val permit = KeeperInboxPermissionJson.preview(permissionJson, route, expectedKeeper, transmitter, now())
+            val destination = VmlsPrivateRequestDestination(routeId, LinkRelayAddress.canonicalForNode(box), box, expectedKeeper, permit.id, transmitter)
+            rounding.withLock {
+                check(live())
+                val expires = verifyStorageMembers(persona, session, leaf, device, destination)
+                val at = now()
+                val request = VmlsRevocationRequest(persona, expectedKeeper, device, listOf(session), listOf(box), at, at + VMLS_REQUEST_SECONDS)
+                requests.retainAdminStorage(ctx, request, leaf, destination) { live() && now().toULong() < expires }
+            }
+        }
+    }
+
     override suspend fun sendPrivateRequest(persona: String, signer: ParticipantSigner, key: String, box: String, permissionJson: String,
         revision: Long, current: () -> Boolean): String = withContext(begun(persona)) {
         require(signer.pubkey == persona)
@@ -1156,20 +1215,43 @@ class VmlsRuntime(
         val transmitter = (vault.device(ctx) as? VaultResult.Ok)?.value?.device ?: error("Confirm this phone's MLS device first.")
         val permit = KeeperInboxPermissionJson.preview(permissionJson, route, entry.request.keeper, transmitter, now())
         check(live()); require(entry.revision == revision)
-        val at = now(); val request = entry.request.copy(createdAt = at, expiration = at + VMLS_REQUEST_SECONDS)
-        val sent = requests.sendPrivately(ctx, signer, request, VmlsPrivateInboxTarget(route, entry.request.keeper, permit), keeperPrompt,
-            VmlsPrivateInboxPublisher(link, now), live, resend = entry.attempted, expectedRevision = revision)
-        check(live()); if (sent) markRequested(persona, request)
+        // Retrying an unconfirmed private deposit must keep the original
+        // timestamp, destination, permission and exact encrypted bytes. A
+        // separate explicit switch from a public attempt starts a new send.
+        val retry = entry.privateDestination != null && entry.attempted
+        val at = now()
+        val request = if (retry || entry.adminStorageLeaf != null) entry.request else entry.request.copy(createdAt = at, expiration = at + VMLS_REQUEST_SECONDS)
+        if (retry) {
+            require(entry.privateDestination == VmlsPrivateRequestDestination(route.routeId,
+                LinkRelayAddress.canonicalForNode(route.box), route.box, entry.request.keeper, permit.id, transmitter)) {
+                "Select the original private route and permission to retry."
+            }
+            check(entry.sent || entry.privateWrap != null) { "No encrypted copy was retained. Start a new request." }
+        }
+        suspend fun deposit(valid: () -> Boolean) = requests.sendPrivately(ctx, signer, request,
+            VmlsPrivateInboxTarget(route, entry.request.keeper, permit), keeperPrompt,
+            VmlsPrivateInboxPublisher(link, now), valid, resend = entry.attempted && !retry,
+            expectedRevision = revision, verifiedStorageLeaf = entry.adminStorageLeaf)
+        val sent = if (entry.adminStorageLeaf == null) deposit(live) else rounding.withLock {
+            val destination = requireNotNull(entry.privateDestination)
+            require(destination.permissionId == permit.id && destination.node == route.box &&
+                destination.routeId == route.routeId && destination.transmittingDevice == transmitter)
+            check(live())
+            val expires = verifyStorageMembers(persona, request.sessions.single(), entry.adminStorageLeaf, request.device, destination)
+            deposit { live() && signer.pubkey == persona && now().toULong() < expires }
+        }
+        check(live())
+        if (sent && entry.adminStorageLeaf == null) markRequested(persona, request)
         val book = requests.entries(ctx)
         synchronized(this) { requestBooks[persona] = book }; publishRooms()
         if (sent) "Selected Bothy ACKed the private request; keeper receipt or action is not confirmed."
-        else "Private attempt is unconfirmed. An explicit retry creates a fresh envelope; no public fallback was used."
+        else "Private attempt is unconfirmed. Retry with the same encrypted request and permission. No public fallback was used."
     }
     override suspend fun sendPublicRequest(persona: String, signer: ParticipantSigner, key: String, revision: Long, current: () -> Boolean): String = withContext(begun(persona)) {
         require(signer.pubkey == persona)
         val ctx = requestContext(persona); val live = workflowCurrent(ctx, current, currentCoroutineContext())
         check(live()); val entry = requests.entries(ctx).outbox[key] ?: error("Request no longer retained.")
-        require(entry.revision == revision)
+        require(entry.revision == revision && entry.adminStorageLeaf == null) { "Private group storage requests cannot use public relays." }
         val at = now(); val request = entry.request.copy(createdAt = at, expiration = at + VMLS_REQUEST_SECONDS)
         val guarded = object : ParticipantSigner by signer {
             override suspend fun nip44Encrypt(peer: String, plaintext: String): String { check(live()); return signer.nip44Encrypt(peer, plaintext).also { check(live()) } }
@@ -2618,20 +2700,26 @@ class VmlsRuntime(
     /** Null while the persona lacks a witness-confirmed vault, an enrolled device or a rendezvous key. */
     private suspend fun engine(persona: String): Engine? {
         if (need(persona) != null) return null
-        val device = (vault.device(vault.sessionContext(PRINCIPAL, persona)) as? VaultResult.Ok)?.value ?: return null
+        val ctx = vault.sessionContext(PRINCIPAL, persona)
         val rz = rendezvousKey(persona) ?: return null
+        val (device, revoked) = (vault.engineIdentity(ctx) as? VaultResult.Ok)?.value ?: return null
         synchronized(this) {
+            if (!vault.isCurrent(ctx)) return null
             engines[persona]?.let { kept ->
-                if (kept.device == device && kept.rz == rz) return kept
+                if (kept.device == device && kept.rz == rz && kept.revoked == revoked &&
+                    device.credentialId !in revoked) return kept
+                engines.remove(persona)
                 kept.host.closeAll()
                 ownDevices.remove(persona)
                 drivers.keys.removeAll { it.startsWith("$persona:") }
                 live.keys.removeAll { it.startsWith("$persona:") }
             }
-            val sessions = EngineSessions(device.device.hexToBytes(), rz.hexToBytes(), invitationAccess = invitationAccess)
+            if (device.credentialId in revoked) return null
+            val sessions = EngineSessions(device.device.hexToBytes(), rz.hexToBytes(), invitationAccess = invitationAccess,
+                revokedCredentialIds = revoked.map { it.hexToBytes() })
             val host = SessionHost(vault, sessions)
             val join = EngineJoin(vault, sessions, PRINCIPAL, prompt, clock = now) { rendezvous(persona) }
-            return Engine(device, rz, sessions, host, join).also { engines[persona] = it }
+            return Engine(device, revoked, rz, sessions, host, join).also { engines[persona] = it }
         }
     }
 
