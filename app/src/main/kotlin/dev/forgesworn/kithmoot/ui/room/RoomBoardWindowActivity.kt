@@ -36,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.board.RoomBoard
 import dev.forgesworn.kithmoot.ui.RoomViewModel
 import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
+import dev.forgesworn.kithmoot.ui.theme.Appearance
+import dev.forgesworn.kithmoot.ui.theme.Palette
 import dev.forgesworn.kithmoot.ui.theme.TextSize
 import java.lang.ref.WeakReference
 import java.util.UUID
@@ -59,7 +61,7 @@ class RoomBoardWindowActivity : ComponentActivity() {
         setRecentsScreenshotEnabled(false)
         enableEdgeToEdge()
         setContent {
-            KithMootTheme(textScale = TextSize.load(this).scale) {
+            KithMootTheme(textScale = TextSize.load(this).scale, appearance = Appearance.load(this), palette = Palette.load(this)) {
                 BoardWindow(owner, selected.board)
             }
         }

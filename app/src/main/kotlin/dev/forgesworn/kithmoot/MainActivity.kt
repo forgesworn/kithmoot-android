@@ -15,6 +15,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import dev.forgesworn.kithmoot.ui.theme.LocalTextSizeSetting
+import dev.forgesworn.kithmoot.ui.theme.Appearance
+import dev.forgesworn.kithmoot.ui.theme.AppearanceSetting
+import dev.forgesworn.kithmoot.ui.theme.LocalAppearanceSetting
+import dev.forgesworn.kithmoot.ui.theme.Palette
 import dev.forgesworn.kithmoot.ui.theme.TextSize
 import dev.forgesworn.kithmoot.ui.theme.TextSizeSetting
 import dev.forgesworn.kithmoot.ui.room.NodeJoinDialog
@@ -164,8 +168,15 @@ class MainActivity : ComponentActivity() {
         setContent {
             var textSize by remember { mutableStateOf(TextSize.load(this)) }
             val textSetting = remember(textSize) { TextSizeSetting(textSize) { chosen -> TextSize.save(this, chosen); textSize = chosen } }
-            KithMootTheme(textScale = textSize.scale) {
-              CompositionLocalProvider(LocalTextSizeSetting provides textSetting) {
+            var appearance by remember { mutableStateOf(Appearance.load(this)) }
+            var palette by remember { mutableStateOf(Palette.load(this)) }
+            val appearanceSetting = remember(appearance, palette) {
+                AppearanceSetting(appearance, palette,
+                    { chosen -> Appearance.save(this, chosen); appearance = chosen },
+                    { chosen -> Palette.save(this, chosen); palette = chosen })
+            }
+            KithMootTheme(textScale = textSize.scale, appearance = appearance, palette = palette) {
+              CompositionLocalProvider(LocalTextSizeSetting provides textSetting, LocalAppearanceSetting provides appearanceSetting) {
                 val model = roomModel
                 val spryPairing by model.spryPairingRequest.collectAsState()
                 val spryBusy by model.spryPairingBusy.collectAsState()

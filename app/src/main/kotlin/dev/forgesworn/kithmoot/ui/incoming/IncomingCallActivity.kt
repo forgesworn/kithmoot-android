@@ -17,7 +17,10 @@ import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.notifications.IncomingCallActionReceiver
 import dev.forgesworn.kithmoot.notifications.IncomingCallRinger
 import dev.forgesworn.kithmoot.ui.room.callerLabel
+import dev.forgesworn.kithmoot.ui.theme.Appearance
 import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
+import dev.forgesworn.kithmoot.ui.theme.Palette
+import dev.forgesworn.kithmoot.ui.theme.TextSize
 
 /**
  * The full-screen intent target for a ringing call: shown over the lock
@@ -50,7 +53,7 @@ class IncomingCallActivity : ComponentActivity() {
         readExtras(intent)
 
         setContent {
-            KithMootTheme {
+            KithMootTheme(textScale = TextSize.load(this).scale, appearance = Appearance.load(this), palette = Palette.load(this)) {
                 val active by IncomingCallRinger.active.collectAsState()
                 LaunchedEffect(active) {
                     val current = active
