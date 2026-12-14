@@ -3,9 +3,10 @@ package dev.forgesworn.kithmoot.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // Resolved from app/src/test/resources/theme/tokens.json (the web app's token
-// file, vendored). ThemeTokensTest fails if a value here drifts from it, so a
-// stale copy cannot ship. Do not edit by hand; regenerate with the web
-// checkout's scripts/theme-tokens.mjs --kotlin.
+// file, vendored) by a one-off script that follows the web's own resolution;
+// the web checkout's generator is to take this file over. ThemeTokensTest
+// fails if a value here drifts from the token file, so a stale copy cannot
+// ship. Do not edit by hand.
 //
 // One object per combination that can be on screen: the four themes, dark and
 // light again with the system's "high contrast text" bump (MoreContrast), each

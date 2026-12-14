@@ -101,7 +101,7 @@ class IncomingCallActivity : ComponentActivity() {
 
 /**
  * The ring screen (design-calm-shell 6.5): what is ringing, who, and where,
- * then Decline in red and Answer in green, 72 dp each. Answer goes straight
+ * then Decline in the danger colour and Answer in the live colour (and each says its word), 72 dp each. Answer goes straight
  * in with the microphone on and the camera off.
  */
 @Composable

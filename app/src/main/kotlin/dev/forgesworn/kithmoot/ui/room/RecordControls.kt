@@ -16,7 +16,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import dev.forgesworn.kithmoot.ui.theme.kithMoot
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,7 +64,7 @@ internal fun RecordControls(
     }
 }
 
-/** A red dot in a ring: the record button everybody already knows. */
+/** A dot in a ring: the record button everybody already knows. The dot is the theme's danger ink, which holds 3:1 on every ground. */
 @Composable
 private fun RecordButton(enabled: Boolean, onClick: () -> Unit) {
     IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Record call" }) {
@@ -74,7 +73,7 @@ private fun RecordButton(enabled: Boolean, onClick: () -> Unit) {
                 .border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.size(18.dp).background(MaterialTheme.kithMoot.dangerFill, CircleShape))
+            Box(Modifier.size(18.dp).background(MaterialTheme.colorScheme.error, CircleShape))
         }
     }
 }

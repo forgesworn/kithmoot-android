@@ -34,8 +34,8 @@ import androidx.core.view.WindowCompat
  * @property agent the ink of the "Agent" label, always inside an outlined pill.
  * @property ok call on, checked, and [onLive] the ink on a fill of it.
  * @property warn the amber stage of a self-destruct countdown, with [onWarn]
- * on it; it stays amber because the stage is told by its colour as well as its
- * words.
+ * on it; the stage is told by its colour as well as its words, and the colour
+ * vision palette turns the amber to yellow.
  * @property dangerFill a destructive fill (hang up, record) with [onDangerFill]
  * on it.
  * @property speakInk the ink of the speaking trace; [tileBg] the ground of a
