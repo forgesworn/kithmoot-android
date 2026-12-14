@@ -1,3 +1,12 @@
+## 0.6.251 (274) — Call audio and display choices
+
+When a call reconnects, KithMoot silences the old audio before playing
+the replacement. New audio waits for your listening and volume settings.
+
+In **Settings → Display**, choose a light, dark or high contrast theme
+and try the colour vision palette. A speaking icon and two lines for
+names make it easier to follow a busy call.
+
 ## 0.6.250 (273) — Recover chat sooner after a disconnect
 
 If your connection drops while you’re sending a message, KithMoot can retry

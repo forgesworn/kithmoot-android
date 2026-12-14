@@ -1140,7 +1140,15 @@ class WebRtcEngine(
         // Read outside the engine lock by `capCamera`; written under it.
         private val senders = java.util.concurrent.ConcurrentHashMap<String, RtpSender>()
         private val received = ReceivedTracks<MediaStreamTrack>(
-            retain = { id, track -> if (track is VideoTrack) RetainedVideoTrack.retain(track, id) else track },
+            retain = { id, track ->
+                when (track) {
+                    is VideoTrack -> RetainedVideoTrack.retain(track, id)
+                    // A new receiver starts enabled, even while an old connection
+                    // is still playing. Only the room mix may open this track.
+                    is AudioTrack -> track.apply { setEnabled(false) }
+                    else -> track
+                }
+            },
             release = { track -> if (track is RetainedVideoTrack) track.dispose() },
             sameSource = { held, incoming ->
                 held === incoming || held is RetainedVideoTrack && incoming is VideoTrack && held.refersTo(incoming)
