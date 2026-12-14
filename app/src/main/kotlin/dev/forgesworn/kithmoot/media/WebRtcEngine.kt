@@ -329,6 +329,19 @@ class WebRtcEngine(
         )
         audioDevice = JavaAudioDeviceModule.builder(context.applicationContext)
             .setSampleRate(48_000)
+            .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                override fun onWebRtcAudioRecordInitError(message: String?) {
+                    // See repairRecorderInit: without this, one failed open silences the microphone until the app restarts.
+                    val repaired = repairRecorderInit(audioDevice.audioInput)
+                    Log.w("KithMootMedia", "microphone recorder did not open repaired=$repaired reason=${message?.take(80)}")
+                }
+                override fun onWebRtcAudioRecordStartError(code: JavaAudioDeviceModule.AudioRecordStartErrorCode?, message: String?) {
+                    Log.w("KithMootMedia", "microphone recorder did not start code=$code reason=${message?.take(80)}")
+                }
+                override fun onWebRtcAudioRecordError(message: String?) {
+                    Log.w("KithMootMedia", "microphone recorder error reason=${message?.take(80)}")
+                }
+            })
             .setAudioRecordStateCallback(object : JavaAudioDeviceModule.AudioRecordStateCallback {
                 override fun onWebRtcAudioRecordStart() { microphoneRecorderRunning = true }
                 override fun onWebRtcAudioRecordStop() { microphoneRecorderRunning = false }
