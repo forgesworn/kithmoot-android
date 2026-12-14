@@ -120,4 +120,12 @@ class CallControlTest {
         // What the rebuild leaves behind: no engine, no fault, a build under way.
         assertEquals(JoinDecision.WhenReady, joinDecision(onCall = false, changing = false, mediaReady = false, mediaStarting = true, mediaFault = null))
     }
+
+    @Test fun joinAsksAgainForANodeCallThatCouldNotBeBuilt() {
+        // The node was out of reach when the app came back; Join used to be refused until the room was reopened.
+        assertTrue(nodeCallMayRetry(failedInThisRoom = true, hasEngine = false, building = false))
+        assertFalse(nodeCallMayRetry(failedInThisRoom = false, hasEngine = false, building = false))
+        assertFalse(nodeCallMayRetry(failedInThisRoom = true, hasEngine = true, building = false))
+        assertFalse(nodeCallMayRetry(failedInThisRoom = true, hasEngine = false, building = true))
+    }
 }
