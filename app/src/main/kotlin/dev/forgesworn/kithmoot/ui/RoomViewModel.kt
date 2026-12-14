@@ -9007,10 +9007,16 @@ class RoomViewModel @JvmOverloads constructor(
         val media = engine
         if (!dev.forgesworn.kithmoot.ui.room.nodeCallNeedsRebuilding(session === live && live.nodeRoom != null,
                 managed?.ended == true, media != null && managed?.engine === media)) return false
+        // The build that made this engine has not quite let go, and no other can start until it has.
+        if (mediaBuild.inFlight) return false
         val wasOnCall = _room.value.onCall
         Log.i(JOIN_LOG, "node call ended itself onCall=$wasOnCall; rebuilding")
         if (wasOnCall) leaveCall()
         stopNativeRecording()
+        // Everything that watches the old engine goes with it. Left running, it
+        // would go on writing that engine's empty pictures over the new one's.
+        opening?.cancel()
+        opening = null
         engine?.let(::disposeRoomMedia)
         engine = null
         _videos.value = emptyMap()
