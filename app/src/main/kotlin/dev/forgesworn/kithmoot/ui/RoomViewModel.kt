@@ -257,6 +257,7 @@ import dev.forgesworn.kithmoot.media.SharedPreferencesVolumeStore
 import dev.forgesworn.kithmoot.media.WebRtcEngine
 import dev.forgesworn.kithmoot.media.resolveRemoteByRole
 import dev.forgesworn.kithmoot.media.roleKey
+import dev.forgesworn.kithmoot.media.remoteAudioPlayback
 import dev.forgesworn.kithmoot.media.shouldPlayRemoteAudio
 import dev.forgesworn.kithmoot.protocol.JoinUrlException
 import dev.forgesworn.kithmoot.protocol.InvitationPayload
@@ -9256,6 +9257,7 @@ class RoomViewModel @JvmOverloads constructor(
             }
             launch { dev.forgesworn.kithmoot.telecom.CallTelecom.audio.collect { media.audioRouting.handToTelecom(it) } }
             launch {
+                val receivers = remoteAudioPlayback()
                 val mixAndVolume = combine(_room.map { it.roomMix }.distinctUntilChanged(), personalVolumeChanged, ::Pair)
                 val playback = combine(live.localRoles, media.output, ::Pair)
                 combine(media.remoteTracks, live.participants, playback, callHeld, meetingState) { remote, people, (roles, output), held, meeting ->
@@ -9274,16 +9276,15 @@ class RoomViewModel @JvmOverloads constructor(
                         PlaybackInput(audio, play, participant, source)
                     }
                 }.combine(mixAndVolume) { (output, inputs), (mix, _) -> Triple(output, inputs, mix) }.collect { (output, inputs, mix) ->
+                    if (media.output.value !== output || !media.callActive) return@collect
                     val activeMix = mix?.takeIf { it.scope.call == live.currentCall()?.id }
-                    val decisions = inputs.map { input ->
+                    val recording = mutableMapOf<AudioTrack, Double>()
+                    receivers.apply(inputs.map { input ->
+                        if (!input.play) return@map input.track to null
                         val personal = input.participant?.let(callVolume::gainFor)?.toDouble() ?: 1.0
-                        val playback = activeMix?.playbackGain(input.source, personal) ?: personal
-                        runCatching {
-                            input.track.setEnabled(input.play)
-                            input.track.setVolume(playback)
-                        }
-                        Triple(input.track, input.play, personal)
-                    }
+                        recording[input.track] = personal
+                        input.track to (activeMix?.playbackGain(input.source, personal) ?: personal)
+                    })
                     media.playbackApplied(output)
                     // The recording uses this original call's authorised
                     // playback sources, including hold/monitor/meeting gates.
@@ -9291,7 +9292,7 @@ class RoomViewModel @JvmOverloads constructor(
                     // WebRtcEngine before its recording callback.
                     val compatible = !live.requiresLiveRecordingWarnings || live.currentCall()?.id?.let(live::liveRecordingCompatible)==true
                     runCatching { media.setRecordingInputs(
-                        if(compatible)decisions.filter { it.second }.associate { it.first to it.third } else emptyMap(),
+                        if (compatible) recording else emptyMap(),
                         localAllowed = compatible && media.callActive && !callHeld.value &&
                             meetingAllows(meetingState.value.meeting, who.participant),
                     ) }.onFailure { stopNativeRecording(); note("Recording stopped: ${it.message ?: "audio capture failed"}") }
