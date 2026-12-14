@@ -266,6 +266,7 @@ private fun CompositionPreview(preview: ScreenRedactionPreview, tiles: List<Scre
     )
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(width.dp, height.dp)) {
+            // The ground behind a picture of the screen: fixed, not themed.
             drawRect(Color(0xff131313))
             val scaleX = size.width / picture.width
             val scaleY = size.height / picture.height

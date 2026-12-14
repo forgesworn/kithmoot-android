@@ -254,6 +254,8 @@ class FrameCompositor(
         onFacePrivacyStatus(mode, message)
     }
 
+    // Fixed artwork, not a colour of this phone's look: this frame is published to
+    // the other people on the call, so nothing the person chose here may reach it.
     private fun drawAvatar(canvas: Canvas, wanted: WorkingSize) {
         canvas.drawColor(0xFF101820.toInt())
         val height = wanted.outHeight * 0.8f

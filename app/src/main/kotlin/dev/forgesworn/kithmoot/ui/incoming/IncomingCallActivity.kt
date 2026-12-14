@@ -19,6 +19,7 @@ import dev.forgesworn.kithmoot.notifications.IncomingCallRinger
 import dev.forgesworn.kithmoot.ui.room.callerLabel
 import dev.forgesworn.kithmoot.ui.theme.Appearance
 import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
+import dev.forgesworn.kithmoot.ui.theme.kithMoot
 import dev.forgesworn.kithmoot.ui.theme.Palette
 import dev.forgesworn.kithmoot.ui.theme.TextSize
 
@@ -123,8 +124,9 @@ private fun IncomingCallScreen(roomName: String, callerLabel: String, onAnswer: 
             }
             Column(Modifier.padding(bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    RingButton("Decline", Icons.Filled.CallEnd, androidx.compose.ui.graphics.Color(0xFFC62828), onDecline)
-                    RingButton("Answer", Icons.Filled.Call, androidx.compose.ui.graphics.Color(0xFF2E7D32), onAnswer)
+                    // Both buttons say their word as well as showing a colour.
+                    RingButton("Decline", Icons.Filled.CallEnd, MaterialTheme.kithMoot.dangerFill, MaterialTheme.kithMoot.onDangerFill, onDecline)
+                    RingButton("Answer", Icons.Filled.Call, MaterialTheme.kithMoot.ok, MaterialTheme.kithMoot.onLive, onAnswer)
                 }
                 androidx.compose.material3.TextButton(onClick = onJoinWithoutAudio) { Text("Join without audio") }
             }
@@ -133,13 +135,14 @@ private fun IncomingCallScreen(roomName: String, callerLabel: String, onAnswer: 
 }
 
 @Composable
-private fun RingButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, colour: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
+private fun RingButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, colour: androidx.compose.ui.graphics.Color,
+    ink: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         androidx.compose.material3.FilledIconButton(
             onClick = onClick,
             modifier = Modifier.size(72.dp),
             colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(containerColor = colour,
-                contentColor = androidx.compose.ui.graphics.Color.White),
+                contentColor = ink),
         ) { androidx.compose.material3.Icon(icon, contentDescription = label, modifier = Modifier.size(32.dp)) }
         Spacer(Modifier.height(8.dp))
         Text(label, style = MaterialTheme.typography.labelLarge)

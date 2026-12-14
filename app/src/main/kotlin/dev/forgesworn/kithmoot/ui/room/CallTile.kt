@@ -33,11 +33,13 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import dev.forgesworn.kithmoot.ui.theme.kithMoot
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -228,8 +230,8 @@ internal fun CallTile(
         }
         Modifier.size(width.dp, height.dp)
     } ?: Modifier
-    val border = if (cue.solidLabel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.18f)
-    val card = Modifier.background(Color(0xFF1B1B1F), shape).border(cue.borderWidth, border, shape)
+    val border = if (cue.solidLabel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    val card = Modifier.background(MaterialTheme.kithMoot.tileBg, shape).border(cue.borderWidth, border, shape)
     var tileBounds by remember { mutableStateOf(IntSize.Zero) }
     // Draw the card and label on the same rectangle as the camera. The portrait
     // thumbnail already uses that rectangle as its size, even during a turn.
@@ -338,6 +340,7 @@ internal fun CallTile(
                         context.micMuted else tile.micMuted,
                     silenced = tile.isSilencedForYou,
                     solid = cue.solidLabel,
+                    speaking = speaking,
                     compact = !large,
                     narrowThumbnail = narrowThumbnail,
                     clickLabel = if (tile.isSelf && context.microphoneGate != null) "My microphone settings" else "Who this is and their volume",
@@ -400,7 +403,7 @@ private fun Initials(tile: ParticipantTile, name: String, profile: PublicProfile
             if (status != null) {
                 Spacer(Modifier.height(12.dp))
                 Text(status, modifier = Modifier.padding(horizontal = 8.dp), textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.8f))
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -417,6 +420,7 @@ private fun NameLabel(
     muted: Boolean,
     silenced: Boolean,
     solid: Boolean,
+    speaking: Boolean,
     compact: Boolean,
     narrowThumbnail: Boolean,
     clickLabel: String,
@@ -434,13 +438,15 @@ private fun NameLabel(
     ) {
         Row(if (audio != null) Modifier.fillMaxWidth() else Modifier, verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            // A shape as well as the solid label and the thick border, so nobody has to tell colours apart; TalkBack has "Speaking" on the tile.
+            if (speaking) Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = content, modifier = Modifier.size(16.dp))
             if (!narrowThumbnail && muted) Icon(Icons.Filled.MicOff, "Muted", tint = content, modifier = Modifier.size(16.dp))
             if (!narrowThumbnail && silenced) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Silenced for you", tint = content, modifier = Modifier.size(16.dp))
             Column(if (audio != null) Modifier.weight(1f) else Modifier) {
                 Text(
                     name,
                     style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
-                    color = content, maxLines = if (narrowThumbnail) 2 else 1, overflow = TextOverflow.Ellipsis,
+                    color = content, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 if (detail != null) Text(detail, style = MaterialTheme.typography.labelSmall, color = content.copy(alpha = 0.85f), maxLines = 1)
             }
@@ -505,12 +511,16 @@ internal fun AudioStageParticipant(
     ) {
         ProfileAvatar(tile.participant, name, context.profiles[tile.participant], Modifier.size(38.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                if (tile.isSelf) "You" else name,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                // The border colour is not the only cue: speaking has a shape too.
+                if (speaking) Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                Text(
+                    if (tile.isSelf) "You" else name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (onStage) TileMicrophone(tile, context, textColor = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)

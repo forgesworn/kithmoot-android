@@ -16,17 +16,14 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import dev.forgesworn.kithmoot.ui.theme.kithMoot
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-
-/** The red of a record button, the same on light and dark. */
-internal val RecordRed = Color(0xFFE53935)
 
 /**
  * Record, pause and stop as one short row of round buttons, beside the
@@ -60,7 +57,7 @@ internal fun RecordControls(
                     )
                 }
                 IconButton(onClick = onStop) {
-                    Icon(Icons.Filled.Stop, contentDescription = "Stop recording", tint = RecordRed)
+                    Icon(Icons.Filled.Stop, contentDescription = "Stop recording", tint = MaterialTheme.colorScheme.error)
                 }
             }
             else -> RecordButton(enabled = !stopPending, onClick = onRecord)
@@ -77,7 +74,7 @@ private fun RecordButton(enabled: Boolean, onClick: () -> Unit) {
                 .border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.size(18.dp).background(RecordRed, CircleShape))
+            Box(Modifier.size(18.dp).background(MaterialTheme.kithMoot.dangerFill, CircleShape))
         }
     }
 }

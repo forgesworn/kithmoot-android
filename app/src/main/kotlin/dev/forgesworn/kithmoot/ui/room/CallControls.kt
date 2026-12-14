@@ -57,6 +57,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import dev.forgesworn.kithmoot.ui.theme.kithMoot
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -316,7 +317,7 @@ private fun CallControlButton(
         ControlTone.PLAIN -> scheme.surfaceContainerHighest to scheme.onSurface
         ControlTone.ACTIVE -> scheme.primary to scheme.onPrimary
         ControlTone.WARNING -> scheme.error to scheme.onError
-        ControlTone.END -> androidx.compose.ui.graphics.Color(0xFFD32F2F) to androidx.compose.ui.graphics.Color.White
+        ControlTone.END -> MaterialTheme.kithMoot.dangerFill to MaterialTheme.kithMoot.onDangerFill
     }
     Column(
         modifier
