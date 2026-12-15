@@ -113,6 +113,26 @@ class AskFirstStorageTest {
         assertFailsWith<IllegalArgumentException> { member.withAskFirstLink(groupLink, held) }
     }
 
+    @Test fun `a room changed to asking is saved, read back from the store and shared, even after its old link was retired`() {
+        val groupLink = encodeInvitationUrl(base, RoomInvitation(ByteArray(32) { 4 }, keeper, persistent = true), relays, name = "Grove")
+        val storage = MemoryStorage()
+        val rooms = RoomRepository(storage)
+        // The keeper's retirement of the old link can land before its new link: the room is shared again.
+        rooms.save(SavedRoom.create(original, who, groupLink, relays, "Grove", now, null, keeper).invitationRetired())
+        val url = assertNotNull(assertNotNull(rooms.get(roomId)).askFirstLinkUrl(ByteArray(32) { 5 }.toHex()))
+        assertNotNull(rooms.update(roomId) { it.withAskFirstLink(url, OwnerApprovedRoomEpoch(RoomEpoch(1, k1), now - day, desk = true)) })
+
+        val read = assertNotNull(RoomRepository(storage).get(roomId))
+        assertEquals(url, read.joinUrl)
+        assertFalse(read.retired)
+        assertTrue(assertNotNull(read.ownerApprovedEpoch).desk)
+        assertTrue(read.ownerApprovedProvisional)
+        assertTrue(read.keepsAskFirstLink(url))
+        assertEquals(roomId, rooms.findInvitation(url)?.id)
+        // Its old link no longer finds it.
+        assertNull(rooms.findInvitation(groupLink))
+    }
+
     @Test fun `the keeper's own link, already kept, is kept as the keeper wrote it`() {
         val written = askingLink()
         val before = SavedRoom.create(original, who, written, relays, "Grove", now, null, keeper,

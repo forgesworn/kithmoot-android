@@ -14905,7 +14905,7 @@ class RoomViewModel @JvmOverloads constructor(
             delay(KEEPER_DOOR_GRACE_MS)
             if (roomWork === work && work.keeperDoor.value == null) { keeperSilentWork = work; refreshAskFirst(work) }
         }
-        scope.launch { work.knocks.collect { cards -> _room.update { if (roomWork === work) it.copy(knockCards = cards) else it } } }
+        scope.launch { work.knocks.collect { showKnockCards(work) } }
         scope.launch {
             combine(work.keeperLink.filterNotNull(), live.epochState) { link, _ -> link }.collect { link ->
                 if (roomWork === work) adoptKeeperLink(roomId, live, link)
@@ -14993,13 +14993,23 @@ class RoomViewModel @JvmOverloads constructor(
         refreshAskFirst(work)
     }
 
-    /** An admin answered a keeper's knock card: Let in, or Not now. */
+    /** Knock cards answered here and on their way: hidden, so one tap is one answer. */
+    private val answeringKnocks: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+
+    private fun showKnockCards(work: RoomWork) {
+        _room.update { if (roomWork === work) it.copy(knockCards = work.knocks.value.filterNot { card -> card.id in answeringKnocks }) else it }
+    }
+
+    /** An admin answered a keeper's knock card: Let in, or Not now. A card whose answer did not go comes back. */
     fun answerKnock(id: String, letIn: Boolean) {
         val work = roomWork ?: return
+        if (!answeringKnocks.add(id)) return
+        showKnockCards(work)
         viewModelScope.launch(Dispatchers.IO) {
             try { work.answerKnock(id, letIn) }
             catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) { _room.update { it.copy(notice = error.message ?: "Your answer didn’t reach the room. Try again.") } }
+            finally { answeringKnocks.remove(id); showKnockCards(work) }
         }
     }
 

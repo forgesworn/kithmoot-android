@@ -92,6 +92,17 @@ class PrivacyJourneyTest {
     }
 
     @Test
+    fun aKeeperThatDidNotChangeSaysWhatToDoAndTheSwitchCanBeTurnedAgain() {
+        val failed = keeper(KeeperAskFirst(off0, admin = true, failed = KEEPER_DID_NOT_ANSWER))
+        assertFalse(failed.ready)
+        val toggle = failed.toggle!!
+        assertEquals(StepSwitchStatus.FAILED, toggle.status)
+        assertTrue(toggle.enabled)
+        assertFalse(toggle.checked)
+        assertEquals(KEEPER_DID_NOT_ANSWER, toggle.note)
+    }
+
+    @Test
     fun theSwitchWaitsForTheKeepersSignedWordThenTheLevelIsMet() {
         val pending = keeper(KeeperAskFirst(off0, admin = true, pendingTo = true))
         assertFalse(pending.ready)
