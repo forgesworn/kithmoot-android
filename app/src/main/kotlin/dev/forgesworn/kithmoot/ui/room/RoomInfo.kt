@@ -131,6 +131,13 @@ internal data class RoomPrivacyCheck(val label: String, val points: Int, val max
 
 internal data class RoomPrivacyRoutes(val relays: PrivacyRoute, val files: PrivacyRoute, val call: CallPrivacy)
 
+/** The Settings page that holds a room dial step's fix, where the fix lives in Settings. */
+internal fun privacySettingsPage(action: PrivacyAction): dev.forgesworn.kithmoot.ui.settings.SettingsPage? = when (action) {
+    PrivacyAction.PairNode -> dev.forgesworn.kithmoot.ui.settings.SettingsPage.NODE
+    PrivacyAction.Calls, PrivacyAction.CallRelays -> dev.forgesworn.kithmoot.ui.settings.SettingsPage.CALLS
+    else -> null
+}
+
 /** The room's messages go over its selected Bothy. */
 internal fun usesBothyRoute(state: RoomState, privateFileRoute: Boolean): Boolean =
     privateFileRoute && state.roomRelayUrls.isNotEmpty() && state.roomRelayUrls.all { LinkRelayAddress.canonical(it) != null } && state.lane != Lane.SHELTERED
@@ -291,6 +298,8 @@ internal fun RoomInfo(
     milestones: List<PrivacyMilestone>,
     deliveryReceipts: Boolean,
     onDeliveryReceipts: ((Boolean) -> Unit)?,
+    /** Opens a page of the app's Settings, leaving the room running; null where there is no way there. */
+    onOpenSettings: ((dev.forgesworn.kithmoot.ui.settings.SettingsPage) -> Unit)? = null,
 ) {
     val preview = rememberSaveable(state.roomId) { mutableStateOf<Int?>(null) }
     val level = privacyLevel(milestones)
@@ -320,10 +329,13 @@ internal fun RoomInfo(
                 RoomInfoPage.INVITE -> Unit
                 RoomInfoPage.PRIVACY -> {
                     // Only real controls: Move room to your node sits at the top of the details,
-                    // Replace this room's shared key on the invite page.
+                    // Replace this room's shared key on the invite page, and the rest in Settings.
                     val actions = buildMap {
                         if (state.canMoveRoomToNode) put(PrivacyAction.MoveRoom, showDetails)
                         if (onInvite != null && state.canRecoverExposedLink) put(PrivacyAction.ReplaceKey, onInvite)
+                        if (onOpenSettings != null) for (action in PrivacyAction.entries) {
+                            privacySettingsPage(action)?.let { settings -> put(action) { onOpenSettings(settings) } }
+                        }
                     }
                     PrivacyDial(milestones, room = true, actions = actions, preview = preview) { action, pin ->
                         if (action == PrivacyAction.Messages && onDeliveryReceipts != null) {

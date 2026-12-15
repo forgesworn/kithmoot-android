@@ -77,8 +77,10 @@ class PrivacyJourneyTest {
         assertEquals("This phone asks you before letting anyone in. Other members’ devices answer the link too and may let people straight in.", phone.observed)
         assertEquals("Only the person who made this room can change who can join.", phone.step)
         assertNull(phone.action)
-        assertEquals("To approve everyone who joins, pair your KithMoot node in Settings, then move this room to it.",
-            room(RoomPrivacyPowers(RoomDoor.WALK_IN, maker = true))[1].step)
+        val pair = room(RoomPrivacyPowers(RoomDoor.WALK_IN, maker = true))[1]
+        assertEquals("To approve everyone who joins, pair your KithMoot node, then move this room to it.", pair.step)
+        assertEquals(PrivacyAction.PairNode, pair.action)
+        assertEquals("Pair your node", pair.actionLabel)
         val move = room(RoomPrivacyPowers(RoomDoor.WALK_IN, maker = true, move = true))[1]
         assertEquals(PrivacyAction.MoveRoom, move.action)
         assertEquals("Move room to your node", move.actionLabel)
@@ -108,15 +110,32 @@ class PrivacyJourneyTest {
         assertEquals(PrivacyAction.MoveRoom, mover[7].action)
         // The maker without a paired node is told how, never that only the maker can.
         val unpaired = room(RoomPrivacyPowers(maker = true))
-        assertNull(unpaired[3].action)
-        assertEquals("Pair your KithMoot node in Settings, then move this room to it to choose its route yourself.", unpaired[3].step)
+        assertEquals(PrivacyAction.PairNode, unpaired[3].action)
+        assertEquals("Pair your KithMoot node, then move this room to it to choose its route yourself.", unpaired[3].step)
         assertEquals(unpaired[3].step, unpaired[7].step)
+        assertEquals(PrivacyAction.PairNode, unpaired[7].action)
         assertNull(room(RoomPrivacyPowers(RoomDoor.BOTHY, maker = true, move = true))[3].action)
         val node = room(RoomPrivacyPowers(node = true), approvedOrNamed = true, relays = chosen, files = off,
             call = CallPrivacy(true, off, chosen))
         assertTrue(node.take(7).drop(3).all { it.ready && it.action == null })
         assertNull(node[7].action)
         assertEquals("Only whoever runs this room’s node controls its route.", node[7].step)
-        for (step in room(RoomPrivacyPowers()) + node) assertTrue(step.action != PrivacyAction.Files && step.action != PrivacyAction.CallRelays)
+        for (step in room(RoomPrivacyPowers()) + node) assertTrue(step.action != PrivacyAction.Files)
+        // A node runs its own calls: nothing in this phone's call settings changes them.
+        assertTrue(node.none { it.action == PrivacyAction.Calls || it.action == PrivacyAction.CallRelays })
+    }
+
+    @Test
+    fun callStepsOpenThisPhonesCallSettingsWhereTheyDecide() {
+        val direct = room(RoomPrivacyPowers(), call = CallPrivacy(hideIp = false, stun = public, turn = public))
+        assertEquals(PrivacyAction.Calls, direct[5].action)
+        assertEquals("For direct calls, turn on Hide my IP address and test a connection.", direct[5].step)
+        assertEquals(PrivacyAction.CallRelays, direct[6].action)
+        assertEquals("Review call relays", direct[6].actionLabel)
+        // Route and files are met, so the services step points at the call relay.
+        val callsOnly = room(RoomPrivacyPowers(), relays = PrivacyRoute(PrivacyTrust.CONTROLLED, "Own relay"), files = off)
+        assertEquals(PrivacyAction.CallRelays, callsOnly[7].action)
+        assertEquals("Pair a Spry call relay with no public fallback, or run one on this phone.", callsOnly[7].step)
+        for (step in room(RoomPrivacyPowers()) + direct) assertFalse(step.step.contains("Settings →"))
     }
 }

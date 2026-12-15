@@ -161,4 +161,25 @@ class PrivacyDialUiTest {
             ui.onNodeWithText("Review room storage").assertDoesNotExist()
         }
     }
+
+    @Test fun roomMakerWithoutANodeIsTakenToTheSettingsThatFixEachStep() {
+        val room = RoomState(roomId = "3d".repeat(32), selfParticipant = "05".repeat(32), name = "Our room",
+            joinUrl = "https://kithmoot.example/j/#room", roomMaker = true)
+        val opened = mutableListOf<SettingsPage>()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                KithMootTheme {
+                    RoomScreen(room, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {},
+                        modifier = Modifier.fillMaxSize(), chat = { Text("Chat") }, onOpenSettings = { opened += it })
+                }
+            } }
+            ui.onNodeWithContentDescription("Room privacy level 1 of 11").performClick()
+            select(2)
+            ui.onNodeWithText("To approve everyone who joins, pair your KithMoot node, then move this room to it.").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("Pair your node").performScrollTo().performClick()
+            select(7)
+            ui.onNodeWithText("Review call relays").performScrollTo().performClick()
+            ui.runOnIdle { assertEquals(listOf(SettingsPage.NODE, SettingsPage.CALLS), opened) }
+        }
+    }
 }

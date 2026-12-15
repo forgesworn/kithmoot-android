@@ -1424,6 +1424,7 @@ fun KithMootApp(
                     sendDeliveryReceipts = startState.sendDeliveryReceipts,
                     onSendDeliveryReceipts = model::setSendDeliveryReceipts,
                     onCallDiagnostics = { model.launchDiagnostics(DiagnosticSymptom.CALL) },
+                    onOpenSettings = { page -> if (openAppSettings()) settingsPage = page },
                     onAnswerNodeAdmission = model::answerNodeAdmission,
                     onRemoveNodeMember = model::removeNodeMember,
                     onCloseNodeRoom = model::closeNodeRoom,

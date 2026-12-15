@@ -77,6 +77,12 @@ class RoomInfoTest {
         // A member who made their own link is not the room's maker.
         assertEquals(false, roomPrivacyPowers(plain.copy(canRotateInvitation = true), false).maker)
         assertEquals(false, roomPrivacyPowers(plain.copy(canMoveRoomToNode = true, movingRoomToNode = true), false).move)
+        // The dial's Settings fixes open the page that holds them, and nothing else goes to Settings.
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.SettingsPage.NODE, privacySettingsPage(dev.forgesworn.kithmoot.ui.settings.PrivacyAction.PairNode))
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.SettingsPage.CALLS, privacySettingsPage(dev.forgesworn.kithmoot.ui.settings.PrivacyAction.CallRelays))
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.SettingsPage.CALLS, privacySettingsPage(dev.forgesworn.kithmoot.ui.settings.PrivacyAction.Calls))
+        assertEquals(null, privacySettingsPage(dev.forgesworn.kithmoot.ui.settings.PrivacyAction.MoveRoom))
+        assertEquals(null, privacySettingsPage(dev.forgesworn.kithmoot.ui.settings.PrivacyAction.Files))
         val unavailable = dev.forgesworn.kithmoot.storage.AdmissionStatus.Unavailable("delegation expired")
         assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.OTHERS, linkDoor(false, false, unavailable))
         assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.WALK_IN, linkDoor(false, true, unavailable))

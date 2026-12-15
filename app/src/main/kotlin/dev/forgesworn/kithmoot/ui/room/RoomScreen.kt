@@ -313,6 +313,8 @@ fun RoomScreen(
     sendDeliveryReceipts: Boolean = true,
     onSendDeliveryReceipts: ((Boolean) -> Unit)? = null,
     onJoinWithoutAudio: (() -> Unit)? = null,
+    /** Opens a page of the app's Settings with the room left running, for the privacy dial's fixes. */
+    onOpenSettings: ((dev.forgesworn.kithmoot.ui.settings.SettingsPage) -> Unit)? = null,
 ) {
     RoomScreenContent(state, callPrivacy, privateFileRoute, sendDeliveryReceipts, videos, eglBase, audioActivity, microphoneGate, privateMicTestAvailable, modifier, RoomScreenActions(
         onToggleMic = onToggleMic,
@@ -359,6 +361,7 @@ fun RoomScreen(
         onLoudspeaker = onLoudspeaker,
         onUseHere = onUseHere,
         onCallDiagnostics = onCallDiagnostics,
+        onOpenSettings = onOpenSettings,
         onLeaveCall = onLeaveCall,
         onJoinCall = onJoinCall,
         onJoinWithoutAudio = onJoinWithoutAudio,
@@ -462,6 +465,7 @@ private class RoomScreenActions(
     val onLoudspeaker: (Boolean) -> Unit,
     val onUseHere: (CallRoleChoice) -> Unit,
     val onCallDiagnostics: (() -> Unit)?,
+    val onOpenSettings: ((dev.forgesworn.kithmoot.ui.settings.SettingsPage) -> Unit)?,
     val onLeaveCall: () -> Unit,
     val onJoinCall: () -> Unit,
     val onJoinWithoutAudio: (() -> Unit)?,
@@ -838,6 +842,7 @@ private fun RoomScreenContent(
             milestones = milestones,
             deliveryReceipts = sendDeliveryReceipts,
             onDeliveryReceipts = actions.onSendDeliveryReceipts,
+            onOpenSettings = actions.onOpenSettings,
             // An invitation retired while its page is open takes the page with it.
             page = if (infoPage == RoomInfoPage.INVITE && !(canInvite && shareAllowed())) RoomInfoPage.MAIN else infoPage,
             onPage = { infoPage = it },

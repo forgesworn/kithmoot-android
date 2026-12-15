@@ -9,6 +9,8 @@ internal enum class PrivacyAction {
     MoveRoom,
     /** The invite page's Replace this room's shared key, where it can run. */
     ReplaceKey,
+    /** Settings › Your KithMoot node, for the room's own authority with no node paired. */
+    PairNode,
 }
 
 /**
@@ -198,9 +200,13 @@ private data class JoinStep(val step: String, val evidence: String? = null, val 
 private fun makerJoinStep(powers: RoomPrivacyPowers, evidence: String): JoinStep = when {
     !powers.maker -> JoinStep(ONLY_MAKER, evidence)
     powers.move -> JoinStep("To approve everyone who joins, move this room to your KithMoot node.", evidence,
-        PrivacyAction.MoveRoom, "Move room to your node")
-    else -> JoinStep("To approve everyone who joins, pair your KithMoot node in Settings, then move this room to it.", evidence)
+        PrivacyAction.MoveRoom, MOVE_ROOM)
+    else -> JoinStep("To approve everyone who joins, pair your KithMoot node, then move this room to it.", evidence,
+        PrivacyAction.PairNode, PAIR_NODE)
 }
+
+private const val PAIR_NODE = "Pair your node"
+private const val MOVE_ROOM = "Move room to your node"
 
 /** A keeper room. Kept apart: an ask-first keeper mode will replace it. */
 private fun keeperJoinStep() = JoinStep(
@@ -234,8 +240,15 @@ private fun routeWho(powers: RoomPrivacyPowers, what: String): String = when {
     powers.node -> "Only whoever runs this room’s node controls its $what."
     powers.door == RoomDoor.BOTHY -> "Only whoever runs this room’s Bothy controls its $what."
     powers.maker && powers.move -> "Move this room to your KithMoot node to choose its $what yourself."
-    powers.maker -> "Pair your KithMoot node in Settings, then move this room to it to choose its $what yourself."
+    powers.maker -> "Pair your KithMoot node, then move this room to it to choose its $what yourself."
     else -> "Only the person who made this room can change its $what."
+}
+
+/** The control behind [routeWho]'s sentence for the room's own authority: move now, or pair a node first. */
+private fun routeAction(powers: RoomPrivacyPowers): Pair<PrivacyAction, String>? = when {
+    powers.node || powers.door == RoomDoor.BOTHY || !powers.maker -> null
+    powers.move -> PrivacyAction.MoveRoom to MOVE_ROOM
+    else -> PrivacyAction.PairNode to PAIR_NODE
 }
 
 internal fun roomPrivacyJourney(
@@ -252,14 +265,22 @@ internal fun roomPrivacyJourney(
     val controlledFiles = files.controlled || files.off
     val controlledCalls = textOnly || call.turn.controlled
     // A phone chooses no relays of its own for a room: the maker's node is the way to change its route.
-    val moveRoute = powers.maker && powers.move && !powers.node && powers.door != RoomDoor.BOTHY
+    val route = routeAction(powers)
+    // Calls on a node or a Bothy go its way; elsewhere this phone's call settings decide.
+    val callSettings = !textOnly && !powers.node && powers.door != RoomDoor.BOTHY
     val join = joinStep(approvedOrNamed, powers)
     val servicesStep = when {
         !controlledRoute -> routeWho(powers, "route")
         !controlledFiles -> roomFilesWho(powers)
-        !controlledCalls -> if (powers.node) routeWho(powers, "call relay")
-            else "Pair a Spry call relay with no public fallback under Settings → Calls, or run one on this phone."
+        !controlledCalls -> if (callSettings) "Pair a Spry call relay with no public fallback, or run one on this phone."
+            else routeWho(powers, "call relay")
         else -> "Check the message route, file storage and call fallback with the room owner."
+    }
+    val servicesAction = when {
+        !controlledRoute -> route
+        !controlledFiles -> null
+        !controlledCalls && callSettings -> PrivacyAction.CallRelays to "Review call relays"
+        else -> null
     }
     return listOf(
         PrivacyMilestone("Start with an encrypted room",
@@ -273,7 +294,7 @@ internal fun roomPrivacyJourney(
         PrivacyMilestone("Choose this room’s message route",
             "Relay operators can see when devices connect and when encrypted traffic passes through.",
             routeWho(powers, "route"),
-            relays.chosen || relays.off, PrivacyAction.MoveRoom.takeIf { moveRoute }, "Move room to your node",
+            relays.chosen || relays.off, route?.first, route?.second.orEmpty(),
             "Help me inspect this room’s relay, Bothy or KithMoot node routes. Explain who operates each and how to test them with another participant.",
             observed = relays.service),
         PrivacyMilestone("Agree where room files go",
@@ -288,9 +309,9 @@ internal fun roomPrivacyJourney(
             when {
                 textOnly -> "Check call privacy again if you move this room to a route with calls."
                 powers.node -> "Calls in this room go through its node, so other callers do not see your IP address."
-                else -> "For direct calls, enable Hide my IP address under Settings → Calls and test a connection."
+                else -> "For direct calls, turn on Hide my IP address and test a connection."
             },
-            textOnly || call.protectsPeerIp,
+            textOnly || call.protectsPeerIp, PrivacyAction.Calls.takeIf { callSettings }, "Open call settings",
             agent = "Help me check whether this room allows direct calls and how my device can use and test relay-only calls.",
             observed = call.turn.service.takeUnless { textOnly }),
         PrivacyMilestone("Know who carries calls",
@@ -298,18 +319,18 @@ internal fun roomPrivacyJourney(
             else "Choosing a relay tells you who can see call timing and connection addresses.",
             when {
                 textOnly -> "Review TURN if you move to a route with calls."
-                powers.node -> routeWho(powers, "call relay")
-                else -> "Choose a trusted TURN server under Settings → Calls, or use a room on a trusted node. Try a call with another participant."
+                !callSettings -> routeWho(powers, "call relay")
+                else -> "Choose a trusted call relay, or use a room on a trusted node. Try a call with another participant."
             },
-            textOnly || call.turn.chosen,
+            textOnly || call.turn.chosen, PrivacyAction.CallRelays.takeIf { callSettings }, "Review call relays",
             agent = "Help me identify what TURN relay my device uses in this KithMoot room and suggest a two-device test.",
             observed = call.turn.service.takeUnless { textOnly }),
         PrivacyMilestone("Bring the room’s services under your control",
             "Running the room’s services gives the people in it more control over access and logs.",
             servicesStep,
             controlledRoute && controlledFiles && controlledCalls,
-            PrivacyAction.MoveRoom.takeIf { !controlledRoute && moveRoute },
-            "Move room to your node",
+            servicesAction?.first,
+            servicesAction?.second.orEmpty(),
             "Help the room owner plan a move to infrastructure we control. Check message relays, Wildbloom, TURN and public fallback. Propose a test before moving participants.",
             requirements = listOf(
                 "Controlled or nearby-only message route" to controlledRoute,
