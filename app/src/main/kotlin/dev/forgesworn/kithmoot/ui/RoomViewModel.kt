@@ -2395,8 +2395,11 @@ class RoomViewModel @JvmOverloads constructor(
                     val live = session
                     session = null
                     session = live
-                    if (previous != null && previous != pair.id)
-                        withContext(Dispatchers.IO) { runCatching { spryWithdrawals.forgetPairing(previous, expiredOnly = true) } }
+                    if (previous != pair.id) withContext(Dispatchers.IO) {
+                        if (previous != null) runCatching { spryWithdrawals.forgetPairing(previous, expiredOnly = true) }
+                        // The current pairing changed: damaged entries go with the old one's expired records.
+                        runCatching { spryWithdrawals.forgetDamaged() }
+                    }
                     showNotice("Spry paired on this device. Your calls use it, and it is shared automatically in rooms you make.")
                     if (account != null) {
                         val sync = spryAccountSync
@@ -2553,6 +2556,7 @@ class RoomViewModel @JvmOverloads constructor(
                     // The open room drops the pairing before its records go.
                     runCatching { withContext(Dispatchers.Main.immediate) { refreshSpryAccess() } }
                     runCatching { withdrawals.forgetPairing(pair.id) }
+                    runCatching { withdrawals.forgetDamaged() }
                     if (accountSession !== account || spryAccountSync !== sync) return@withContext
                     // A failed clear stays queued in the sync (its removal time is kept) and is sent again by Sync Spry.
                     val told = try { sync.save(null) } catch (_: Exception) { false }
@@ -2586,17 +2590,20 @@ class RoomViewModel @JvmOverloads constructor(
                     if (account.signer.pubkey != pubkey) error("The account changed.")
                     if (!sync.save(null)) error("Not synced.")
                 }
-                try {
-                    val store = dev.forgesworn.kithmoot.media.SpryPairingStore(getApplication())
-                    val id = runCatching { store.readId() }.getOrNull()
-                    store.remove()
-                    // The open room drops the pairing first: the node was not told, so a grant with it would still succeed.
-                    withContext(Dispatchers.Main.immediate) { refreshSpryAccess() }
-                    id?.let { spryWithdrawals.forgetPairing(it) }
+                val store = dev.forgesworn.kithmoot.media.SpryPairingStore(getApplication())
+                val id = runCatching { store.readId() }.getOrNull()
+                val removed = try { store.remove(); true } catch (error: CancellationException) { throw error } catch (_: Exception) { false }
+                if (!removed) {
+                    // Said apart from a sync failure: here the account's copy may already be gone.
+                    if (allDevices) dev.forgesworn.kithmoot.media.SpryWithdrawalWords.FORGET_LOCAL_FAILED else "This phone could not remove its Spry pairing. Try again."
+                } else {
+                    // Removed: what follows cannot make that untrue. The open room drops the pairing first: the node
+                    // was not told, so a grant with it would still succeed.
+                    runCatching { withContext(Dispatchers.Main.immediate) { refreshSpryAccess() } }
+                    id?.let { runCatching { spryWithdrawals.forgetPairing(it) } }
+                    runCatching { spryWithdrawals.forgetDamaged() }
                     null
-                } catch (error: CancellationException) { throw error }
-                // Said apart from a sync failure: here the account's copy may already be gone.
-                catch (_: Exception) { if (allDevices) dev.forgesworn.kithmoot.media.SpryWithdrawalWords.FORGET_LOCAL_FAILED else "This phone could not remove its Spry pairing. Try again." }
+                }
             } catch (error: CancellationException) { throw error }
             catch (_: Exception) { dev.forgesworn.kithmoot.media.SpryWithdrawalWords.FORGET_UNSYNCED }
             withContext(Dispatchers.Main.immediate) { refreshSpryAccess(); done(said) }
@@ -2709,6 +2716,9 @@ class RoomViewModel @JvmOverloads constructor(
                 runCatching { spryWithdrawals.store.all().filter { it.pairing == running || secret != null && it.secret == secret }.map { it.pairing }.toSet() }
                     .getOrDefault(emptySet()).let { ids -> if (running != null) ids + running else ids }
                     .forEach { id -> runCatching { spryWithdrawals.forgetPairing(id) } }
+                // The built-in relay was the current pairing unless a hand pairing outranks it.
+                val hand = runCatching { dev.forgesworn.kithmoot.media.SpryPairingStore(getApplication()).read(_start.value.account?.pubkey) }.getOrNull()
+                if (hand == null) runCatching { spryWithdrawals.forgetDamaged() }
             }
             builtInRefusal.value = null
             showNotice(failed ?: "The call relay on this phone was removed.")
@@ -2787,7 +2797,10 @@ class RoomViewModel @JvmOverloads constructor(
                 val store = dev.forgesworn.kithmoot.media.SpryPairingStore(getApplication())
                 val (id, words) = withdrawals.run {
                     // An unreadable pairing cannot be revoked: it goes here only, and the words say the node was not told.
-                    val pair = try { store.read(account) } catch (_: Exception) { store.remove(); return@run null to dev.forgesworn.kithmoot.media.SpryWithdrawalWords.UNREADABLE_REMOVED }
+                    val pair = try { store.read(account) } catch (_: Exception) {
+                        store.remove(); runCatching { withdrawals.forgetDamaged() }
+                        return@run null to dev.forgesworn.kithmoot.media.SpryWithdrawalWords.UNREADABLE_REMOVED
+                    }
                         // Nothing kept for this account: nothing was asked of Spry, and nothing is claimed.
                         ?: return@run null to dev.forgesworn.kithmoot.media.SpryWithdrawalWords.NOT_PAIRED_HERE
                     val answer = dev.forgesworn.kithmoot.media.SpryClient.revoke(pair)
@@ -2795,7 +2808,7 @@ class RoomViewModel @JvmOverloads constructor(
                     pair.id to if (answer == dev.forgesworn.kithmoot.media.SpryRevoke.REMOVED) dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S9 else dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S10
                 }.await()
                 refreshSpryAccess()
-                if (id != null) withContext(Dispatchers.IO) { withdrawals.forgetPairing(id) }
+                if (id != null) withContext(Dispatchers.IO) { withdrawals.forgetPairing(id); runCatching { withdrawals.forgetDamaged() } }
                 words
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S11 }
@@ -4298,6 +4311,7 @@ class RoomViewModel @JvmOverloads constructor(
                         if (networkPolicy.current(networkToken) && accountSession === account) refreshSpryAccess()
                     }
                     if (gone != null && gone != pair?.id) spryWithdrawals.forgetPairing(gone, expiredOnly = pair != null)
+                    if (gone != pair?.id) runCatching { spryWithdrawals.forgetDamaged() }
                 }
             }, status = { message -> if (networkPolicy.current(networkToken) && accountSession === account) _start.update { it.copy(sprySyncStatus = message) } },
             beforePublish = ::beforeAccountNetwork)
