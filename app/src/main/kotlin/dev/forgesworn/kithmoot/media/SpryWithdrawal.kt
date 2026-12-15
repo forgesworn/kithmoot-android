@@ -516,7 +516,7 @@ internal object SpryWithdrawalWords {
     const val S1 = "Your call relay is no longer shared in this room from this device. Anyone using it loses it within five minutes, " +
         "unless another of your devices still shares it here."
     fun s2(kind: SpryPairingKind) = "You have stopped sharing your call relay here, but Spry has not yet confirmed that access already given has ended. " +
-        "Until it does, people in this room who have it can keep using it. KithMoot asks again while it is open, for up to 30 days, then stops. " + remedy(kind)
+        "Until it does, people in this room who have it can keep using it. KithMoot asks again while the app is open, for up to 30 days, then stops. " + remedy(kind)
     const val S3 = "You have stopped sharing your call relay here. Spry removed every device KithMoot knew of. " +
         "Any other device that has it may keep using it until Spry is updated and confirms. KithMoot asks again daily for up to 30 days."
     fun s4(kind: SpryPairingKind) = s2(kind)
