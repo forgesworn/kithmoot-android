@@ -2544,11 +2544,12 @@ class RoomViewModel @JvmOverloads constructor(
                 val pair = store.read(account.signer.pubkey) ?: return@launch
                 // In the worker's scope: once the node confirms, the pairing goes here even if this screen does not wait.
                 val withdrawals = spryWithdrawals
-                val revoked = withdrawals.run {
-                    dev.forgesworn.kithmoot.media.SpryClient.revoke(pair).also { if (store.readId() == pair.id) store.remove() }
-                }.await()
-                // The node confirmed: nothing after this may be cut short, and nothing after it may say S11.
+                // Not cancellable from the revoke on: a cancel while waiting for a confirmed revoke must not skip the steps after it.
                 withContext(NonCancellable) {
+                    val revoked = withdrawals.run {
+                        dev.forgesworn.kithmoot.media.SpryClient.revoke(pair).also { if (store.readId() == pair.id) store.remove() }
+                    }.await()
+                    // The node confirmed: nothing after this may say S11.
                     // The open room drops the pairing before its records go.
                     runCatching { withContext(Dispatchers.Main.immediate) { refreshSpryAccess() } }
                     runCatching { withdrawals.forgetPairing(pair.id) }
@@ -2758,6 +2759,8 @@ class RoomViewModel @JvmOverloads constructor(
         val sharedHere = roomAuthorityHere(saved) || shares.read(saved.participant, saved.id)
         val withdrawals = spryWithdrawals
         val existing = runCatching { withdrawals.store.forRoom(saved.participant, saved.id) }.getOrDefault(emptyList())
+        // A leave is the room's choice: no record here, whatever its pairing, re-shares once settled.
+        dev.forgesworn.kithmoot.media.spryStopMarks(existing).forEach { other -> runCatching { withdrawals.change(other.id) { it.copy(share = false) } } }
         if (existing.any { it.pairing == pair.id && it.live }) { runCatching { shares.save(saved.participant, saved.id, false) }; return }
         val entry = runCatching { dev.forgesworn.kithmoot.media.SpryOfferStore(app).readEntry(saved.participant, saved.id) }.getOrNull()
         val record = dev.forgesworn.kithmoot.media.spryLeaveRecord(saved.participant, saved.id, pair.endpoint, pair.id, pair.secretKey, sharedHere,
@@ -2782,21 +2785,18 @@ class RoomViewModel @JvmOverloads constructor(
             val said = try {
                 val withdrawals = spryWithdrawals
                 val store = dev.forgesworn.kithmoot.media.SpryPairingStore(getApplication())
-                val (id, revoked) = withdrawals.run {
+                val (id, words) = withdrawals.run {
                     // An unreadable pairing cannot be revoked: it goes here only, and the words say the node was not told.
-                    val pair = try { store.read(account) } catch (_: Exception) { store.remove(); return@run null to null }
-                        ?: return@run null to null
+                    val pair = try { store.read(account) } catch (_: Exception) { store.remove(); return@run null to dev.forgesworn.kithmoot.media.SpryWithdrawalWords.UNREADABLE_REMOVED }
+                        // Nothing kept for this account: nothing was asked of Spry, and nothing is claimed.
+                        ?: return@run null to dev.forgesworn.kithmoot.media.SpryWithdrawalWords.NOT_PAIRED_HERE
                     val answer = dev.forgesworn.kithmoot.media.SpryClient.revoke(pair)
                     if (runCatching { store.readId() }.getOrNull() == pair.id) store.remove()
-                    pair.id to answer
+                    pair.id to if (answer == dev.forgesworn.kithmoot.media.SpryRevoke.REMOVED) dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S9 else dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S10
                 }.await()
                 refreshSpryAccess()
                 if (id != null) withContext(Dispatchers.IO) { withdrawals.forgetPairing(id) }
-                when (revoked) {
-                    dev.forgesworn.kithmoot.media.SpryRevoke.REMOVED -> dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S9
-                    dev.forgesworn.kithmoot.media.SpryRevoke.NONE_HELD -> dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S10
-                    null -> dev.forgesworn.kithmoot.media.SpryWithdrawalWords.UNREADABLE_REMOVED
-                }
+                words
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S11 }
             done(said)

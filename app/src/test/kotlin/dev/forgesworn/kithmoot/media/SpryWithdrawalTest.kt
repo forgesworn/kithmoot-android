@@ -494,6 +494,20 @@ class SpryWithdrawalTest {
         } finally { scope.cancel() }
     }
 
+    @Test fun `the share choice is the room's across pairings`() {
+        val old = record(pairing = "o".repeat(43))
+        // Share turned on with the new pairing: the old pairing's pending record is marked to share too.
+        val on = spryShareOn(listOf(old), pairing)
+        assertEquals(listOf(old.copy(share = true)), on.marked)
+        // A later stop with the new pairing marks it share:false again, so its settle never re-shares.
+        assertEquals(on.marked, spryStopMarks(on.marked))
+        assertFalse(spryReshareAfterSettle(listOf(SpryWithdrawalOutcome.Settled(emptySet(), share = spryStopMarks(on.marked).single().copy(share = false).share))))
+        // Expired records are not marked; unmarked ones need nothing.
+        assertEquals(emptyList(), spryStopMarks(listOf(old, old.copy(share = true, state = SpryWithdrawalState.EXPIRED))))
+        // Stopped first, then turned on: the old record shares with the room again.
+        assertTrue(spryShareOn(listOf(old), pairing).marked.all { it.share })
+    }
+
     @Test fun `a share change during a settle is kept`() = runBlocking<Unit> {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {

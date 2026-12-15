@@ -392,6 +392,14 @@ internal class SpryRoomGate(
 internal fun spryReshareAfterSettle(settled: Collection<SpryWithdrawalOutcome.Settled>): Boolean = settled.any { it.share }
 
 /**
+ * A stop or leave in a room: every live record there, whatever its pairing,
+ * is marked `share:false`, as share-on marks every pending one `share:true`.
+ * The share choice is the room's, so no record of another pairing can
+ * re-share after a stop made with this one.
+ */
+internal fun spryStopMarks(records: List<SpryWithdrawal>): List<SpryWithdrawal> = records.filter { it.live && it.share }
+
+/**
  * At room open, whether the share choice must be saved off again: a record
  * marked `share:false` means a stop or leave whose own choice save may not
  * have happened.
@@ -501,12 +509,14 @@ internal object SpryWithdrawalWords {
         "People in that room who have it can keep using it. " + remedy(kind)
     const val S9 = "Spry unpaired. Existing relay access expires within five minutes."
     const val S10 = "Spry no longer had this pairing, so it is removed here."
-    /** After S9 or S10, when the account's copy could not be cleared: the sync keeps the removal and sends it again. */
-    const val UNPAIRED_UNSYNCED = "Spry unpaired, but your other devices could not be told. They will stop when they next try it. " +
-        "Tap Sync Spry to tell them."
+    /** After S9 or S10, when the account's copy could not be cleared: the sync keeps the removal and sends it when the account next connects. */
+    const val UNPAIRED_UNSYNCED = "Spry unpaired, but your other devices could not be told yet. They will stop when they next try it. " +
+        "KithMoot tells them when your account next connects."
     /** Unpair here with a pairing that could not be read: removed on this phone, the node never asked. */
     const val UNREADABLE_REMOVED = "The Spry pairing on this phone could not be read, so it is removed here, but Spry was not told. " +
         "Remove this phone's pairing in Spry too."
+    /** Unpair here with no pairing kept for this account. */
+    const val NOT_PAIRED_HERE = "No Spry pairing is kept on this phone for this account, so there was nothing to unpair."
     /** Forget failed before anything changed on this phone. */
     const val FORGET_UNSYNCED = "Spry could not sync, so nothing was forgotten. Check your signer and relays, then try again."
     /** Forget's account copy was cleared, but this phone's pairing could not be removed. */

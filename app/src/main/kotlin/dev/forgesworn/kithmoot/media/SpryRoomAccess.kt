@@ -565,9 +565,10 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     }
 
     private suspend fun saveChoiceOff() {
-        withContext(Dispatchers.IO) { shares.save(participant, roomId, false) }
+        // Off in memory first: a failed save must not leave this visit sharing.
         share = false
         if (pairing.await() != null && !madeHere) _shareChoice.value = false
+        withContext(Dispatchers.IO) { shares.save(participant, roomId, false) }
     }
 
     /** A stop or leave, never cut short between its steps. */
@@ -576,7 +577,10 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
         // Already recorded for this pairing (share was turned on again while pending): mark it off once more.
         gate.records.firstOrNull { it.pairing == pair.id && it.live }?.let { existing ->
             try {
-                withContext(Dispatchers.IO) { withdrawals.change(existing.id) { it.copy(share = false, reason = if (reason == SpryWithdrawalReason.LEAVE) reason else it.reason) } }
+                withContext(Dispatchers.IO) {
+                    withdrawals.change(existing.id) { it.copy(share = false, reason = if (reason == SpryWithdrawalReason.LEAVE) reason else it.reason) }
+                    for (other in spryStopMarks(gate.records)) withdrawals.change(other.id) { it.copy(share = false) }
+                }
                 runCatching { saveChoiceOff() }
                 applyGate(readGate())
                 withdrawals.wake()
@@ -592,7 +596,11 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
         val before = gate
         val result = spryStop(object : SpryStopSteps {
             override fun block() { stopping = record; applyGate(before + record) }
-            override suspend fun write() = withContext(Dispatchers.IO) { withdrawals.add(record) }
+            override suspend fun write() = withContext(Dispatchers.IO) {
+                // Other pairings' records here go share:false first, so none of them re-shares once settled.
+                for (other in spryStopMarks(gate.records)) withdrawals.change(other.id) { it.copy(share = false) }
+                withdrawals.add(record)
+            }
             override fun unblock() { stopping = null; applyGate(before) }
             override suspend fun saveChoiceOff() = this@SpryRoomAccess.saveChoiceOff()
             override fun moveOwn() {
@@ -631,7 +639,7 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
         }
         applyGate(readGate())
         val again = plan.reshare
-        if (again != null && !gate.active && again.token !in withdrawn && pair != null && again.endpoint == pair.endpoint) {
+        if (again != null && gate.mayRequestGrant() && !gate.tokenBlocked(again.token) && again.token !in withdrawn && pair != null && again.endpoint == pair.endpoint) {
             generation++
             own = again
             retained = again
@@ -660,7 +668,8 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
         val gone = fresh.flatMap { it.tokens }
             .filter { token -> token !in withdrawn && !next.tokenBlocked(token) }
         applyGate(next)
-        if (gone.isEmpty() && fresh.isEmpty() && before.active == next.active) return
+        // Another pairing's records do not hold this pairing back: what matters is whether it may ask for a grant.
+        if (gone.isEmpty() && fresh.isEmpty() && before.mayRequestGrant() == next.mayRequestGrant()) return
         lock.withLock {
             withdrawn += gone
             generation++
@@ -668,13 +677,13 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
             if (retained?.token in withdrawn) retained = null
             if (shared?.token in withdrawn) shared = null
             recorded = next.recorded() ?: recorded?.takeIf { it.token !in withdrawn }
-            if (recorded != null && !next.active) recorded = null
+            if (recorded != null && next.mayRequestGrant()) recorded = null
             // The settled records' own share flags decide, never the stored choice: a stop whose choice save
             // failed must not re-share once the node confirms it.
             if (fresh.isNotEmpty()) share = madeHere || spryReshareAfterSettle(fresh)
             if (pairing.await() != null && !madeHere) _shareChoice.value = share
         }
-        if (!next.active) refreshQuietly()
+        if (next.mayRequestGrant()) refreshQuietly()
     }
 
     fun close() {
