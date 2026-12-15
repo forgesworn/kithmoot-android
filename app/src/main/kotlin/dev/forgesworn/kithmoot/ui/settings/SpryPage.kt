@@ -10,19 +10,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import dev.forgesworn.kithmoot.KithMootApplication
-import dev.forgesworn.kithmoot.media.SpryClient
-import dev.forgesworn.kithmoot.media.SpryRevoke
 import dev.forgesworn.kithmoot.media.SpryWithdrawalWords
 import dev.forgesworn.kithmoot.media.SpryPairing
 import dev.forgesworn.kithmoot.media.SpryPairingStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.URI
 
@@ -36,11 +31,11 @@ internal fun SpryPage(
     account: String?, syncStatus: String, syncAvailable: Boolean, hideIp: Boolean, failedAt: Long?,
     onSync: () -> Unit, onUnpairAccount: () -> Unit,
     onForget: (allDevices: Boolean, done: (String?) -> Unit) -> Unit = { _, done -> done(null) },
+    /** Unpair a pairing kept on this device only; the view model runs it in the worker's scope and says S9, S10 or S11. */
+    onUnpairHere: (done: (String) -> Unit) -> Unit = { done -> done(SpryWithdrawalWords.S11) },
 ) {
     val context = LocalContext.current.applicationContext
     val store = remember(context) { SpryPairingStore(context) }
-    val withdrawals = remember(context) { (context as KithMootApplication).spryWithdrawals }
-    val scope = rememberCoroutineScope()
     var pairing by remember { mutableStateOf<SpryPairing?>(null) }
     var unreadable by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(true) }
@@ -59,40 +54,14 @@ internal fun SpryPage(
     // A pairing loaded from the account is revoked or forgotten for every device by the account's own flow.
     val synced = pairing != null && account != null && syncAvailable
     fun unpair() {
-        val pair = pairing
         if (synced) { onUnpairAccount(); return }
         busy = true
-        scope.launch {
-            try {
-                // In the worker's scope, so leaving this page does not cut it short.
-                val revoked = withdrawals.run {
-                    val answer = if (pair != null) SpryClient.revoke(pair) else SpryRevoke.REMOVED
-                    store.remove()
-                    if (pair != null) withdrawals.forgetPairing(pair.id)
-                    answer
-                }.await()
-                pairing = null; unreadable = false
-                message = if (revoked == SpryRevoke.REMOVED) SpryWithdrawalWords.S9 else SpryWithdrawalWords.S10
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { message = SpryWithdrawalWords.S11 }
-            finally { busy = false }
-        }
+        // The view model runs it in the worker's scope, so leaving this page does not cut it short.
+        onUnpairHere { said -> message = said; busy = false; reads++ }
     }
     fun forget() {
         busy = true
-        if (synced) onForget(true) { said -> message = said; busy = false; reads++ }
-        else scope.launch {
-            try {
-                withdrawals.run {
-                    val id = runCatching { store.readId() }.getOrNull()
-                    store.remove()
-                    id?.let { withdrawals.forgetPairing(it) }
-                }.await()
-                pairing = null; unreadable = false; message = null
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { message = "The Spry pairing could not be forgotten. Try again." }
-            finally { busy = false; reads++ }
-        }
+        onForget(synced) { said -> message = said; busy = false; reads++ }
     }
     val paired = pairing
     SettingsSection(null) {

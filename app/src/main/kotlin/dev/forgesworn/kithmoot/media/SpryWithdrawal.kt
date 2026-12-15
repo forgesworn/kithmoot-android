@@ -331,19 +331,20 @@ private suspend fun sealOut(
  * token; a shared descriptor carrying a recorded token is ignored. The
  * recorded token is still redeemed for this device's own calls.
  * [unreadable] (the store could not be read) gates as a tokenless record on
- * every endpoint would: a withdrawn relay is never re-shared by mistake.
+ * [ownEndpoint] would: a withdrawn relay is never re-shared by mistake, and
+ * other members' relays are untouched.
  */
-internal class SpryRoomGate(val records: List<SpryWithdrawal>, val unreadable: Boolean = false) {
+internal class SpryRoomGate(val records: List<SpryWithdrawal>, val unreadable: Boolean = false, private val ownEndpoint: String? = null) {
     val active: Boolean get() = unreadable || records.isNotEmpty()
     fun mayRequestGrant(): Boolean = !active
     fun tokenBlocked(token: String): Boolean = records.any { it.offer?.token == token }
-    fun endpointBlocked(endpoint: String): Boolean = unreadable || records.any { it.offer == null && it.endpoint == endpoint }
+    fun endpointBlocked(endpoint: String): Boolean = unreadable && endpoint == ownEndpoint || records.any { it.offer == null && it.endpoint == endpoint }
     /** Never published, registered on, vouched on or taken from a shared descriptor. */
     fun blocks(offer: SpryOffer): Boolean = tokenBlocked(offer.token) || endpointBlocked(offer.endpoint)
     /** The token to keep redeeming: the newest record's. */
     fun recorded(): SpryOffer? = records.filter { it.offer != null }.maxByOrNull { it.createdAt }?.offer
     /** With a stop's record held in memory, before it is written (stop step 1). */
-    operator fun plus(record: SpryWithdrawal) = SpryRoomGate(records.filter { it.id != record.id } + record, unreadable)
+    operator fun plus(record: SpryWithdrawal) = SpryRoomGate(records.filter { it.id != record.id } + record, unreadable, ownEndpoint)
     /** The share row's note: pending first. */
     fun state(): SpryWithdrawalState? = records.map { it.state }.minByOrNull { it.ordinal }
 }

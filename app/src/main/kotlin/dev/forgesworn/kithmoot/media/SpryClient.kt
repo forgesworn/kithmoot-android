@@ -120,7 +120,10 @@ internal class SpryOfferStore(context: Context) {
     fun save(participant: String, room: String, offer: SpryOffer, pairing: String? = null) = synchronized(lock) {
         val now = System.currentTimeMillis() / 1000
         val values = entries().mapNotNull { (name, value) -> entry(value, now)?.let { name to it } }.toMap().toMutableMap()
-        values["$participant:$room"] = SpryOfferEntry(offer, pairing)
+        // A renewal or the room's own descriptor of the same token keeps the pairing it was granted to.
+        val previous = values["$participant:$room"]
+        val kept = pairing ?: previous?.pairing?.takeIf { previous.offer.token == offer.token && previous.offer.endpoint == offer.endpoint }
+        values["$participant:$room"] = SpryOfferEntry(offer, kept)
         val bounded = values.entries.sortedByDescending { it.value.offer.expiresAt }.take(64).associate { it.key to encode(it.value.offer, it.value.pairing) }
         storage.write(JsonObject(bounded).toString().toByteArray(Charsets.UTF_8))
     }

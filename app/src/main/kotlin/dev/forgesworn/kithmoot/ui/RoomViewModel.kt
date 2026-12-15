@@ -2385,7 +2385,13 @@ class RoomViewModel @JvmOverloads constructor(
                     dev.forgesworn.kithmoot.media.SpryClient.revoke(pair)
                     showNotice("The account changed. Open Spry and pair again.")
                 } else {
-                    try { withContext(Dispatchers.IO) { dev.forgesworn.kithmoot.media.SpryPairingStore(getApplication()).save(pair) } }
+                    try { withContext(Dispatchers.IO) {
+                        val store = dev.forgesworn.kithmoot.media.SpryPairingStore(getApplication())
+                        val previous = runCatching { store.readId() }.getOrNull()
+                        store.save(pair)
+                        // The pairing changed: the old one's expired records stop gating its rooms.
+                        if (previous != null && previous != pair.id) runCatching { spryWithdrawals.forgetPairing(previous, expiredOnly = true) }
+                    } }
                     catch (error: Exception) { runCatching { dev.forgesworn.kithmoot.media.SpryClient.revoke(pair) }; throw error }
                     val live = session
                     session = null
@@ -2535,15 +2541,14 @@ class RoomViewModel @JvmOverloads constructor(
             try {
                 val store = dev.forgesworn.kithmoot.media.SpryPairingStore(getApplication())
                 val pair = store.read(account.signer.pubkey) ?: return@launch
-                // In the worker's scope: once the node confirms, the pairing and its records go here, even if this screen does not wait.
+                // In the worker's scope: once the node confirms, the pairing goes here even if this screen does not wait.
                 val withdrawals = spryWithdrawals
                 val revoked = withdrawals.run {
-                    dev.forgesworn.kithmoot.media.SpryClient.revoke(pair).also {
-                        store.remove()
-                        withdrawals.forgetPairing(pair.id)
-                    }
+                    dev.forgesworn.kithmoot.media.SpryClient.revoke(pair).also { if (store.readId() == pair.id) store.remove() }
                 }.await()
+                // The open room drops the pairing before its records go; a record left by a cancel here settles itself, since the node now holds no such pairing.
                 withContext(Dispatchers.Main.immediate) { refreshSpryAccess() }
+                withdrawals.forgetPairing(pair.id)
                 if (accountSession !== account || spryAccountSync !== sync) return@launch
                 sync.save(null)
                 if (accountSession === account) showNotice(if (revoked == dev.forgesworn.kithmoot.media.SpryRevoke.REMOVED)
@@ -2575,6 +2580,8 @@ class RoomViewModel @JvmOverloads constructor(
                 val store = dev.forgesworn.kithmoot.media.SpryPairingStore(getApplication())
                 val id = runCatching { store.readId() }.getOrNull()
                 store.remove()
+                // The open room drops the pairing first: the node was not told, so a grant with it would still succeed.
+                withContext(Dispatchers.Main.immediate) { refreshSpryAccess() }
                 id?.let { spryWithdrawals.forgetPairing(it) }
                 null
             } catch (error: CancellationException) { throw error }
@@ -2747,6 +2754,34 @@ class RoomViewModel @JvmOverloads constructor(
         catch (_: Exception) { showNotice(dev.forgesworn.kithmoot.media.SpryWithdrawalWords.s8(kind)); return }
         runCatching { shares.save(saved.participant, saved.id, false) }
         withdrawals.wake()
+        reportLeave(dev.forgesworn.kithmoot.media.SpryWithdraw.Recorded(record.id), kind)
+    }
+
+    /**
+     * Settings' Unpair for a pairing kept on this device only, in the
+     * worker's scope so leaving the page does not cut it short. [done] gets
+     * S9, S10 or S11 on the main thread.
+     */
+    internal fun unpairSpryHere(done: (String) -> Unit) {
+        val account = _start.value.account?.pubkey
+        viewModelScope.launch {
+            val said = try {
+                val withdrawals = spryWithdrawals
+                val store = dev.forgesworn.kithmoot.media.SpryPairingStore(getApplication())
+                val (id, revoked) = withdrawals.run {
+                    val pair = runCatching { store.read(account) }.getOrNull()
+                    val answer = if (pair != null) dev.forgesworn.kithmoot.media.SpryClient.revoke(pair) else dev.forgesworn.kithmoot.media.SpryRevoke.REMOVED
+                    if (pair == null || runCatching { store.readId() }.getOrNull() == pair.id) store.remove()
+                    pair?.id to answer
+                }.await()
+                refreshSpryAccess()
+                if (id != null) withContext(Dispatchers.IO) { withdrawals.forgetPairing(id) }
+                if (revoked == dev.forgesworn.kithmoot.media.SpryRevoke.REMOVED) dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S9
+                else dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S10
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S11 }
+            done(said)
+        }
     }
 
     /** After a leave was recorded: what its first settle pass says, when there is anything to say. */
@@ -4235,14 +4270,15 @@ class RoomViewModel @JvmOverloads constructor(
             current = { networkPolicy.current(networkToken) && accountSession === account }, adopt = { pair ->
                 if (networkPolicy.current(networkToken) && accountSession === account) {
                     val store = dev.forgesworn.kithmoot.media.SpryPairingStore(getApplication())
-                    val old = store.read(account.signer.pubkey)
-                    if (pair != null) store.save(pair) else if (old != null) store.remove()
                     // Another device cleared the pairing: its records go. It changed: only expired records go,
-                    // since pending ones still hold their own copy of the old secret.
-                    if (old != null && old.id != pair?.id) spryWithdrawals.forgetPairing(old.id, expiredOnly = pair != null)
+                    // since pending ones still hold their own copy of the old secret. Each goes only after the
+                    // open room has dropped the old pairing, so a lifted gate never grants with it.
+                    val gone = if (pair != null) runCatching { store.readId() }.getOrNull().also { store.save(pair) }
+                        else store.read(account.signer.pubkey)?.id?.also { store.remove() }
                     withContext(Dispatchers.Main.immediate) {
                         if (networkPolicy.current(networkToken) && accountSession === account) refreshSpryAccess()
                     }
+                    if (gone != null && gone != pair?.id) spryWithdrawals.forgetPairing(gone, expiredOnly = pair != null)
                 }
             }, status = { message -> if (networkPolicy.current(networkToken) && accountSession === account) _start.update { it.copy(sprySyncStatus = message) } },
             beforePublish = ::beforeAccountNetwork)

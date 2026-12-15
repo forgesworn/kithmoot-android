@@ -178,10 +178,12 @@ class SpryWithdrawalTest {
         assertEquals(listOf("grant", "remove"), node.calls)
     }
 
-    @Test fun `an unreadable store gates as a tokenless record everywhere`() {
-        val gate = SpryRoomGate(emptyList(), unreadable = true)
+    @Test fun `an unreadable store gates as a tokenless record on the own endpoint`() {
+        val gate = SpryRoomGate(emptyList(), unreadable = true, ownEndpoint = https)
         assertFalse(gate.mayRequestGrant())
-        assertTrue(gate.blocks(offer(endpoint = "https://theirs.example.org")))
+        assertTrue(gate.blocks(offer()))
+        // Other members' relays are untouched.
+        assertFalse(gate.blocks(offer(endpoint = "https://theirs.example.org")))
     }
 
     @Test fun `foreign token never recorded`() {

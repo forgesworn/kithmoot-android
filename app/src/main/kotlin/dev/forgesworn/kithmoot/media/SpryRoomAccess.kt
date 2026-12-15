@@ -137,6 +137,8 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
         applyGate(readGate())
         recorded = gate.recorded()
         withdrawals.attach(participant, roomId, registrar::nextRevision)
+        // Room open is one of the moments its requests are asked again.
+        if (gate.records.isNotEmpty()) withdrawals.wake()
         // Reopening a room whose share resolves on while it holds a `leave` record turns share on again.
         try { if (gate.records.any { it.reason == SpryWithdrawalReason.LEAVE } && shares()) shareOn() }
         catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* Asked again when the switch is used. */ }
@@ -145,8 +147,8 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     private suspend fun readGate(): SpryRoomGate {
         val read = try { SpryRoomGate(withContext(Dispatchers.IO) { withdrawals.store.forRoom(participant, roomId) }) }
             catch (cancelled: CancellationException) { throw cancelled }
-            // Unreadable: gate as if a tokenless record covered every endpoint, so nothing withdrawn is re-shared.
-            catch (_: Exception) { SpryRoomGate(emptyList(), unreadable = true) }
+            // Unreadable: gate as if a tokenless record covered the own endpoint, so nothing withdrawn is re-shared.
+            catch (_: Exception) { SpryRoomGate(emptyList(), unreadable = true, ownEndpoint = runCatching { pairing.await()?.endpoint }.getOrNull()) }
         val held = stopping ?: return read
         return read + held
     }
