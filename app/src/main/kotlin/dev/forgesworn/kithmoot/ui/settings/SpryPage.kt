@@ -7,13 +7,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import dev.forgesworn.kithmoot.KithMootApplication
 import dev.forgesworn.kithmoot.media.SpryClient
+import dev.forgesworn.kithmoot.media.SpryRevoke
+import dev.forgesworn.kithmoot.media.SpryWithdrawalWords
 import dev.forgesworn.kithmoot.media.SpryPairing
 import dev.forgesworn.kithmoot.media.SpryPairingStore
 import kotlinx.coroutines.CancellationException
@@ -31,16 +35,20 @@ import java.net.URI
 internal fun SpryPage(
     account: String?, syncStatus: String, syncAvailable: Boolean, hideIp: Boolean, failedAt: Long?,
     onSync: () -> Unit, onUnpairAccount: () -> Unit,
+    onForget: (allDevices: Boolean, done: (String?) -> Unit) -> Unit = { _, done -> done(null) },
 ) {
     val context = LocalContext.current.applicationContext
     val store = remember(context) { SpryPairingStore(context) }
+    val withdrawals = remember(context) { (context as KithMootApplication).spryWithdrawals }
     val scope = rememberCoroutineScope()
     var pairing by remember { mutableStateOf<SpryPairing?>(null) }
     var unreadable by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     var confirming by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(account, syncStatus) {
+    var forgetting by rememberSaveable { mutableStateOf(false) }
+    var reads by remember { mutableIntStateOf(0) }
+    LaunchedEffect(account, syncStatus, reads) {
         try {
             pairing = withContext(Dispatchers.IO) { store.read(account) }
             unreadable = false
@@ -48,20 +56,42 @@ internal fun SpryPage(
         catch (_: Exception) { pairing = null; unreadable = true }
         finally { busy = false }
     }
+    // A pairing loaded from the account is revoked or forgotten for every device by the account's own flow.
+    val synced = pairing != null && account != null && syncAvailable
     fun unpair() {
         val pair = pairing
-        // A pairing shared through the account is revoked for every device by the account's own flow.
-        if (pair != null && account != null && syncAvailable) { onUnpairAccount(); return }
+        if (synced) { onUnpairAccount(); return }
         busy = true
         scope.launch {
             try {
-                if (pair != null) SpryClient.revoke(pair)
-                withContext(Dispatchers.IO) { store.remove() }
+                // In the worker's scope, so leaving this page does not cut it short.
+                val revoked = withdrawals.run {
+                    val answer = if (pair != null) SpryClient.revoke(pair) else SpryRevoke.REMOVED
+                    store.remove()
+                    if (pair != null) withdrawals.forgetPairing(pair.id)
+                    answer
+                }.await()
                 pairing = null; unreadable = false
-                message = "Spry unpaired. Existing relay access expires within five minutes."
+                message = if (revoked == SpryRevoke.REMOVED) SpryWithdrawalWords.S9 else SpryWithdrawalWords.S10
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { message = "Spry could not be unpaired. Try again when connected, or remove the pairing on your node." }
+            catch (_: Exception) { message = SpryWithdrawalWords.S11 }
             finally { busy = false }
+        }
+    }
+    fun forget() {
+        busy = true
+        if (synced) onForget(true) { said -> message = said; busy = false; reads++ }
+        else scope.launch {
+            try {
+                withdrawals.run {
+                    val id = runCatching { store.readId() }.getOrNull()
+                    store.remove()
+                    id?.let { withdrawals.forgetPairing(it) }
+                }.await()
+                pairing = null; unreadable = false; message = null
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { message = "The Spry pairing could not be forgotten. Try again." }
+            finally { busy = false; reads++ }
         }
     }
     val paired = pairing
@@ -83,13 +113,22 @@ internal fun SpryPage(
         else SettingsNote(CallPathWords.SPRY_ACCT_OUT)
         if (paired != null && account != null && syncAvailable) SettingsActionRow(CallPathWords.SPRY_SYNC, enabled = !busy, onClick = onSync)
         if (paired != null || unreadable) SettingsActionRow(CallPathWords.SPRY_UNPAIR, destructive = true, enabled = !busy) {
-            if (account != null && syncAvailable && paired != null) confirming = true else unpair()
+            if (synced) confirming = true else unpair()
         }
+        if (paired != null || unreadable) SettingsActionRow(if (synced) SpryWithdrawalWords.FORGET_ALL else SpryWithdrawalWords.FORGET_HERE,
+            destructive = true, enabled = !busy) { forgetting = true }
         message?.let { SettingsNote(it, live = true) }
     }
     if (confirming) AlertDialog(onDismissRequest = { confirming = false },
         title = { Text("Unpair Spry on all your devices?") },
-        text = { Text("This revokes this pairing for every device that loaded it from your Nostr account. Existing call access can take up to five minutes to expire.") },
+        text = { Text(SpryWithdrawalWords.S12) },
         confirmButton = { TextButton(onClick = { confirming = false; unpair() }) { Text("Unpair Spry", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { confirming = false }) { Text(CallPathWords.CANCEL) } })
+    if (forgetting) AlertDialog(onDismissRequest = { forgetting = false },
+        title = { Text(if (synced) "Forget Spry on all your devices?" else "Forget Spry on this phone?") },
+        text = { Text(if (synced) SpryWithdrawalWords.S13 + "\n\n" + SpryWithdrawalWords.S14 else SpryWithdrawalWords.S13) },
+        confirmButton = { TextButton(onClick = { forgetting = false; forget() }) {
+            Text(if (synced) SpryWithdrawalWords.FORGET_ALL else SpryWithdrawalWords.FORGET_HERE, color = MaterialTheme.colorScheme.error)
+        } },
+        dismissButton = { TextButton(onClick = { forgetting = false }) { Text(CallPathWords.CANCEL) } })
 }

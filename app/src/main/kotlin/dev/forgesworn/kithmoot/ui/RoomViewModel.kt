@@ -725,6 +725,8 @@ data class RoomState(
     /** "Share my call relay here": null where it is not offered (no Spry
      *  pairing, or a room this device made), else whether it is on. */
     val spryShare: Boolean? = null,
+    /** Under that switch: a request to stop sharing here waits for Spry (S5) or was withheld (S6). */
+    val spryShareNote: String? = null,
     /** Public source observation; never a root key or permission to sign. */
     val nativeHosting: NativeHostingState? = null,
     val nativeHostingBusy: Boolean = false,
@@ -2521,6 +2523,8 @@ class RoomViewModel @JvmOverloads constructor(
             catch (_: Exception) { _start.update { it.copy(sprySyncStatus = "Spry could not sync. Check your signer and relays, then try again.") } }
         }
     }
+    private val spryWithdrawals get() = getApplication<KithMootApplication>().spryWithdrawals
+
     fun unpairSpryAccount() {
         if (!nostrActionAllowed()) return
         if (spryAccountAction?.isActive == true) return
@@ -2531,13 +2535,51 @@ class RoomViewModel @JvmOverloads constructor(
             try {
                 val store = dev.forgesworn.kithmoot.media.SpryPairingStore(getApplication())
                 val pair = store.read(account.signer.pubkey) ?: return@launch
-                dev.forgesworn.kithmoot.media.SpryClient.revoke(pair)
+                // In the worker's scope: once the node confirms, the pairing and its records go here, even if this screen does not wait.
+                val withdrawals = spryWithdrawals
+                val revoked = withdrawals.run {
+                    dev.forgesworn.kithmoot.media.SpryClient.revoke(pair).also {
+                        store.remove()
+                        withdrawals.forgetPairing(pair.id)
+                    }
+                }.await()
+                withContext(Dispatchers.Main.immediate) { refreshSpryAccess() }
                 if (accountSession !== account || spryAccountSync !== sync) return@launch
-                store.remove()
                 sync.save(null)
-                if (accountSession === account) showNotice("Spry unpaired for your account. Existing call access expires within five minutes.")
+                if (accountSession === account) showNotice(if (revoked == dev.forgesworn.kithmoot.media.SpryRevoke.REMOVED)
+                    dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S9 else dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S10)
             } catch (error: CancellationException) { throw error }
-            catch (_: Exception) { if (accountSession === account) showNotice("Spry could not be unpaired. Check your connection and try again.") }
+            catch (_: Exception) { if (accountSession === account) showNotice(dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S11) }
+        }
+    }
+
+    /**
+     * Forget the Spry pairing without telling the node (S13): on this phone,
+     * or, with [allDevices], on every device that loads it from the account,
+     * after checking the Nostr gate and clearing the account's copy first.
+     * Its requests to stop sharing go with it. [done] runs on the main thread
+     * with what to say, or null.
+     */
+    internal fun forgetSpry(allDevices: Boolean, done: (String?) -> Unit) {
+        if (allDevices && !nostrActionAllowed() || spryAccountAction?.isActive == true) { done(null); return }
+        if (allDevices) AccountWriteHold.process.personActed()
+        val pubkey = _start.value.account?.pubkey
+        spryAccountAction = viewModelScope.launch(Dispatchers.IO) {
+            val said = try {
+                if (allDevices) {
+                    val account = accountSession ?: error("No account.")
+                    val sync = spryAccountSync ?: error("No account sync.")
+                    if (account.signer.pubkey != pubkey) error("The account changed.")
+                    sync.save(null)
+                }
+                val store = dev.forgesworn.kithmoot.media.SpryPairingStore(getApplication())
+                val id = runCatching { store.readId() }.getOrNull()
+                store.remove()
+                id?.let { spryWithdrawals.forgetPairing(it) }
+                null
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) { "Spry could not sync. Check your signer and relays, then try again." }
+            withContext(Dispatchers.Main.immediate) { refreshSpryAccess(); done(said) }
         }
     }
     private var session: RoomSession? = null
@@ -2552,7 +2594,7 @@ class RoomViewModel @JvmOverloads constructor(
     private fun refreshSpryAccess() {
         spryAccess?.close()
         spryShareWatch?.cancel(); spryShareWatch = null
-        _room.update { it.copy(spryShare = null) }
+        _room.update { it.copy(spryShare = null, spryShareNote = null) }
         spryAccess = session?.takeIf { it.nodeRoom == null }?.let { live ->
             // Rooms this device made (it holds their root inviter key, with no
             // delegation) share its call relay without asking; in others,
@@ -2571,12 +2613,13 @@ class RoomViewModel @JvmOverloads constructor(
                 spryShareWatch = viewModelScope.launch {
                     // Hidden while a hand-entered call relay outranks Spry (an unreadable one
                     // stops calls altogether), looked at again whenever it is saved or removed.
-                    kotlinx.coroutines.flow.combine(access.shareChoice, dev.forgesworn.kithmoot.media.CallRelayStore.saves) { on, _ -> on }.collectLatest { on ->
+                    kotlinx.coroutines.flow.combine(access.shareChoice, access.withdrawal, dev.forgesworn.kithmoot.media.CallRelayStore.saves) { on, waiting, _ -> on to waiting }.collectLatest { (on, waiting) ->
                         val handEntered = on != null && withContext(Dispatchers.IO) {
                             runCatching { dev.forgesworn.kithmoot.media.CallRelayStore(getApplication<android.app.Application>()).read() != null }.getOrDefault(true)
                         }
                         val row = dev.forgesworn.kithmoot.media.spryShareRow(on, handEntered)
-                        if (session === live && spryAccess === access) _room.update { it.copy(spryShare = row) }
+                        val note = row?.let { dev.forgesworn.kithmoot.media.SpryWithdrawalWords.shareNote(waiting) }
+                        if (session === live && spryAccess === access) _room.update { it.copy(spryShare = row, spryShareNote = note) }
                     }
                 }
             }
@@ -2636,7 +2679,15 @@ class RoomViewModel @JvmOverloads constructor(
     /** Stop the relay and forget its keys and grants: a later Turn on makes a new one. */
     private fun removeBuiltInRelay() {
         viewModelScope.launch {
+            // Its node state goes with it, so its requests to stop sharing have nothing left to ask.
+            val running = builtInRelay.pairingFor(_start.value.account?.pubkey)?.pairing?.id
+            val secret = withContext(Dispatchers.IO) { runCatching { dev.forgesworn.kithmoot.callrelay.RelayIdentityStore(getApplication<android.app.Application>()).read()?.pairingSecret }.getOrNull() }
             val failed = builtInRelay.remove()
+            if (failed == null) withContext(Dispatchers.IO) {
+                runCatching { spryWithdrawals.store.all().filter { it.pairing == running || secret != null && it.secret == secret }.map { it.pairing }.toSet() }
+                    .getOrDefault(emptySet()).let { ids -> if (running != null) ids + running else ids }
+                    .forEach { id -> runCatching { spryWithdrawals.forgetPairing(id) } }
+            }
             builtInRefusal.value = null
             showNotice(failed ?: "The call relay on this phone was removed.")
         }
@@ -2657,12 +2708,60 @@ class RoomViewModel @JvmOverloads constructor(
         val access = spryAccess ?: return
         if (access.shareChoice.value == null || _room.value.spryShare == null) return
         viewModelScope.launch {
-            try { withContext(Dispatchers.IO) { dev.forgesworn.kithmoot.media.SpryShareStore(getApplication<android.app.Application>()).save(live.identity.participant, live.room.roomId, on) } }
-            catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* Kept for this visit only. */ }
-            val withdrawn = access.setShare(on)
-            if (session !== live || on) return@launch
-            showNotice(if (withdrawn) "Your call relay is no longer shared in this room. Anyone using it loses it within five minutes."
-                else "Your call relay is no longer offered in this room. Spry could not be reached to stop access already given; that ends when Spry is next online.")
+            // The access saves the choice itself, after the record when stopping.
+            val change = access.setShare(on)
+            val kind = access.pairingKind()
+            if (session !== live) return@launch
+            val words = dev.forgesworn.kithmoot.media.SpryWithdrawalWords
+            when (change) {
+                is dev.forgesworn.kithmoot.media.SpryShareChange.Off -> showNotice(words.afterStop(change.outcome, kind))
+                dev.forgesworn.kithmoot.media.SpryShareChange.Full -> showNotice(words.s7(kind))
+                dev.forgesworn.kithmoot.media.SpryShareChange.Unsaved -> showNotice(words.UNSAVED)
+                else -> Unit
+            }
+        }
+    }
+
+    /**
+     * A room this device is leaving or forgetting while closed: where it
+     * shared its relay there, queue a `leave` record and save the choice off.
+     * Built from the stores alone: no registrar or roster, so no keys.
+     */
+    private suspend fun queueClosedRoomWithdrawal(saved: SavedRoom) {
+        val app = getApplication<android.app.Application>()
+        // The pairing is this device's for the signed-in account, as an open room's Spry access reads it.
+        val account = _start.value.account?.pubkey
+        val pair = runCatching { dev.forgesworn.kithmoot.media.SpryPairingStore(app).read(account) }.getOrNull()
+            ?: builtInRelay.pairingFor(account)?.pairing ?: return
+        val shares = dev.forgesworn.kithmoot.media.SpryShareStore(app)
+        val sharedHere = roomAuthorityHere(saved) || shares.read(saved.participant, saved.id)
+        val withdrawals = spryWithdrawals
+        val existing = runCatching { withdrawals.store.forRoom(saved.participant, saved.id) }.getOrDefault(emptyList())
+        if (existing.any { it.pairing == pair.id && it.live }) { runCatching { shares.save(saved.participant, saved.id, false) }; return }
+        val entry = runCatching { dev.forgesworn.kithmoot.media.SpryOfferStore(app).readEntry(saved.participant, saved.id) }.getOrNull()
+        val record = dev.forgesworn.kithmoot.media.spryLeaveRecord(saved.participant, saved.id, pair.endpoint, pair.id, pair.secretKey, sharedHere,
+            own = null, saved = entry?.offer, savedPairing = entry?.pairing, keys = emptyList(), revision = 0, now = System.currentTimeMillis()) ?: return
+        val kind = if (builtInRelay.pairingFor(account)?.pairing?.id == pair.id) dev.forgesworn.kithmoot.media.SpryPairingKind.BUILT_IN
+            else dev.forgesworn.kithmoot.media.SpryPairingKind.HAND
+        try { withdrawals.add(record) }
+        catch (_: Exception) { showNotice(dev.forgesworn.kithmoot.media.SpryWithdrawalWords.s8(kind)); return }
+        runCatching { shares.save(saved.participant, saved.id, false) }
+        withdrawals.wake()
+    }
+
+    /** After a leave was recorded: what its first settle pass says, when there is anything to say. */
+    private fun reportLeave(result: dev.forgesworn.kithmoot.media.SpryWithdraw, kind: dev.forgesworn.kithmoot.media.SpryPairingKind) {
+        val words = dev.forgesworn.kithmoot.media.SpryWithdrawalWords
+        when (result) {
+            is dev.forgesworn.kithmoot.media.SpryWithdraw.Recorded -> viewModelScope.launch {
+                // The pass runs in the worker's scope; only the notice waits on it here.
+                val withdrawals = spryWithdrawals
+                val outcome = try { withdrawals.run { withdrawals.settle(result.id) }.await() }
+                    catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+                if (outcome !is dev.forgesworn.kithmoot.media.SpryWithdrawalOutcome.Settled) showNotice(words.afterStop(outcome, kind))
+            }
+            dev.forgesworn.kithmoot.media.SpryWithdraw.Full, dev.forgesworn.kithmoot.media.SpryWithdraw.Unsaved -> showNotice(words.s8(kind))
+            dev.forgesworn.kithmoot.media.SpryWithdraw.NotShared -> Unit
         }
     }
     private val sharingLock = Any()
@@ -4136,7 +4235,11 @@ class RoomViewModel @JvmOverloads constructor(
             current = { networkPolicy.current(networkToken) && accountSession === account }, adopt = { pair ->
                 if (networkPolicy.current(networkToken) && accountSession === account) {
                     val store = dev.forgesworn.kithmoot.media.SpryPairingStore(getApplication())
-                    if (pair != null) store.save(pair) else if (store.read(account.signer.pubkey) != null) store.remove()
+                    val old = store.read(account.signer.pubkey)
+                    if (pair != null) store.save(pair) else if (old != null) store.remove()
+                    // Another device cleared the pairing: its records go. It changed: only expired records go,
+                    // since pending ones still hold their own copy of the old secret.
+                    if (old != null && old.id != pair?.id) spryWithdrawals.forgetPairing(old.id, expiredOnly = pair != null)
                     withContext(Dispatchers.Main.immediate) {
                         if (networkPolicy.current(networkToken) && accountSession === account) refreshSpryAccess()
                     }
@@ -5542,6 +5645,17 @@ class RoomViewModel @JvmOverloads constructor(
         if (id == callRoomId) throw RoomRecoveryException("Your call is in this room. Leave the call before forgetting it.")
         if (linkConsents.all().any { it.roomId == id } || standaloneWokConsents.all().any { it.roomId == id }) {
             throw RoomRecoveryException("Disconnect Bothy or standalone Wok and confirm grant withdrawal before forgetting this room.")
+        }
+        // Where this device shared its Spry relay, Forget room queues a request to stop sharing there.
+        savedRooms.get(id)?.takeIf { it.nodeRoom == null }?.let { room ->
+            val access = spryAccess?.takeIf { session?.room?.roomId == id }
+            try {
+                if (access != null) withContext(Dispatchers.Main.immediate) { reportLeave(access.leave(), access.pairingKind()) }
+                else queueClosedRoomWithdrawal(room)
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                showNotice(dev.forgesworn.kithmoot.media.SpryWithdrawalWords.s8(dev.forgesworn.kithmoot.media.SpryPairingKind.HAND))
+            }
         }
         // Forgotten after the room itself, so a save of the grants racing the forget finds no room and keeps nothing.
         val grantVault = savedRooms.get(id)?.let { dev.forgesworn.kithmoot.storage.StorageGrantVault(getApplication(), it.id, it.devicePubkey) }
@@ -9677,7 +9791,23 @@ class RoomViewModel @JvmOverloads constructor(
         } }
     }
 
-    fun leave() {
+    fun leave() = leaveWith(null)
+
+    /**
+     * The room's Leave dialog: as [leave], and where this device shared its
+     * Spry relay here, a request to stop sharing is queued first. Back
+     * navigation and room switches use [leave] and queue nothing.
+     */
+    fun leaveRoom() {
+        val access = spryAccess
+        leaveWith(access?.let { spry -> suspend {
+            // Leaving goes ahead whatever happens here; only this coroutine's own cancellation stops it.
+            try { withContext(Dispatchers.Main.immediate) { reportLeave(spry.leave(), spry.pairingKind()) } }
+            catch (_: Exception) { currentCoroutineContext().ensureActive() }
+        } })
+    }
+
+    private fun leaveWith(before: (suspend () -> Unit)?) {
         if (!entering.tryAcquire()) {
             // The gate is held by an entry that has not finished. Saying so on
             // the room's own snackbar is the point: a Leave tap that does
@@ -9703,7 +9833,7 @@ class RoomViewModel @JvmOverloads constructor(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val sessionJob = sessionScope?.coroutineContext?.get(Job)
-                gate.withLock { try { live?.leave() } finally { closeSession() } }
+                gate.withLock { try { before?.invoke(); live?.leave() } finally { closeSession() } }
                 sessionJob?.join()
             } finally {
                 entering.release()

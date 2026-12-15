@@ -165,6 +165,8 @@ fun SettingsScreen(
     fileChoiceActions: dev.forgesworn.kithmoot.ui.room.FileChoiceActions = dev.forgesworn.kithmoot.ui.room.FileChoiceActions(),
     onSyncSpry: () -> Unit = {},
     onUnpairSpry: () -> Unit = {},
+    /** Forget the Spry pairing without telling the node: on all the account's devices, or this one; then what to say. */
+    onForgetSpry: (allDevices: Boolean, done: (String?) -> Unit) -> Unit = { _, done -> done(null) },
     publicCallRelays: dev.forgesworn.kithmoot.ui.settings.PublicCallRelaysPanel? = null,
     /** This phone's own call relay: its row in Calls and its page. Null hides both. */
     callRelay: dev.forgesworn.kithmoot.ui.settings.CallRelayPanel? = null,
@@ -273,7 +275,7 @@ fun SettingsScreen(
             SettingsPage.NODE -> nodePage?.invoke() ?: dev.forgesworn.kithmoot.ui.settings.SettingsNote("Node settings are unavailable.")
             SettingsPage.SPRY -> {
                 val failedAt by SpryRoomAccess.ownFailedAt.collectAsState()
-                SpryPage(state.account?.pubkey, state.sprySyncStatus, state.sprySyncAvailable, state.hideIpOnCalls, failedAt, onSyncSpry, onUnpairSpry)
+                SpryPage(state.account?.pubkey, state.sprySyncStatus, state.sprySyncAvailable, state.hideIpOnCalls, failedAt, onSyncSpry, onUnpairSpry, onForgetSpry)
             }
             SettingsPage.RELAY_SERVER -> RelayServerPage()
             SettingsPage.PUBLIC_RELAYS -> publicCallRelays?.let { PublicCallRelaysPage(it) }
