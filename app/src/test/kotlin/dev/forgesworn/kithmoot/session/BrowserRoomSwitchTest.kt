@@ -1,0 +1,229 @@
+package dev.forgesworn.kithmoot.session
+
+import dev.forgesworn.kithmoot.crypto.hexToBytes
+import dev.forgesworn.kithmoot.crypto.toHex
+import dev.forgesworn.kithmoot.epoch.EpochPhase
+import dev.forgesworn.kithmoot.epoch.EpochVault
+import dev.forgesworn.kithmoot.epoch.MemberEpochResponder
+import dev.forgesworn.kithmoot.epoch.asDesk
+import dev.forgesworn.kithmoot.protocol.KIND_INVITATION_REQUEST
+import dev.forgesworn.kithmoot.protocol.KIND_MEMBER_EPOCH_GRANT
+import dev.forgesworn.kithmoot.protocol.KIND_MEMBER_EPOCH_REQUEST
+import dev.forgesworn.kithmoot.protocol.NostrEvent
+import dev.forgesworn.kithmoot.protocol.RekeyNotice
+import dev.forgesworn.kithmoot.protocol.RoomEpoch
+import dev.forgesworn.kithmoot.protocol.RoomInvitation
+import dev.forgesworn.kithmoot.protocol.RoomPolicy
+import dev.forgesworn.kithmoot.protocol.KindredTier
+import dev.forgesworn.kithmoot.protocol.decodeAskFirstStateOp
+import dev.forgesworn.kithmoot.protocol.decodeInvitationUrl
+import dev.forgesworn.kithmoot.protocol.decodeRoomLinkOp
+import dev.forgesworn.kithmoot.protocol.deriveEpoch
+import dev.forgesworn.kithmoot.protocol.encodeInvitationUrl
+import dev.forgesworn.kithmoot.protocol.verifyAskFirstState
+import dev.forgesworn.kithmoot.protocol.verifyRoomLink
+import dev.forgesworn.kithmoot.storage.MemoryStorage
+import dev.forgesworn.kithmoot.storage.SavedRoom
+import dev.forgesworn.kithmoot.support.FakeRelay
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * A member's phone following a browser maker's switch to asking first, from what the web sends:
+ * fold-kit's scheduled rekey sealed to this phone, then the maker's signed `link` and
+ * `ask-first-state` ops, exactly as `main.ts` writes them (`browser-room-switch-web.json`).
+ * The phone stays in, on the new key, with no knock; keeps the new link with the maker's
+ * rotatedAt; hands the key to nobody; and catches up from the maker alone.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class BrowserRoomSwitchTest {
+    private val web: JsonObject = Json.parseToJsonElement(
+        requireNotNull(javaClass.getResourceAsStream("/browser-room-switch-web.json")).use { it.readBytes().toString(Charsets.UTF_8) },
+    ).jsonObject
+    private fun text(name: String) = web.getValue(name).jsonPrimitive.content
+    private val roomSecret = text("roomSecretHex").hexToBytes()
+    private val stable = Fixtures.room()
+    private val authority = text("authority")
+    private val epoch1 = RoomEpoch(1, text("epoch1SecretHex").hexToBytes())
+    private val rekey = NostrEvent.fromJson(web.getValue("rekey"))
+    private val relays = listOf("wss://relay.example")
+
+    private fun vault(): EpochVault = EpochVault(MemoryStorage(), MemoryStorage()).also {
+        it.initialise(stable.roomId, authority, roomSecret, 0)
+    }
+
+    /** What `RoomViewModel.commitRoomEpoch` does with a gate call, minus cadence. */
+    private fun commit(vault: EpochVault, event: NostrEvent, notice: RekeyNotice): EpochGateResult {
+        val durable = requireNotNull(vault.get(stable.roomId))
+        if (notice.catchUp) vault.beginCatchUp(stable.roomId, durable.currentEpoch, notice, event.id, null, 0)
+        else vault.beginTransition(stable.roomId, durable.currentEpoch, notice, event.id, null, 0)
+        vault.activate(stable.roomId, notice.epoch, 0)
+        return EpochGateResult.COMMITTED
+    }
+
+    private fun TestScope.member(relay: FakeRelay, vault: EpochVault, identity: PrimaryIdentity): RoomSession {
+        val desk = MemberEpochResponder(
+            stable.roomId, authority, identity.deviceSecretKey, stable.roomKey, null,
+            current = { vault.get(stable.roomId)?.takeIf { it.phase == EpochPhase.ACTIVE && it.currentEpoch > 0 }?.let { RoomEpoch(it.currentEpoch, it.currentSecret) } },
+            secretAt = { vault.secretAt(stable.roomId, it) },
+            rekeyAt = { vault.rekeyAt(stable.roomId, it) },
+            removed = { vault.get(stable.roomId)?.removed.orEmpty() },
+            known = { true },
+            closed = { vault.get(stable.roomId)?.phase == EpochPhase.CLOSED },
+            now = { currentTime / 1000 },
+            random = { 0.5 },
+        ).asDesk()
+        return session(
+            stable, identity, relay, authority = authority,
+            epochGate = { event, notice -> commit(vault, event, notice) },
+            memberEpochDesk = desk,
+            onEpochHistory = { secrets, rekeys, leftAt -> vault.remember(stable.roomId, secrets, rekeys, leftAt) },
+        )
+    }
+
+    /** The member's room as a browser's walk-in group link left it: the maker's link, no key of its own. */
+    private fun joined(policy: RoomPolicy? = null, ends: Long? = null): SavedRoom {
+        val who = Fixtures.primary(stable, 5, 6)
+        val link = RoomInvitation(ByteArray(32) { 9 }, authority, persistent = true)
+        return SavedRoom.create(roomSecret, who, encodeInvitationUrl("https://kithmoot.example/j/", link, relays, policy),
+            relays, "Workshop", 0, null, authority, ends = ends)
+    }
+
+    @Test fun `the fixture is this room, this member and the web's own scheduled rekey`() {
+        assertEquals(stable.roomId, text("roomId"))
+        assertEquals(Fixtures.primary(stable, 5, 6).devicePubkey, text("memberDevice"))
+        assertEquals(authority, rekey.pubkey)
+    }
+
+    @Test fun `a member follows a browser maker's switch from the web's rekey and signed link, with no knock`() = runTest {
+        val relay = FakeRelay()
+        val memberVault = vault()
+        val identity = Fixtures.primary(stable, 5, 6)
+        val live = member(relay, memberVault, identity)
+        live.join()
+        runCurrent()
+        assertFalse(live.followsAuthorityOnly)
+
+        // The maker's scheduled rekey, which removes nobody: this phone follows it like any other.
+        relay.publish(rekey)
+        runCurrent()
+        assertEquals(1, live.epochKeys().epoch)
+        assertIs<RoomEpochState.Active>(live.epochState.value)
+
+        // Then its ops on the control channel, checked against the inviter this phone pinned.
+        val link = assertNotNull(decodeRoomLinkOp(text("linkBody")))
+        assertTrue(verifyRoomLink(stable.roomId, link.version, link.rotatedAt, link.bearer, link.sig, authority))
+        assertEquals(web.getValue("rotatedAt").jsonPrimitive.long, link.rotatedAt)
+        val state = assertNotNull(decodeAskFirstStateOp(text("stateBody")))
+        assertTrue(verifyAskFirstState(stable.roomId, state.state, state.sig, authority))
+        assertTrue(state.state.on)
+
+        val saved = joined()
+        assertTrue(askFirstRoom(saved, keeper = false, bothy = false))
+        val durable = assertNotNull(memberVault.get(stable.roomId))
+        val step = followAnnouncedLink(saved, link, RoomEpoch(durable.currentEpoch, durable.currentSecret), browserRoom = true, now = 10)
+        val kept = assertIs<AnnouncedLinkStep.Keep>(step).room
+        live.stopMemberEpochDesk()
+
+        // The room's link is the maker's version 8 one now, naming this room and its pinned maker.
+        val invitation = assertNotNull(decodeInvitationUrl(kept.joinUrl)).invitation
+        assertEquals(stable.roomId, invitation.ownerApprovedRoom)
+        assertEquals(authority, invitation.canonicalInviter)
+        assertEquals(text("bearer"), invitation.bearer.toHex())
+        // Kept as the maker signed it: this epoch, from the room's rotatedAt, its desk the maker's.
+        val approved = assertNotNull(kept.ownerApprovedEpoch)
+        assertEquals(1, approved.key.epoch)
+        assertContentEquals(epoch1.secret, approved.key.secret)
+        assertEquals(link.rotatedAt, approved.rotatedAt)
+        assertTrue(approved.desk)
+        // Saying it again changes nothing.
+        assertIs<AnnouncedLinkStep.Ignore>(followAnnouncedLink(kept, link, RoomEpoch(1, epoch1.secret), browserRoom = true, now = 10))
+
+        // It never knocked: it keeps talking on the room's new key.
+        assertEquals(0, relay.countOfKind(KIND_INVITATION_REQUEST))
+        live.sendChat("still here after the switch")
+        assertEquals(deriveEpoch(epoch1).id, relay.published.last().tagValue("d"))
+
+        // Hands the key to nobody and asks the maker alone from now on.
+        assertTrue(live.followsAuthorityOnly)
+        val behind = Fixtures.primary(stable, 1, 2)
+        val asking = session(stable, behind, relay, authority = authority, expectedEpoch = 1,
+            epochGate = { _, _ -> EpochGateResult.COMMITTED })
+        asking.join()
+        runCurrent()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertTrue(relay.countOfKind(KIND_MEMBER_EPOCH_REQUEST) > 0)
+        assertEquals(0, relay.countOfKind(KIND_MEMBER_EPOCH_GRANT))
+
+    }
+
+    @Test fun `the maker's switch turns the key for everybody here and itself, removing nobody and naming the members`() = runTest {
+        val relay = FakeRelay()
+        val makerVault = vault()
+        val makerIdentity = Fixtures.primary(stable, 1, 2)
+        val maker = session(stable, makerIdentity, relay, authority = authority,
+            epochGate = { event, notice -> commit(makerVault, event, notice) },
+            onEpochHistory = { secrets, rekeys, leftAt -> makerVault.remember(stable.roomId, secrets, rekeys, leftAt) })
+        val memberIdentity = Fixtures.primary(stable, 5, 6)
+        val member = member(relay, vault(), memberIdentity)
+        maker.join()
+        member.join()
+        runCurrent()
+        // Somebody the room knew who is offline now stays on the list the desk asks.
+        val away = Fixtures.primary(stable, 9, 10).participant
+
+        assertEquals(1, maker.rekeyScheduled(text("authoritySecretHex").hexToBytes(), listOf(away)))
+        runCurrent()
+        assertEquals(1, maker.epochKeys().epoch)
+        assertEquals(maker.epochKeys().id, member.epochKeys().id)
+        assertIs<RoomEpochState.Active>(member.epochState.value)
+        assertEquals(1, assertNotNull(makerVault.get(stable.roomId)).currentEpoch)
+        val event = relay.published.single { it.kind == dev.forgesworn.kithmoot.protocol.KIND_ROOM_REKEY }
+        val notice = assertNotNull(dev.forgesworn.kithmoot.protocol.decodeRekeyEvent(event, stable.roomId, authority,
+            deriveEpoch(RoomEpoch(0, roomSecret)), memberIdentity.deviceSecretKey))
+        assertTrue(notice.scheduled)
+        assertEquals(emptyList<String>(), notice.removed)
+        assertEquals(listOf(makerIdentity.participant, memberIdentity.participant, away).map(String::lowercase).sorted(), notice.members)
+        // Nobody knocked, and the call's room goes on.
+        assertEquals(0, relay.countOfKind(KIND_INVITATION_REQUEST))
+    }
+
+    @Test fun `nothing changes before the new key, and a link from ahead of this clock is kept once it catches up`() {
+        val link = assertNotNull(decodeRoomLinkOp(text("linkBody")))
+        val saved = joined()
+        assertIs<AnnouncedLinkStep.Ignore>(followAnnouncedLink(saved, link, RoomEpoch(0, roomSecret), browserRoom = true, now = 10))
+        assertIs<AnnouncedLinkStep.Ignore>(followAnnouncedLink(saved, link, null, browserRoom = true, now = 10))
+        val later = assertIs<AnnouncedLinkStep.Later>(followAnnouncedLink(saved, link, epoch1, browserRoom = true, now = link.rotatedAt - 30))
+        assertEquals(31, later.seconds)
+        assertIs<AnnouncedLinkStep.Keep>(followAnnouncedLink(saved, link, epoch1, browserRoom = true, now = link.rotatedAt))
+        // A keeper's room, a node's or a Bothy's is not this switch's.
+        assertIs<AnnouncedLinkStep.Ignore>(followAnnouncedLink(saved, link, epoch1, browserRoom = false, now = 10))
+    }
+
+    @Test fun `only an open room with no end, no self-destruct and no named members can change`() {
+        assertTrue(askFirstRoom(joined(), keeper = false, bothy = false))
+        assertFalse(askFirstRoom(joined(), keeper = true, bothy = false))
+        assertFalse(askFirstRoom(joined(), keeper = false, bothy = true))
+        assertFalse(askFirstRoom(joined(ends = 50_000), keeper = false, bothy = false))
+        val named = RoomPolicy(KindredTier.OPEN, members = listOf(authority, Fixtures.primary(stable, 5, 6).participant))
+        assertFalse(askFirstRoom(joined(named), keeper = false, bothy = false))
+        assertFalse(askFirstRoom(joined(named.copy(quiet = true)), keeper = false, bothy = false))
+    }
+}

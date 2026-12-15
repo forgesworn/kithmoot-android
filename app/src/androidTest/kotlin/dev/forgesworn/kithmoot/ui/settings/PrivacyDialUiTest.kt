@@ -203,6 +203,62 @@ class PrivacyDialUiTest {
         }
     }
 
+    @Test fun aBrowserRoomMakerTurnsAskingOnInPlaceAndOffAgain() {
+        var room by mutableStateOf(RoomState(roomId = "3a".repeat(32), selfParticipant = "03".repeat(32), name = "Browser room",
+            joinUrl = "https://kithmoot.example/j/#room", roomMaker = true, linkDoor = RoomDoor.WALK_IN,
+            browserAskFirst = BrowserAskFirst(maker = true, knocks = false)))
+        val asked = mutableListOf<Boolean>()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                KithMootTheme {
+                    RoomScreen(room, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {},
+                        modifier = Modifier.fillMaxSize(), chat = { Text("Chat") }, onAskFirst = { asked += it })
+                }
+            } }
+            ui.onNodeWithContentDescription("Room privacy level", substring = true).performClick()
+            select(2)
+            ui.onNodeWithText("Anyone with the link can join without asking.").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("Turn it on to approve everyone who joins.").performScrollTo().assertIsDisplayed()
+            capture("room-switch-off")
+            // The first turn on says what changes, and nothing changes until it is confirmed.
+            ui.onNodeWithText(ASK_FIRST_LABEL).performScrollTo().performClick()
+            ui.onNodeWithText(dev.forgesworn.kithmoot.ui.room.ASK_FIRST_CONFIRM_TEXT).assertIsDisplayed()
+            ui.onNodeWithText("Ask first").performClick()
+            assertEquals(listOf(true), asked)
+            room = room.copy(browserAskFirst = BrowserAskFirst(maker = true, knocks = false, pendingTo = true))
+            ui.onNodeWithText(CHANGING).performScrollTo().assertIsDisplayed()
+            capture("room-switch-pending")
+            room = room.copy(ownerApprovedAccess = true, linkDoor = RoomDoor.OWNER,
+                browserAskFirst = BrowserAskFirst(maker = true, knocks = true, on = true))
+            ui.onNodeWithText("Joining needs your approval. Only this phone can let people in.").performScrollTo().assertIsDisplayed()
+            capture("room-switch-on")
+            // Off again is a plain switch-off, with nothing to confirm.
+            ui.onNodeWithText(ASK_FIRST_LABEL).performScrollTo().performClick()
+            assertEquals(listOf(true, false), asked)
+        }
+    }
+
+    @Test fun aBrowserRoomMemberSeesTheSwitchLockedWithWhoCanChangeIt() {
+        val asked = mutableListOf<Boolean>()
+        val room = RoomState(roomId = "3b".repeat(32), selfParticipant = "03".repeat(32), name = "Browser room",
+            joinUrl = "https://kithmoot.example/j/#room", linkDoor = RoomDoor.OTHERS,
+            browserAskFirst = BrowserAskFirst(maker = false, knocks = false))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                KithMootTheme {
+                    RoomScreen(room, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {},
+                        modifier = Modifier.fillMaxSize(), chat = { Text("Chat") }, onAskFirst = { asked += it })
+                }
+            } }
+            ui.onNodeWithContentDescription("Room privacy level", substring = true).performClick()
+            select(2)
+            ui.onNodeWithText(ONLY_MAKER_CAN).performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText(ASK_FIRST_LABEL).performScrollTo().performClick()
+            assertTrue(asked.isEmpty())
+            capture("room-switch-member")
+        }
+    }
+
     @Test fun aKeeperRoomMemberSeesWhetherItAsksButCannotChangeIt() {
         val on = dev.forgesworn.kithmoot.protocol.AskFirstState(on = true, can = true, version = 7)
         val asked = mutableListOf<Boolean>()

@@ -32,6 +32,8 @@ enum class RoomDoor {
     OTHERS,
     /** A group link that lets anyone in by itself. */
     WALK_IN,
+    /** A link that knocks (version 8): only the device that made the room answers it. */
+    OWNER,
     /** An older link that carries the room's key. */
     LEGACY,
 }
@@ -81,6 +83,35 @@ data class KeeperAskFirst(
     val failed: String? = null,
 )
 
+/**
+ * A room made in a browser and its "Ask before letting people in", as this phone knows it, in
+ * step with the web's `AskFirstSwitchFacts`: whether this phone holds the room's own key
+ * ([maker]), whether its link knocks (version 8), the newest signed state's `on` (null until
+ * heard: a room that knocks and has said nothing asks), and a change this phone started
+ * ([pendingTo]) or that did not happen ([failed]).
+ */
+data class BrowserAskFirst(
+    val maker: Boolean,
+    val knocks: Boolean,
+    val on: Boolean? = null,
+    val pendingTo: Boolean? = null,
+    val failed: String? = null,
+)
+
+internal const val ONLY_MAKER_CAN = "Only the person who made this room can change this."
+internal const val CHANGING = "Changing…"
+
+/** The switch, from the facts alone: the web's `askFirstSwitch`. */
+internal fun browserAskFirstSwitch(facts: BrowserAskFirst): StepSwitch {
+    val on = facts.knocks && (facts.on ?: true)
+    return when {
+        !facts.maker -> StepSwitch(ASK_FIRST_LABEL, on, StepSwitchStatus.LOCKED, note = ONLY_MAKER_CAN)
+        facts.failed != null -> StepSwitch(ASK_FIRST_LABEL, on, StepSwitchStatus.FAILED, note = facts.failed)
+        facts.pendingTo != null -> StepSwitch(ASK_FIRST_LABEL, on, StepSwitchStatus.PENDING, facts.pendingTo, CHANGING)
+        else -> StepSwitch(ASK_FIRST_LABEL, on, StepSwitchStatus.READY)
+    }
+}
+
 /** What this person can change in the room. Every open step offers one of these
  *  or says, in a fixed sentence, who can; never a button to a page with nothing
  *  this person can change. */
@@ -98,6 +129,9 @@ internal data class RoomPrivacyPowers(
     val node: Boolean = false,
     /** A keeper room's ask-first switch, as the room's facts have it. */
     val askFirst: KeeperAskFirst? = null,
+    /** A browser room's ask-first switch ([browserAskFirstSwitch]): on the join step of a room
+     *  whose link a device answers, never a keeper's, node's or Bothy's. */
+    val browserAskFirst: StepSwitch? = null,
 )
 
 internal data class PrivacyMilestone(
@@ -291,8 +325,28 @@ private fun keeperAskFirstStep(askFirst: KeeperAskFirst): JoinStep {
     return JoinStep(if (toggle.status == StepSwitchStatus.LOCKED) "" else "Turn it on to approve everyone who joins.", evidence, toggle = toggle)
 }
 
+/** What a browser room's link does now, as this phone sees it: the web's `doorEvidence`. */
+private fun doorEvidence(asks: Boolean, powers: RoomPrivacyPowers): String? = when (powers.door) {
+    RoomDoor.THIS_DEVICE -> "This phone asks you before letting anyone in. Other members’ devices answer the link too and may let people straight in."
+    RoomDoor.OTHERS -> "Anyone with the link can ask to join. Other members’ devices let them in."
+    RoomDoor.WALK_IN -> "Anyone with the link can join without asking."
+    RoomDoor.OWNER -> when {
+        asks && powers.maker -> "Joining needs your approval. Only this phone can let people in."
+        asks -> "Joining needs approval from the person who made this room."
+        powers.maker -> "Anyone with the link can join. This phone lets them straight in."
+        else -> "Anyone with the link can join. The person who made this room lets them straight in."
+    }
+    else -> null
+}
+
+private val SWITCH_DOORS = setOf(RoomDoor.THIS_DEVICE, RoomDoor.OTHERS, RoomDoor.WALK_IN, RoomDoor.OWNER)
+
 private fun joinStep(approvedOrNamed: Boolean, powers: RoomPrivacyPowers): JoinStep = if (powers.door == RoomDoor.KEEPER && powers.askFirst != null)
     keeperAskFirstStep(powers.askFirst)
+// The switch is the fix, on the step itself, met or not.
+else if (powers.browserAskFirst != null && powers.door in SWITCH_DOORS) JoinStep(
+    if (powers.browserAskFirst.status == StepSwitchStatus.LOCKED) "" else "Turn it on to approve everyone who joins.",
+    doorEvidence(approvedOrNamed, powers), toggle = powers.browserAskFirst)
 else if (approvedOrNamed)
     JoinStep("Joining needs approval or a place on the member list.")
 else when (powers.door) {
@@ -303,6 +357,7 @@ else when (powers.door) {
     RoomDoor.THIS_DEVICE -> makerJoinStep(powers, "This phone asks you before letting anyone in. Other members’ devices answer the link too and may let people straight in.")
     RoomDoor.OTHERS -> makerJoinStep(powers, "Anyone with the link can ask to join. Other members’ devices let them in.")
     RoomDoor.WALK_IN -> makerJoinStep(powers, "Anyone with the link can join without asking.")
+    RoomDoor.OWNER -> makerJoinStep(powers, requireNotNull(doorEvidence(false, powers)))
     RoomDoor.LEGACY -> if (powers.recover)
         JoinStep("Replace the shared key, then approve each device as it returns.",
             "Anyone with the link can join. The link carries this room’s key.", PrivacyAction.ReplaceKey, "Replace this room’s shared key")

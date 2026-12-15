@@ -132,6 +132,48 @@ class AskFirstStorageTest {
         assertNull(rooms.findInvitation(groupLink))
     }
 
+    @Test fun `a phone that made a room changes it to asking first in one write, kept across a restart and never twice`() {
+        // The phone's own walk-in group room: it holds the room's authority, the link's inviter key.
+        val host = dev.forgesworn.kithmoot.protocol.createRoomInvitation(persistent = true)
+        val authority = host.invitation.canonicalInviter
+        val groupLink = encodeInvitationUrl(base, host.invitation, relays, name = "Grove")
+        val storage = MemoryStorage()
+        val rooms = RoomRepository(storage)
+        rooms.save(SavedRoom.create(original, who, groupLink, relays, "Grove", now, host, authority))
+        val next = RoomInvitationHost(RoomInvitation(ByteArray(32) { 6 }, authority, ownerApprovedRoom = roomId), host.inviterSecretKey)
+        val url = encodeInvitationUrl(base, next.invitation, relays, name = "Grove")
+        val retirement = dev.forgesworn.kithmoot.protocol.encodeInvitationRetirement(host.invitation, host.inviterSecretKey, now)
+        val state = dev.forgesworn.kithmoot.protocol.AskFirstState(on = true, can = true, version = now)
+        val signed = dev.forgesworn.kithmoot.protocol.SignedAskFirstState(state,
+            dev.forgesworn.kithmoot.protocol.signAskFirstState(roomId, state, host.inviterSecretKey))
+        assertNotNull(rooms.update(roomId) { it.askingFirst(next, url, retirement, OwnerApprovedRoomEpoch(RoomEpoch(1, k1), now - 60), signed) })
+
+        val read = assertNotNull(RoomRepository(storage).get(roomId))
+        assertEquals(url, read.joinUrl)
+        assertEquals(roomId, assertNotNull(read.invitation).invitation.ownerApprovedRoom)
+        // The same inviter key answers the new link, and the room's desk is this phone.
+        assertContentEquals(host.inviterSecretKey, assertNotNull(read.host(now)).inviterSecretKey)
+        val held = assertNotNull(read.ownerApprovedEpoch)
+        assertEquals(1, held.key.epoch)
+        assertEquals(now - 60, held.rotatedAt)
+        assertTrue(held.desk)
+        assertTrue(read.keeperAsks)
+        assertEquals(retirement.id, read.askFirstRetirement?.id)
+        assertEquals(signed.sig, read.askFirstState?.sig)
+        assertNull(read.askFirstAnnounced)
+        assertEquals(now + 5, read.askFirstAnnouncedAt(now + 5).askFirstAnnounced)
+        // A second tap after a kill finds the room changed, and cannot change it again.
+        assertFailsWith<IllegalArgumentException> { read.askingFirst(next, url, retirement, OwnerApprovedRoomEpoch(RoomEpoch(1, k1), now - 60), signed) }
+        // Only a newer signed state replaces the one held.
+        val off = dev.forgesworn.kithmoot.protocol.AskFirstState(on = false, can = true, version = now + 1)
+        val turned = read.withAskFirstState(dev.forgesworn.kithmoot.protocol.SignedAskFirstState(off,
+            dev.forgesworn.kithmoot.protocol.signAskFirstState(roomId, off, host.inviterSecretKey)))
+        assertFalse(assertNotNull(turned.askFirstState).state.on)
+        assertTrue(assertNotNull(turned.withAskFirstState(signed).askFirstState).state.version == now + 1)
+        // The old link no longer finds it.
+        assertNull(rooms.findInvitation(groupLink))
+    }
+
     @Test fun `a room that changed to asking keeps its drafts and its bookmark's secret, as a group does`() {
         val groupLink = encodeInvitationUrl(base, RoomInvitation(ByteArray(32) { 4 }, keeper, persistent = true), relays, name = "Grove")
         val group = SavedRoom.create(original, who, groupLink, relays, "Grove", now, null, keeper)

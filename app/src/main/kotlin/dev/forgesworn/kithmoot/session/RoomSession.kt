@@ -2,6 +2,7 @@ package dev.forgesworn.kithmoot.session
 
 import dev.forgesworn.kithmoot.account.LocalSigner
 import dev.forgesworn.kithmoot.crypto.Entropy
+import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.protocol.CALL_STUDIO_CHANNEL
 import dev.forgesworn.kithmoot.protocol.NodeRoomRecord
@@ -32,6 +33,7 @@ import dev.forgesworn.kithmoot.protocol.decodeEpochGrant
 import dev.forgesworn.kithmoot.protocol.deriveEpoch
 import dev.forgesworn.kithmoot.protocol.encodeEpochRequest
 import dev.forgesworn.kithmoot.protocol.peekRekeyEpoch
+import dev.forgesworn.kithmoot.protocol.encodeRekeyEvent
 import dev.forgesworn.kithmoot.protocol.KIND_MEMBER_EPOCH_GRANT
 import dev.forgesworn.kithmoot.protocol.KIND_MEMBER_EPOCH_REQUEST
 import dev.forgesworn.kithmoot.protocol.MemberEpochGrant
@@ -368,7 +370,7 @@ class RoomSession(
      * `epochCatchUp: 'authority'`). A keeper that asks first hands its key only to people it
      * knows, which a member's desk cannot tell.
      */
-    private val authorityOnlyCatchUp: Boolean = false,
+    authorityOnlyCatchUp: Boolean = false,
     /**
      * A device-local, encrypted metadata catalogue for the signed-in person's
      * verified outer events. It is deliberately not a relay operation.
@@ -3256,11 +3258,14 @@ class RoomSession(
      * answer is a child of the request listener, so leaving the room cancels it.
      */
     /**
-     * This device answers no member's catch-up again, for as long as the session lasts: the
-     * room's keeper now asks before letting people in, and only its desk, which asks who is
-     * known, may hand the room's key on. As the web session's `stopMemberEpochDesk`.
+     * This device answers no member's catch-up again, for as long as the session lasts, and asks
+     * the room's authority alone: the room now asks before letting people in, and only the
+     * authority's desk, which asks who is known, may hand the room's key on. As the web
+     * session's `stopMemberEpochDesk`.
      */
     fun stopMemberEpochDesk() {
+        // Nor does it ask a member: the room's authority alone hands its key on now.
+        authorityOnlyCatchUp = true
         val running = synchronized(memberDeskJobs) {
             memberDeskOff = true
             memberDeskJobs.toList().also { memberDeskJobs.clear() }
@@ -3268,7 +3273,44 @@ class RoomSession(
         running.forEach(Job::cancel)
     }
 
+    /**
+     * The room's authority turns its key, removing nobody, so calls go on: the web session's
+     * `rekey({ scheduled: true })`, as its maker does on changing a room to asking first.
+     * Sealed to every device in the roster now and to this one, with the epoch commitment and
+     * the room's member list ([members] with everybody in the roster and this participant,
+     * less the removed). Published, then followed as any rekey is, through the same gate and
+     * vault, so a restart finds it as it would a rekey from anybody else. The new epoch.
+     */
+    suspend fun rekeyScheduled(authoritySecretKey: ByteArray, members: Collection<String>): Int {
+        val trusted = requireNotNull(authority) { "This room has no authority" }
+        require(Schnorr.publicKeyHex(authoritySecretKey).equals(trusted, ignoreCase = true)) { "Only the room's authority can turn its key" }
+        check(_epochState.value is RoomEpochState.Active) { "This device is still catching up with the room" }
+        val current = epochKeys()
+        val (devices, listed) = lock.withStateLock {
+            val removed = removedParticipants.map(String::lowercase).toSet()
+            val present = roster.values.filter { !it.left && it.participant.lowercase() !in removed }
+            (present.map { it.device.lowercase() } + identity.devicePubkey.lowercase()).distinct() to
+                (members.map(String::lowercase) + present.map { it.participant.lowercase() } + identity.participant.lowercase())
+                    .filter { it !in removed }.distinct().sorted()
+        }
+        val next = RoomEpoch(current.epoch + 1, Entropy.bytes(32))
+        val event = try {
+            encodeRekeyEvent(room.roomId, authoritySecretKey, current, next, devices, emptyList(), now(),
+                commit = true, members = listed, scheduled = true)
+        } finally { next.secret.fill(0) }
+        check(transport.publishConfirmed(event)) { "No relay took the room's new key" }
+        onRekeyEvent(event)
+        check(epochKeys().epoch >= next.epoch) { "This device could not follow the room's new key" }
+        return next.epoch
+    }
+
     @Volatile private var memberDeskOff = false
+
+    /** Set by [stopMemberEpochDesk]: catch-up asks the room's authority alone. */
+    @Volatile private var authorityOnlyCatchUp = authorityOnlyCatchUp
+
+    /** This device hands the room's key to no member and asks the room's authority alone. */
+    val followsAuthorityOnly: Boolean get() = memberDeskOff && authorityOnlyCatchUp
     private val memberDeskJobs = mutableListOf<Job>()
 
     private fun startMemberDesk(desk: MemberEpochDesk) {

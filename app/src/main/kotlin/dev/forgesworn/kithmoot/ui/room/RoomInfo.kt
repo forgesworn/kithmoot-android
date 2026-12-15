@@ -159,6 +159,8 @@ internal fun roomPrivacyPowers(state: RoomState, privateFileRoute: Boolean): Roo
         keeper = keeper,
         node = state.nodeHosted != null,
         askFirst = state.askFirst.takeIf { keeper },
+        browserAskFirst = state.browserAskFirst?.takeIf { !keeper && state.nodeHosted == null && !usesBothyRoute(state, privateFileRoute) }
+            ?.let { dev.forgesworn.kithmoot.ui.settings.browserAskFirstSwitch(it) },
     )
 }
 

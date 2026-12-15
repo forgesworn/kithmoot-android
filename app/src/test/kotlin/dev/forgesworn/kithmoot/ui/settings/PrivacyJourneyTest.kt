@@ -62,6 +62,60 @@ class PrivacyJourneyTest {
         roomPrivacyJourney(approvedOrNamed, false, false, relays, files, call, powers)
 
     @Test
+    fun browserRoomMakerTurnsAskingFirstOnFromTheJoinStepAsTheWebDoes() {
+        // Off: the maker's own walk-in group room, whose link lets anybody in.
+        val off = room(RoomPrivacyPowers(RoomDoor.WALK_IN, maker = true,
+            browserAskFirst = browserAskFirstSwitch(BrowserAskFirst(maker = true, knocks = false))))[1]
+        assertFalse(off.ready)
+        assertEquals("Turn it on to approve everyone who joins.", off.step)
+        assertEquals("Anyone with the link can join without asking.", off.observed)
+        assertNull(off.action)
+        val ready = off.toggle!!
+        assertEquals(ASK_FIRST_LABEL, ready.label)
+        assertEquals(StepSwitchStatus.READY, ready.status)
+        assertFalse(ready.checked)
+        // Pending: the switch shows where it is going and cannot be turned meanwhile.
+        val pending = browserAskFirstSwitch(BrowserAskFirst(maker = true, knocks = false, pendingTo = true))
+        assertEquals(StepSwitchStatus.PENDING, pending.status)
+        assertTrue(pending.checked)
+        assertFalse(pending.enabled)
+        assertEquals(CHANGING, pending.note)
+        // On: the link knocks and, said or not, the room asks; only this phone lets people in.
+        val on = room(RoomPrivacyPowers(RoomDoor.OWNER, maker = true,
+            browserAskFirst = browserAskFirstSwitch(BrowserAskFirst(maker = true, knocks = true))), approvedOrNamed = true)[1]
+        assertTrue(on.ready)
+        assertEquals("Joining needs your approval. Only this phone can let people in.", on.observed)
+        assertTrue(on.toggle!!.checked)
+        assertEquals(StepSwitchStatus.READY, on.toggle!!.status)
+        // Turned off again: the link still knocks, and this phone lets people straight in.
+        val stopped = room(RoomPrivacyPowers(RoomDoor.OWNER, maker = true,
+            browserAskFirst = browserAskFirstSwitch(BrowserAskFirst(maker = true, knocks = true, on = false))))[1]
+        assertFalse(stopped.ready)
+        assertFalse(stopped.toggle!!.checked)
+        assertEquals("Anyone with the link can join. This phone lets them straight in.", stopped.observed)
+        // A change that did not happen says what to do next, and can be tried again.
+        val failed = browserAskFirstSwitch(BrowserAskFirst(maker = true, knocks = false, failed = "Could not tell the room. Check your connection, then try again."))
+        assertEquals(StepSwitchStatus.FAILED, failed.status)
+        assertTrue(failed.enabled)
+    }
+
+    @Test
+    fun browserRoomMembersSeeTheSwitchLockedWithWhoCanChangeIt() {
+        val before = room(RoomPrivacyPowers(RoomDoor.OTHERS,
+            browserAskFirst = browserAskFirstSwitch(BrowserAskFirst(maker = false, knocks = false))))[1]
+        assertEquals("", before.step)
+        assertEquals(StepSwitchStatus.LOCKED, before.toggle!!.status)
+        assertEquals(ONLY_MAKER_CAN, before.toggle!!.note)
+        assertFalse(before.toggle!!.enabled)
+        val after = room(RoomPrivacyPowers(RoomDoor.OWNER,
+            browserAskFirst = browserAskFirstSwitch(BrowserAskFirst(maker = false, knocks = true, on = true))), approvedOrNamed = true)[1]
+        assertTrue(after.toggle!!.checked)
+        assertEquals("Joining needs approval from the person who made this room.", after.observed)
+        // A room that cannot change here, such as one moved to a node, keeps its way: no switch.
+        assertNull(room(RoomPrivacyPowers(RoomDoor.WALK_IN, maker = true, move = true))[1].toggle)
+    }
+
+    @Test
     fun keeperRoomSaysWhoDecidesWhoJoinsWithNoButton() {
         for (powers in listOf(RoomPrivacyPowers(RoomDoor.KEEPER, keeper = true), RoomPrivacyPowers(RoomDoor.KEEPER, maker = true, move = true, keeper = true))) {
             val join = room(powers)[1]

@@ -696,6 +696,58 @@ class SavedRoom private constructor(internal val json: JsonObject) {
         }.also { it.validate() }
     }
 
+    /**
+     * The newest signed `ask-first-state` this phone, the maker of a room made in a browser,
+     * holds for it: whether it asks before letting people in. Null for every other room.
+     */
+    val askFirstState: dev.forgesworn.kithmoot.protocol.SignedAskFirstState? get() = json["askFirst"]?.jsonObject?.let {
+        dev.forgesworn.kithmoot.protocol.SignedAskFirstState(dev.forgesworn.kithmoot.protocol.AskFirstState(
+            it.getValue("on").jsonPrimitive.boolean, it.getValue("can").jsonPrimitive.boolean, it.getValue("version").jsonPrimitive.long),
+            it.getValue("sig").jsonPrimitive.content)
+    }
+
+    /** When this phone last told the room about its change to asking first, in unix seconds. */
+    val askFirstAnnounced: Long? get() = json["askFirstAnnounced"]?.jsonPrimitive?.longOrNull
+
+    /** The link this phone retired on changing the room to asking first, signed, to say again. */
+    val askFirstRetirement: NostrEvent? get() = if (askFirstState != null && "host" in json) retirements.lastOrNull() else null
+
+    /**
+     * This phone, the room's maker, changes the room to asking first, in one write before
+     * anybody hears of it: [host] answers the new link [url] (version 8, the same inviter key),
+     * [retirement] is the old link's signed tombstone, [held] is the epoch the switch rekeyed
+     * to with the room's rotatedAt, kept as a room whose desk is this phone, and [state] is the
+     * signed word that it asks. As the web's `changeToAskFirst` store.
+     */
+    fun askingFirst(host: RoomInvitationHost, url: String, retirement: NostrEvent, held: OwnerApprovedRoomEpoch,
+                    state: dev.forgesworn.kithmoot.protocol.SignedAskFirstState): SavedRoom {
+        require(retirements.size < 128) { "Too many saved invitation changes" }
+        val before = requireNotNull(invitation).invitation
+        require(before.ownerApprovedRoom == null) { "This room already asks before letting people in" }
+        require(decodeInvitationRetirement(retirement, before)) { "The tombstone is not this room's link's" }
+        val decoded = requireNotNull(decodeInvitationUrl(url)) { "The link does not carry this invitation" }
+        require(decoded.invitation == host.invitation && host.invitation.ownerApprovedRoom == id &&
+            host.invitation.canonicalInviter == authority && host.delegation.isEmpty()) { "The link must be this room's, from its authority" }
+        return changed {
+            put("joinUrl", url)
+            put("host", hostJson(host))
+            put("retired", false)
+            put("retirements", JsonArray(retirements.map { it.toJson() } + retirement.toJson()))
+            put("hostApproved", approvedJson(held.copy(desk = true)))
+            put("askFirst", askFirstJson(state))
+            remove("askFirstAnnounced")
+        }.also { it.validate() }
+    }
+
+    /** A newer signed state from this phone, the room's maker; an older one changes nothing. */
+    fun withAskFirstState(state: dev.forgesworn.kithmoot.protocol.SignedAskFirstState): SavedRoom {
+        val held = askFirstState
+        if (held != null && held.state.version >= state.state.version) return this
+        return changed { put("askFirst", askFirstJson(state)) }.also { it.validate() }
+    }
+
+    fun askFirstAnnouncedAt(at: Long): SavedRoom = changed { put("askFirstAnnounced", at) }
+
     /** Save both the new capability and the old signed tombstone before publishing. */
     fun rotated(host: RoomInvitationHost, url: String, retirement: NostrEvent): SavedRoom {
         require(retirements.size < 128) { "Too many saved invitation changes" }
@@ -826,6 +878,11 @@ class SavedRoom private constructor(internal val json: JsonObject) {
             val kept = json.getValue("hostApproved").jsonObject
             kept["desk"]?.let { require(it is JsonPrimitive && !it.isString && it.booleanOrNull == true) }
         }
+        // The maker's signed word on asking first goes only with the link that knocks.
+        if ("askFirst" in json) {
+            val signed = requireNotNull(askFirstState)
+            require(approved?.desk == true && signed.state.version >= 0 && signed.sig.matches(Regex("[0-9a-f]{128}")))
+        }
         Schnorr.publicKeyHex(identityJson.text("deviceKey").keyBytes())
         when (identityJson.text("type")) {
             "primary" -> {
@@ -945,6 +1002,13 @@ class SavedRoom private constructor(internal val json: JsonObject) {
                 buildJsonObject { put("epoch", left.epoch); put("key", left.secret.toHex()); put("leftAt", left.leftAt) }
             }))
         }
+        private fun askFirstJson(signed: dev.forgesworn.kithmoot.protocol.SignedAskFirstState): JsonObject = buildJsonObject {
+            put("on", signed.state.on)
+            put("can", signed.state.can)
+            put("version", signed.state.version)
+            put("sig", signed.sig)
+        }
+
         private fun hostJson(host: RoomInvitationHost): JsonObject = buildJsonObject {
             put("key", host.inviterSecretKey.toHex())
             put("delegation", JsonArray(host.delegation.map { it.toJson() }))

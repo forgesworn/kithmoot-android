@@ -44,6 +44,8 @@ class TemporaryRoomAdmissionDesk(
     /** A participant blocked on this phone or in Signet: their requests are never shown. */
     private val blocked: (String) -> Boolean = { false },
     private val approvedEpoch: (() -> OwnerApprovedRoomEpoch?)? = null,
+    /** Let a request straight in rather than queue it for a decision: asking is off. */
+    private val letsStraightIn: () -> Boolean = { false },
 ) {
     private data class Entry(val row: PendingInvitationAdmission, val grant: NostrEvent? = null)
     private val lock = Any()
@@ -102,7 +104,7 @@ class TemporaryRoomAdmissionDesk(
                         if (decodeInvitationRetirement(event, host.invitation)) {
                             synchronized(lock) { retired = true; entries.clear(); publishRows() }
                             onRetired()
-                        } else receive(event)
+                        } else receive(event)?.let { requestId -> if (letsStraightIn()) admit(requestId) }
                     }
                     awaitCancellation()
                 }
@@ -114,17 +116,17 @@ class TemporaryRoomAdmissionDesk(
         }.also { job = it }
     }
 
-    private fun receive(event: NostrEvent) = synchronized(lock) {
+    private fun receive(event: NostrEvent): String? = synchronized(lock) {
         val heard = "request event=${event.id.take(8)}"
-        if (host.invitation.persistent) { android.util.Log.i(ADMISSION_LOG, "$heard ignored: persistent link"); return }
-        refusal()?.let { android.util.Log.i(ADMISSION_LOG, "$heard not taken: $it"); return }
+        if (host.invitation.persistent) { android.util.Log.i(ADMISSION_LOG, "$heard ignored: persistent link"); return null }
+        refusal()?.let { android.util.Log.i(ADMISSION_LOG, "$heard not taken: $it"); return null }
         val request = decodeInvitationRequest(event, host.invitation, now())
-        if (request == null) { android.util.Log.i(ADMISSION_LOG, "$heard not taken: does not decode for this link"); return }
+        if (request == null) { android.util.Log.i(ADMISSION_LOG, "$heard not taken: does not decode for this link"); return null }
         // Never shown and never answered, so nothing tells them they were seen.
-        if (request.participant?.let(blocked) == true) return
-        if (request.device == responder || request.requestId in seen || request.requestId in entries || entries.size >= 64) return
+        if (request.participant?.let(blocked) == true) return null
+        if (request.device == responder || request.requestId in seen || request.requestId in entries || entries.size >= 64) return null
         val expiresAt = minOf(event.createdAt + INVITATION_MAX_AGE_SECONDS, now() + INVITATION_MAX_AGE_SECONDS)
-        if (now() >= expiresAt) { android.util.Log.i(ADMISSION_LOG, "$heard not taken: too old"); return }
+        if (now() >= expiresAt) { android.util.Log.i(ADMISSION_LOG, "$heard not taken: too old"); return null }
         android.util.Log.i(ADMISSION_LOG, "$heard queued request=${request.requestId.take(8)} device=${request.device.take(8)}")
         seen.add(request.requestId)
         while (seen.size > 256) seen.remove(seen.first())
@@ -132,6 +134,7 @@ class TemporaryRoomAdmissionDesk(
             request.device, DisplayName.sanitise(request.name), request.participant,
             request.verifiedParticipant, expiresAt))
         publishRows()
+        request.requestId
     }
 
     fun dismiss(requestId: String) = synchronized(lock) {

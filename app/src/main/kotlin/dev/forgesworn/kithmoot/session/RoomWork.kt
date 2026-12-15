@@ -395,6 +395,10 @@ class RoomWork(
             { roomKeeper.value != null && keeperAdmin.value }, "No relay took the request. Check your connection, then try again.")
     }
 
+    /** The maker's signed word on its room's link or door, confirmed by a relay; unix seconds sent. */
+    internal suspend fun sendRoomControl(body: String): Long =
+        sendGuardedControl(body, { true }, "No relay took the change. Check your connection, then try again.")
+
     /** A control message only while [stillWanted], confirmed by a relay; unix seconds sent. */
     private suspend fun sendGuardedControl(body: String, stillWanted: () -> Boolean, failure: String): Long {
         val generation = transport.publicationGeneration()
