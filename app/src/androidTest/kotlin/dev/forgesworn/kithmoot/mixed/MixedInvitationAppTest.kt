@@ -1204,7 +1204,7 @@ class MixedInvitationAppTest {
                     val entryError = model.start.value.error
                     put("status", if (model.guestAdmission.value != null) "awaiting-guest-action" else "entry-error")
                     put("refusal", when {
-                        entryError?.startsWith("This invitation was retired.") == true -> "RevokedInvitation"
+                        entryError?.startsWith("This invite link is no longer valid.") == true -> "RevokedInvitation"
                         entryError == dev.forgesworn.kithmoot.account.NOSTR_MODE_REQUIRED -> "NostrModeRequired"
                         entryError == dev.forgesworn.kithmoot.session.INVITATION_NOT_FOUND -> "InvitationNotFound"
                         entryError == "The room could not be opened. Try again." -> "RoomOpenFailed"

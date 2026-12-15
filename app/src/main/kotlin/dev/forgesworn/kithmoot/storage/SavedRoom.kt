@@ -576,16 +576,25 @@ class SavedRoom private constructor(internal val json: JsonObject) {
      * already kept, granted or not, stands; otherwise [held], the epoch this device is on,
      * is kept as a provisional one. Saying it again changes nothing.
      */
+    /** This room already shares the keeper's link [url] and keeps its keeper as its desk. */
+    fun keepsAskFirstLink(url: String): Boolean {
+        if (ownerApprovedEpoch?.desk != true || "host" in json) return false
+        return joinUrl == url || runCatching { invitation?.invitation == decodeInvitationUrl(url)?.invitation }.getOrDefault(false)
+    }
+
     fun withAskFirstLink(url: String, held: OwnerApprovedRoomEpoch): SavedRoom {
         val pinned = requireNotNull(authority) { "A room with no authority has no keeper" }
         val decoded = requireNotNull(decodeInvitationUrl(url)) { "The link does not carry an invitation" }
         require(decoded.invitation.ownerApprovedRoom == id && decoded.invitation.canonicalInviter == pinned) {
             "The link must be this room's, from its authority"
         }
+        if (keepsAskFirstLink(url)) return this
         val kept = ownerApprovedEpoch
-        if (joinUrl == url && kept?.desk == true && "host" !in json) return this
+        // The same invitation as kept is kept as it was written: a keeper's own link may carry
+        // fields this app does not write.
+        val same = invitation?.invitation == decoded.invitation
         return changed {
-            put("joinUrl", url)
+            if (!same) put("joinUrl", url)
             remove("host")
             put("retired", false)
             put("hostApproved", if (kept != null) {

@@ -1523,6 +1523,8 @@ fun KithMootApp(
                     onRetryRoomUpdate = model::retryRoomUpdate,
                     onDismissEpochTrouble = model::dismissEpochTrouble,
                     onAnswerLetIn = model::answerLetIn,
+                    onAnswerKnock = model::answerKnock,
+                    onAskFirst = model::setAskFirst,
                     onAnswerInvitationAdmission = model::answerInvitationAdmission,
                     onDismissInvitationAdmission = model::dismissInvitationAdmission,
                     onRenameRoom = model::renameRoomForEveryone,

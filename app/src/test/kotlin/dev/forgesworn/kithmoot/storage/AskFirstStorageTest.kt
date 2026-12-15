@@ -113,6 +113,19 @@ class AskFirstStorageTest {
         assertFailsWith<IllegalArgumentException> { member.withAskFirstLink(groupLink, held) }
     }
 
+    @Test fun `the keeper's own link, already kept, is kept as the keeper wrote it`() {
+        val written = askingLink()
+        val before = SavedRoom.create(original, who, written, relays, "Grove", now, null, keeper,
+            ownerApprovedEpoch = OwnerApprovedRoomEpoch(RoomEpoch(1, k1), now - day))
+        assertFalse(before.keepsAskFirstLink(written))
+        val reencoded = assertNotNull(before.askFirstLinkUrl(ByteArray(32) { 7 }.toHex()))
+        val after = before.withAskFirstLink(reencoded, OwnerApprovedRoomEpoch(RoomEpoch(1, k1), now))
+        assertEquals(written, after.joinUrl)
+        assertTrue(after.keepsAskFirstLink(reencoded))
+        assertTrue(after.keepsAskFirstLink(written))
+        kotlin.test.assertSame(after, after.withAskFirstLink(reencoded, OwnerApprovedRoomEpoch(RoomEpoch(1, k1), now)))
+    }
+
     @Test fun `a room that already asks keeps its granted rotation and gains the desk`() {
         val before = SavedRoom.create(original, who, askingLink(), relays, "Grove", now, null, keeper,
             ownerApprovedEpoch = OwnerApprovedRoomEpoch(RoomEpoch(1, k1), now - day))

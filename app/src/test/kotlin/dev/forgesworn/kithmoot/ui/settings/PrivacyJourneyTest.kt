@@ -1,6 +1,7 @@
 package dev.forgesworn.kithmoot.ui.settings
 
 import dev.forgesworn.kithmoot.account.AccountNetworkMode
+import dev.forgesworn.kithmoot.protocol.AskFirstState
 import dev.forgesworn.kithmoot.ui.StartState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -69,6 +70,73 @@ class PrivacyJourneyTest {
             assertEquals("Anyone with the link can join. This room’s keeper lets them in.", join.observed)
             assertEquals("Only whoever runs this room’s keeper can change who can join.", join.step)
         }
+    }
+
+    private fun keeper(askFirst: KeeperAskFirst, approvedOrNamed: Boolean = false) =
+        room(RoomPrivacyPowers(RoomDoor.KEEPER, keeper = true, askFirst = askFirst), approvedOrNamed)[1]
+    private val off0 = AskFirstState(on = false, can = true, version = 0)
+    private val on5 = AskFirstState(on = true, can = true, version = 5)
+
+    @Test
+    fun anAdminTurnsAskingOnWithASwitchOnTheStepItself() {
+        val join = keeper(KeeperAskFirst(off0, admin = true))
+        assertFalse(join.ready)
+        assertNull(join.action)
+        assertEquals("Turn it on to approve everyone who joins.", join.step)
+        assertEquals("Anyone with the link can join. This room’s keeper lets them in.", join.observed)
+        val toggle = join.toggle!!
+        assertEquals("Ask before letting people in", toggle.label)
+        assertEquals(StepSwitchStatus.READY, toggle.status)
+        assertFalse(toggle.checked)
+        assertNull(toggle.note)
+    }
+
+    @Test
+    fun theSwitchWaitsForTheKeepersSignedWordThenTheLevelIsMet() {
+        val pending = keeper(KeeperAskFirst(off0, admin = true, pendingTo = true))
+        assertFalse(pending.ready)
+        assertEquals(StepSwitchStatus.PENDING, pending.toggle!!.status)
+        assertTrue(pending.toggle!!.checked)
+        assertEquals("Waiting for this room’s keeper…", pending.toggle!!.note)
+        val on = keeper(KeeperAskFirst(on5, admin = true))
+        assertTrue(on.ready)
+        assertTrue(on.toggle!!.checked)
+        assertEquals(StepSwitchStatus.READY, on.toggle!!.status)
+        assertEquals("Joining needs approval. This room’s keeper asks its admins about everyone new.", on.observed)
+        // A room whose link knocks but whose keeper stopped asking is not met, whatever else says it knocks.
+        assertFalse(keeper(KeeperAskFirst(on5.copy(on = false), admin = true), approvedOrNamed = true).ready)
+        val failed = keeper(KeeperAskFirst(off0, admin = true, failed = "This room’s keeper didn’t answer. Try again."))
+        assertEquals(StepSwitchStatus.FAILED, failed.toggle!!.status)
+        assertFalse(failed.toggle!!.checked)
+        assertEquals("This room’s keeper didn’t answer. Try again.", failed.toggle!!.note)
+    }
+
+    @Test
+    fun aMemberSeesTheStateButCannotChangeIt() {
+        for (state in listOf(off0, on5)) {
+            val join = keeper(KeeperAskFirst(state, admin = false))
+            assertEquals(state.on, join.ready)
+            assertEquals(StepSwitchStatus.LOCKED, join.toggle!!.status)
+            assertEquals(state.on, join.toggle!!.checked)
+            assertEquals("Only this room’s admins can change this.", join.toggle!!.note)
+            assertEquals("", join.step)
+        }
+    }
+
+    @Test
+    fun aKeeperThatCannotAskFirstSaysSoAndAnOldOneNeedsAnUpdate() {
+        val old = keeper(KeeperAskFirst(null, silent = true, admin = true))
+        assertNull(old.toggle)
+        assertNull(old.action)
+        assertEquals("This room’s keeper needs an update to ask first.", old.step)
+        assertEquals("Anyone with the link can join. This room’s keeper lets them in.", old.observed)
+        val cannot = keeper(KeeperAskFirst(off0.copy(can = false), admin = true))
+        assertEquals(StepSwitchStatus.LOCKED, cannot.toggle!!.status)
+        assertEquals("This room’s keeper can’t ask first. Whoever runs it can change that.", cannot.toggle!!.note)
+        // Not heard yet: the keeper room's words as before, no switch.
+        val unheard = keeper(KeeperAskFirst(null, admin = true))
+        assertNull(unheard.toggle)
+        assertEquals("Only whoever runs this room’s keeper can change who can join.", unheard.step)
     }
 
     @Test

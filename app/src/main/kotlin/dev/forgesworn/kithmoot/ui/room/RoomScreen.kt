@@ -214,6 +214,10 @@ fun RoomScreen(
     onRetryRoomUpdate: () -> Unit = {},
     onDismissEpochTrouble: () -> Unit = {},
     onAnswerLetIn: (String, Boolean) -> Unit = { _, _ -> },
+    /** An admin's answer to a keeper's knock card: its id, and Let in or Not now. */
+    onAnswerKnock: (String, Boolean) -> Unit = { _, _ -> },
+    /** An admin turned a keeper room's "Ask before letting people in". */
+    onAskFirst: (Boolean) -> Unit = {},
     onAnswerInvitationAdmission: (String, Boolean) -> Unit = { _, _ -> },
     onDismissInvitationAdmission: (String) -> Unit = {},
     /** Rename the room for everybody in it. */
@@ -350,6 +354,8 @@ fun RoomScreen(
         onRetryRoomUpdate = onRetryRoomUpdate,
         onDismissEpochTrouble = onDismissEpochTrouble,
         onAnswerLetIn = onAnswerLetIn,
+        onAnswerKnock = onAnswerKnock,
+        onAskFirst = onAskFirst,
         onAnswerInvitationAdmission = onAnswerInvitationAdmission,
         onDismissInvitationAdmission = onDismissInvitationAdmission,
         onRenameRoom = onRenameRoom,
@@ -454,6 +460,8 @@ private class RoomScreenActions(
     val onRetryRoomUpdate: () -> Unit,
     val onDismissEpochTrouble: () -> Unit,
     val onAnswerLetIn: (String, Boolean) -> Unit,
+    val onAnswerKnock: (String, Boolean) -> Unit,
+    val onAskFirst: (Boolean) -> Unit,
     val onAnswerInvitationAdmission: (String, Boolean) -> Unit,
     val onDismissInvitationAdmission: (String) -> Unit,
     val onRenameRoom: (String) -> Unit,
@@ -555,7 +563,7 @@ private fun RoomScreenContent(
 ) {
     val routes = roomPrivacyRoutes(state, callPrivacy, actions.filesLine, privateFileRoute)
     val milestones = roomPrivacyJourney(
-        state.nodeHosted != null || state.ownerApprovedAccess || state.membersOnly || state.privateConversation,
+        state.asksBeforeLettingIn || state.membersOnly || state.privateConversation,
         state.quiet, sendDeliveryReceipts, routes.relays, routes.files, routes.call, roomPrivacyPowers(state, privateFileRoute),
     )
     if (state.recordingConsent != null) RecordingConsentDialog(actions.onAnswerRecordingConsent, recordingCaptureDescription(state))
@@ -843,6 +851,7 @@ private fun RoomScreenContent(
             deliveryReceipts = sendDeliveryReceipts,
             onDeliveryReceipts = actions.onSendDeliveryReceipts,
             onOpenSettings = actions.onOpenSettings,
+            onAskFirst = actions.onAskFirst,
             // An invitation retired while its page is open takes the page with it.
             page = if (infoPage == RoomInfoPage.INVITE && !(canInvite && shareAllowed())) RoomInfoPage.MAIN else infoPage,
             onPage = { infoPage = it },
@@ -1116,6 +1125,11 @@ private fun RoomScreenContent(
         for (ask in state.letInAsks) {
             Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                 LetInPanel(ask, actions.onAnswerLetIn)
+            }
+        }
+        for (knock in state.knockCards) androidx.compose.runtime.key(knock.id) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                KnockCard(knock, actions.onAnswerKnock)
             }
         }
        }
@@ -1659,6 +1673,38 @@ private fun LetInPanel(ask: dev.forgesworn.kithmoot.ui.LetInAsk, onAnswer: (Stri
         Row(modifier = Modifier.align(Alignment.End)) {
             TextButton(onClick = { onAnswer(ask.participant, false) }) { Text("Decline") }
             Button(onClick = { onAnswer(ask.participant, true) }) { Text("Let in") }
+        }
+    }
+}
+
+/** What a keeper's knock card says: who wants to join, as they named themselves. */
+internal fun knockCardText(knock: dev.forgesworn.kithmoot.protocol.KeeperKnock): String = "${knock.name ?: "Somebody"} wants to join"
+
+/** Somebody knocking on a keeper room's link, put to this room's admins by its keeper. */
+@Composable
+internal fun KnockCard(knock: dev.forgesworn.kithmoot.protocol.KeeperKnock, onAnswer: (String, Boolean) -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .semantics(mergeDescendants = false) { liveRegion = LiveRegionMode.Polite }
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+    ) {
+        Text(
+            text = knockCardText(knock),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        Text(
+            // A name is only what they typed; an account is what they proved.
+            text = knock.participant?.let { "Signed in as ${dev.forgesworn.kithmoot.account.shortNpub(it)}" } ?: "Name not checked",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        Row(modifier = Modifier.align(Alignment.End)) {
+            TextButton(onClick = { onAnswer(knock.id, false) }) { Text("Not now") }
+            Button(onClick = { onAnswer(knock.id, true) }) { Text("Let in") }
         }
     }
 }

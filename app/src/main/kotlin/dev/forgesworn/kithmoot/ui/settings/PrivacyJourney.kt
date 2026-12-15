@@ -15,9 +15,9 @@ internal enum class PrivacyAction {
 
 /**
  * Who answers a room's link, as this phone sees it, for a room anyone with the
- * link can enter. Whether level 2 is met is the admission's alone; the door
- * decides what the dial says and offers. In step with the web's `RoomDoor`;
- * a phone has no Ask me first switch, so it has no asking door of its own.
+ * link can enter. Whether level 2 is met is the admission's alone, or in a keeper
+ * room its keeper's signed word; the door decides what the dial says and offers.
+ * In step with the web's `RoomDoor`.
  */
 enum class RoomDoor {
     /** A keeper answers the link; only whoever runs it can change that. */
@@ -36,6 +36,51 @@ enum class RoomDoor {
     LEGACY,
 }
 
+/** How a switch on a dial step stands: the web's `StepSwitch` status. */
+internal enum class StepSwitchStatus {
+    /** This person can turn it. */
+    READY,
+    /** A change is under way; the switch shows where it is going and cannot be turned meanwhile. */
+    PENDING,
+    /** The last change did not happen; the note says what to do, and it can be tried again. */
+    FAILED,
+    /** This person cannot change it; the note says who can. */
+    LOCKED,
+}
+
+/**
+ * A setting a dial step changes in place: a switch on the step itself, shown whether the
+ * step is met or not, never a button to another page. The caller owns every fact.
+ */
+internal data class StepSwitch(
+    val label: String,
+    /** On, by the facts the caller holds now. */
+    val on: Boolean,
+    val status: StepSwitchStatus,
+    /** Where a pending change is going. */
+    val to: Boolean? = null,
+    /** One plain line under the switch: what is happening, what to do next, or who can change it. */
+    val note: String? = null,
+) {
+    val checked: Boolean get() = if (status == StepSwitchStatus.PENDING) to ?: on else on
+    val enabled: Boolean get() = status == StepSwitchStatus.READY || status == StepSwitchStatus.FAILED
+}
+
+/**
+ * A keeper room's "Ask before letting people in", as this person's app knows it: the
+ * keeper's signed state ([state], null until heard), whether the keeper has been heard
+ * without ever saying anything about its door ([silent]: it needs an update), whether this
+ * person is one of the room's admins, and a switch this person turned that the keeper has
+ * not yet confirmed ([pendingTo]) or that did not happen ([failed]).
+ */
+data class KeeperAskFirst(
+    val state: dev.forgesworn.kithmoot.protocol.AskFirstState?,
+    val silent: Boolean = false,
+    val admin: Boolean = false,
+    val pendingTo: Boolean? = null,
+    val failed: String? = null,
+)
+
 /** What this person can change in the room. Every open step offers one of these
  *  or says, in a fixed sentence, who can; never a button to a page with nothing
  *  this person can change. */
@@ -51,6 +96,8 @@ internal data class RoomPrivacyPowers(
     val keeper: Boolean = false,
     /** The room is hosted on a KithMoot node, whose host runs its routes. */
     val node: Boolean = false,
+    /** A keeper room's ask-first switch, as the room's facts have it. */
+    val askFirst: KeeperAskFirst? = null,
 )
 
 internal data class PrivacyMilestone(
@@ -65,6 +112,8 @@ internal data class PrivacyMilestone(
     val requirements: List<Pair<String, Boolean>> = emptyList(),
     /** Local evidence may include service names. Never include it in an AI prompt. */
     val observed: String? = null,
+    /** A switch on the step itself, shown whether the step is met or not. */
+    val toggle: StepSwitch? = null,
 )
 
 /** Only fixed copy, level numbers and local booleans may leave the app via Copy. */
@@ -195,7 +244,8 @@ private fun deliveryMilestone(receipts: Boolean, room: Boolean = false, quiet: B
 
 private const val ONLY_MAKER = "Only the person who made this room can change who can join."
 
-private data class JoinStep(val step: String, val evidence: String? = null, val action: PrivacyAction? = null, val label: String = "")
+private data class JoinStep(val step: String, val evidence: String? = null, val action: PrivacyAction? = null, val label: String = "",
+    val toggle: StepSwitch? = null)
 
 private fun makerJoinStep(powers: RoomPrivacyPowers, evidence: String): JoinStep = when {
     !powers.maker -> JoinStep(ONLY_MAKER, evidence)
@@ -208,13 +258,40 @@ private fun makerJoinStep(powers: RoomPrivacyPowers, evidence: String): JoinStep
 private const val PAIR_NODE = "Pair your node"
 private const val MOVE_ROOM = "Move room to your node"
 
-/** A keeper room. Kept apart: an ask-first keeper mode will replace it. */
+internal const val ASK_FIRST_LABEL = "Ask before letting people in"
+internal const val ONLY_ROOM_ADMINS = "Only this room’s admins can change this."
+internal const val KEEPER_NEEDS_UPDATE = "This room’s keeper needs an update to ask first."
+internal const val KEEPER_CANNOT_ASK = "This room’s keeper can’t ask first. Whoever runs it can change that."
+internal const val WAITING_FOR_KEEPER = "Waiting for this room’s keeper…"
+internal const val KEEPER_DID_NOT_ANSWER = "This room’s keeper didn’t answer. It may be offline. Try again in a few minutes."
+internal const val KEEPER_DID_NOT_CHANGE = "This room’s keeper didn’t make the change. Try again, or ask whoever runs it to check its log."
+private const val KEEPER_LETS_IN = "Anyone with the link can join. This room’s keeper lets them in."
+private const val KEEPER_ASKS = "Joining needs approval. This room’s keeper asks its admins about everyone new."
+
+/** A keeper room whose keeper has said nothing about its door, or not yet. */
 private fun keeperJoinStep() = JoinStep(
     "Only whoever runs this room’s keeper can change who can join.",
-    "Anyone with the link can join. This room’s keeper lets them in.",
+    KEEPER_LETS_IN,
 )
 
-private fun joinStep(approvedOrNamed: Boolean, powers: RoomPrivacyPowers): JoinStep = if (approvedOrNamed)
+/** A keeper room's join step: the switch, met or not, for whoever can turn it. */
+private fun keeperAskFirstStep(askFirst: KeeperAskFirst): JoinStep {
+    val state = askFirst.state
+        ?: return if (askFirst.silent) JoinStep(KEEPER_NEEDS_UPDATE, KEEPER_LETS_IN) else keeperJoinStep()
+    val evidence = if (state.on) KEEPER_ASKS else KEEPER_LETS_IN
+    val toggle = when {
+        !state.can -> StepSwitch(ASK_FIRST_LABEL, state.on, StepSwitchStatus.LOCKED, note = KEEPER_CANNOT_ASK)
+        !askFirst.admin -> StepSwitch(ASK_FIRST_LABEL, state.on, StepSwitchStatus.LOCKED, note = ONLY_ROOM_ADMINS)
+        askFirst.pendingTo != null -> StepSwitch(ASK_FIRST_LABEL, state.on, StepSwitchStatus.PENDING, askFirst.pendingTo, WAITING_FOR_KEEPER)
+        askFirst.failed != null -> StepSwitch(ASK_FIRST_LABEL, state.on, StepSwitchStatus.FAILED, note = askFirst.failed)
+        else -> StepSwitch(ASK_FIRST_LABEL, state.on, StepSwitchStatus.READY)
+    }
+    return JoinStep(if (toggle.status == StepSwitchStatus.LOCKED) "" else "Turn it on to approve everyone who joins.", evidence, toggle = toggle)
+}
+
+private fun joinStep(approvedOrNamed: Boolean, powers: RoomPrivacyPowers): JoinStep = if (powers.door == RoomDoor.KEEPER && powers.askFirst != null)
+    keeperAskFirstStep(powers.askFirst)
+else if (approvedOrNamed)
     JoinStep("Joining needs approval or a place on the member list.")
 else when (powers.door) {
     RoomDoor.KEEPER -> keeperJoinStep()
@@ -269,6 +346,9 @@ internal fun roomPrivacyJourney(
     // Calls on a node or a Bothy go its way; elsewhere this phone's call settings decide.
     val callSettings = !textOnly && !powers.node && powers.door != RoomDoor.BOTHY
     val join = joinStep(approvedOrNamed, powers)
+    // A keeper room that has said where its door stands is met by that word alone: a link
+    // that knocks lets people straight in once the keeper stops asking.
+    val joinReady = powers.askFirst?.state?.takeIf { powers.door == RoomDoor.KEEPER }?.on ?: approvedOrNamed
     val servicesStep = when {
         !controlledRoute -> routeWho(powers, "route")
         !controlledFiles -> roomFilesWho(powers)
@@ -287,9 +367,9 @@ internal fun roomPrivacyJourney(
             "Messages are encrypted on the devices in this room.", "This protection is already active.", true),
         PrivacyMilestone("Decide who can join",
             "Forwarded links can travel further than intended. Named members or approval give you a say in who enters.",
-            join.step, approvedOrNamed, join.action, join.label,
+            join.step, joinReady, join.action, join.label,
             "Help me check who can join my KithMoot room. Explain approval, named members and what to do about links already shared.",
-            observed = join.evidence),
+            observed = join.evidence, toggle = join.toggle),
         deliveryMilestone(deliveryReceipts, room = true, quiet = quiet),
         PrivacyMilestone("Choose this room’s message route",
             "Relay operators can see when devices connect and when encrypted traffic passes through.",

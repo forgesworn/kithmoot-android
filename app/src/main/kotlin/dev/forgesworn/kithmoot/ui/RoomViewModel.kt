@@ -407,6 +407,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -943,6 +944,10 @@ data class RoomState(
     val invitationCloseKeeper: String? = null,
     /** This room's keeper, from its signed admin list: a keeper room, whoever this person is. */
     val roomKeeper: String? = null,
+    /** A keeper room's "Ask before letting people in", as this app knows it; null outside keeper rooms. */
+    val askFirst: dev.forgesworn.kithmoot.ui.settings.KeeperAskFirst? = null,
+    /** Somebody knocking on the keeper's link, shown to this room's admins: the keeper's own cards. */
+    val knockCards: List<dev.forgesworn.kithmoot.protocol.KeeperKnock> = emptyList(),
     /** Who answers this room's link, as this phone saw it when the room opened: for the privacy dial. */
     val linkDoor: dev.forgesworn.kithmoot.ui.settings.RoomDoor = dev.forgesworn.kithmoot.ui.settings.RoomDoor.THIS_DEVICE,
     val invitationCloseBusy: Boolean = false,
@@ -1036,6 +1041,8 @@ data class RoomState(
             pendingCallAudio = null, callSoundOff = quiet, listeningHere = !quiet && listeningHere)
     }
 
+    /** Joining needs somebody's say: a node, a link that knocks, or a keeper whose signed word says it asks. */
+    val asksBeforeLettingIn: Boolean get() = nodeHosted != null || (askFirst?.state?.on ?: ownerApprovedAccess)
     val canShareInvitation: Boolean get() = !privateConversation && movedOn == null && !conferenceEnded &&
         joinUrl.isNotBlank() && !privateConversationBusy &&
         (nativeHosting == null || nativeHosting.canShareInvitation && !nativeHostingBusy)
@@ -1144,6 +1151,10 @@ private const val UPLOAD_STOPPED = "Upload stopped. Nothing was sent to the conv
 /** How long a contact card this phone hands out is good for. */
 private const val CARD_TTL_SECONDS = 7L * 24 * 60 * 60
 private const val INVITATION_TIMEOUT_MS = 90_000L
+/** How long an admin's switch waits for the keeper's signed word before it says so. */
+private const val ASK_FIRST_ANSWER_MS = 45_000L
+/** A keeper heard this long without a word on its door is an older one. */
+private const val KEEPER_DOOR_GRACE_MS = 15_000L
 private const val GROUP_INVITATION_REFRESH_MS = 6L * 60 * 60 * 1000
 /** How long the one background read of a group invitation, for the room's relays, may take. */
 private const val ROOM_RELAYS_READ_MS = 20_000L
@@ -7208,15 +7219,29 @@ class RoomViewModel @JvmOverloads constructor(
         }
         val who = primaryFor(roomId, epochSeconds()) as? PrimaryIdentity
             ?: throw RoomRecoveryException("Ask the host to approve your primary device.")
-        val admission = requestAdmission(payload, relays, guest = guest, approvedIdentity = who)
+        // A version 8 link knocks, and waits up to INVITATION_TIMEOUT_MS for somebody who can let this person in.
+        val admission = try {
+            requestAdmission(payload, relays, guest = guest, approvedIdentity = who)
+        } catch (_: dev.forgesworn.kithmoot.session.DeclinedInvitationException) {
+            guest?.let { guestAdmissionGate.phase(it, GuestAdmissionPhase.DECLINED,
+                "Someone in the room declined your request. Ask them before trying again.") }
+            _start.update { it.copy(busy = false, opening = null, error = InvitationWords.REQUEST_DECLINED) }
+            return
+        } catch (_: RetiredInvitationException) {
+            guest?.let { guestAdmissionGate.phase(it, GuestAdmissionPhase.REVOKED, InvitationWords.LINK_NO_LONGER_VALID) }
+            _start.update { it.copy(busy = false, opening = null, error = InvitationWords.LINK_NO_LONGER_VALID) }
+            return
+        }
         if (admission == null) {
-            val message = "The host hasn’t answered. Ask them to open the room, then try again."
+            val message = InvitationWords.NOBODY_ANSWERED_IN_TIME
             guest?.let { guestAdmissionGate.phase(it, GuestAdmissionPhase.EXPIRED, message) }
             _start.update { it.copy(busy = false, opening = null, error = message) }
             return
         }
         val approval = requireNotNull(admission.ownerApprovedEpoch)
-        if (previous?.ownerApprovedEpoch?.let { it.rotatedAt != approval.rotatedAt } == true ||
+        // A rotation this device kept for itself when its keeper switched to asking first
+        // is replaced by the one the keeper grants; a granted one must agree.
+        if (previous?.takeUnless { it.ownerApprovedProvisional }?.ownerApprovedEpoch?.let { it.rotatedAt != approval.rotatedAt } == true ||
             approval.key.epoch < (previous?.epochHint ?: 0)) {
             throw RoomRecoveryException("The host’s answer did not contain this room’s latest key.")
         }
@@ -7269,15 +7294,11 @@ class RoomViewModel @JvmOverloads constructor(
         } catch (_: dev.forgesworn.kithmoot.session.DeclinedInvitationException) {
             guest?.let { guestAdmissionGate.phase(it, GuestAdmissionPhase.DECLINED,
                 "Someone in the room declined your request. Ask them before trying again.") }
-            _start.update { it.copy(busy = false, opening = null, error = "Your request was declined. Ask someone in the room before trying again.") }
+            _start.update { it.copy(busy = false, opening = null, error = InvitationWords.REQUEST_DECLINED) }
             return
         } catch (_: RetiredInvitationException) {
-            guest?.let { guestAdmissionGate.phase(it, GuestAdmissionPhase.REVOKED,
-                "This invitation was retired. Ask for the current room link.") }
-            _start.value = _start.value.copy(
-                busy = false,
-                error = "This invitation was retired. Ask for the current room link.",
-            )
+            guest?.let { guestAdmissionGate.phase(it, GuestAdmissionPhase.REVOKED, InvitationWords.LINK_NO_LONGER_VALID) }
+            _start.value = _start.value.copy(busy = false, error = InvitationWords.LINK_NO_LONGER_VALID)
             return
         }
         if (admission == null) {
@@ -8117,7 +8138,10 @@ class RoomViewModel @JvmOverloads constructor(
                 else if (rotation != null) maxOf(openedEpoch.epoch, record.epochHint ?: 0) else record.epochHint,
             requireFreshEpoch = node?.let {it.existing==null}==true || freshNearby != null,
             epochProbe = rotation == null && (node == null || node.existing!=null) && quietMembers == null && nativeEntry == null,
-            epochCatchUp = rotation == null,
+            // A keeper that is the room's desk (a grant's `desk`, or its signed new link) answers catch-up
+            // itself, and alone: anybody holding the room's root key may never have been let in.
+            epochCatchUp = rotation == null || rotation.desk,
+            authorityOnlyCatchUp = rotation?.desk == true,
             nodeRoom = node,
             chatOutbox = pendingChat,
             ends = record.ends,
@@ -8648,6 +8672,7 @@ class RoomViewModel @JvmOverloads constructor(
                 scope.launch { work.roomKeeper.collect { keeper ->
                     _room.update { if (roomWork === work) it.copy(roomKeeper = keeper) else it }
                 } }
+                followKeeperDoor(scope, record.id, live, work)
                 scope.launch { work.error.collect { error -> if(error!=null)_room.update{if(roomWork===work)it.copy(workError=error)else it} } }
                 scope.launch(Dispatchers.IO) {
                     try {work.open()} catch(cancelled:CancellationException){throw cancelled}
@@ -14849,6 +14874,135 @@ class RoomViewModel @JvmOverloads constructor(
         runCatching { contacts.get(participant)?.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: shortNpub(participant)
 
     /** The answer to a "wants to join" card: a yes lets them in from this device. */
+    /** A switch an admin turned on a keeper room's dial, until the keeper's signed state says so. */
+    private data class AskFirstChange(val roomId: String, val to: Boolean, val since: Long, val failed: String? = null)
+    @Volatile private var askFirstChange: AskFirstChange? = null
+    /** The room work whose keeper was heard but never said anything about its door. */
+    @Volatile private var keeperSilentWork: RoomWork? = null
+
+    /**
+     * Follow a keeper room's door: its signed state for the dial, its knock cards for the
+     * room's admins, and its signed new link, which this device then shares instead of the
+     * old one. Once the room asks first, or its link only knocks, this device hands the
+     * room's key to nobody: the keeper's desk alone does, as on the web.
+     */
+    private fun followKeeperDoor(scope: CoroutineScope, roomId: String, live: RoomSession, work: RoomWork) {
+        // A switch turned on an earlier visit says nothing about this one.
+        askFirstChange = null
+        scope.launch {
+            combine(work.roomKeeper, work.keeperDoor, work.keeperAdmin) { _, door, _ -> door }.collect { door ->
+                if (roomWork !== work) return@collect
+                door?.state?.let { state ->
+                    if (state.on) { live.stopMemberEpochDesk(); stopOwnLinkForKeeper() }
+                    askFirstChange?.takeIf { it.roomId == roomId && (state.on == it.to || !state.can) }?.let { askFirstChange = null }
+                }
+                refreshAskFirst(work)
+            }
+        }
+        // The keeper says its door straight after its admin list: one heard without it is older.
+        scope.launch {
+            work.roomKeeper.filterNotNull().first()
+            delay(KEEPER_DOOR_GRACE_MS)
+            if (roomWork === work && work.keeperDoor.value == null) { keeperSilentWork = work; refreshAskFirst(work) }
+        }
+        scope.launch { work.knocks.collect { cards -> _room.update { if (roomWork === work) it.copy(knockCards = cards) else it } } }
+        scope.launch {
+            combine(work.keeperLink.filterNotNull(), live.epochState) { link, _ -> link }.collect { link ->
+                if (roomWork === work) adoptKeeperLink(roomId, live, link)
+            }
+        }
+    }
+
+    private fun refreshAskFirst(work: RoomWork) {
+        val keeper = work.roomKeeper.value
+        val door = work.keeperDoor.value
+        _room.update { state ->
+            if (roomWork !== work) return@update state
+            val change = askFirstChange?.takeIf { it.roomId == state.roomId }
+            state.copy(askFirst = if (keeper == null && door == null) null else dev.forgesworn.kithmoot.ui.settings.KeeperAskFirst(
+                door?.state, silent = door == null && keeperSilentWork === work, admin = work.keeperAdmin.value,
+                pendingTo = change?.takeIf { it.failed == null }?.to, failed = change?.failed))
+        }
+    }
+
+    /** This phone stops answering any link of its own: the keeper's is the room's now. */
+    private fun stopOwnLinkForKeeper() {
+        if (roomInvitationHost == null && invitationHostJob == null && !_room.value.canMintOwnLink) return
+        invitationHostJob?.cancel(); invitationHostJob = null
+        roomInvitationHost = null
+        _room.update { it.copy(canMintOwnLink = false, canRotateInvitation = false, invitationAdmissions = emptyList()) }
+    }
+
+    /**
+     * The keeper's signed new link: share it from now on, keep the room as one whose desk is
+     * its keeper, and answer no link here. Kept once this device follows the room's new key,
+     * which the keeper's switch rekeys to.
+     */
+    private suspend fun adoptKeeperLink(roomId: String, live: RoomSession, link: dev.forgesworn.kithmoot.protocol.SignedRoomLink) {
+        live.stopMemberEpochDesk()
+        stopOwnLinkForKeeper()
+        val saved = savedRoom?.takeIf { it.id == roomId } ?: return
+        val url = saved.askFirstLinkUrl(link.bearer) ?: return
+        val decoded = runCatching { decodeInvitationUrl(url) }.getOrNull() ?: return
+        // The link kept already, as the keeper wrote it, when it is this one.
+        val sharing = if (saved.invitation?.invitation == decoded.invitation) saved.joinUrl else url
+        val shared = runCatching { selectedWebApp.roomLink(sharing) }.getOrNull() ?: return
+        roomInvitation = runCatching { decodeInvitationUrl(sharing) }.getOrNull() ?: decoded
+        _room.update { if (it.roomId == roomId) it.copy(joinUrl = shared, ownerApprovedAccess = true) else it }
+        if (saved.keepsAskFirstLink(url)) return
+        val held = roomEpochs.get(roomId)?.takeIf { it.phase == EpochPhase.ACTIVE && it.currentEpoch > 0 } ?: return
+        val now = epochSeconds()
+        val rotatedAt = (roomEpochs.leftAt(roomId, 0) ?: link.version).coerceIn(1, now)
+        try {
+            persistLiveRoom(roomId, "This room’s new link could not be kept here. Reopen the room to try again.") {
+                it.withAskFirstLink(url, OwnerApprovedRoomEpoch(RoomEpoch(held.currentEpoch, held.currentSecret), rotatedAt, desk = true))
+            }
+            Log.i(dev.forgesworn.kithmoot.session.ADMISSION_LOG, "room=${roomId.take(8)} keeper asks first: shares its new link")
+        } catch (error: IllegalArgumentException) {
+            // A paired device, or a room kept in a way a version 8 link cannot be: the link is shared, not kept.
+            Log.w(dev.forgesworn.kithmoot.session.ADMISSION_LOG, "room=${roomId.take(8)} keeper link not kept: ${error.message}")
+        }
+    }
+
+    /** An admin turned "Ask before letting people in": ask the keeper, and wait for its signed word. */
+    fun setAskFirst(on: Boolean) {
+        val work = roomWork ?: return
+        val roomId = _room.value.roomId
+        if (askFirstChange?.let { it.roomId == roomId && it.failed == null } == true) return
+        val change = AskFirstChange(roomId, on, epochSeconds())
+        askFirstChange = change
+        refreshAskFirst(work)
+        viewModelScope.launch(Dispatchers.IO) {
+            try { work.requestAskFirst(on) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) {
+                failAskFirst(work, change, error.message ?: "Couldn’t reach this room’s keeper. Check your connection, then try again.")
+                return@launch
+            }
+            delay(ASK_FIRST_ANSWER_MS)
+            // The keeper says its door again whatever it did: heard since, and still not changed, it said no.
+            val door = work.keeperDoor.value
+            failAskFirst(work, change, if (door != null && door.heardAt >= change.since)
+                dev.forgesworn.kithmoot.ui.settings.KEEPER_DID_NOT_CHANGE else dev.forgesworn.kithmoot.ui.settings.KEEPER_DID_NOT_ANSWER)
+        }
+    }
+
+    private fun failAskFirst(work: RoomWork, change: AskFirstChange, why: String) {
+        if (askFirstChange !== change) return
+        askFirstChange = change.copy(failed = why)
+        refreshAskFirst(work)
+    }
+
+    /** An admin answered a keeper's knock card: Let in, or Not now. */
+    fun answerKnock(id: String, letIn: Boolean) {
+        val work = roomWork ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try { work.answerKnock(id, letIn) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) { _room.update { it.copy(notice = error.message ?: "Your answer didn’t reach the room. Try again.") } }
+        }
+    }
+
     fun answerLetIn(participant: String, yes: Boolean) {
         val room = savedRoom ?: return
         val ask = _room.value.letInAsks.firstOrNull { it.participant == participant } ?: return

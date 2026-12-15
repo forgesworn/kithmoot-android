@@ -4,6 +4,7 @@ import dev.forgesworn.kithmoot.account.shortNpub
 import dev.forgesworn.kithmoot.ui.RoomState
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class RoomInfoTest {
     private val me = "aa".repeat(32)
@@ -60,6 +61,25 @@ class RoomInfoTest {
         val twins = room.copy(tiles = listOf(tile(me, "Ada"), tile(rowan, "Rowan"), tile(tally, "rowan")))
         assertEquals("Rowan (${shortNpub(rowan)})", memberName(twins, tile(rowan, "Rowan")))
         assertEquals("Ada (you)", memberName(twins, tile(me, "Ada")))
+    }
+
+    @Test fun `a keeper room says who can join by its keeper's signed word, and the dial gets its switch`() {
+        val keeper = "dd".repeat(32)
+        val off = dev.forgesworn.kithmoot.protocol.AskFirstState(on = false, can = true, version = 9)
+        val room = RoomState(roomId = "aa".repeat(32), name = "Grove", roomKeeper = keeper, ownerApprovedAccess = true,
+            askFirst = dev.forgesworn.kithmoot.ui.settings.KeeperAskFirst(off, admin = true))
+        // Its link knocks, but its keeper lets people straight in.
+        assertEquals("Anyone with the link can join", roomInfoWho(room))
+        assertEquals(0, roomPrivacyChecks(room, roomPrivacyRoutes(room, dev.forgesworn.kithmoot.ui.settings.CallPrivacy(), null, false))
+            .single { it.label == "Who can join" }.points)
+        val asking = room.copy(askFirst = room.askFirst!!.copy(state = off.copy(on = true)))
+        assertEquals("People ask to join", roomInfoWho(asking))
+        assertEquals(asking.askFirst, roomPrivacyPowers(asking, false).askFirst)
+        // Outside a keeper room there is no keeper switch.
+        assertNull(roomPrivacyPowers(asking.copy(roomKeeper = null), false).askFirst)
+        val knock = dev.forgesworn.kithmoot.protocol.KeeperKnock("knock-1", null, null, false, 1)
+        assertEquals("Somebody wants to join", knockCardText(knock))
+        assertEquals("Rowan wants to join", knockCardText(knock.copy(name = "Rowan")))
     }
 
     @Test fun `the privacy dial knows a keeper room for every member, and who answers a phone's link`() {

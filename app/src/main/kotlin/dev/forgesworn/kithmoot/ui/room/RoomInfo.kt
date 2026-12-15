@@ -105,7 +105,7 @@ internal fun roomInfoWho(state: RoomState): String {
     val who = if (state.tiles.isEmpty()) "" else "$people ${if (people == 1) "person" else "people"}" +
         if (agents > 0) ", $agents agent${if (agents == 1) "" else "s"}" else ""
     val admits = when {
-        state.nodeHosted != null || state.ownerApprovedAccess -> "People ask to join"
+        state.asksBeforeLettingIn -> "People ask to join"
         state.membersOnly -> "Only members can join"
         else -> "Anyone with the link can join"
     }
@@ -158,6 +158,7 @@ internal fun roomPrivacyPowers(state: RoomState, privateFileRoute: Boolean): Roo
         recover = state.canRecoverExposedLink,
         keeper = keeper,
         node = state.nodeHosted != null,
+        askFirst = state.askFirst.takeIf { keeper },
     )
 }
 
@@ -208,7 +209,7 @@ internal fun roomPrivacyChecks(
 
 internal fun roomPrivacyChecks(state: RoomState, routes: RoomPrivacyRoutes): List<RoomPrivacyCheck> {
     val (relays, files, call) = routes
-    val approved = state.nodeHosted != null || state.ownerApprovedAccess
+    val approved = state.asksBeforeLettingIn
     val members = state.membersOnly || state.privateConversation
     val messageRoute = if (state.anonymous && state.roomRelayUrls.isNotEmpty()) {
         RoomPrivacyCheck("Room message relays", 3, 15,
@@ -300,8 +301,12 @@ internal fun RoomInfo(
     onDeliveryReceipts: ((Boolean) -> Unit)?,
     /** Opens a page of the app's Settings, leaving the room running; null where there is no way there. */
     onOpenSettings: ((dev.forgesworn.kithmoot.ui.settings.SettingsPage) -> Unit)? = null,
+    /** An admin turned a keeper room's "Ask before letting people in". */
+    onAskFirst: (Boolean) -> Unit = {},
 ) {
     val preview = rememberSaveable(state.roomId) { mutableStateOf<Int?>(null) }
+    var confirmAskFirst by rememberSaveable(state.roomId) { mutableStateOf(false) }
+    if (confirmAskFirst) AskFirstConfirm(onDismiss = { confirmAskFirst = false }, onConfirm = { confirmAskFirst = false; onAskFirst(true) })
     val level = privacyLevel(milestones)
     var details by remember { mutableStateOf(false) }
     val detailAnchor = remember { BringIntoViewRequester() }
@@ -337,7 +342,11 @@ internal fun RoomInfo(
                             privacySettingsPage(action)?.let { settings -> put(action) { onOpenSettings(settings) } }
                         }
                     }
-                    PrivacyDial(milestones, room = true, actions = actions, preview = preview) { action, pin ->
+                    PrivacyDial(milestones, room = true, actions = actions, preview = preview, onToggle = { _, to ->
+                        // The first turn on changes the room's link for good, so it says what changes first.
+                        // Off, and on again in a room whose link already knocks, are plain switches.
+                        if (to && !state.ownerApprovedAccess) confirmAskFirst = true else onAskFirst(to)
+                    }) { action, pin ->
                         if (action == PrivacyAction.Messages && onDeliveryReceipts != null) {
                             dev.forgesworn.kithmoot.ui.settings.SettingsSwitchRow(
                                 dev.forgesworn.kithmoot.ui.DeliveryWords.SETTING_LABEL,
@@ -499,6 +508,22 @@ internal fun InvitationCloseRow(
             }
         },
         dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
+    )
+}
+
+internal const val ASK_FIRST_CONFIRM_TITLE = "Ask before letting people in?"
+internal const val ASK_FIRST_CONFIRM_TEXT = "This room gets a new link, and the old one stops letting people in. " +
+    "Everyone already here stays in. Anyone who had the old link can still read messages from before the switch."
+
+/** Said before a keeper room's link changes for good. */
+@Composable
+private fun AskFirstConfirm(onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(ASK_FIRST_CONFIRM_TITLE) },
+        text = { Text(ASK_FIRST_CONFIRM_TEXT) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("Ask first") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
