@@ -363,6 +363,13 @@ class RoomSession(
     /** The host-approved route renews access through its own invitation. */
     private val epochCatchUp: Boolean = true,
     /**
+     * The room's keeper is its desk (an owner-approved grant's `desk: "authority"`): catching
+     * up asks the authority alone, never the room's members (fold-kit's
+     * `epochCatchUp: 'authority'`). A keeper that asks first hands its key only to people it
+     * knows, which a member's desk cannot tell.
+     */
+    private val authorityOnlyCatchUp: Boolean = false,
+    /**
      * A device-local, encrypted metadata catalogue for the signed-in person's
      * verified outer events. It is deliberately not a relay operation.
      */
@@ -3057,7 +3064,8 @@ class RoomSession(
                     }
                 }
             }
-            if (nodeRoom == null) {
+            // A room whose keeper is its desk asks the authority alone.
+            if (nodeRoom == null && !authorityOnlyCatchUp) {
             val asked = ArrayDeque<String>()
             listeners += launch(start = CoroutineStart.UNDISPATCHED) {
                 transport.subscribe(listOf(memberGrantFilter())).collect { event ->
@@ -3247,21 +3255,47 @@ class RoomSession(
      * somebody answered a device, and every 20471 may be answered after its jitter. Each
      * answer is a child of the request listener, so leaving the room cancels it.
      */
+    /**
+     * This device answers no member's catch-up again, for as long as the session lasts: the
+     * room's keeper now asks before letting people in, and only its desk, which asks who is
+     * known, may hand the room's key on. As the web session's `stopMemberEpochDesk`.
+     */
+    fun stopMemberEpochDesk() {
+        val running = synchronized(memberDeskJobs) {
+            memberDeskOff = true
+            memberDeskJobs.toList().also { memberDeskJobs.clear() }
+        }
+        running.forEach(Job::cancel)
+    }
+
+    @Volatile private var memberDeskOff = false
+    private val memberDeskJobs = mutableListOf<Job>()
+
     private fun startMemberDesk(desk: MemberEpochDesk) {
-        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        synchronized(memberDeskJobs) {
+            if (memberDeskOff) return
+            memberDeskJobs += startMemberDeskJobs(desk)
+        }
+    }
+
+    private fun startMemberDeskJobs(desk: MemberEpochDesk): List<Job> {
+        val started = mutableListOf<Job>()
+        started += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             transport.subscribe(listOf(memberGrantSeenFilter())).collect { desk.onGrant(it) }
         }
-        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        started += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             coroutineScope {
                 transport.subscribe(listOf(memberRequestFilter())).collect { event ->
                     val decision = desk.onRequest(event, inStepEpoch())
                     if (decision is MemberDeskDecision.Answer) launch {
                         if (decision.delayMs > 0) delay(decision.delayMs)
-                        desk.answer(decision.request, inStepEpoch())?.let(transport::publishRecovery)
+                        if (!memberDeskOff) desk.answer(decision.request, inStepEpoch())?.let(transport::publishRecovery)
                     }
                 }
             }
         }
+        jobs += started
+        return started
     }
 
     private suspend fun requireRecovery(epoch: Int, reason: String, waitingToBeLetIn: Boolean = false) {

@@ -151,8 +151,20 @@ class SavedRoom private constructor(internal val json: JsonObject) {
      * It can initialise the epoch journal after a crash during entry. */
     val ownerApprovedEpoch: OwnerApprovedRoomEpoch? get() = json["hostApproved"]?.jsonObject?.let { approval ->
         OwnerApprovedRoomEpoch(RoomEpoch(approval.getValue("epoch").jsonPrimitive.int, approval.text("key").keyBytes()),
-            approval.getValue("rotatedAt").jsonPrimitive.long)
+            approval.getValue("rotatedAt").jsonPrimitive.long,
+            desk = approval["desk"]?.jsonPrimitive?.boolean ?: false,
+            passed = approval["passed"]?.jsonArray?.map { entry ->
+                val left = entry.jsonObject
+                LeftEpoch(left.getValue("epoch").jsonPrimitive.int, left.text("key").keyBytes(), left.getValue("leftAt").jsonPrimitive.long)
+            }.orEmpty())
     }
+    /**
+     * The rotation in [ownerApprovedEpoch] was not granted to this device: it was a member
+     * already when the room's keeper switched to asking first, and kept the epoch it was on
+     * when the keeper's signed new link arrived ([withAskFirstLink]). A grant that later
+     * names another rotatedAt replaces it rather than being refused.
+     */
+    val ownerApprovedProvisional: Boolean get() = json["hostApproved"]?.jsonObject?.get("provisional")?.jsonPrimitive?.boolean == true
     /** Old records predate this mode and therefore remain ordinary direct rooms. */
     val anonymous: Boolean get() = json["anonymous"]?.jsonPrimitive?.boolean ?: false
     /** Local transport selection; never copied into account bookmarks or invitations. */
@@ -540,6 +552,47 @@ class SavedRoom private constructor(internal val json: JsonObject) {
     }
 
     fun invitationRetired(): SavedRoom = changed { put("retired", true); remove("host") }
+
+    /**
+     * The version 8 link this room shares once its keeper asks first and has signed [bearer]
+     * as the link's: the same page, relays, rules and name as the link kept now, naming this
+     * room and its pinned authority. Null for a room with no authority or invitation link.
+     */
+    fun askFirstLinkUrl(bearer: String): String? {
+        if (json["node"] != null || nativeAuthority != null) return null
+        val pinned = authority ?: return null
+        val payload = invitation ?: return null
+        val key = bearer.hexToBytes()
+        try {
+            return encodeInvitationUrl(joinUrl.substringBefore('#'), RoomInvitation(key, pinned, ownerApprovedRoom = id),
+                payload.relays, payload.policy, payload.name)
+        } finally { key.fill(0) }
+    }
+
+    /**
+     * The room's keeper now asks before letting people in and has signed [url] as the room's
+     * link: it becomes the link this device shares, this device stops answering any link of
+     * its own, and the room is kept as one a keeper's desk brings up to date. A rotation
+     * already kept, granted or not, stands; otherwise [held], the epoch this device is on,
+     * is kept as a provisional one. Saying it again changes nothing.
+     */
+    fun withAskFirstLink(url: String, held: OwnerApprovedRoomEpoch): SavedRoom {
+        val pinned = requireNotNull(authority) { "A room with no authority has no keeper" }
+        val decoded = requireNotNull(decodeInvitationUrl(url)) { "The link does not carry an invitation" }
+        require(decoded.invitation.ownerApprovedRoom == id && decoded.invitation.canonicalInviter == pinned) {
+            "The link must be this room's, from its authority"
+        }
+        val kept = ownerApprovedEpoch
+        if (joinUrl == url && kept?.desk == true && "host" !in json) return this
+        return changed {
+            put("joinUrl", url)
+            remove("host")
+            put("retired", false)
+            put("hostApproved", if (kept != null) {
+                JsonObject(getValue("hostApproved").jsonObject + ("desk" to JsonPrimitive(true)))
+            } else approvedJson(held.copy(desk = true), provisional = true))
+        }.also { it.validate() }
+    }
     fun keysChanged(): SavedRoom = changed { put("movedOn", true); remove("host") }
     fun retainingHistory(previous: SavedRoom): SavedRoom {
         val previousNative = previous.nativeAuthority
@@ -758,6 +811,9 @@ class SavedRoom private constructor(internal val json: JsonObject) {
             require(ownerRoom == id && authority == invitation?.invitation?.canonicalInviter &&
                 !secondary && !anonymous && selectedRoute == RoomRoute.INTERNET && policy?.quiet != true && json["nativeAuthority"] == null)
             require(approved.key.epoch in 1..MAX_EPOCH && approved.rotatedAt > 0 && !approved.key.secret.contentEquals(secret))
+            require(approved.passed.all { it.epoch in 1 until approved.key.epoch && it.leftAt > 0 })
+            val kept = json.getValue("hostApproved").jsonObject
+            for (flag in listOf("desk", "provisional")) kept[flag]?.let { require(it is JsonPrimitive && !it.isString && it.booleanOrNull == true) }
         }
         Schnorr.publicKeyHex(identityJson.text("deviceKey").keyBytes())
         when (identityJson.text("type")) {
@@ -841,13 +897,7 @@ class SavedRoom private constructor(internal val json: JsonObject) {
                     if (roomRelaysSigned) put("fixedRelaysSigned", true)
                 }
                 authority?.let { put("authority", it) }
-                ownerApprovedEpoch?.let { approved ->
-                    put("hostApproved", buildJsonObject {
-                        put("epoch", approved.key.epoch)
-                        put("key", approved.key.secret.toHex())
-                        put("rotatedAt", approved.rotatedAt)
-                    })
-                }
+                ownerApprovedEpoch?.let { approved -> put("hostApproved", approvedJson(approved, provisional = false)) }
                 put("identity", buildJsonObject {
                     put("deviceKey", identity.deviceSecretKey.toHex())
                     when (identity) {
@@ -874,6 +924,17 @@ class SavedRoom private constructor(internal val json: JsonObject) {
 
         internal fun decode(json: JsonObject): SavedRoom = SavedRoom(json).also { it.validate() }
         private fun cleanName(value: String, id: String): String = value.trim().take(80).ifEmpty { "Room ${id.take(8)}" }
+        /** A grant's rotation as kept; a grant from before desks is kept exactly as it always was. */
+        private fun approvedJson(approved: OwnerApprovedRoomEpoch, provisional: Boolean): JsonObject = buildJsonObject {
+            put("epoch", approved.key.epoch)
+            put("key", approved.key.secret.toHex())
+            put("rotatedAt", approved.rotatedAt)
+            if (approved.desk) put("desk", true)
+            if (approved.passed.isNotEmpty()) put("passed", JsonArray(approved.passed.map { left ->
+                buildJsonObject { put("epoch", left.epoch); put("key", left.secret.toHex()); put("leftAt", left.leftAt) }
+            }))
+            if (provisional) put("provisional", true)
+        }
         private fun hostJson(host: RoomInvitationHost): JsonObject = buildJsonObject {
             put("key", host.inviterSecretKey.toHex())
             put("delegation", JsonArray(host.delegation.map { it.toJson() }))
