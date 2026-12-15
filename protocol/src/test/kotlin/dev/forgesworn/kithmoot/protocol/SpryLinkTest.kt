@@ -31,7 +31,7 @@ class SpryLinkTest {
         assertNull(SpryLink.card(vector["standardNode"], now))
         assertNull(SpryLink.standardCard(vector["node"], now))
     }
-    @Test fun aRefusalCarriesItsStatusAndNeverItsText() {
+    @Test fun `refusal body kept`() {
         val node = ByteArray(32) { 1 }
         val client = ByteArray(32) { 2 }
         val target = SpryControlEndpoint(dev.forgesworn.kithmoot.crypto.Schnorr.publicKeyHex(node), listOf("wss://relay.example/"))
@@ -41,9 +41,13 @@ class SpryLinkTest {
         fun reply(status: Int, body: JsonObject) = Events.sign(node, 24182, now,
             listOf(listOf("p", request.pubkey), listOf("e", request.id), listOf("expiration", (now + 30).toString())),
             Nip44.encrypt(buildJsonObject { put("v", 1); put("status", status); put("body", body) }.toString(), conversation))
-        val refused = reply(403, buildJsonObject { put("error", "Approval required.") })
-        assertEquals(SpryReply(403, null), SpryLink.reply(target, request, refused, client, now))
+        val refusal = buildJsonObject { put("error", "Approval required."); put("code", "grant-other-pairing") }
+        val refused = reply(403, refusal)
+        // The signed refusal's body reaches the caller to classify; response() still answers only a 200.
+        assertEquals(SpryReply(403, refusal), SpryLink.reply(target, request, refused, client, now))
         assertNull(SpryLink.response(target, request, refused, client, now))
+        val old = buildJsonObject { put("error", "Spry is no longer paired. Pair it again.") }
+        assertEquals(SpryReply(403, old), SpryLink.reply(target, request, reply(403, old), client, now))
         val ok = buildJsonObject { put("v", 1); put("sealed", true); put("enforced", true); put("devices", 2) }
         assertEquals(SpryReply(200, ok), SpryLink.reply(target, request, reply(200, ok), client, now))
         assertEquals(ok, SpryLink.response(target, request, reply(200, ok), client, now))
