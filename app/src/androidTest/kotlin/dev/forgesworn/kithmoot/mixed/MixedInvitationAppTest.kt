@@ -1181,7 +1181,7 @@ class MixedInvitationAppTest {
                     // The roster is collected separately from the epoch. Both
                     // must show the replacement before the controller proceeds.
                     active != null && active.epoch > 0 && publicationAllowed.getBoolean(live) &&
-                        !keeperStartupHeld.getBoolean(live) && view.roomUpdate !in setOf("updating", "letin") &&
+                        !keeperStartupHeld.getBoolean(live) && view.roomUpdate !in setOf("updating", "letin", "letin-waited") &&
                         view.tiles.any { it.participant == view.selfParticipant } &&
                         view.tiles.none { it.participant == persona }
                 }

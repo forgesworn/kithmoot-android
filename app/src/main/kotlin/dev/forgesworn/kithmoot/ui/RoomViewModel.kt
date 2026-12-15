@@ -9533,7 +9533,9 @@ class RoomViewModel @JvmOverloads constructor(
                             withContext(Dispatchers.IO) { persistLiveRoom(record.id) { it.withEpochHint(state.expectedEpoch) } }
                         }
                         _room.update {
-                            if (state.waitingToBeLetIn) it.copy(movedOn = state.expectedEpoch, roomUpdate = "letin", notice = null)
+                            // Asking on its own, nothing to press; once that wait has run out, Retry asks again.
+                            if (state.waitingToBeLetIn) it.copy(movedOn = state.expectedEpoch,
+                                roomUpdate = if (state.askingOnItsOwn) "letin" else "letin-waited", notice = null)
                             else it.copy(movedOn = state.expectedEpoch, roomUpdate = "recovery", notice = "${state.reason}. Nothing will be sent under the old room key.")
                         }
                     }
@@ -9783,6 +9785,15 @@ class RoomViewModel @JvmOverloads constructor(
         val record = savedRoom ?: return
         val live = session ?: return
         if (sessionScope == null) return
+        if (_room.value.roomUpdate == "letin-waited") {
+            // Nobody let this device in while it asked on its own: ask again, for another while.
+            viewModelScope.launch(Dispatchers.IO) {
+                try { live.retryEpoch() }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (error: Exception) { _room.update { it.copy(notice = error.message) } }
+            }
+            return
+        }
         if (_room.value.roomUpdate !in setOf("updating", "recovery")) return
         if (record.ownerApprovedEpoch != null) {
             if (_room.value.roomUpdate != "recovery") return
@@ -14890,12 +14901,17 @@ class RoomViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             if (savedRoom?.id != stableRoom) return@launch
             val p = participant.lowercase()
+            // "Not now" holds while they go on asking on their own: the card does not come back each minute.
+            if (notNow["$stableRoom:$p"]?.let { epochSeconds() - it < dev.forgesworn.kithmoot.session.LET_IN_WAIT_SECONDS } == true) return@launch
             _room.update { state ->
                 if (state.letInAsks.any { it.participant == p }) state
                 else state.copy(letInAsks = state.letInAsks + LetInAsk(p, letInLabel(p)))
             }
         }
     }
+
+    /** When this phone said "Not now" to each room's waiting participant, unix seconds. */
+    private val notNow = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     /** A contact's name when this device has one for them, else their short npub. */
     private fun letInLabel(participant: String): String =
@@ -15301,7 +15317,8 @@ class RoomViewModel @JvmOverloads constructor(
         val room = savedRoom ?: return
         val ask = _room.value.letInAsks.firstOrNull { it.participant == participant } ?: return
         _room.update { it.copy(letInAsks = it.letInAsks.filterNot { a -> a.participant == participant }) }
-        if (!yes) return
+        if (!yes) { notNow["${room.id}:${participant.lowercase()}"] = epochSeconds(); return }
+        notNow.remove("${room.id}:${participant.lowercase()}")
         if (room.nativeAuthority != null) {
             val controller = nativeKeeperController ?: run { note("Reopen the room before approving this participant."); return }
             viewModelScope.launch(Dispatchers.IO) {

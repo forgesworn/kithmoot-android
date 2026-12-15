@@ -146,6 +146,15 @@ internal const val MAX_DELIVERY_RECEIPTS_FETCHED = 1_000
 private const val RECORDING_CONFIRM_TIMEOUT_MS = 15_000L
 private const val DEFAULT_EPOCH_SETTLE_MS = 1_500L
 private const val EPOCH_RECOVERY_TIMEOUT_MS = 30_000L
+/**
+ * How long a device the room does not know keeps asking on its own to be let in: as long as
+ * the maker's card for it is kept up, since every ask raises it again at most once a minute.
+ */
+const val LET_IN_WAIT_SECONDS = 10L * 60
+/** The first ask again after a knock, as soon as the web's `EPOCH_RETRY_MS`. */
+internal const val LET_IN_FIRST_ASK_MS = 5_000L
+/** The widest gap between asks, and so the longest wait after somebody lets this device in. */
+internal const val LET_IN_LAST_ASK_MS = 15_000L
 /** The most other devices a session remembers seeing, oldest forgotten first. */
 private const val MAX_DEVICES_SEEN = 1024
 /** The biggest rekey frame a relay is sent: the web's `MAX_REKEY_EVENT_BYTES`. */
@@ -307,7 +316,10 @@ sealed interface RoomEpochState {
     data class Updating(val epoch: Int, val scheduled: Boolean = false) : RoomEpochState
     /** [waitingToBeLetIn]: the authority answered that the room does not know this participant
      *  yet (kithmoot#207). Not a refusal; a member lets them in, and asking again then works. */
-    data class RecoveryNeeded(val expectedEpoch: Int, val reason: String, val waitingToBeLetIn: Boolean = false) : RoomEpochState
+    data class RecoveryNeeded(val expectedEpoch: Int, val reason: String, val waitingToBeLetIn: Boolean = false,
+        /** Waiting to be let in and still asking on its own, so nobody need press Retry: false
+         *  once [LET_IN_WAIT_SECONDS] have passed with nobody letting this device in. */
+        val askingOnItsOwn: Boolean = false) : RoomEpochState
     data class Removed(val epoch: Int) : RoomEpochState
     data class Closed(val epoch: Int) : RoomEpochState
 }
@@ -566,6 +578,8 @@ class RoomSession(
 
     /** True while the authority's latest answer was that it does not know this participant. */
     @Volatile private var unknownHere = false
+    private val letInWaitLock = Any()
+    private var letInWait: Job? = null
 
     /**
      * Devices we have already answered.
@@ -1255,6 +1269,7 @@ class RoomSession(
      */
     fun leave() {
         freshJoinJob?.cancel()
+        synchronized(letInWaitLock) { letInWait?.cancel() }
         val cancelling: List<Job>
         val traffic: List<Job>
         val farewell: Boolean
@@ -3095,10 +3110,12 @@ class RoomSession(
      * only as far as the authority's own signatures prove it, and never short of the newest
      * rekey seen ([rekeyFloor]). As fold-kit's `requestRoomEpoch({ members })` does.
      */
-    private suspend fun askAuthority(timeoutMs: Long): EpochAnswer? {
+    private suspend fun askAuthority(timeoutMs: Long, untilUnknown: Boolean = false): EpochAnswer? {
         val trusted = requireNotNull(authority)
         return coroutineScope {
             val settled = CompletableDeferred<EpochAnswer>()
+            // Asking again while waiting to be let in: 'unknown' is the answer, and the next ask comes on a timer.
+            val refusedUnknown = CompletableDeferred<Unit>()
             val request = encodeEpochRequest(
                 room.roomId, trusted, room.roomKey, identity.deviceSecretKey, identity.credential, now(), proof,
                 roomEnds = signingEnd(),
@@ -3111,7 +3128,7 @@ class RoomSession(
                         null -> Unit
                         // Not final (kithmoot#207): the room does not know this participant yet.
                         // Keep listening; a member who lets them in answers with a grant.
-                        is EpochGrant.Refused -> if (grant.reason == "unknown") unknownHere = true
+                        is EpochGrant.Refused -> if (grant.reason == "unknown") { unknownHere = true; refusedUnknown.complete(Unit) }
                             else settled.complete(EpochAnswer.Authority(event, grant))
                         is EpochGrant.Current -> settled.complete(EpochAnswer.Authority(event, grant))
                     }
@@ -3150,7 +3167,16 @@ class RoomSession(
             try {
                 unknownHere = false
                 transport.publishRecovery(request)
-                withTimeoutOrNull(timeoutMs) { settled.await() }?.also { unknownHere = false }
+                withTimeoutOrNull(timeoutMs) {
+                    if (!untilUnknown) settled.await()
+                    else kotlinx.coroutines.selects.select<EpochAnswer?> {
+                        settled.onAwait { it }
+                        // A member's desk may still hand the key on: a moment for it, never the whole wait.
+                        refusedUnknown.onAwait {
+                            if (nodeRoom == null && !authorityOnlyCatchUp) withTimeoutOrNull(LET_IN_FIRST_ASK_MS) { settled.await() } else null
+                        }
+                    }
+                }?.also { unknownHere = false }
             } finally {
                 listeners.forEach(Job::cancel)
             }
@@ -3164,7 +3190,7 @@ class RoomSession(
         blockForRekey()
         _epochState.value = RoomEpochState.Updating(expectedEpoch)
         val response = try {
-            askAuthority(EPOCH_RECOVERY_TIMEOUT_MS)
+            askAuthority(EPOCH_RECOVERY_TIMEOUT_MS, untilUnknown = true)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -3401,8 +3427,49 @@ class RoomSession(
 
     private suspend fun requireRecovery(epoch: Int, reason: String, waitingToBeLetIn: Boolean = false) {
         blockForRekey()
-        _epochState.value = RoomEpochState.RecoveryNeeded(epoch, reason, waitingToBeLetIn)
+        _epochState.value = RoomEpochState.RecoveryNeeded(epoch, reason, waitingToBeLetIn, askingOnItsOwn = waitingToBeLetIn)
         if (epoch > (_movedOn.value ?: 0)) _movedOn.value = epoch
+        if (waitingToBeLetIn) startLetInWait()
+    }
+
+    /**
+     * Waiting to be let in, ask again on its own: soon after the knock, then less often, for
+     * [LET_IN_WAIT_SECONDS], so the device is in as soon as somebody lets it in. Once that has
+     * passed with no answer, the room says so and Retry starts another wait. One wait at a time.
+     */
+    private fun startLetInWait() {
+        synchronized(letInWaitLock) {
+            if (letInWait?.isActive == true || !lock.withStateLock { joined }) return
+            val until = now() + LET_IN_WAIT_SECONDS
+            letInWait = scope.launch { askUntilLetIn(until) }.also { job -> jobs += job }
+        }
+    }
+
+    private fun waitingToBeLetIn(): RoomEpochState.RecoveryNeeded? =
+        (_epochState.value as? RoomEpochState.RecoveryNeeded)?.takeIf { it.waitingToBeLetIn }
+
+    private suspend fun askUntilLetIn(until: Long) {
+        var gapMs = LET_IN_FIRST_ASK_MS
+        while (true) {
+            delay(gapMs)
+            val waiting = waitingToBeLetIn() ?: return
+            if (now() >= until) {
+                epochMutex.withLock { waitingToBeLetIn()?.let { _epochState.value = it.copy(askingOnItsOwn = false) } }
+                return
+            }
+            val answer = try {
+                askAuthority(gapMs, untilUnknown = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { null }
+            if (answer != null) epochMutex.withLock {
+                // Let in, or removed, or closed: the answer settles it, as a manual retry's would.
+                val still = waitingToBeLetIn() ?: return
+                answerFromAuthority(answer, maxOf(waiting.expectedEpoch, still.expectedEpoch), still.reason)
+                if (waitingToBeLetIn() == null) return
+            }
+            gapMs = minOf(gapMs * 2, LET_IN_LAST_ASK_MS)
+        }
     }
 
     private suspend fun blockForRekey() {

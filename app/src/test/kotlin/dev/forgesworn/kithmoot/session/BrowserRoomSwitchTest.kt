@@ -207,23 +207,27 @@ class BrowserRoomSwitchTest {
     }
 
     /** The maker's phone with the room open, and, when [desk], answering for the key as the view model does once the room asks first. */
-    private class Maker(val session: RoomSession, val vault: EpochVault, val known: dev.forgesworn.kithmoot.epoch.RoomMembers, val cards: MutableList<String>)
+    private class Maker(val session: RoomSession, val vault: EpochVault, val known: dev.forgesworn.kithmoot.epoch.RoomMembers, val cards: MutableList<String>) {
+        /** The maker's phone is away: its desk hears nothing and answers nothing. */
+        @Volatile var away = false
+    }
 
     private fun TestScope.maker(relay: FakeRelay, desk: Boolean = false): Maker {
         val authoritySecret = text("authoritySecretHex").hexToBytes()
         val makerVault = vault()
         val known = dev.forgesworn.kithmoot.epoch.RoomMembers(MemoryStorage())
         val cards = mutableListOf<String>()
+        var made: Maker? = null
         val makerIdentity = Fixtures.primary(stable, 1, 2)
         val responder = dev.forgesworn.kithmoot.epoch.EpochRecoveryResponder(makerVault, stable.roomId, authoritySecret, stable.roomKey, null,
             now = { currentTime / 1000 }, known = { it == makerIdentity.participant.lowercase() || known.knows(stable.roomId, it) },
-            onUnknown = { cards += it.participant.lowercase() }, requireKnown = { true })
+            onUnknown = { it.participant.lowercase().let { p -> if (p !in cards) cards += p } }, requireKnown = { true })
         val live = session(stable, makerIdentity, relay, authority = authority,
             epochGate = { event, notice -> commit(makerVault, event, notice) },
             onEpochHistory = { secrets, rekeys, leftAt -> makerVault.remember(stable.roomId, secrets, rekeys, leftAt) },
-            epochResponder = if (desk) ({ request -> responder.answer(request) }) else null,
+            epochResponder = if (desk) ({ request -> if (made?.away == true) null else responder.answer(request) }) else null,
             onMembers = { members -> known.setMembers(stable.roomId, members) })
-        return Maker(live, makerVault, known, cards)
+        return Maker(live, makerVault, known, cards).also { made = it }
     }
 
     /** A member's device coming back after the switch, reading only what the relays kept. */
@@ -332,17 +336,105 @@ class BrowserRoomSwitchTest {
         backgroundScope.launch { fresh.join() }
         advanceTimeBy(120_000)
         runCurrent()
-        assertTrue(assertIs<RoomEpochState.RecoveryNeeded>(fresh.epochState.value).waitingToBeLetIn)
+        val waiting = assertIs<RoomEpochState.RecoveryNeeded>(fresh.epochState.value)
+        assertTrue(waiting.waitingToBeLetIn)
+        // Nothing to press: it goes on asking by itself.
+        assertTrue(waiting.askingOnItsOwn)
         assertEquals(listOf(stranger.participant.lowercase()), maker.cards)
         assertEquals(0, relay.countOfKind(KIND_INVITATION_REQUEST))
 
-        // Let in from the card, their retry is answered.
+        // Let in from the card, and in at its next ask, with no Retry.
+        maker.known.letIn(stable.roomId, stranger.participant)
+        advanceTimeBy(LET_IN_LAST_ASK_MS * 2)
+        runCurrent()
+        assertEquals(1, fresh.epochKeys().epoch)
+        assertIs<RoomEpochState.Active>(fresh.epochState.value)
+    }
+
+    /** The maker after the switch, with its desk, and a device the room does not know waiting on it. */
+    private suspend fun TestScope.waitingOnTheMaker(relay: FakeRelay, stranger: PrimaryIdentity): Pair<Maker, RoomSession> {
+        val maker = maker(relay, desk = true)
+        maker.session.join()
+        runCurrent()
+        assertEquals(1, maker.session.rekeyScheduled(text("authoritySecretHex").hexToBytes(), emptyList()))
+        runCurrent()
+        val fresh = session(stable, stranger, relay, authority = authority, expectedEpoch = 1,
+            epochGate = { event, notice -> commit(vault(), event, notice) })
+        backgroundScope.launch { fresh.join() }
+        advanceTimeBy(1_000)
+        runCurrent()
+        return maker to fresh
+    }
+
+    @Test fun `asking on its own soon after the knock, then less often, it stops when the wait runs out and Ask again still works`() = runTest {
+        val relay = FakeRelay().apply { replays = true }
+        val stranger = Fixtures.primary(stable, 23, 25)
+        val (maker, fresh) = waitingOnTheMaker(relay, stranger)
+        val asks = { relay.countOfKind(dev.forgesworn.kithmoot.protocol.KIND_EPOCH_REQUEST) }
+        val knocked = asks()
+        // Soon after the knock.
+        advanceTimeBy(LET_IN_FIRST_ASK_MS * 3)
+        runCurrent()
+        assertTrue(asks() > knocked)
+        // Then less often: no more than one ask per first gap over the whole wait.
+        advanceTimeBy(LET_IN_WAIT_SECONDS * 1000)
+        runCurrent()
+        assertTrue(asks() - knocked <= LET_IN_WAIT_SECONDS * 1000 / LET_IN_LAST_ASK_MS + 3, "asked ${asks() - knocked} times")
+        val ranOut = assertIs<RoomEpochState.RecoveryNeeded>(fresh.epochState.value)
+        assertTrue(ranOut.waitingToBeLetIn)
+        assertFalse(ranOut.askingOnItsOwn)
+        val stopped = asks()
+        advanceTimeBy(5 * 60_000)
+        runCurrent()
+        assertEquals(stopped, asks())
+        assertEquals(listOf(stranger.participant.lowercase()), maker.cards)
+
+        // Let in late: Ask again finds the door open.
         maker.known.letIn(stable.roomId, stranger.participant)
         backgroundScope.launch { fresh.retryEpoch() }
         advanceTimeBy(5_000)
         runCurrent()
-        assertEquals(1, fresh.epochKeys().epoch)
         assertIs<RoomEpochState.Active>(fresh.epochState.value)
+        assertEquals(1, fresh.epochKeys().epoch)
+    }
+
+    @Test fun `one waiting through the maker's absence is in once the maker is back and lets it in, and a device that leaves stops asking`() = runTest {
+        val relay = FakeRelay().apply { replays = true }
+        val stranger = Fixtures.primary(stable, 23, 25)
+        val (maker, fresh) = waitingOnTheMaker(relay, stranger)
+        val asks = { relay.countOfKind(dev.forgesworn.kithmoot.protocol.KIND_EPOCH_REQUEST) }
+        assertEquals(listOf(stranger.participant.lowercase()), maker.cards)
+
+        // The maker's phone goes away before it ever sees the card; the device goes on asking, to nobody.
+        maker.away = true
+        maker.cards.clear()
+        advanceTimeBy(3 * 60_000)
+        runCurrent()
+        assertTrue(assertIs<RoomEpochState.RecoveryNeeded>(fresh.epochState.value).askingOnItsOwn)
+        assertEquals(emptyList<String>(), maker.cards)
+        // Back: the next ask brings the card up, and once let in the device is in with nothing pressed.
+        maker.away = false
+        advanceTimeBy(LET_IN_LAST_ASK_MS * 2)
+        runCurrent()
+        assertEquals(listOf(stranger.participant.lowercase()), maker.cards)
+        maker.known.letIn(stable.roomId, stranger.participant)
+        advanceTimeBy(LET_IN_LAST_ASK_MS * 2)
+        runCurrent()
+        assertIs<RoomEpochState.Active>(fresh.epochState.value)
+
+        // Another that leaves while waiting asks no more.
+        val other = session(stable, Fixtures.primary(stable, 27, 28), relay, authority = authority, expectedEpoch = 1,
+            epochGate = { event, notice -> commit(vault(), event, notice) })
+        backgroundScope.launch { other.join() }
+        advanceTimeBy(30_000)
+        runCurrent()
+        assertTrue(assertIs<RoomEpochState.RecoveryNeeded>(other.epochState.value).askingOnItsOwn)
+        other.leave()
+        runCurrent()
+        val left = asks()
+        advanceTimeBy(5 * 60_000)
+        runCurrent()
+        assertEquals(left, asks())
     }
 
     @Test fun `nothing changes before the new key, and a link from ahead of this clock is kept once it catches up`() {

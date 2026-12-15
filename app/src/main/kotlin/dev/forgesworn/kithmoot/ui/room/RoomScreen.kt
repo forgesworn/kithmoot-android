@@ -1723,6 +1723,9 @@ private fun NodeFollowPanel(words: String) {
     }
 }
 
+internal const val LET_IN_ASKING = "Waiting for somebody in this room to let you in. You join as soon as they do."
+internal const val LET_IN_WAITED = "Nobody has let you in yet. Ask again once somebody in this room is there to let you in."
+
 @Composable
 private fun RoomUpdatePanel(state: String?, detail: String?, onRetry: () -> Unit) {
     val title = when (state) {
@@ -1731,7 +1734,7 @@ private fun RoomUpdatePanel(state: String?, detail: String?, onRetry: () -> Unit
         "ended" -> "This conference room has ended"
         "updating" -> "Updating this secure room"
         "recovery" -> "Room update needs attention"
-        "letin" -> "Waiting to be let in"
+        "letin", "letin-waited" -> "Waiting to be let in"
         else -> "This room has moved on"
     }
     val message = detail ?: when (state) {
@@ -1740,7 +1743,8 @@ private fun RoomUpdatePanel(state: String?, detail: String?, onRetry: () -> Unit
         "ended" -> "Nothing more can be sent, and relays delete what was said."
         "updating" -> "Nothing will be sent under the previous room key while Bothy retires its old schedule."
         "recovery" -> "Nothing will be sent under the previous room key. Retry when the authority and Bothy are reachable."
-        "letin" -> "Waiting for somebody in this room to let you in. Retry once they have."
+        "letin" -> LET_IN_ASKING
+        "letin-waited" -> LET_IN_WAITED
         else -> "The room changed its key and this device cannot safely continue."
     }
     Column(
@@ -1764,6 +1768,10 @@ private fun RoomUpdatePanel(state: String?, detail: String?, onRetry: () -> Unit
         if (state == "updating" || state == "recovery") {
             Spacer(Modifier.height(12.dp))
             OutlinedButton(onClick = onRetry) { Text("Retry secure update") }
+        }
+        if (state == "letin-waited") {
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(onClick = onRetry) { Text("Ask again") }
         }
     }
 }
