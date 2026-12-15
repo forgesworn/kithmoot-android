@@ -53,6 +53,11 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
+/** Copy text on a long paste: once the document opens, copy all of it, or the
+ * message's own [preview] when the document cannot be read or is not the one
+ * the message showed. */
+data class CopyOnOpen(val share: LongTextShare, val preview: String)
+
 private class OpenedView(val file: OpenedAttachment, val decision: AttachmentDecision, val decoded: DecodedAttachment?, val text: String?)
 
 private val attachmentHttp = MetadataHttp.builder().followRedirects(false).followSslRedirects(false)
@@ -65,7 +70,8 @@ private val attachmentHttp = MetadataHttp.builder().followRedirects(false).follo
 fun AttachmentViewer(attachment: ChatAttachment, onClose: () -> Unit,
     /** A file on the room's own storage is read with a signed token; null bytes mean any other file, fetched as before. */
     fetchGroup: (suspend (ChatAttachment) -> ByteArray?)? = null,
-    sender: String? = null) {
+    sender: String? = null,
+    copyOnOpen: CopyOnOpen? = null) {
     if (recordingPlaybackMime(attachment.type) != null) {
         RecordingAttachmentViewer(attachment, onClose)
         return
@@ -106,6 +112,21 @@ fun AttachmentViewer(attachment: ChatAttachment, onClose: () -> Unit,
             delay(decoded.delaysMs[frame].toLong())
             frame = (frame + 1) % decoded.frames.size
         }
+    }
+    var copyPending by remember(attachment) { mutableStateOf(copyOnOpen != null) }
+    fun copied(text: String, done: String) = runCatching { clipboard.setText(AnnotatedString(text)) }
+        .fold({ done }, { "This text is too large to copy in one go. Select part of it instead." })
+    LaunchedEffect(document, opened, error) {
+        val ask = copyOnOpen?.takeIf { copyPending } ?: return@LaunchedEffect
+        val text = document
+        copyNote = when {
+            text != null -> fullTextOf(ask.share, text)?.let { copied(it, "Copied the whole text.") }
+                ?: copied(ask.preview, "Copied the preview only. The attached document doesn’t match this message.")
+            error != null -> copied(ask.preview, "Copied the preview only.")
+            opened != null -> copied(ask.preview, "Copied the preview only. The attached document could not be read as text.")
+            else -> return@LaunchedEffect
+        }
+        copyPending = false
     }
     LaunchedEffect(attachment, sender) {
         var decrypted: OpenedAttachment? = null
