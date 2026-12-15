@@ -76,6 +76,8 @@ import dev.forgesworn.kithmoot.ui.settings.PrivacyMilestone
 import dev.forgesworn.kithmoot.ui.settings.PrivacyRoute
 import dev.forgesworn.kithmoot.ui.settings.PrivacyTrust
 import dev.forgesworn.kithmoot.ui.settings.RELAY_METADATA
+import dev.forgesworn.kithmoot.ui.settings.RoomDoor
+import dev.forgesworn.kithmoot.ui.settings.RoomPrivacyPowers
 import dev.forgesworn.kithmoot.ui.settings.callPrivacyChecks
 import dev.forgesworn.kithmoot.ui.settings.privacyLevel
 import dev.forgesworn.kithmoot.ui.settings.privacyRelayRoute
@@ -129,6 +131,29 @@ internal data class RoomPrivacyCheck(val label: String, val points: Int, val max
 
 internal data class RoomPrivacyRoutes(val relays: PrivacyRoute, val files: PrivacyRoute, val call: CallPrivacy)
 
+/** The room's messages go over its selected Bothy. */
+internal fun usesBothyRoute(state: RoomState, privateFileRoute: Boolean): Boolean =
+    privateFileRoute && state.roomRelayUrls.isNotEmpty() && state.roomRelayUrls.all { LinkRelayAddress.canonical(it) != null } && state.lane != Lane.SHELTERED
+
+/** What this person can change in this room, for the privacy dial: in step with the web's `roomPrivacyPowers`. */
+internal fun roomPrivacyPowers(state: RoomState, privateFileRoute: Boolean): RoomPrivacyPowers {
+    val keeper = state.roomKeeper != null
+    return RoomPrivacyPowers(
+        door = when {
+            keeper -> RoomDoor.KEEPER
+            state.nativeHosting != null -> RoomDoor.NATIVE
+            usesBothyRoute(state, privateFileRoute) -> RoomDoor.BOTHY
+            else -> state.linkDoor
+        },
+        // The room's own authority, not whoever made a link: only it can move the room.
+        maker = state.roomMaker || state.canMoveRoomToNode,
+        move = state.canMoveRoomToNode && !state.movingRoomToNode,
+        recover = state.canRecoverExposedLink,
+        keeper = keeper,
+        node = state.nodeHosted != null,
+    )
+}
+
 internal fun roomPrivacyRoutes(
     state: RoomState, deviceCall: CallPrivacy, deviceFiles: String?, privateFileRoute: Boolean,
 ): RoomPrivacyRoutes {
@@ -137,8 +162,7 @@ internal fun roomPrivacyRoutes(
         "${if (it.pairedNode) "Your paired KithMoot node" else "This room’s KithMoot node"} · ${it.host}.") }
     val relays = nodeRoute ?: when {
         !state.route.internet -> PrivacyRoute(PrivacyTrust.OFF, "This room sends messages over nearby Bluetooth.")
-        privateFileRoute && state.roomRelayUrls.isNotEmpty() && state.roomRelayUrls.all { LinkRelayAddress.canonical(it) != null } && state.lane != Lane.SHELTERED ->
-            PrivacyRoute(PrivacyTrust.CHOSEN, "This room uses its selected Bothy.")
+        usesBothyRoute(state, privateFileRoute) -> PrivacyRoute(PrivacyTrust.CHOSEN, "This room uses its selected Bothy.")
         else -> privacyRelayRoute(state.roomRelayUrls, state.lane == Lane.SHELTERED)
     }
     val files = when {
@@ -295,10 +319,11 @@ internal fun RoomInfo(
             when (page) {
                 RoomInfoPage.INVITE -> Unit
                 RoomInfoPage.PRIVACY -> {
+                    // Only real controls: Move room to your node sits at the top of the details,
+                    // Replace this room's shared key on the invite page.
                     val actions = buildMap {
-                        put(PrivacyAction.RoomRoutes, showDetails)
-                        put(PrivacyAction.RoomFiles, showDetails)
-                        if (onInvite != null) put(PrivacyAction.Invitations, onInvite)
+                        if (state.canMoveRoomToNode) put(PrivacyAction.MoveRoom, showDetails)
+                        if (onInvite != null && state.canRecoverExposedLink) put(PrivacyAction.ReplaceKey, onInvite)
                     }
                     PrivacyDial(milestones, room = true, actions = actions, preview = preview) { action, pin ->
                         if (action == PrivacyAction.Messages && onDeliveryReceipts != null) {

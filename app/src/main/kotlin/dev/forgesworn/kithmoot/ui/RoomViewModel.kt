@@ -941,9 +941,15 @@ data class RoomState(
     val pairingWaiting: Boolean = false,
     val canRotateInvitation: Boolean = false,
     val invitationCloseKeeper: String? = null,
+    /** This room's keeper, from its signed admin list: a keeper room, whoever this person is. */
+    val roomKeeper: String? = null,
+    /** Who answers this room's link, as this phone saw it when the room opened: for the privacy dial. */
+    val linkDoor: dev.forgesworn.kithmoot.ui.settings.RoomDoor = dev.forgesworn.kithmoot.ui.settings.RoomDoor.THIS_DEVICE,
     val invitationCloseBusy: Boolean = false,
     val canRecoverExposedLink: Boolean = false,
     val canMoveRoomToNode: Boolean = false,
+    /** This phone holds the room's own authority: it could move the room once a node is paired. */
+    val roomMaker: Boolean = false,
     val movingRoomToNode: Boolean = false,
     /** Why this device has not followed its room's move to a node yet, shown until it has: see node/NodeFollow.kt. */
     val nodeFollow: String? = null,
@@ -1785,10 +1791,11 @@ class RoomViewModel @JvmOverloads constructor(
         val saved=savedRoom
         val host=saved?.host(epochSeconds())
         val actor=accountSigner
-        val available=saved!=null&&saved.nodeRoom==null&&saved.route==RoomRoute.INTERNET&&!saved.anonymous&&
+        val maker=saved!=null&&saved.nodeRoom==null&&saved.route==RoomRoute.INTERNET&&!saved.anonymous&&
             host!=null&&host.delegation.isEmpty()&&Schnorr.publicKeyHex(host.inviterSecretKey)==saved.authority&&
-            actor?.pubkey==saved.participant&&nodeStore.pair(saved.participant)!=null
-        _room.update {it.copy(canMoveRoomToNode=available)}
+            actor?.pubkey==saved.participant
+        val available=maker&&saved!=null&&nodeStore.pair(saved.participant)!=null
+        _room.update {it.copy(canMoveRoomToNode=available,roomMaker=maker)}
     }
 
     internal fun moveCurrentRoomToNode() {
@@ -8307,7 +8314,8 @@ class RoomViewModel @JvmOverloads constructor(
         val canMint = rotation == null && node == null && !persistentLink && admission is dev.forgesworn.kithmoot.storage.AdmissionStatus.Unavailable &&
             record.joinUrl.isNotEmpty() && !anonymousProfile && record.authority != null
         _room.update { it.copy(inviteNote = if (rotation != null) "Share this invitation privately. The host approves each new device."
-            else dev.forgesworn.kithmoot.ui.room.inviteNote(admission, persistentLink, canMint), canMintOwnLink = canMint) }
+            else dev.forgesworn.kithmoot.ui.room.inviteNote(admission, persistentLink, canMint), canMintOwnLink = canMint,
+            linkDoor = dev.forgesworn.kithmoot.ui.room.linkDoor(record.invitation == null, persistentLink, admission)) }
         record.host(epochSeconds())?.let { host ->
             val approved = rotation?.let { change ->
                 {
@@ -8637,6 +8645,9 @@ class RoomViewModel @JvmOverloads constructor(
                 scope.launch { work.invitationCloseKeeper.collect { keeper ->
                     _room.update { if (roomWork === work) it.copy(invitationCloseKeeper = keeper) else it }
                 } }
+                scope.launch { work.roomKeeper.collect { keeper ->
+                    _room.update { if (roomWork === work) it.copy(roomKeeper = keeper) else it }
+                } }
                 scope.launch { work.error.collect { error -> if(error!=null)_room.update{if(roomWork===work)it.copy(workError=error)else it} } }
                 scope.launch(Dispatchers.IO) {
                     try {work.open()} catch(cancelled:CancellationException){throw cancelled}
@@ -8950,6 +8961,7 @@ class RoomViewModel @JvmOverloads constructor(
             canRecoverExposedLink = node == null && !standalone && route.internet && !route.nearby &&
                 !anonymousProfile && !keepsOwnRelays(record) && record.invitation == null && record.policy?.quiet != true && who is PrimaryIdentity,
             canMoveRoomToNode = rotation==null&&node==null&&!standalone&&hasEpochAuthority&&accountSigner?.pubkey==who.participant&&nodeStore.pair(who.participant)!=null,
+            roomMaker = rotation==null&&node==null&&!standalone&&hasEpochAuthority&&accountSigner?.pubkey==who.participant,
             canShowCard = node == null && !standalone && route.internet && who is PrimaryIdentity && !anonymousProfile,
             endsAt = record.ends,
             destruct = record.destruct,
@@ -14302,7 +14314,7 @@ class RoomViewModel @JvmOverloads constructor(
                 invitationHostJob = serveInvitation(scope, transport, host, secret) { session?.epochKeys()?.epoch }
                 Log.i(dev.forgesworn.kithmoot.session.ADMISSION_LOG, "room=${saved.id.take(8)} made a link of this device's own")
                 _room.update { it.copy(joinUrl = url, canMintOwnLink = false, canRotateInvitation = true,
-                    inviteNote = dev.forgesworn.kithmoot.ui.room.INVITE_NOTE_ASK,
+                    inviteNote = dev.forgesworn.kithmoot.ui.room.INVITE_NOTE_ASK, linkDoor = dev.forgesworn.kithmoot.ui.settings.RoomDoor.THIS_DEVICE,
                     notice = "This phone has a link of its own for this room. It lets people in while the room is open here.") }
             }
         }

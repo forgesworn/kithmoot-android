@@ -267,6 +267,9 @@ class RoomWork(
     private var invitationAdminsAt = Long.MIN_VALUE
     private val mutableInvitationCloseKeeper = MutableStateFlow<String?>(null)
     internal val invitationCloseKeeper = mutableInvitationCloseKeeper.asStateFlow()
+    private val mutableRoomKeeper = MutableStateFlow<String?>(null)
+    /** The keeper whose signed admin list this room carries, for every member: a keeper room. */
+    internal val roomKeeper = mutableRoomKeeper.asStateFlow()
     private val names=RoomNameBook().apply { initialRoomName?.let { seed(it.name,it.id,it.at) } }
     private val nameMessages=HashSet<String>()
     private val renameIds=HashSet<String>()
@@ -377,6 +380,7 @@ class RoomWork(
         synchronized(recordingTrafficLock) {
             if (closed || epoch != trafficEpoch || message.sentAt < invitationAdminsAt) return
             invitationAdminsAt = message.sentAt
+            mutableRoomKeeper.value = keeper
             // The signature covers membership in the admin list. Only the keeper
             // can act on a close request or issue the signed terminal rekey.
             mutableInvitationCloseKeeper.value = keeper.takeIf { admins.any { it.equals(identity.participant, ignoreCase = true) } }

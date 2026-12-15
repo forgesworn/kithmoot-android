@@ -61,4 +61,26 @@ class RoomInfoTest {
         assertEquals("Rowan (${shortNpub(rowan)})", memberName(twins, tile(rowan, "Rowan")))
         assertEquals("Ada (you)", memberName(twins, tile(me, "Ada")))
     }
+
+    @Test fun `the privacy dial knows a keeper room for every member, and who answers a phone's link`() {
+        val keeper = "dd".repeat(32)
+        val plain = RoomState(selfParticipant = me)
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.THIS_DEVICE, roomPrivacyPowers(plain, false).door)
+        val kept = roomPrivacyPowers(plain.copy(roomKeeper = keeper, canRotateInvitation = true), false)
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.KEEPER, kept.door)
+        assertEquals(true, kept.keeper)
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.WALK_IN, roomPrivacyPowers(plain.copy(linkDoor = dev.forgesworn.kithmoot.ui.settings.RoomDoor.WALK_IN), false).door)
+        val maker = roomPrivacyPowers(plain.copy(canMoveRoomToNode = true), false)
+        assertEquals(true, maker.maker && maker.move)
+        val unpaired = roomPrivacyPowers(plain.copy(roomMaker = true), false)
+        assertEquals(true, unpaired.maker && !unpaired.move)
+        // A member who made their own link is not the room's maker.
+        assertEquals(false, roomPrivacyPowers(plain.copy(canRotateInvitation = true), false).maker)
+        assertEquals(false, roomPrivacyPowers(plain.copy(canMoveRoomToNode = true, movingRoomToNode = true), false).move)
+        val unavailable = dev.forgesworn.kithmoot.storage.AdmissionStatus.Unavailable("delegation expired")
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.OTHERS, linkDoor(false, false, unavailable))
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.WALK_IN, linkDoor(false, true, unavailable))
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.LEGACY, linkDoor(true, false, dev.forgesworn.kithmoot.storage.AdmissionStatus.Own))
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.THIS_DEVICE, linkDoor(false, false, dev.forgesworn.kithmoot.storage.AdmissionStatus.Own))
+    }
 }

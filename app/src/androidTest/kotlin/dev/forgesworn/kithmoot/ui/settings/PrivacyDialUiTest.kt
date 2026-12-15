@@ -139,4 +139,26 @@ class PrivacyDialUiTest {
             assertEquals(false, receipts)
         }
     }
+
+    @Test fun keeperRoomSaysWhoDecidesWhoJoinsWithNoButtonThatLeadsNowhere() {
+        val room = RoomState(roomId = "3c".repeat(32), selfParticipant = "03".repeat(32), name = "Keeper room",
+            joinUrl = "https://kithmoot.example/j/#room", roomKeeper = "04".repeat(32))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                KithMootTheme {
+                    RoomScreen(room, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {},
+                        modifier = Modifier.fillMaxSize(), chat = { Text("Chat") })
+                }
+            } }
+            ui.onNodeWithContentDescription("Room privacy level 1 of 11").performClick()
+            select(2)
+            ui.onNodeWithText("Anyone with the link can join. This room’s keeper lets them in.").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("Only whoever runs this room’s keeper can change who can join.").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("Review invitations").assertDoesNotExist()
+            capture("room-keeper-level2")
+            select(5)
+            ui.onNodeWithText("Only whoever runs this room’s keeper can choose shared storage", substring = true).performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("Review room storage").assertDoesNotExist()
+        }
+    }
 }

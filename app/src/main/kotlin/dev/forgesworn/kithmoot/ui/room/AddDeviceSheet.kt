@@ -311,6 +311,15 @@ private fun copy(context: Context, text: String) {
     clipboard.setPrimaryClip(ClipData.newPlainText("KithMoot link", text))
 }
 
+/** Who answers the room's link from this phone, for the privacy dial: the same facts as [inviteNote]. */
+internal fun linkDoor(legacy: Boolean, persistent: Boolean, status: dev.forgesworn.kithmoot.storage.AdmissionStatus): dev.forgesworn.kithmoot.ui.settings.RoomDoor = when {
+    legacy -> dev.forgesworn.kithmoot.ui.settings.RoomDoor.LEGACY
+    persistent -> dev.forgesworn.kithmoot.ui.settings.RoomDoor.WALK_IN
+    status is dev.forgesworn.kithmoot.storage.AdmissionStatus.Unavailable -> dev.forgesworn.kithmoot.ui.settings.RoomDoor.OTHERS
+    status is dev.forgesworn.kithmoot.storage.AdmissionStatus.Native -> dev.forgesworn.kithmoot.ui.settings.RoomDoor.NATIVE
+    else -> dev.forgesworn.kithmoot.ui.settings.RoomDoor.THIS_DEVICE
+}
+
 /** A link that admits anyone who opens it, with nobody needing to be online. */
 internal const val INVITE_NOTE_WALK_IN =
     "Anyone who scans this or is forwarded the link can walk in. It is an invitation, not the room's traffic key."

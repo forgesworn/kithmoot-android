@@ -552,7 +552,7 @@ private fun RoomScreenContent(
     val routes = roomPrivacyRoutes(state, callPrivacy, actions.filesLine, privateFileRoute)
     val milestones = roomPrivacyJourney(
         state.nodeHosted != null || state.ownerApprovedAccess || state.membersOnly || state.privateConversation,
-        state.quiet, sendDeliveryReceipts, routes.relays, routes.files, routes.call,
+        state.quiet, sendDeliveryReceipts, routes.relays, routes.files, routes.call, roomPrivacyPowers(state, privateFileRoute),
     )
     if (state.recordingConsent != null) RecordingConsentDialog(actions.onAnswerRecordingConsent, recordingCaptureDescription(state))
     state.memberRelayHost?.let { name -> MemberRelayDialog(name, actions.onAnswerMemberRelay) }
