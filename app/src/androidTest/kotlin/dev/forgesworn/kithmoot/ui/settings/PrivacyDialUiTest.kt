@@ -222,7 +222,9 @@ class PrivacyDialUiTest {
             capture("room-switch-off")
             // The first turn on says what changes, and nothing changes until it is confirmed.
             ui.onNodeWithText(ASK_FIRST_LABEL).performScrollTo().performClick()
-            ui.onNodeWithText(dev.forgesworn.kithmoot.ui.room.ASK_FIRST_CONFIRM_TEXT).assertIsDisplayed()
+            // The web's words: only the maker's devices let people in.
+            ui.onNodeWithText(dev.forgesworn.kithmoot.ui.room.ASK_FIRST_MAKER_CONFIRM_TEXT).assertIsDisplayed()
+            capture("room-switch-confirm")
             ui.onNodeWithText("Ask first").performClick()
             assertEquals(listOf(true), asked)
             room = room.copy(browserAskFirst = BrowserAskFirst(maker = true, knocks = false, pendingTo = true))
@@ -235,6 +237,31 @@ class PrivacyDialUiTest {
             // Off again is a plain switch-off, with nothing to confirm.
             ui.onNodeWithText(ASK_FIRST_LABEL).performScrollTo().performClick()
             assertEquals(listOf(true, false), asked)
+        }
+    }
+
+    @Test fun aBrowserRoomMakerMidRecordingIsToldWhyBeforeAnythingChanges() {
+        var room by mutableStateOf(RoomState(roomId = "3c".repeat(32), selfParticipant = "03".repeat(32), name = "Browser room",
+            joinUrl = "https://kithmoot.example/j/#room", roomMaker = true, linkDoor = RoomDoor.WALK_IN,
+            recording = dev.forgesworn.kithmoot.protocol.RecordingView.On("rec", 1),
+            browserAskFirst = BrowserAskFirst(maker = true, knocks = false)))
+        val asked = mutableListOf<Boolean>()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                KithMootTheme {
+                    RoomScreen(room, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {},
+                        modifier = Modifier.fillMaxSize(), chat = { Text("Chat") }, onAskFirst = { asked += it })
+                }
+            } }
+            ui.onNodeWithContentDescription("Room privacy level", substring = true).performClick()
+            select(2)
+            // No confirm to read through first: the switch is handed straight on, and the phone says why it waits.
+            ui.onNodeWithText(ASK_FIRST_LABEL).performScrollTo().performClick()
+            ui.onNodeWithText(dev.forgesworn.kithmoot.ui.room.ASK_FIRST_MAKER_CONFIRM_TEXT).assertDoesNotExist()
+            assertEquals(listOf(true), asked)
+            room = room.copy(browserAskFirst = BrowserAskFirst(maker = true, knocks = false, failed = dev.forgesworn.kithmoot.ui.room.ASK_FIRST_RECORDING))
+            ui.onNodeWithText(dev.forgesworn.kithmoot.ui.room.ASK_FIRST_RECORDING).performScrollTo().assertIsDisplayed()
+            capture("room-switch-recording")
         }
     }
 

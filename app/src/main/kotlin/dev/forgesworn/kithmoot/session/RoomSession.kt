@@ -34,6 +34,7 @@ import dev.forgesworn.kithmoot.protocol.deriveEpoch
 import dev.forgesworn.kithmoot.protocol.encodeEpochRequest
 import dev.forgesworn.kithmoot.protocol.peekRekeyEpoch
 import dev.forgesworn.kithmoot.protocol.encodeRekeyEvent
+import dev.forgesworn.kithmoot.protocol.HISTORY_WINDOW_SECONDS
 import dev.forgesworn.kithmoot.protocol.KIND_MEMBER_EPOCH_GRANT
 import dev.forgesworn.kithmoot.protocol.KIND_MEMBER_EPOCH_REQUEST
 import dev.forgesworn.kithmoot.protocol.MemberEpochGrant
@@ -145,6 +146,32 @@ internal const val MAX_DELIVERY_RECEIPTS_FETCHED = 1_000
 private const val RECORDING_CONFIRM_TIMEOUT_MS = 15_000L
 private const val DEFAULT_EPOCH_SETTLE_MS = 1_500L
 private const val EPOCH_RECOVERY_TIMEOUT_MS = 30_000L
+/** The most other devices a session remembers seeing, oldest forgotten first. */
+private const val MAX_DEVICES_SEEN = 1024
+/** The biggest rekey frame a relay is sent: the web's `MAX_REKEY_EVENT_BYTES`. */
+internal const val MAX_REKEY_EVENT_BYTES = 64 * 1024
+
+/**
+ * Encode a rekey for as many of [ordered] as fit in [maxBytes], keeping those at the front;
+ * a device cut off asks the room's desk when it is next online. Nothing is cut when even no
+ * recipients would not fit. The web's `capRecipients`.
+ */
+internal fun capRekeyRecipients(ordered: List<String>, maxBytes: Int = MAX_REKEY_EVENT_BYTES, encode: (List<String>) -> NostrEvent): NostrEvent {
+    fun frameBytes(event: NostrEvent) = "[\"EVENT\",${event.toJson()}]".toByteArray(Charsets.UTF_8).size
+    var n = ordered.size
+    var event = encode(ordered)
+    var size = frameBytes(event)
+    if (size <= maxBytes || n == 0) return event
+    val base = frameBytes(encode(emptyList()))
+    if (base > maxBytes) return event
+    while (size > maxBytes && n > 0) {
+        val each = maxOf(1.0, (size - base).toDouble() / n)
+        n = maxOf(0, n - maxOf(1, kotlin.math.ceil((size - maxBytes) / each).toInt()))
+        event = encode(ordered.take(n))
+        size = frameBytes(event)
+    }
+    return event
+}
 /** How long an unprompted epoch question waits for an answer: the web client's request timeout. */
 private const val EPOCH_PROBE_TIMEOUT_MS = 20_000L
 /** How often a fresh member epoch request goes out while an epoch question is open: fold-kit's `retryMs`. */
@@ -558,6 +585,26 @@ class RoomSession(
      * late entry would have lapsed anyway.
      */
     private val departed = mutableMapOf<String, Long>()
+
+    /**
+     * Every other device this session has seen speak for the room, from its
+     * presence (a farewell or a stale entry still counts) and from the chat it
+     * holds: device to participant and when, by the sender's clock capped at
+     * ours. What a scheduled rekey is sealed to beyond the roster, so a member
+     * offline through it still has a copy. The web's `recentCredentials`.
+     */
+    private val devicesSeen = linkedMapOf<String, Pair<String, Long>>()
+
+    private fun noteSeenLocked(device: String, participant: String, at: Long) {
+        val d = device.lowercase()
+        if (d == identity.devicePubkey.lowercase()) return
+        val seen = minOf(at, now())
+        val held = devicesSeen[d]
+        if (held != null && held.second >= seen) return
+        devicesSeen.remove(d)
+        devicesSeen[d] = participant.lowercase() to seen
+        while (devicesSeen.size > MAX_DEVICES_SEEN) devicesSeen.remove(devicesSeen.keys.first())
+    }
 
     /**
      * When each roster entry last arrived, by our clock. Presence is timed
@@ -2458,6 +2505,9 @@ class RoomSession(
             if (!evaluateAccess(it, entry.participant, entry.proof, now(), room.roomId).admitted) return
         }
         if (entry.device == identity.devicePubkey) return
+        // Before the presence checks: a stale entry or a farewell is not presence, but it is
+        // still a device of the room's, which a scheduled rekey keeps a copy for.
+        lock.withStateLock { noteSeenLocked(entry.device, entry.participant, entry.updatedAt) }
         // Presence is timed from arrival, so an entry that was already out of
         // date when it arrived must not start a fresh window: a relay replaying
         // an old announce would otherwise bring back a device that has gone.
@@ -2808,6 +2858,7 @@ class RoomSession(
                 return false
             }
             times += message.sentAt
+            noteSeenLocked(message.device, message.participant, message.sentAt)
             while (chatSenderTimes.size > timing.chatHistory) {
                 chatSenderTimes.remove(chatSenderTimes.keys.first())
             }
@@ -3286,17 +3337,25 @@ class RoomSession(
         require(Schnorr.publicKeyHex(authoritySecretKey).equals(trusted, ignoreCase = true)) { "Only the room's authority can turn its key" }
         check(_epochState.value is RoomEpochState.Active) { "This device is still catching up with the room" }
         val current = epochKeys()
+        val since = now() - HISTORY_WINDOW_SECONDS
         val (devices, listed) = lock.withStateLock {
             val removed = removedParticipants.map(String::lowercase).toSet()
             val present = roster.values.filter { !it.left && it.participant.lowercase() !in removed }
-            (present.map { it.device.lowercase() } + identity.devicePubkey.lowercase()).distinct() to
-                (members.map(String::lowercase) + present.map { it.participant.lowercase() } + identity.participant.lowercase())
+            // Every member device seen within the month, online or not, as the web's scheduled
+            // rekey does: this device first, then the roster, then the rest newest first.
+            val recent = devicesSeen.entries.filter { (_, seen) -> seen.second >= since && seen.first !in removed }
+                .sortedByDescending { it.value.second }
+            (listOf(identity.devicePubkey.lowercase()) + present.map { it.device.lowercase() } + recent.map { it.key }).distinct() to
+                (members.map(String::lowercase) + present.map { it.participant.lowercase() } +
+                    recent.map { it.value.first } + identity.participant.lowercase())
                     .filter { it !in removed }.distinct().sorted()
         }
         val next = RoomEpoch(current.epoch + 1, Entropy.bytes(32))
         val event = try {
-            encodeRekeyEvent(room.roomId, authoritySecretKey, current, next, devices, emptyList(), now(),
-                commit = true, members = listed, scheduled = true)
+            capRekeyRecipients(devices) { sealedTo ->
+                encodeRekeyEvent(room.roomId, authoritySecretKey, current, next, sealedTo, emptyList(), now(),
+                    commit = true, members = listed, scheduled = true)
+            }
         } finally { next.secret.fill(0) }
         check(transport.publishConfirmed(event)) { "No relay took the room's new key" }
         onRekeyEvent(event)

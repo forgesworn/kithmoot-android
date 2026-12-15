@@ -109,4 +109,19 @@ class RoomInfoTest {
         assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.LEGACY, linkDoor(true, false, dev.forgesworn.kithmoot.storage.AdmissionStatus.Own))
         assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.THIS_DEVICE, linkDoor(false, false, dev.forgesworn.kithmoot.storage.AdmissionStatus.Own))
     }
+
+    @Test fun `the first turn waits for a recording to stop, and the maker's confirm says who can let people in`() {
+        val room = dev.forgesworn.kithmoot.ui.RoomState(roomId = "3a".repeat(32))
+        kotlin.test.assertNull(askFirstRecordingBlock(room))
+        assertEquals(ASK_FIRST_RECORDING, askFirstRecordingBlock(room.copy(recording = dev.forgesworn.kithmoot.protocol.RecordingView.On("r", 1))))
+        assertEquals(ASK_FIRST_RECORDING, askFirstRecordingBlock(room.copy(nativeRecording = true)))
+        assertEquals(ASK_FIRST_RECORDING, askFirstRecordingBlock(room.copy(recording = dev.forgesworn.kithmoot.protocol.RecordingView.Unconfirmed("r", 1, 2))))
+        assertEquals(ASK_FIRST_RECORDING, askFirstRecordingBlock(room.copy(recordingWarnings = listOf(
+            dev.forgesworn.kithmoot.session.RecordingWarning(dev.forgesworn.kithmoot.protocol.RecordingView.On("r", 1), null, call = "c")))))
+        // Once the link knocks, turning the switch changes no key, so a recording is no reason to wait.
+        kotlin.test.assertNull(askFirstRecordingBlock(room.copy(nativeRecording = true,
+            browserAskFirst = dev.forgesworn.kithmoot.ui.settings.BrowserAskFirst(maker = true, knocks = true, on = false))))
+        assertEquals("Only you can let people in, from this device and any of yours that had the room open when it changed. " +
+            "Nobody new can join while none of them has it open. $ASK_FIRST_CONFIRM_TEXT", ASK_FIRST_MAKER_CONFIRM_TEXT)
+    }
 }

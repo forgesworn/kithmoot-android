@@ -197,7 +197,7 @@ class EpochVaultTest {
         assertEquals(listOf(stranger.participant.lowercase()), grant.members)
     }
 
-    @Test fun `a room changed to asking first answers the members it kept after a restart and refuses a stranger with no card`() {
+    @Test fun `a room changed to asking first answers the members it kept after a restart and puts a stranger to the maker as a card`() {
         val storage = MemoryStorage()
         val vault = EpochVault(storage)
         val authoritySecret = Fixtures.key(64)
@@ -219,10 +219,11 @@ class EpochVaultTest {
 
         val known = encodeEpochRequest(room, authorityPubkey, roomKey, member.deviceSecretKey, member.credential, 103)
         assertEquals(1, assertIs<EpochGrant.Current>(decodeEpochGrant(requireNotNull(responder.answer(known)), room, authorityPubkey, member.deviceSecretKey, known.id, 103)).epoch)
-        // Holding the old key proves nothing now, removal or not: refused, and put to nobody.
+        // Holding the old key alone is not enough now: refused, which the asker waits through, and
+        // put to the maker as a card rather than left at a dead end.
         val strange = encodeEpochRequest(room, authorityPubkey, roomKey, stranger.deviceSecretKey, stranger.credential, 103)
         assertEquals(EpochGrant.Refused("unknown"), decodeEpochGrant(requireNotNull(responder.answer(strange)), room, authorityPubkey, stranger.deviceSecretKey, strange.id, 103))
-        assertEquals(emptyList<String>(), asked)
+        assertEquals(listOf(stranger.participant), asked)
     }
 
     @Test fun `before anybody is removed the creator answers a newcomer as it always did`() {

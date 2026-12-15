@@ -85,6 +85,7 @@ fun TestScope.session(
     receiptWriter: DeliveryReceiptWriter? = null,
     deliveredLedger: DeliveredLedger? = null,
     blockedParticipant: (String) -> Boolean = { false },
+    onMembers: suspend (List<String>) -> Unit = {},
 ): RoomSession = RoomSession(
     room = room,
     identity = identity,
@@ -118,4 +119,5 @@ fun TestScope.session(
     receiptWriter = receiptWriter,
     deliveredLedger = deliveredLedger,
     blockedParticipant = blockedParticipant,
+    onMembers = onMembers,
 )

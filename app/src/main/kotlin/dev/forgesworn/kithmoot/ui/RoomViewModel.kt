@@ -7848,8 +7848,8 @@ class RoomViewModel @JvmOverloads constructor(
         val epochResponder = epochAuthorityHost?.let {
             EpochRecoveryResponder(roomEpochs, record.id, it.inviterSecretKey, derived.roomKey, record.policy, record.ends, ::epochSeconds,
                 known = known, onUnknown = { request -> askToLetIn(record.id, request.participant) },
-                // Nobody else is put to the maker as a card once the room asks first: holding the
-                // old key proves nothing, and somebody new asks on the room's new link instead.
+                // Once the room asks first, holding the old key alone is not enough: anybody the
+                // room's list does not know waits, and is put to the maker as a card.
                 requireKnown = { askFirstStarting == record.id || savedRoom?.takeIf { saved -> saved.id == record.id }?.keeperAsks == true })
         }
         // Any member in step at an epoch past 0 can bring another member's device up to date
@@ -15032,6 +15032,8 @@ class RoomViewModel @JvmOverloads constructor(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 askFirstBlocked(live)?.let { error(it) }
+                // The first turn changes the room's key, which would cut a recording.
+                if (!facts.knocks) dev.forgesworn.kithmoot.ui.room.askFirstRecordingBlock(_room.value)?.let { error(it) }
                 if (facts.knocks) sayAskFirst(roomId, live, work, to) else changeToAskFirst(roomId, live, work)
                 if (askFirstChange === change) askFirstChange = null
             } catch (cancel: CancellationException) { throw cancel }

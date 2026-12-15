@@ -26,6 +26,7 @@ import dev.forgesworn.kithmoot.storage.MemoryStorage
 import dev.forgesworn.kithmoot.storage.SavedRoom
 import dev.forgesworn.kithmoot.support.FakeRelay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -203,6 +204,145 @@ class BrowserRoomSwitchTest {
         assertEquals(listOf(makerIdentity.participant, memberIdentity.participant, away).map(String::lowercase).sorted(), notice.members)
         // Nobody knocked, and the call's room goes on.
         assertEquals(0, relay.countOfKind(KIND_INVITATION_REQUEST))
+    }
+
+    /** The maker's phone with the room open, and, when [desk], answering for the key as the view model does once the room asks first. */
+    private class Maker(val session: RoomSession, val vault: EpochVault, val known: dev.forgesworn.kithmoot.epoch.RoomMembers, val cards: MutableList<String>)
+
+    private fun TestScope.maker(relay: FakeRelay, desk: Boolean = false): Maker {
+        val authoritySecret = text("authoritySecretHex").hexToBytes()
+        val makerVault = vault()
+        val known = dev.forgesworn.kithmoot.epoch.RoomMembers(MemoryStorage())
+        val cards = mutableListOf<String>()
+        val makerIdentity = Fixtures.primary(stable, 1, 2)
+        val responder = dev.forgesworn.kithmoot.epoch.EpochRecoveryResponder(makerVault, stable.roomId, authoritySecret, stable.roomKey, null,
+            now = { currentTime / 1000 }, known = { it == makerIdentity.participant.lowercase() || known.knows(stable.roomId, it) },
+            onUnknown = { cards += it.participant.lowercase() }, requireKnown = { true })
+        val live = session(stable, makerIdentity, relay, authority = authority,
+            epochGate = { event, notice -> commit(makerVault, event, notice) },
+            onEpochHistory = { secrets, rekeys, leftAt -> makerVault.remember(stable.roomId, secrets, rekeys, leftAt) },
+            epochResponder = if (desk) ({ request -> responder.answer(request) }) else null,
+            onMembers = { members -> known.setMembers(stable.roomId, members) })
+        return Maker(live, makerVault, known, cards)
+    }
+
+    /** A member's device coming back after the switch, reading only what the relays kept. */
+    private suspend fun TestScope.comesBack(relay: FakeRelay, identity: PrimaryIdentity, vault: EpochVault, newKeyId: String) {
+        val back = session(stable, identity, relay, authority = authority,
+            epochGate = { event, notice -> commit(vault, event, notice) })
+        back.join()
+        runCurrent()
+        assertEquals(1, back.epochKeys().epoch)
+        assertIs<RoomEpochState.Active>(back.epochState.value)
+        back.sendChat("back after the switch")
+        assertEquals(newKeyId, relay.published.last().tagValue("d"))
+        assertEquals(0, relay.countOfKind(KIND_INVITATION_REQUEST))
+        back.leave()
+    }
+
+    @Test fun `a member offline through the switch comes back on the new key while the maker is away, and talks with no knock`() = runTest {
+        val relay = FakeRelay().apply { replays = true }
+        val maker = maker(relay)
+        maker.session.join()
+        runCurrent()
+        // A member who was here earlier, and is offline as the room changes.
+        val away = Fixtures.primary(stable, 5, 6)
+        val awayVault = vault()
+        val earlier = session(stable, away, relay, authority = authority,
+            epochGate = { event, notice -> commit(awayVault, event, notice) })
+        earlier.join()
+        runCurrent()
+        earlier.leave()
+        runCurrent()
+        assertFalse(maker.session.hasParticipant(away.participant))
+
+        assertEquals(1, maker.session.rekeyScheduled(text("authoritySecretHex").hexToBytes(), emptyList()))
+        runCurrent()
+        // The whole member list at the switch, the offline member included.
+        assertTrue(maker.known.knows(stable.roomId, away.participant))
+        val newKey = maker.session.epochKeys().id
+        // Nobody is online to hand the key on: the copy sealed to their device is all they have.
+        maker.session.leave()
+        runCurrent()
+        comesBack(relay, away, awayVault, newKey)
+        assertEquals(emptyList<String>(), maker.cards)
+    }
+
+    @Test fun `a maker who opens the room after a member left still seals the new key to them, from what they said`() = runTest {
+        val relay = FakeRelay().apply { replays = true }
+        val away = Fixtures.primary(stable, 5, 6)
+        val awayVault = vault()
+        val earlier = session(stable, away, relay, authority = authority,
+            epochGate = { event, notice -> commit(awayVault, event, notice) })
+        earlier.join()
+        runCurrent()
+        earlier.sendChat("see you next week")
+        runCurrent()
+        earlier.leave()
+        runCurrent()
+        // Presence is ephemeral: a relay keeps the chat, not who was here.
+        relay.published.removeAll { it.kind == dev.forgesworn.kithmoot.protocol.KIND_ROSTER }
+
+        advanceTimeBy(3_600_000)
+        val maker = maker(relay)
+        maker.session.join()
+        runCurrent()
+        assertFalse(maker.session.hasParticipant(away.participant))
+        assertEquals(1, maker.session.rekeyScheduled(text("authoritySecretHex").hexToBytes(), emptyList()))
+        runCurrent()
+        assertTrue(maker.known.knows(stable.roomId, away.participant))
+        val newKey = maker.session.epochKeys().id
+        maker.session.leave()
+        runCurrent()
+        comesBack(relay, away, awayVault, newKey)
+    }
+
+    @Test fun `a device the room never saw asks quietly and raises the maker's card, and is in once let in, while a member's new device needs no card`() = runTest {
+        val relay = FakeRelay().apply { replays = true }
+        val maker = maker(relay, desk = true)
+        maker.session.join()
+        val member = Fixtures.primary(stable, 5, 6)
+        val here = session(stable, member, relay, authority = authority,
+            epochGate = { _, _ -> EpochGateResult.COMMITTED })
+        here.join()
+        runCurrent()
+        assertEquals(1, maker.session.rekeyScheduled(text("authoritySecretHex").hexToBytes(), emptyList()))
+        runCurrent()
+        here.leave()
+        runCurrent()
+
+        // The same member on a phone the room has not seen: known by who they are, so no card.
+        val secondPhone = Fixtures.primary(stable, 5, 24)
+        val second = session(stable, secondPhone, relay, authority = authority, expectedEpoch = 1,
+            epochGate = { event, notice -> commit(vault(), event, notice) })
+        backgroundScope.launch { second.join() }
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(1, second.epochKeys().epoch)
+        assertIs<RoomEpochState.Active>(second.epochState.value)
+        assertEquals(emptyList<String>(), maker.cards)
+        second.leave()
+        runCurrent()
+
+        // A fresh guest key, say the member's new phone without their account: it waits, and the maker gets a card.
+        val stranger = Fixtures.primary(stable, 23, 25)
+        val strangerVault = vault()
+        val fresh = session(stable, stranger, relay, authority = authority, expectedEpoch = 1,
+            epochGate = { event, notice -> commit(strangerVault, event, notice) })
+        backgroundScope.launch { fresh.join() }
+        advanceTimeBy(120_000)
+        runCurrent()
+        assertTrue(assertIs<RoomEpochState.RecoveryNeeded>(fresh.epochState.value).waitingToBeLetIn)
+        assertEquals(listOf(stranger.participant.lowercase()), maker.cards)
+        assertEquals(0, relay.countOfKind(KIND_INVITATION_REQUEST))
+
+        // Let in from the card, their retry is answered.
+        maker.known.letIn(stable.roomId, stranger.participant)
+        backgroundScope.launch { fresh.retryEpoch() }
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(1, fresh.epochKeys().epoch)
+        assertIs<RoomEpochState.Active>(fresh.epochState.value)
     }
 
     @Test fun `nothing changes before the new key, and a link from ahead of this clock is kept once it catches up`() {

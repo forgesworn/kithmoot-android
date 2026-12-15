@@ -32,7 +32,8 @@ class EpochRecoveryResponder(
     /**
      * Ask [known] on every request, removal or not: a room whose epoch-0 key went further than
      * its members, such as one changed to asking first after a link that carried the key. As
-     * fold-kit's `hostRoomEpoch` `requireKnown`, which reports nobody through [onUnknown].
+     * fold-kit's `hostRoomEpoch` `requireKnown`; somebody it refuses is still put to the maker
+     * through [onUnknown], so a member the list missed is a card, not a dead end.
      */
     private val requireKnown: () -> Boolean = { false },
 ) {
@@ -55,14 +56,14 @@ class EpochRecoveryResponder(
             (requireKnown() || durable.removed.isNotEmpty()) && !known(request.participant.lowercase()) -> "unknown"
             else -> null
         }
-        // Asking first, nobody else is put to the maker as a card: somebody new knocks on the new link.
-        val report = !requireKnown()
+        // Refused, never left at a dead end: the asker waits to be let in, and the maker gets the
+        // card, asking first or not.
         synchronized(waiting) {
             if (refused == "unknown") {
                 if (!waiting.add(request.request)) return null
                 if (waiting.size > 256) waiting.remove(waiting.first())
                 val last = reported[request.participant]
-                if (report && (last == null || now() - last >= REPORT_UNKNOWN_EVERY_SECONDS)) {
+                if ((last == null || now() - last >= REPORT_UNKNOWN_EVERY_SECONDS)) {
                     reported[request.participant] = now()
                     if (reported.size > 256) reported.remove(reported.keys.first())
                     onUnknown(request)

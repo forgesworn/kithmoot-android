@@ -308,7 +308,8 @@ internal fun RoomInfo(
 ) {
     val preview = rememberSaveable(state.roomId) { mutableStateOf<Int?>(null) }
     var confirmAskFirst by rememberSaveable(state.roomId) { mutableStateOf(false) }
-    if (confirmAskFirst) AskFirstConfirm(onDismiss = { confirmAskFirst = false }, onConfirm = { confirmAskFirst = false; onAskFirst(true) })
+    if (confirmAskFirst) AskFirstConfirm(maker = state.browserAskFirst != null,
+        onDismiss = { confirmAskFirst = false }, onConfirm = { confirmAskFirst = false; onAskFirst(true) })
     val level = privacyLevel(milestones)
     var details by remember { mutableStateOf(false) }
     val detailAnchor = remember { BringIntoViewRequester() }
@@ -347,7 +348,9 @@ internal fun RoomInfo(
                     PrivacyDial(milestones, room = true, actions = actions, preview = preview, onToggle = { _, to ->
                         // The first turn on changes the room's link for good, so it says what changes first.
                         // Off, and on again in a room whose link already knocks, are plain switches.
-                        if (to && !state.ownerApprovedAccess) confirmAskFirst = true else onAskFirst(to)
+                        // A browser room mid-recording says why it cannot change before asking anything.
+                        val blocked = state.browserAskFirst != null && askFirstRecordingBlock(state) != null
+                        if (to && !state.ownerApprovedAccess && !blocked) confirmAskFirst = true else onAskFirst(to)
                     }) { action, pin ->
                         if (action == PrivacyAction.Messages && onDeliveryReceipts != null) {
                             dev.forgesworn.kithmoot.ui.settings.SettingsSwitchRow(
@@ -516,14 +519,30 @@ internal fun InvitationCloseRow(
 internal const val ASK_FIRST_CONFIRM_TITLE = "Ask before letting people in?"
 internal const val ASK_FIRST_CONFIRM_TEXT = "This room gets a new link, and the old one stops letting people in. " +
     "Everyone already here stays in. Anyone who had the old link can still read messages from before the switch."
+/** A browser maker's warning, the web's word for word: the maker's own devices are the only door. */
+internal const val ASK_FIRST_MAKER_CONFIRM_TEXT = "Only you can let people in, from this device and any of yours that had the room open " +
+    "when it changed. Nobody new can join while none of them has it open. $ASK_FIRST_CONFIRM_TEXT"
+internal const val ASK_FIRST_RECORDING = "Somebody is recording this call. Try again once the recording stops."
 
-/** Said before a keeper room's link changes for good. */
+/**
+ * Why a browser room cannot change to asking first yet: a recording runs, this phone's or a
+ * member's, and a new key mid-recording would cut it. Only the first turn; once the link
+ * knocks, turning the switch changes no key. As the web's `askFirstBlocked`.
+ */
+internal fun askFirstRecordingBlock(state: RoomState): String? =
+    ASK_FIRST_RECORDING.takeIf {
+        state.browserAskFirst?.knocks != true && (state.nativeRecording ||
+            state.recording !is dev.forgesworn.kithmoot.protocol.RecordingView.Off ||
+            state.recordingWarnings.any { warning -> warning.view !is dev.forgesworn.kithmoot.protocol.RecordingView.Off })
+    }
+
+/** Said before a room's link changes for good: a browser room's [maker] also hears that only their devices let people in. */
 @Composable
-private fun AskFirstConfirm(onDismiss: () -> Unit, onConfirm: () -> Unit) {
+private fun AskFirstConfirm(maker: Boolean, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(ASK_FIRST_CONFIRM_TITLE) },
-        text = { Text(ASK_FIRST_CONFIRM_TEXT) },
+        text = { Text(if (maker) ASK_FIRST_MAKER_CONFIRM_TEXT else ASK_FIRST_CONFIRM_TEXT) },
         confirmButton = { TextButton(onClick = onConfirm) { Text("Ask first") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
