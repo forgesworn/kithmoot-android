@@ -277,6 +277,14 @@ class RoomWork(
     internal val keeperDoor = mutableKeeperDoor.asStateFlow()
     private val mutableKeeperLink = MutableStateFlow<dev.forgesworn.kithmoot.protocol.SignedRoomLink?>(null)
     internal val keeperLink = mutableKeeperLink.asStateFlow()
+    private val mutableKeeperRunning = MutableStateFlow(false)
+    /**
+     * The room's keeper is plainly running at this key: its signed admin list, or its answer to
+     * `catalogue?`, was heard here. Every keeper that asks first says its door with both, so one
+     * that is running here and has never said it ([keeperDoor] still null) needs an update. A
+     * keeper not heard at this key yet says nothing either way.
+     */
+    internal val keeperRunning = mutableKeeperRunning.asStateFlow()
     private val mutableKeeperAdmin = MutableStateFlow(false)
     internal val keeperAdmin = mutableKeeperAdmin.asStateFlow()
     private val mutableKnocks = MutableStateFlow<List<dev.forgesworn.kithmoot.protocol.KeeperKnock>>(emptyList())
@@ -314,7 +322,7 @@ class RoomWork(
         val pinned = authority ?: return
         if (nodeRoom != null || message.sentAt > now() + 5) return
         val signed = dev.forgesworn.kithmoot.protocol.decodeRoomLinkOp(message.body) ?: return
-        if (!dev.forgesworn.kithmoot.protocol.verifyRoomLink(roomId, signed.version, signed.bearer, signed.sig, pinned)) return
+        if (!dev.forgesworn.kithmoot.protocol.verifyRoomLink(roomId, signed.version, signed.rotatedAt, signed.bearer, signed.sig, pinned)) return
         synchronized(recordingTrafficLock) {
             if (closed) return
             val held = mutableKeeperLink.value
@@ -475,6 +483,10 @@ class RoomWork(
                 actions.addAll(definitions.map{AvailableAssignmentAction(owner,name,it.jsonObject)})
             }
         }
+        // The keeper's own answer to `catalogue?`, at this key: it is running here.
+        synchronized(recordingTrafficLock) {
+            if (!closed && epoch == trafficEpoch && message.participant == mutableRoomKeeper.value) mutableKeeperRunning.value = true
+        }
         synchronized(catalogues) {
             if(closed||catalogues[message.participant]?.sentAt?.let{it>message.sentAt}==true)return
             if(message.participant !in catalogues&&catalogues.size>=64)return
@@ -527,6 +539,7 @@ class RoomWork(
             keeperAdmins.clear()
             admins.mapTo(keeperAdmins) { it.lowercase() }
             mutableKeeperAdmin.value = identity.participant.lowercase() in keeperAdmins
+            mutableKeeperRunning.value = true
         }
         showKnocks()
     }
@@ -1417,6 +1430,8 @@ class RoomWork(
             trafficRoomId=id;trafficRoomKey=key.copyOf();trafficEpoch=epoch
             invitationAdminsAt = Long.MIN_VALUE
             mutableInvitationCloseKeeper.value = null
+            // Heard again at the new key, or not at all.
+            mutableKeeperRunning.value = false
         }
         mutableStudioRoles.value = null
         mutableStudioEdits.value = emptyList()

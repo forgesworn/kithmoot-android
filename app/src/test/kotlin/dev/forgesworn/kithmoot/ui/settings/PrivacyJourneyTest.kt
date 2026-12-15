@@ -144,10 +144,12 @@ class PrivacyJourneyTest {
         val cannot = keeper(KeeperAskFirst(off0.copy(can = false), admin = true))
         assertEquals(StepSwitchStatus.LOCKED, cannot.toggle!!.status)
         assertEquals("This room’s keeper can’t ask first. Whoever runs it can change that.", cannot.toggle!!.note)
-        // Not heard yet: the keeper room's words as before, no switch.
+        // Not heard yet: nothing is said, neither a switch nor that it needs an update.
         val unheard = keeper(KeeperAskFirst(null, admin = true))
         assertNull(unheard.toggle)
-        assertEquals("Only whoever runs this room’s keeper can change who can join.", unheard.step)
+        assertNull(unheard.action)
+        assertEquals("", unheard.step)
+        assertNull(unheard.observed)
     }
 
     @Test

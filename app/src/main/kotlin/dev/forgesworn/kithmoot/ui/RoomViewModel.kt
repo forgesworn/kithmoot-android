@@ -1153,8 +1153,6 @@ private const val CARD_TTL_SECONDS = 7L * 24 * 60 * 60
 private const val INVITATION_TIMEOUT_MS = 90_000L
 /** How long an admin's switch waits for the keeper's signed word before it says so. */
 private const val ASK_FIRST_ANSWER_MS = 45_000L
-/** A keeper heard this long without a word on its door is an older one. */
-private const val KEEPER_DOOR_GRACE_MS = 15_000L
 private const val GROUP_INVITATION_REFRESH_MS = 6L * 60 * 60 * 1000
 /** How long the one background read of a group invitation, for the room's relays, may take. */
 private const val ROOM_RELAYS_READ_MS = 20_000L
@@ -4286,10 +4284,20 @@ class RoomViewModel @JvmOverloads constructor(
         } catch (_: Exception) { null }
     }
 
-    /** The secret of a group this phone has joined, for the account's bookmark.
-     *  Persistent groups only: they carry no delegated, expiring permission. */
-    private fun groupAdmission(room: SavedRoom): String? =
-        if (room.invitation?.invitation?.persistent == true) room.secret.toHex() else null
+    /** The secret of a group, or a keeper room on its version 8 link, this phone has joined, for the
+     *  account's bookmark. They carry no delegated, expiring permission. */
+    private fun groupAdmission(room: SavedRoom): String? = room.bookmarkAdmission()
+
+    /** A bookmarked room whose keeper changed it to asking first: the bookmark follows, with the
+     *  keeper's link and the room's secret, so the account's other devices keep it. A room not
+     *  bookmarked stays so. */
+    private fun refreshKeeperBookmark(room: SavedRoom) {
+        val bookmarks = roomBookmarks ?: return
+        val mine = accountBookmark(room, bookmarks.identity) ?: return
+        val listed = bookmarks.state.value.rooms.firstOrNull { it.roomId == room.id } ?: return
+        if (listed.link == mine.link && listed.admission == mine.admission) return
+        changeRoomBookmarks { if (it === bookmarks) it.save(listed.copy(link = mine.link, admission = mine.admission)) }
+    }
 
     /** A moved room's owner key this phone keeps goes to the account's bookmark,
      *  with any removal the record lacks, so the person's other devices keep
@@ -7241,7 +7249,7 @@ class RoomViewModel @JvmOverloads constructor(
         val approval = requireNotNull(admission.ownerApprovedEpoch)
         // A rotation this device kept for itself when its keeper switched to asking first
         // is replaced by the one the keeper grants; a granted one must agree.
-        if (previous?.takeUnless { it.ownerApprovedProvisional }?.ownerApprovedEpoch?.let { it.rotatedAt != approval.rotatedAt } == true ||
+        if (previous?.ownerApprovedEpoch?.let { it.rotatedAt != approval.rotatedAt } == true ||
             approval.key.epoch < (previous?.epochHint ?: 0)) {
             throw RoomRecoveryException("The host’s answer did not contain this room’s latest key.")
         }
@@ -8231,7 +8239,7 @@ class RoomViewModel @JvmOverloads constructor(
         }
         closingChatComposer?.join()
         val composer = try {
-            chatJournal?.takeIf { record.persistent && record.ends == null && !record.destruct }?.openDraft()?.let { draft ->
+            chatJournal?.takeIf { record.longLived && record.ends == null && !record.destruct }?.openDraft()?.let { draft ->
                 dev.forgesworn.kithmoot.ui.room.ChatComposerDraft(draft) { editor, failed ->
                     _room.update { if (it.composerDraft === editor) it.copy(composerDraftSaveFailed = failed) else it }
                 }
@@ -8248,7 +8256,7 @@ class RoomViewModel @JvmOverloads constructor(
             // while consent is pending, do not start the usual room preview.
             if (deferCallMedia) state.copy(mediaRunning = false, listeningHere = false) else state
         }.copy(savedConversation = archive?.let { runCatching { it.load(openedEpoch.epoch) }.getOrNull() },
-            composerDraft = composer, composerDraftSaveFailed = chatJournal != null && record.persistent && record.ends == null && !record.destruct && composer == null)
+            composerDraft = composer, composerDraftSaveFailed = chatJournal != null && record.longLived && record.ends == null && !record.destruct && composer == null)
         if (record.viaAccount) scope.launch {
             live.credentialExpiry.collect { expiresAt ->
                 _room.update { if (session === live) it.copy(roomAccessExpiresAt = expiresAt) else it }
@@ -14877,8 +14885,6 @@ class RoomViewModel @JvmOverloads constructor(
     /** A switch an admin turned on a keeper room's dial, until the keeper's signed state says so. */
     private data class AskFirstChange(val roomId: String, val to: Boolean, val since: Long, val failed: String? = null)
     @Volatile private var askFirstChange: AskFirstChange? = null
-    /** The room work whose keeper was heard but never said anything about its door. */
-    @Volatile private var keeperSilentWork: RoomWork? = null
 
     /**
      * Follow a keeper room's door: its signed state for the dial, its knock cards for the
@@ -14890,7 +14896,7 @@ class RoomViewModel @JvmOverloads constructor(
         // A switch turned on an earlier visit says nothing about this one.
         askFirstChange = null
         scope.launch {
-            combine(work.roomKeeper, work.keeperDoor, work.keeperAdmin) { _, door, _ -> door }.collect { door ->
+            combine(work.roomKeeper, work.keeperDoor, work.keeperAdmin, work.keeperRunning) { _, door, _, _ -> door }.collect { door ->
                 if (roomWork !== work) return@collect
                 door?.state?.let { state ->
                     if (state.on) { live.stopMemberEpochDesk(); stopOwnLinkForKeeper() }
@@ -14898,12 +14904,6 @@ class RoomViewModel @JvmOverloads constructor(
                 }
                 refreshAskFirst(work)
             }
-        }
-        // The keeper says its door straight after its admin list: one heard without it is older.
-        scope.launch {
-            work.roomKeeper.filterNotNull().first()
-            delay(KEEPER_DOOR_GRACE_MS)
-            if (roomWork === work && work.keeperDoor.value == null) { keeperSilentWork = work; refreshAskFirst(work) }
         }
         scope.launch { work.knocks.collect { showKnockCards(work) } }
         scope.launch {
@@ -14920,7 +14920,8 @@ class RoomViewModel @JvmOverloads constructor(
             if (roomWork !== work) return@update state
             val change = askFirstChange?.takeIf { it.roomId == state.roomId }
             state.copy(askFirst = if (keeper == null && door == null) null else dev.forgesworn.kithmoot.ui.settings.KeeperAskFirst(
-                door?.state, silent = door == null && keeperSilentWork === work, admin = work.keeperAdmin.value,
+                // Running at this key, and never a word on its door: a keeper from before asking first.
+                door?.state, silent = door == null && work.keeperRunning.value, admin = work.keeperAdmin.value,
                 pendingTo = change?.takeIf { it.failed == null }?.to, failed = change?.failed))
         }
     }
@@ -14949,15 +14950,15 @@ class RoomViewModel @JvmOverloads constructor(
         val shared = runCatching { selectedWebApp.roomLink(sharing) }.getOrNull() ?: return
         roomInvitation = runCatching { decodeInvitationUrl(sharing) }.getOrNull() ?: decoded
         _room.update { if (it.roomId == roomId) it.copy(joinUrl = shared, ownerApprovedAccess = true) else it }
-        if (saved.keepsAskFirstLink(url)) return
+        if (saved.keepsAskFirstLink(url)) { refreshKeeperBookmark(saved); return }
         val held = roomEpochs.get(roomId)?.takeIf { it.phase == EpochPhase.ACTIVE && it.currentEpoch > 0 } ?: return
-        val now = epochSeconds()
-        val rotatedAt = (roomEpochs.leftAt(roomId, 0) ?: link.version).coerceIn(1, now)
         try {
+            // The room's rotatedAt as the keeper signed it: every grant on this link carries the same.
             persistLiveRoom(roomId, "This room’s new link could not be kept here. Reopen the room to try again.") {
-                it.withAskFirstLink(url, OwnerApprovedRoomEpoch(RoomEpoch(held.currentEpoch, held.currentSecret), rotatedAt, desk = true))
+                it.withAskFirstLink(url, OwnerApprovedRoomEpoch(RoomEpoch(held.currentEpoch, held.currentSecret), link.rotatedAt, desk = true))
             }
             Log.i(dev.forgesworn.kithmoot.session.ADMISSION_LOG, "room=${roomId.take(8)} keeper asks first: shares its new link")
+            savedRoom?.takeIf { it.id == roomId && it.keeperAsks }?.let(::refreshKeeperBookmark)
         } catch (error: IllegalArgumentException) {
             // A paired device, or a room kept in a way a version 8 link cannot be: the link is shared, not kept.
             Log.w(dev.forgesworn.kithmoot.session.ADMISSION_LOG, "room=${roomId.take(8)} keeper link not kept: ${error.message}")

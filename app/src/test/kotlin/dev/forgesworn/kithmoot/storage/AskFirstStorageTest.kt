@@ -50,7 +50,6 @@ class AskFirstStorageTest {
         assertEquals(listOf(1, 2), read.passed.map { it.epoch })
         assertEquals(listOf(now - 5 * day, now - day), read.passed.map { it.leftAt })
         assertContentEquals(k2, read.passed[1].secret)
-        assertFalse(SavedRoom.decode(saved.json).ownerApprovedProvisional)
     }
 
     @Test fun `a grant from before desks is saved exactly as before`() {
@@ -102,7 +101,8 @@ class AskFirstStorageTest {
         val kept = assertNotNull(SavedRoom.decode(asking.json).ownerApprovedEpoch)
         assertTrue(kept.desk)
         assertEquals(now - day, kept.rotatedAt)
-        assertTrue(SavedRoom.decode(asking.json).ownerApprovedProvisional)
+        // Kept with the room's rotatedAt as the keeper signed it, so a later grant on the link matches.
+        assertEquals(asking.ownerApprovedEpoch?.rotatedAt, held.rotatedAt)
         // Said again, or said with a different guess at rotatedAt: nothing moves.
         val again = asking.withAskFirstLink(url, OwnerApprovedRoomEpoch(RoomEpoch(2, k2), now, desk = true))
         assertEquals(now - day, again.ownerApprovedEpoch?.rotatedAt)
@@ -126,11 +126,35 @@ class AskFirstStorageTest {
         assertEquals(url, read.joinUrl)
         assertFalse(read.retired)
         assertTrue(assertNotNull(read.ownerApprovedEpoch).desk)
-        assertTrue(read.ownerApprovedProvisional)
         assertTrue(read.keepsAskFirstLink(url))
         assertEquals(roomId, rooms.findInvitation(url)?.id)
         // Its old link no longer finds it.
         assertNull(rooms.findInvitation(groupLink))
+    }
+
+    @Test fun `a room that changed to asking keeps its drafts and its bookmark's secret, as a group does`() {
+        val groupLink = encodeInvitationUrl(base, RoomInvitation(ByteArray(32) { 4 }, keeper, persistent = true), relays, name = "Grove")
+        val group = SavedRoom.create(original, who, groupLink, relays, "Grove", now, null, keeper)
+        assertTrue(group.longLived)
+        assertEquals(original.toHex(), group.bookmarkAdmission())
+        val asking = group.withAskFirstLink(assertNotNull(group.askFirstLinkUrl(ByteArray(32) { 5 }.toHex())),
+            OwnerApprovedRoomEpoch(RoomEpoch(1, k1), now - day, desk = true))
+        assertFalse(asking.persistent)
+        assertTrue(asking.longLived)
+        assertEquals(original.toHex(), asking.bookmarkAdmission())
+        // A newcomer let in on the keeper's link holds a desk grant: long-lived too.
+        val newcomer = SavedRoom.create(original, who, askingLink(), relays, "Grove", now, null, keeper, ownerApprovedEpoch = granted)
+        assertTrue(newcomer.longLived)
+        assertEquals(original.toHex(), newcomer.bookmarkAdmission())
+        // A room whose host approves each device without a keeper's desk, and a plain link's room, are not.
+        val hosted = SavedRoom.create(original, who, askingLink(), relays, "Grove", now, null, keeper,
+            ownerApprovedEpoch = OwnerApprovedRoomEpoch(RoomEpoch(1, k1), now - day))
+        assertFalse(hosted.longLived)
+        assertNull(hosted.bookmarkAdmission())
+        val meeting = SavedRoom.create(original, who, encodeInvitationUrl(base, RoomInvitation(ByteArray(32) { 4 }, keeper), relays, name = "Grove"),
+            relays, "Grove", now, null, keeper)
+        assertFalse(meeting.longLived)
+        assertNull(meeting.bookmarkAdmission())
     }
 
     @Test fun `the keeper's own link, already kept, is kept as the keeper wrote it`() {
@@ -155,6 +179,5 @@ class AskFirstStorageTest {
         assertEquals(1, kept.key.epoch)
         assertEquals(now - day, kept.rotatedAt)
         assertTrue(kept.desk)
-        assertFalse(after.ownerApprovedProvisional)
     }
 }

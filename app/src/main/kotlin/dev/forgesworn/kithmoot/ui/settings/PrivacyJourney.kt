@@ -68,8 +68,8 @@ internal data class StepSwitch(
 
 /**
  * A keeper room's "Ask before letting people in", as this person's app knows it: the
- * keeper's signed state ([state], null until heard), whether the keeper has been heard
- * without ever saying anything about its door ([silent]: it needs an update), whether this
+ * keeper's signed state ([state], null until heard), whether the keeper is plainly running at
+ * this key without ever saying anything about its door ([silent]: it needs an update), whether this
  * person is one of the room's admins, and a switch this person turned that the keeper has
  * not yet confirmed ([pendingTo]) or that did not happen ([failed]).
  */
@@ -277,7 +277,9 @@ private fun keeperJoinStep() = JoinStep(
 /** A keeper room's join step: the switch, met or not, for whoever can turn it. */
 private fun keeperAskFirstStep(askFirst: KeeperAskFirst): JoinStep {
     val state = askFirst.state
-        ?: return if (askFirst.silent) JoinStep(KEEPER_NEEDS_UPDATE, KEEPER_LETS_IN) else keeperJoinStep()
+        // Running at this key with no word on its door: it predates asking first. Not heard
+        // yet: nothing to say, since every keeper that asks first says its door straight away.
+        ?: return if (askFirst.silent) JoinStep(KEEPER_NEEDS_UPDATE, KEEPER_LETS_IN) else JoinStep("")
     val evidence = if (state.on) KEEPER_ASKS else KEEPER_LETS_IN
     val toggle = when {
         !state.can -> StepSwitch(ASK_FIRST_LABEL, state.on, StepSwitchStatus.LOCKED, note = KEEPER_CANNOT_ASK)

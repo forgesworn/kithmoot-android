@@ -40,14 +40,18 @@ class AskFirstOpsVectorsTest {
         }
     }
 
-    @Test fun theWebKeepersSignedLinkVerifiesAndAChangedBearerDoesNot() {
+    @Test fun theWebKeepersSignedLinkVerifiesAndAChangedBearerOrRotationDoesNot() {
         val bearer = link.getValue("bearer").jsonPrimitive.content
         val version = link.getValue("version").jsonPrimitive.long
+        val rotatedAt = link.getValue("rotatedAt").jsonPrimitive.long
         val sig = link.getValue("sig").jsonPrimitive.content
-        assertTrue(verifyRoomLink(room, version, bearer, sig, authority))
-        assertFalse(verifyRoomLink(room, version, "d5".repeat(32), sig, authority))
-        assertFalse(verifyRoomLink(room, version + 1, bearer, sig, authority))
-        assertFalse(verifyRoomLink(room, version, bearer, sig, Schnorr.publicKeyHex(ByteArray(32) { 9 })))
+        assertTrue(verifyRoomLink(room, version, rotatedAt, bearer, sig, authority))
+        assertFalse(verifyRoomLink(room, version, rotatedAt, "d5".repeat(32), sig, authority))
+        assertFalse(verifyRoomLink(room, version + 1, rotatedAt, bearer, sig, authority))
+        // The room's rotatedAt is signed: a grant on the link must carry the same one.
+        assertFalse(verifyRoomLink(room, version, rotatedAt + 1, bearer, sig, authority))
+        assertFalse(verifyRoomLink(room, version, 0, bearer, sig, authority))
+        assertFalse(verifyRoomLink(room, version, rotatedAt, bearer, sig, Schnorr.publicKeyHex(ByteArray(32) { 9 })))
     }
 
     @Test fun androidSignsWhatTheWebVerifies() {
@@ -55,7 +59,8 @@ class AskFirstOpsVectorsTest {
         assertEquals(authority, Schnorr.publicKeyHex(sk))
         for ((state, _) in states) assertTrue(verifyAskFirstState(room, state, signAskFirstState(room, state, sk), authority))
         val bearer = link.getValue("bearer").jsonPrimitive.content
-        assertTrue(verifyRoomLink(room, 7, bearer, signRoomLink(room, 7, bearer, sk), authority))
+        assertTrue(verifyRoomLink(room, 7, 5, bearer, signRoomLink(room, 7, 5, bearer, sk), authority))
+        assertThrows(IllegalArgumentException::class.java) { signRoomLink(room, 7, 0, bearer, sk) }
     }
 
     @Test fun theOpsDecodeAsTheWebsControlReaderDoes() {
@@ -73,10 +78,22 @@ class AskFirstOpsVectorsTest {
             """{"op":"link","on":true,"can":true,"version":1,"sig":"$sig"}""",
         )) assertNull(bad, decodeAskFirstStateOp(bad))
         val bearer = link.getValue("bearer").jsonPrimitive.content
-        val signedLink = requireNotNull(decodeRoomLinkOp("""{"op":"link","bearer":"${bearer.uppercase()}","version":3,"sig":"$sig"}"""))
+        val signedLink = requireNotNull(decodeRoomLinkOp("""{"op":"link","bearer":"${bearer.uppercase()}","version":3,"rotatedAt":2,"sig":"$sig"}"""))
         assertEquals(bearer, signedLink.bearer)
         assertEquals(3, signedLink.version)
-        assertNull(decodeRoomLinkOp("""{"op":"link","bearer":"abc","version":3,"sig":"$sig"}"""))
+        assertEquals(2, signedLink.rotatedAt)
+        val again = requireNotNull(decodeRoomLinkOp(encodeRoomLinkOp(signedLink)))
+        assertEquals(listOf(bearer, 3L, 2L, sig), listOf(again.bearer, again.version, again.rotatedAt, again.sig))
+        for (bad in listOf(
+            """{"op":"link","bearer":"abc","version":3,"rotatedAt":2,"sig":"$sig"}""",
+            // A link op without the room's rotatedAt is dropped, as the web's control reader drops it.
+            """{"op":"link","bearer":"$bearer","version":3,"sig":"$sig"}""",
+            """{"op":"link","bearer":"$bearer","version":3,"rotatedAt":0,"sig":"$sig"}""",
+            """{"op":"link","bearer":"$bearer","version":3,"rotatedAt":-2,"sig":"$sig"}""",
+            """{"op":"link","bearer":"$bearer","version":3,"rotatedAt":"2","sig":"$sig"}""",
+            """{"op":"link","bearer":"$bearer","version":3,"rotatedAt":2.5,"sig":"$sig"}""",
+            """{"op":"link","bearer":"$bearer","version":3,"rotatedAt":9007199254740992,"sig":"$sig"}""",
+        )) assertNull(bad, decodeRoomLinkOp(bad))
         assertEquals("""{"op":"ask-first","on":true}""", encodeAskFirstOp(true))
         assertEquals("""{"op":"ask-first","on":false}""", encodeAskFirstOp(false))
     }

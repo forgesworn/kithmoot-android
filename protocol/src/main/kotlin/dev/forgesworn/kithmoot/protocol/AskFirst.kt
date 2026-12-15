@@ -28,8 +28,12 @@ data class AskFirstState(val on: Boolean, val can: Boolean, val version: Long)
 
 class SignedAskFirstState(val state: AskFirstState, val sig: String)
 
-/** The keeper's word that the room's link is now the version 8 link with [bearer] (64 hex). */
-class SignedRoomLink(val bearer: String, val version: Long, val sig: String)
+/**
+ * The keeper's word that the room's link is now the version 8 link with [bearer] (64 hex).
+ * [rotatedAt] is the room's own, the one every grant on that link carries, so a member that
+ * keeps the rotation from this op agrees with a grant it is handed later.
+ */
+class SignedRoomLink(val bearer: String, val version: Long, val rotatedAt: Long, val sig: String)
 
 private val HEX_64 = Regex("^[0-9a-f]{64}$")
 private val HEX_128 = Regex("^[0-9a-fA-F]{128}$")
@@ -42,11 +46,12 @@ private fun askFirstStateMessage(roomId: String, state: AskFirstState): ByteArra
         .toByteArray(Charsets.UTF_8))
 }
 
-private fun roomLinkMessage(roomId: String, version: Long, bearer: String): ByteArray {
+private fun roomLinkMessage(roomId: String, version: Long, rotatedAt: Long, bearer: String): ByteArray {
     val room = roomId.lowercase().also { require(HEX_64.matches(it)) { "room id must be 64 hex characters" } }
     val key = bearer.lowercase().also { require(HEX_64.matches(it)) { "a link bearer is 64 hex characters" } }
     require(version in 0..MAX_SAFE_INTEGER) { "version must be a non-negative integer" }
-    return Digests.sha256("kithmoot/v1/room-link:$room:$version:$key".toByteArray(Charsets.UTF_8))
+    require(rotatedAt in 1..MAX_SAFE_INTEGER) { "rotatedAt must be a positive integer" }
+    return Digests.sha256("kithmoot/v1/room-link:$room:$version:$rotatedAt:$key".toByteArray(Charsets.UTF_8))
 }
 
 private fun verifyWith(message: () -> ByteArray, sig: String, authority: String): Boolean = runCatching {
@@ -60,11 +65,11 @@ fun signAskFirstState(roomId: String, state: AskFirstState, authoritySecretKey: 
 fun verifyAskFirstState(roomId: String, state: AskFirstState, sig: String, authority: String): Boolean =
     verifyWith({ askFirstStateMessage(roomId, state) }, sig, authority)
 
-fun signRoomLink(roomId: String, version: Long, bearer: String, authoritySecretKey: ByteArray, auxRand: ByteArray = Entropy.bytes(32)): String =
-    Schnorr.sign(roomLinkMessage(roomId, version, bearer), authoritySecretKey, auxRand).toHex()
+fun signRoomLink(roomId: String, version: Long, rotatedAt: Long, bearer: String, authoritySecretKey: ByteArray, auxRand: ByteArray = Entropy.bytes(32)): String =
+    Schnorr.sign(roomLinkMessage(roomId, version, rotatedAt, bearer), authoritySecretKey, auxRand).toHex()
 
-fun verifyRoomLink(roomId: String, version: Long, bearer: String, sig: String, authority: String): Boolean =
-    verifyWith({ roomLinkMessage(roomId, version, bearer) }, sig, authority)
+fun verifyRoomLink(roomId: String, version: Long, rotatedAt: Long, bearer: String, sig: String, authority: String): Boolean =
+    verifyWith({ roomLinkMessage(roomId, version, rotatedAt, bearer) }, sig, authority)
 
 private fun controlObject(body: String): JsonObject? = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull()
 
@@ -91,18 +96,19 @@ fun encodeAskFirstStateOp(signed: SignedAskFirstState): String = buildJsonObject
     put("version", signed.state.version); put("sig", signed.sig)
 }.toString()
 
-/** `{op: "link", bearer, version, sig}`, as `decodeControl` reads it, or null. */
+/** `{op: "link", bearer, version, rotatedAt, sig}`, as `decodeControl` reads it, or null: without the room's rotatedAt it is dropped. */
 fun decodeRoomLinkOp(body: String): SignedRoomLink? {
     val op = controlObject(body) ?: return null
     if (op.text("op") != "link") return null
     val bearer = op.text("bearer")?.lowercase()?.takeIf { HEX_64.matches(it) } ?: return null
     val version = op.version() ?: return null
     val sig = op.text("sig")?.takeIf { HEX_128.matches(it) }?.lowercase() ?: return null
-    return SignedRoomLink(bearer, version, sig)
+    val rotatedAt = op.get("rotatedAt").exactLong()?.takeIf { it in 1..MAX_SAFE_INTEGER } ?: return null
+    return SignedRoomLink(bearer, version, rotatedAt, sig)
 }
 
 fun encodeRoomLinkOp(signed: SignedRoomLink): String = buildJsonObject {
-    put("op", "link"); put("bearer", signed.bearer); put("version", signed.version); put("sig", signed.sig)
+    put("op", "link"); put("bearer", signed.bearer); put("version", signed.version); put("rotatedAt", signed.rotatedAt); put("sig", signed.sig)
 }.toString()
 
 /** An admin's request to the keeper: ask before letting people in, or stop asking. */

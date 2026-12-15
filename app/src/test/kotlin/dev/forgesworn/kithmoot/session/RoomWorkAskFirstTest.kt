@@ -68,20 +68,23 @@ class RoomWorkAskFirstTest {
 
         fun bodies() = sent.mapNotNull { decodeChatEvent(it, room, key, clock, channel = CONTROL_CHANNEL)?.body }
 
+        /** The traffic room and key messages are said under: the room's own until a rekey. */
+        var traffic = room to key
+
         suspend fun say(from: PrimaryIdentity, body: String, at: Long = clock) {
-            incoming.emit(encodeChatEvent(body, from.participant, from.credential, room, key, from.deviceSecretKey, at, channel = CONTROL_CHANNEL))
+            incoming.emit(encodeChatEvent(body, from.participant, from.credential, traffic.first, traffic.second, from.deviceSecretKey, at, channel = CONTROL_CHANNEL))
         }
 
-        suspend fun admins(list: List<String>, host: PrimaryIdentity = keeper, at: Long = clock) = say(host, buildJsonObject {
-            put("op", "admins"); put("host", host.participant); put("epoch", 0)
-            put("admins", JsonArray(list.map(::JsonPrimitive))); put("sig", signAdmins(room, 0, list, authorityKey))
+        suspend fun admins(list: List<String>, host: PrimaryIdentity = keeper, at: Long = clock, epoch: Int = 0) = say(host, buildJsonObject {
+            put("op", "admins"); put("host", host.participant); put("epoch", epoch)
+            put("admins", JsonArray(list.map(::JsonPrimitive))); put("sig", signAdmins(room, epoch, list, authorityKey))
         }.toString(), at)
 
         suspend fun door(state: AskFirstState, from: PrimaryIdentity = keeper, signer: ByteArray = authorityKey, at: Long = clock) =
             say(from, encodeAskFirstStateOp(SignedAskFirstState(state, signAskFirstState(room, state, signer))), at)
 
-        suspend fun link(bearer: String, version: Long, from: PrimaryIdentity = otherAdmin, signer: ByteArray = authorityKey) =
-            say(from, encodeRoomLinkOp(SignedRoomLink(bearer, version, signRoomLink(room, version, bearer, signer))))
+        suspend fun link(bearer: String, version: Long, rotatedAt: Long = 100, from: PrimaryIdentity = otherAdmin, signer: ByteArray = authorityKey) =
+            say(from, encodeRoomLinkOp(SignedRoomLink(bearer, version, rotatedAt, signRoomLink(room, version, rotatedAt, bearer, signer))))
 
         suspend fun knock(id: String = "knock-0123456789abcdef", name: String = "Rowan", from: PrimaryIdentity = keeper, expiresAt: Long = clock + 85) =
             say(from, """{"op":"approval-request","id":"$id","text":"$name wants to join","options":["let in","not now"],"expiresAt":$expiresAt,"knock":{"name":"$name","verified":false}}""")
@@ -113,6 +116,7 @@ class RoomWorkAskFirstTest {
         assertNull(h.work.keeperLink.value)
         h.link("c4".repeat(32), 50); runCurrent()
         assertEquals("c4".repeat(32), h.work.keeperLink.value?.bearer)
+        assertEquals(100, h.work.keeperLink.value?.rotatedAt)
         h.link("d5".repeat(32), 40); runCurrent()
         assertEquals("c4".repeat(32), h.work.keeperLink.value?.bearer)
         h.link("d5".repeat(32), 51); runCurrent()
@@ -164,6 +168,26 @@ class RoomWorkAskFirstTest {
         h.knock(id = "knock-2222222222222222"); runCurrent()
         h.work.answerKnock("knock-2222222222222222", letIn = false)
         assertEquals("""{"op":"approval","id":"knock-2222222222222222","verdict":"not now"}""", h.bodies().last())
+        h.work.close()
+    }
+
+    @Test fun `a keeper plainly running at this key without a word on its door is told apart from one not heard yet`() = runTest {
+        val h = Harness(this)
+        h.work.open(); runCurrent()
+        // Nothing heard: nothing to say about the keeper.
+        assertFalse(h.work.keeperRunning.value)
+        // Its signed admin list at this key: it is running here.
+        h.admins(listOf(otherAdmin.participant)); runCurrent()
+        assertTrue(h.work.keeperRunning.value)
+        assertNull(h.work.keeperDoor.value)
+        // A new key: it has to say so again there.
+        h.work.rekey("b".repeat(64), ByteArray(32) { 8 }, 1); runCurrent()
+        h.traffic = "b".repeat(64) to ByteArray(32) { 8 }
+        assertFalse(h.work.keeperRunning.value)
+        h.admins(listOf(otherAdmin.participant)); runCurrent()
+        assertFalse(h.work.keeperRunning.value, "an admin list for the key left is not this key's")
+        h.admins(listOf(otherAdmin.participant), epoch = 1); runCurrent()
+        assertTrue(h.work.keeperRunning.value)
         h.work.close()
     }
 
