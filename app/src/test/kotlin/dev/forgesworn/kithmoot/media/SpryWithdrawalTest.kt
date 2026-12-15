@@ -155,7 +155,7 @@ class SpryWithdrawalTest {
 
     @Test fun `pending keeps redeeming`() = runBlocking<Unit> {
         val held = offer()
-        val gate = SpryRoomGate(listOf(record(offer = held)))
+        val gate = SpryRoomGate(listOf(record(offer = held)), currentPairing = pairing)
         // No /v1/grants in the room; the recorded token is still the one to redeem, but never published.
         assertFalse(gate.mayRequestGrant())
         assertEquals(held, gate.recorded())
@@ -289,7 +289,8 @@ class SpryWithdrawalTest {
         assertEquals(SPRY_WITHDRAWAL_KEYS, spryWithdrawalKeys(spry, (1..100).map(::key), emptyList(), ownKey).size)
         for (status in listOf(0, 404)) for (enforced in listOf(true, false)) {
             val store = SpryWithdrawalStore(Memory())
-            val start = record(endpoint = spry, keys = keys).also(store::put)
+            // A 404 seals out at once; no answer only after a pass that already went unanswered.
+            val start = record(endpoint = spry, keys = keys).copy(attempts = if (status == 0) 1 else 0).also(store::put)
             val node = Node().apply {
                 remove = { throw SpryRequestException(status) }
                 devices = { SpryDevicesAnswer(sealed = true, enforced = enforced, devices = 1) }
@@ -311,9 +312,13 @@ class SpryWithdrawalTest {
             assertIs<SpryWithdrawalOutcome.Waiting>(settle(kept, again, store))
             assertEquals(listOf("remove"), again.calls)
         }
+        // The first unanswered removal over spry: maybe a new node's passing failure, so no seal-out yet.
+        val first = Node().apply { remove = { throw SpryRequestException(0) } }
+        assertIs<SpryWithdrawalOutcome.Waiting>(settle(record(endpoint = spry, keys = keys), first))
+        assertEquals(listOf("remove"), first.calls)
         // No answer to the seal: still pending, keys kept, asked again.
         val store = SpryWithdrawalStore(Memory())
-        val start = record(endpoint = spry, keys = keys).also(store::put)
+        val start = record(endpoint = spry, keys = keys).copy(attempts = 1).also(store::put)
         val node = Node().apply { remove = { throw SpryRequestException(0) }; devices = { if (it.seal) throw SpryRequestException(0) else SpryDevicesAnswer(false, false, 1) } }
         assertIs<SpryWithdrawalOutcome.Waiting>(settle(start, node, store))
         assertEquals(SpryWithdrawalState.PENDING, store.all().single().state)
@@ -339,9 +344,9 @@ class SpryWithdrawalTest {
             val store = SpryWithdrawalStore(Memory())
             store.put(record(endpoint = spry, keys = keys))
             var count = 0
-            val dying = Node().apply { remove = { throw SpryRequestException(0) }; before = { if (count++ == dieAt) throw Death() } }
+            val dying = Node().apply { remove = { throw SpryRequestException(404) }; before = { if (count++ == dieAt) throw Death() } }
             assertFailsWith<Death> { settle(store.all().single(), dying, store) }
-            val healthy = Node().apply { remove = { throw SpryRequestException(0) } }
+            val healthy = Node().apply { remove = { throw SpryRequestException(404) } }
             assertIs<SpryWithdrawalOutcome.Withheld>(settle(store.all().single(), healthy, store))
             val end = store.all().single()
             assertEquals(SpryWithdrawalState.WITHHELD, end.state)
@@ -393,7 +398,7 @@ class SpryWithdrawalTest {
             assertNull(expired.secret)
             assertEquals(emptyList(), expired.keys)
             // Its gates stay: no /v1/grants from refresh or prepare, nothing published, and the token still redeemed.
-            val gate = SpryRoomGate(store.forRoom(participant, room))
+            val gate = SpryRoomGate(store.forRoom(participant, room), currentPairing = pairing)
             assertFalse(gate.mayRequestGrant())
             assertTrue(gate.blocks(held))
             assertEquals(held, gate.recorded())
@@ -457,6 +462,106 @@ class SpryWithdrawalTest {
             withTimeout(5_000) { withdrawals.outcomes.first { it.outcomes[record().id] is SpryWithdrawalOutcome.Settled } }
             assertEquals(emptyList(), store.all())
         } finally { scope.cancel() }
+    }
+
+    // --- review fixes ---
+
+    @Test fun `a stop whose choice save failed is not undone by its settle`() = runBlocking<Unit> {
+        // The choice save fails: the stop still counts, as the record governs.
+        val failing = object : SpryStopSteps by Steps() {
+            override suspend fun saveChoiceOff() { throw IllegalStateException("storage") }
+        }
+        assertEquals(SpryStopResult.Recorded, spryStop(failing))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = SpryWithdrawalStore(Memory()).also { it.put(record()) }
+            val choiceOff = mutableListOf<String>()
+            val withdrawals = SpryWithdrawals(store, Node(), allowsNostr = { true }, isCurrent = { true }, clock = { t0 },
+                onSettled = { if (!it.share) choiceOff += it.id }, scope = scope)
+            val outcome = assertIs<SpryWithdrawalOutcome.Settled>(withdrawals.settle(record().id))
+            // Settled says share:false, whatever the stored choice says, and the worker saves the choice off again.
+            assertFalse(outcome.share)
+            assertFalse(spryReshareAfterSettle(listOf(outcome)))
+            assertEquals(listOf(record().id), choiceOff)
+            // Death between the write and the choice save: the reopened room finds share:false and saves it off first.
+            assertTrue(spryChoiceMustBeOff(listOf(record())))
+            // Share turned on while pending: that record, and only that, re-shares once settled.
+            val marked = SpryWithdrawalStore(Memory()).also { it.put(record().copy(share = true)) }
+            val again = assertIs<SpryWithdrawalOutcome.Settled>(worker(marked, Node(), scope = scope).settle(record().id))
+            assertTrue(again.share)
+            assertTrue(spryReshareAfterSettle(listOf(outcome, again)))
+            assertFalse(spryChoiceMustBeOff(listOf(record().copy(share = true))))
+        } finally { scope.cancel() }
+    }
+
+    @Test fun `a share change during a settle is kept`() = runBlocking<Unit> {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val start = record(endpoint = spry, keys = (1..40).map(::key))
+            val store = SpryWithdrawalStore(Memory()).also { it.put(start) }
+            // A seal-out writes after each request; share is turned on, and the reason changed, in between.
+            val node = Node().apply {
+                remove = { throw SpryRequestException(404) }
+                before = { if (it == "devices") store.change(start.id) { r -> r.copy(share = true, reason = SpryWithdrawalReason.LEAVE) } }
+            }
+            assertIs<SpryWithdrawalOutcome.Withheld>(worker(store, node, scope = scope).settle(start.id))
+            val kept = store.all().single()
+            assertEquals(SpryWithdrawalState.WITHHELD, kept.state)
+            assertTrue(kept.share)
+            assertEquals(SpryWithdrawalReason.LEAVE, kept.reason)
+        } finally { scope.cancel() }
+    }
+
+    @Test fun `gates are per pairing`() {
+        val held = offer()
+        val other = "o".repeat(43)
+        // Another pairing's record blocks its token and endpoint, never this pairing's /v1/grants.
+        val gate = SpryRoomGate(listOf(record(offer = held, pairing = other)), ownEndpoint = https, currentPairing = pairing)
+        assertTrue(gate.mayRequestGrant())
+        assertTrue(gate.blocks(held))
+        assertNull(gate.recorded())
+        // The current pairing's record does stop it.
+        assertFalse(SpryRoomGate(listOf(record(offer = held)), currentPairing = pairing).mayRequestGrant())
+        // An expired built-in record, outranked by a hand pairing now, does not gate the hand pairing's grants either.
+        val builtIn = record(offer = held, pairing = other, state = SpryWithdrawalState.EXPIRED)
+        assertTrue(SpryRoomGate(listOf(builtIn), currentPairing = pairing).mayRequestGrant())
+        // Unreadable still stops it.
+        assertFalse(SpryRoomGate(emptyList(), unreadable = true, ownEndpoint = https, currentPairing = pairing).mayRequestGrant())
+    }
+
+    @Test fun `a damaged record fails closed`() {
+        val storage = Memory()
+        val store = SpryWithdrawalStore(storage)
+        store.put(record())
+        // Corrupt one entry in place: one naming this room, one naming nothing readable.
+        fun damage(entry: String) {
+            val text = storage.bytes!!.toString(Charsets.UTF_8)
+            storage.bytes = text.replaceFirst("\"records\":[", "\"records\":[$entry,").toByteArray()
+        }
+        damage("""{"v":1,"participant":"$participant","room":"$room"}""")
+        assertEquals(listOf(record()), store.all())
+        assertTrue(store.room(participant, room).second)
+        assertFalse(store.room(participant, key(9)).second)
+        // Writes keep it, never overwrite it; and it counts toward the live cap.
+        store.put(record(room = key(1)))
+        store.remove(record().id)
+        assertTrue(store.room(participant, room).second)
+        assertTrue(storage.bytes!!.toString(Charsets.UTF_8).contains("\"room\":\"$room\"}"))
+        // A gate over it acts as an unreadable store on the own endpoint.
+        val gate = SpryRoomGate(emptyList(), unreadable = store.room(participant, room).second, ownEndpoint = https, currentPairing = pairing)
+        assertFalse(gate.mayRequestGrant())
+        assertTrue(gate.blocks(offer()))
+        // With no room to read, it may be any room's.
+        damage("""{"v":1,"broken":true}""")
+        assertTrue(store.room(participant, key(9)).second)
+    }
+
+    @Test fun `stop words follow what the node did`() {
+        val withheld = record(endpoint = spry, state = SpryWithdrawalState.WITHHELD)
+        // S3 names removed devices: only when keys were sent.
+        assertEquals(SpryWithdrawalWords.S3, SpryWithdrawalWords.afterStop(SpryWithdrawalOutcome.Withheld(withheld, true, 2), SpryPairingKind.HAND))
+        assertEquals(SpryWithdrawalWords.s4(SpryPairingKind.HAND),
+            SpryWithdrawalWords.afterStop(SpryWithdrawalOutcome.Withheld(withheld, true, 0), SpryPairingKind.HAND))
     }
 
     // --- leave, forget and clearing ---

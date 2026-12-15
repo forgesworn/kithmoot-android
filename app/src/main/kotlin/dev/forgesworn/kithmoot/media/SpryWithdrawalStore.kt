@@ -24,45 +24,55 @@ internal class SpryWithdrawalStore(private val storage: RoomStorage) {
         private val lock = Any()
     }
 
-    private fun load(): List<SpryWithdrawal> = SpryWithdrawal.decode(storage.read())
+    private fun load(): SpryWithdrawalBook = SpryWithdrawal.book(storage.read())
 
-    private fun store(records: List<SpryWithdrawal>) {
-        if (records.isEmpty()) { storage.reset(); return }
-        val bytes = SpryWithdrawal.encode(records)
+    /** Writes [records] beside every damaged entry, which is never dropped. */
+    private fun store(book: SpryWithdrawalBook, records: List<SpryWithdrawal>) {
+        if (records.isEmpty() && book.damaged.isEmpty()) { storage.reset(); return }
+        val bytes = SpryWithdrawal.encode(records, book.damaged)
         if (bytes.size > LIMIT) throw SpryWithdrawalFull()
         storage.write(bytes)
     }
 
-    fun all(): List<SpryWithdrawal> = synchronized(lock) { load() }
+    fun all(): List<SpryWithdrawal> = synchronized(lock) { load().records }
+
+    /** The room's records, and whether a damaged entry may be one of them; that gates the room as an unreadable store would. */
+    fun room(participant: String, room: String): Pair<List<SpryWithdrawal>, Boolean> = synchronized(lock) {
+        val book = load()
+        book.records.filter { it.inRoom(participant, room) } to book.damages(participant, room)
+    }
 
     fun forRoom(participant: String, room: String): List<SpryWithdrawal> = all().filter { it.inRoom(participant, room) }
 
     fun get(id: String): SpryWithdrawal? = all().firstOrNull { it.id == id }
 
-    /** Add [record], or replace the one with its id. Throws [SpryWithdrawalFull] past the live cap. */
-    fun put(record: SpryWithdrawal) = synchronized(lock) { store(spryWithdrawalAdmit(load(), record)) }
-
-    /** Replace the record with [record]'s id; false, writing nothing, when it is gone. */
-    fun update(record: SpryWithdrawal): Boolean = synchronized(lock) {
-        val records = load()
-        if (records.none { it.id == record.id }) return@synchronized false
-        store(spryWithdrawalCapExpired(records.map { if (it.id == record.id) record else it }))
-        true
+    /** Add [record], or replace the one with its id. Throws [SpryWithdrawalFull] past the live cap; damaged entries count as live. */
+    fun put(record: SpryWithdrawal) = synchronized(lock) {
+        val book = load()
+        val replacing = book.records.any { it.id == record.id && it.live }
+        if (record.live && !replacing && book.records.count { it.live && it.id != record.id } + book.damaged.size >= SPRY_WITHDRAWAL_LIVE_CAP) throw SpryWithdrawalFull()
+        store(book, spryWithdrawalAdmit(book.records, record))
     }
 
-    /** Change the record [id] in place; false when it is gone. */
+    /** Replace the record with [record]'s id; false, writing nothing, when it is gone. */
+    fun update(record: SpryWithdrawal): Boolean = change(record.id) { record }
+
+    /** Change the record [id] in place, read and written under one lock; false when it is gone. */
     fun change(id: String, change: (SpryWithdrawal) -> SpryWithdrawal): Boolean = synchronized(lock) {
-        val current = load().firstOrNull { it.id == id } ?: return@synchronized false
-        update(change(current))
+        val book = load()
+        val current = book.records.firstOrNull { it.id == id } ?: return@synchronized false
+        val next = change(current)
+        store(book, spryWithdrawalCapExpired(book.records.map { if (it.id == id) next else it }))
+        true
     }
 
     fun remove(id: String): Boolean = removeWhere { it.id == id } > 0
 
-    /** Delete every record [match] names; how many went. */
+    /** Delete every record [match] names; how many went. Damaged entries stay. */
     fun removeWhere(match: (SpryWithdrawal) -> Boolean): Int = synchronized(lock) {
-        val records = load()
-        val kept = records.filterNot(match)
-        if (kept.size != records.size) store(kept)
-        records.size - kept.size
+        val book = load()
+        val kept = book.records.filterNot(match)
+        if (kept.size != book.records.size) store(book, kept)
+        book.records.size - kept.size
     }
 }

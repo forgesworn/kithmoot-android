@@ -35,6 +35,8 @@ internal class SpryWithdrawals(
     /** Whether a record's pairing is still this device's: an expired one then keeps its room's gates. */
     private val isCurrent: suspend (SpryWithdrawal) -> Boolean,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Runs before a settled record is deleted: a share:false one saves its room's choice off again, whether or not the room is open. */
+    private val onSettled: suspend (SpryWithdrawal) -> Unit = {},
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     /** Bumped on every change to the store; rooms re-read their records on each. [outcomes] by record id. */
@@ -46,6 +48,8 @@ internal class SpryWithdrawals(
     /** Open rooms' registrar counters, by participant and room. */
     private val rooms = ConcurrentHashMap<String, () -> Long>()
     private val wakes = Channel<Unit>(Channel.CONFLATED)
+    /** Backoff kept in memory too: a write that fails must not leave a record due every second. */
+    private val held = ConcurrentHashMap<String, Long>()
     private var started = false
 
     fun start() = synchronized(this) {
@@ -129,14 +133,29 @@ internal class SpryWithdrawals(
             !reachable(record) -> SpryWithdrawalOutcome.Waiting(record)
             else -> {
                 val revisions = rooms["${record.participant}:${record.room}"]
-                val outcome = spryWithdrawalSettle(record, node, clock, revisions) { store.update(it) }
-                when (outcome) {
-                    is SpryWithdrawalOutcome.Settled -> store.remove(id)
-                    is SpryWithdrawalOutcome.Waiting -> store.change(id) { it.copy(attempts = it.attempts + 1, nextAt = clock() + spryWithdrawalBackoff(it.attempts, it.state)) }
-                    is SpryWithdrawalOutcome.Withheld -> store.change(id) { it.copy(attempts = 0, nextAt = clock() + SPRY_WITHDRAWAL_WITHHELD_MS) }
-                    SpryWithdrawalOutcome.Expired -> expire(record)
-                    SpryWithdrawalOutcome.Gone -> Unit
+                held[id] = clock() + spryWithdrawalBackoff(record.attempts, record.state)
+                // Settle owns the offer, keys, state and revision; a share or reason changed meanwhile is kept.
+                val settled = spryWithdrawalSettle(record, node, clock, revisions) { next ->
+                    store.change(id) { now -> next.copy(share = now.share, reason = now.reason, attempts = now.attempts, nextAt = now.nextAt) }
                 }
+                val outcome = when (settled) {
+                    is SpryWithdrawalOutcome.Settled -> {
+                        // Re-sharing follows the record's own share flag as it stands now, never the stored choice.
+                        val now = store.get(id)
+                        val share = now?.share ?: false
+                        if (now != null) try { onSettled(now) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* Saved off again at the next room open. */ }
+                        store.remove(id)
+                        settled.copy(share = share)
+                    }
+                    is SpryWithdrawalOutcome.Waiting -> settled.also { store.change(id) { it.copy(attempts = it.attempts + 1, nextAt = clock() + spryWithdrawalBackoff(it.attempts, it.state)) } }
+                    is SpryWithdrawalOutcome.Withheld -> settled.also {
+                        held[id] = clock() + SPRY_WITHDRAWAL_WITHHELD_MS
+                        store.change(id) { it.copy(attempts = 0, nextAt = clock() + SPRY_WITHDRAWAL_WITHHELD_MS) }
+                    }
+                    SpryWithdrawalOutcome.Expired -> settled.also { expire(record) }
+                    SpryWithdrawalOutcome.Gone -> settled
+                }
+                if (outcome !is SpryWithdrawalOutcome.Waiting && outcome !is SpryWithdrawalOutcome.Withheld) held.remove(id)
                 changed(id, outcome)
                 outcome
             }
@@ -151,16 +170,20 @@ internal class SpryWithdrawals(
         }
     }
 
+    private fun due(record: SpryWithdrawal) = maxOf(record.nextAt, held[record.id] ?: 0L)
+
     private suspend fun pass(): Long {
         val now = clock()
         for (record in store.all()) {
             if (!record.live) continue
             if (now >= record.expiresAt) { expire(record); continue }
-            if (record.nextAt <= now && reachable(record)) settle(record.id)
+            if (due(record) <= now && reachable(record)) settle(record.id)
         }
         val after = clock()
-        return store.all().filter { it.live }.minOfOrNull { record ->
-            minOf(record.expiresAt, if (reachable(record)) record.nextAt else after + 60_000) - after
+        val live = store.all().filter { it.live }
+        held.keys.retainAll(live.map { it.id }.toSet())
+        return live.minOfOrNull { record ->
+            minOf(record.expiresAt, if (reachable(record)) due(record) else after + 60_000) - after
         } ?: Long.MAX_VALUE
     }
 
@@ -175,7 +198,10 @@ internal class SpryWithdrawals(
                 override suspend fun devices(record: SpryWithdrawal, offer: SpryOffer, change: SpryDevicesChange, revision: Long) =
                     SpryClient.registerDevices(pairing(record), offer, change, revision)
             }
-            return SpryWithdrawals(SpryWithdrawalStore(app), node, allowsNostr, isCurrent = { record ->
+            val shares = SpryShareStore(app)
+            return SpryWithdrawals(SpryWithdrawalStore(app), node, allowsNostr, onSettled = { record ->
+                if (!record.share) withContext(Dispatchers.IO) { shares.save(record.participant, record.room, false) }
+            }, isCurrent = { record ->
                 withContext(Dispatchers.IO) {
                     // Unreadable counts as current: the gates stay.
                     val hand = runCatching { SpryPairingStore(app).readId() == record.pairing }.getOrDefault(true)

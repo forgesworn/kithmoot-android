@@ -102,6 +102,8 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     private var stopping: SpryWithdrawal? = null
     /** The token a stop or leave moved out of [own]: still redeemed for this device's own calls, never shared. */
     private var recorded: SpryOffer? = null
+    /** The last Settled outcome handled per record id, so an old one is never applied twice. */
+    private val seen = HashMap<String, SpryWithdrawalOutcome>()
     private val _withdrawal = MutableStateFlow<SpryWithdrawalState?>(null)
     /** The share row's note: a request to stop sharing here is pending, withheld or expired. */
     val withdrawal: StateFlow<SpryWithdrawalState?> = _withdrawal.asStateFlow()
@@ -134,21 +136,35 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     )
     /** Reads the room's records before anything else runs; see [gate]. */
     private val seed: Deferred<Unit> = scope.async(start = CoroutineStart.LAZY) {
+        // Outcomes from before this visit are history, not news for this room.
+        synchronized(seen) { seen.putAll(withdrawals.outcomes.value.outcomes) }
         applyGate(readGate())
         recorded = gate.recorded()
         withdrawals.attach(participant, roomId, registrar::nextRevision)
         // Room open is one of the moments its requests are asked again.
         if (gate.records.isNotEmpty()) withdrawals.wake()
+        // A record marked share:false is a stop or leave whose choice save may have failed, or been cut off by
+        // process death: save it off again first, so the stored choice can never re-share what it withdrew.
+        if (spryChoiceMustBeOff(gate.records)) {
+            try { withContext(Dispatchers.IO) { shares.save(participant, roomId, false) } }
+            catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* Off for this visit; asked again next open. */ }
+            share = madeHere
+            if (!madeHere && pairing.await() != null) _shareChoice.value = false
+        }
         // Reopening a room whose share resolves on while it holds a `leave` record turns share on again.
         try { if (gate.records.any { it.reason == SpryWithdrawalReason.LEAVE } && shares()) shareOn() }
         catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* Asked again when the switch is used. */ }
     }
 
     private suspend fun readGate(): SpryRoomGate {
-        val read = try { SpryRoomGate(withContext(Dispatchers.IO) { withdrawals.store.forRoom(participant, roomId) }) }
-            catch (cancelled: CancellationException) { throw cancelled }
+        val current = runCatching { pairing.await() }.getOrNull()
+        val read = try {
+            val (records, damaged) = withContext(Dispatchers.IO) { withdrawals.store.room(participant, roomId) }
+            // A damaged entry that may be this room's gates it as an unreadable store would.
+            SpryRoomGate(records, unreadable = damaged, ownEndpoint = current?.endpoint, currentPairing = current?.id)
+        } catch (cancelled: CancellationException) { throw cancelled }
             // Unreadable: gate as if a tokenless record covered the own endpoint, so nothing withdrawn is re-shared.
-            catch (_: Exception) { SpryRoomGate(emptyList(), unreadable = true, ownEndpoint = runCatching { pairing.await()?.endpoint }.getOrNull()) }
+            catch (_: Exception) { SpryRoomGate(emptyList(), unreadable = true, ownEndpoint = current?.endpoint, currentPairing = current?.id) }
         val held = stopping ?: return read
         return read + held
     }
@@ -345,8 +361,9 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     suspend fun prepare(patient: Boolean = false): CallRelayConfig? {
         seed.await()
         // A pending request to stop sharing goes first, ignoring its backoff; a withheld one is not waited for.
+        // Bounded: the removal attempt gets three seconds; the rest (a seal-out, a retry) is the worker's.
         if (gate.records.any { it.state == SpryWithdrawalState.PENDING }) {
-            withdrawals.settleNow(participant, roomId)
+            withTimeoutOrNull(PREPARE_SETTLE_MS) { withdrawals.settleNow(participant, roomId) }
             settled(withdrawals.outcomes.value)
         }
         windowStart = System.currentTimeMillis(); retryStep = 0
@@ -635,11 +652,15 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
         val before = gate
         val next = readGate()
         val prefix = "$participant:$roomId:"
-        val gone = tick.outcomes.filterKeys { it.startsWith(prefix) }.values
-            .filterIsInstance<SpryWithdrawalOutcome.Settled>().flatMap { it.tokens }
+        // Only outcomes not seen before: the tick keeps every record's last one.
+        val fresh = synchronized(seen) {
+            tick.outcomes.filter { (id, outcome) -> id.startsWith(prefix) && outcome is SpryWithdrawalOutcome.Settled && seen.put(id, outcome) !== outcome }
+                .values.filterIsInstance<SpryWithdrawalOutcome.Settled>()
+        }
+        val gone = fresh.flatMap { it.tokens }
             .filter { token -> token !in withdrawn && !next.tokenBlocked(token) }
         applyGate(next)
-        if (gone.isEmpty() && before.active == next.active) return
+        if (gone.isEmpty() && fresh.isEmpty() && before.active == next.active) return
         lock.withLock {
             withdrawn += gone
             generation++
@@ -648,7 +669,9 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
             if (shared?.token in withdrawn) shared = null
             recorded = next.recorded() ?: recorded?.takeIf { it.token !in withdrawn }
             if (recorded != null && !next.active) recorded = null
-            share = madeHere || runCatching { withContext(Dispatchers.IO) { shares.read(participant, roomId) } }.getOrDefault(false)
+            // The settled records' own share flags decide, never the stored choice: a stop whose choice save
+            // failed must not re-share once the node confirms it.
+            if (fresh.isNotEmpty()) share = madeHere || spryReshareAfterSettle(fresh)
             if (pairing.await() != null && !madeHere) _shareChoice.value = share
         }
         if (!next.active) refreshQuietly()
@@ -670,6 +693,8 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     }
 
     companion object {
+        /** How long [prepare] waits for a pending removal before the call goes on. */
+        const val PREPARE_SETTLE_MS = 3_000L
         private val _ownFailedAt = MutableStateFlow<Long?>(null)
         /**
          * When this device's own hand-paired Spry node last refused it a credential during a call,

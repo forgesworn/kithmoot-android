@@ -162,16 +162,40 @@ internal data class SpryWithdrawal(
             record
         }.getOrNull()
 
-        /** The store's bytes: every readable record. Unreadable bytes throw, since a lost record would lift a room's gates. */
-        fun decode(bytes: ByteArray?): List<SpryWithdrawal> {
-            if (bytes == null) return emptyList()
+        /** The store's bytes. Unreadable bytes throw, since a lost record would lift a room's gates. */
+        fun decode(bytes: ByteArray?): List<SpryWithdrawal> = book(bytes).records
+
+        /** Every record, and every entry that did not parse, kept as it was and never overwritten. */
+        fun book(bytes: ByteArray?): SpryWithdrawalBook {
+            if (bytes == null) return SpryWithdrawalBook(emptyList(), emptyList())
             val raw = Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject
             require(raw.getValue("v").jsonPrimitive.int == 1)
-            return raw.getValue("records").jsonArray.mapNotNull(::parse).distinctBy { it.id }
+            val records = mutableListOf<SpryWithdrawal>()
+            val damaged = mutableListOf<JsonElement>()
+            for (entry in raw.getValue("records").jsonArray) {
+                val record = parse(entry)
+                if (record == null) damaged += entry else if (records.none { it.id == record.id }) records += record
+            }
+            return SpryWithdrawalBook(records, damaged)
         }
 
-        fun encode(records: List<SpryWithdrawal>): ByteArray =
-            buildJsonObject { put("v", 1); put("records", JsonArray(records.map { it.toJson() })) }.toString().toByteArray(Charsets.UTF_8)
+        fun encode(records: List<SpryWithdrawal>, damaged: List<JsonElement> = emptyList()): ByteArray =
+            buildJsonObject { put("v", 1); put("records", JsonArray(records.map { it.toJson() } + damaged)) }.toString().toByteArray(Charsets.UTF_8)
+    }
+}
+
+/**
+ * The store's contents: the records, and the entries that did not parse. A
+ * damaged entry fails closed: its room, when it can still be read, is gated
+ * as an unreadable store would gate it; when it cannot, every room is.
+ */
+internal data class SpryWithdrawalBook(val records: List<SpryWithdrawal>, val damaged: List<JsonElement>) {
+    private fun text(entry: JsonElement, name: String) = runCatching { (entry as JsonObject)[name]?.jsonPrimitive?.takeIf { it.isString }?.content }.getOrNull()
+    /** Whether a damaged entry may belong to this room. */
+    fun damages(participant: String, room: String): Boolean = damaged.any { entry ->
+        val who = text(entry, "participant")
+        val where = text(entry, "room")
+        who == null || where == null || who == participant && where == room
     }
 }
 
@@ -213,11 +237,11 @@ internal interface SpryWithdrawalNode {
 
 internal sealed interface SpryWithdrawalOutcome {
     /** Confirmed: delete the record; [tokens] join the room's withdrawn tokens. */
-    data class Settled(val tokens: Set<String>) : SpryWithdrawalOutcome
+    data class Settled(val tokens: Set<String>, val share: Boolean = false) : SpryWithdrawalOutcome
     /** Not confirmed; asked again later. [record] is as last written. */
     data class Waiting(val record: SpryWithdrawal) : SpryWithdrawalOutcome
     /** An old `spry:` node sealed out every key named. [enforced] as the node answered the seal. */
-    data class Withheld(val record: SpryWithdrawal, val enforced: Boolean) : SpryWithdrawalOutcome
+    data class Withheld(val record: SpryWithdrawal, val enforced: Boolean, val named: Int = 0) : SpryWithdrawalOutcome
     /** Thirty days have passed: the worker expires or deletes it. */
     data object Expired : SpryWithdrawalOutcome
     /** Deleted while it ran (Forget, unpair): nothing more. */
@@ -288,8 +312,10 @@ internal suspend fun spryWithdrawalSettle(
                     }
                 }
             }
-            // An old `spry:` node does not answer a grant removal: seal its grant against every key named, once.
-            if (record.endpoint.startsWith("spry:") && (refused.status == 0 || refused.status == 404) && record.state == SpryWithdrawalState.PENDING)
+            // An old `spry:` node does not know a grant removal (404), or leaves it unanswered: seal its grant against
+            // every key named. No answer may be a new node's passing failure, so only after a failed pass before this one.
+            if (record.endpoint.startsWith("spry:") && record.state == SpryWithdrawalState.PENDING &&
+                (refused.status == 404 || refused.status == 0 && record.attempts > 0))
                 return sealOut(record, offer, now, revisions, node, persist)
             return SpryWithdrawalOutcome.Waiting(record)
         } catch (_: Exception) { return SpryWithdrawalOutcome.Waiting(record) }
@@ -313,6 +339,7 @@ private suspend fun sealOut(
             catch (refused: SpryRequestException) { if (refused.status == 409 && !retried) { retried = true; continue }; throw refused }
         }
     }
+    val named = record.keys.size
     val answer = try {
         for (chunk in record.keys.chunked(SPRY_KEYS_PER_REQUEST)) send(SpryDevicesChange(remove = chunk))
         send(SpryDevicesChange(seal = true))
@@ -321,7 +348,7 @@ private suspend fun sealOut(
     catch (_: Exception) { return SpryWithdrawalOutcome.Waiting(record) }
     record = record.copy(keys = emptyList(), state = SpryWithdrawalState.WITHHELD)
     if (!persist(record)) return SpryWithdrawalOutcome.Gone
-    return SpryWithdrawalOutcome.Withheld(record, answer.enforced)
+    return SpryWithdrawalOutcome.Withheld(record, answer.enforced, named)
 }
 
 /**
@@ -334,20 +361,42 @@ private suspend fun sealOut(
  * [ownEndpoint] would: a withdrawn relay is never re-shared by mistake, and
  * other members' relays are untouched.
  */
-internal class SpryRoomGate(val records: List<SpryWithdrawal>, val unreadable: Boolean = false, private val ownEndpoint: String? = null) {
+internal class SpryRoomGate(
+    val records: List<SpryWithdrawal>,
+    val unreadable: Boolean = false,
+    private val ownEndpoint: String? = null,
+    /** This device's current pairing: only its records stop `/v1/grants`; other pairings' keep retrying with their own secret. */
+    private val currentPairing: String? = null,
+) {
     val active: Boolean get() = unreadable || records.isNotEmpty()
-    fun mayRequestGrant(): Boolean = !active
+    /** Whether this pairing may ask `/v1/grants` here: never while one of its own records, or an unreadable one, waits. */
+    fun mayRequestGrant(): Boolean = !unreadable && records.none { it.pairing == currentPairing }
     fun tokenBlocked(token: String): Boolean = records.any { it.offer?.token == token }
     fun endpointBlocked(endpoint: String): Boolean = unreadable && endpoint == ownEndpoint || records.any { it.offer == null && it.endpoint == endpoint }
     /** Never published, registered on, vouched on or taken from a shared descriptor. */
     fun blocks(offer: SpryOffer): Boolean = tokenBlocked(offer.token) || endpointBlocked(offer.endpoint)
     /** The token to keep redeeming: the newest record's. */
-    fun recorded(): SpryOffer? = records.filter { it.offer != null }.maxByOrNull { it.createdAt }?.offer
+    fun recorded(): SpryOffer? = records.filter { it.offer != null && it.pairing == currentPairing }.maxByOrNull { it.createdAt }?.offer
     /** With a stop's record held in memory, before it is written (stop step 1). */
-    operator fun plus(record: SpryWithdrawal) = SpryRoomGate(records.filter { it.id != record.id } + record, unreadable, ownEndpoint)
+    operator fun plus(record: SpryWithdrawal) = SpryRoomGate(records.filter { it.id != record.id } + record, unreadable, ownEndpoint, currentPairing)
     /** The share row's note: pending first. */
     fun state(): SpryWithdrawalState? = records.map { it.state }.minByOrNull { it.ordinal }
 }
+
+/**
+ * After [settled] records of a room were confirmed removed: share a fresh
+ * grant only when one of them was marked `share` by turning share on while
+ * it was pending. The stored choice is never asked: a stop whose choice save
+ * failed, or was cut off by process death, would otherwise re-share.
+ */
+internal fun spryReshareAfterSettle(settled: Collection<SpryWithdrawalOutcome.Settled>): Boolean = settled.any { it.share }
+
+/**
+ * At room open, whether the share choice must be saved off again: a record
+ * marked `share:false` means a stop or leave whose own choice save may not
+ * have happened.
+ */
+internal fun spryChoiceMustBeOff(records: List<SpryWithdrawal>): Boolean = records.any { !it.share }
 
 /** What turning share on does to a room's records. */
 internal data class SpryShareOn(
@@ -423,7 +472,8 @@ internal suspend fun spryStop(steps: SpryStopSteps): SpryStopResult {
     catch (_: SpryWithdrawalFull) { steps.unblock(); return SpryStopResult.Full }
     catch (cancelled: CancellationException) { steps.unblock(); throw cancelled }
     catch (_: Exception) { steps.unblock(); return SpryStopResult.Unsaved }
-    try { steps.saveChoiceOff() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* The record gates the room whatever the choice says. */ }
+    // A failed save leaves the choice on, but the record says share:false; that, never the stored choice, decides re-sharing.
+    try { steps.saveChoiceOff() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* Saved off again at the next room open. */ }
     steps.moveOwn()
     steps.wake()
     return SpryStopResult.Recorded
@@ -451,6 +501,16 @@ internal object SpryWithdrawalWords {
         "People in that room who have it can keep using it. " + remedy(kind)
     const val S9 = "Spry unpaired. Existing relay access expires within five minutes."
     const val S10 = "Spry no longer had this pairing, so it is removed here."
+    /** After S9 or S10, when the account's copy could not be cleared: the sync keeps the removal and sends it again. */
+    const val UNPAIRED_UNSYNCED = "Spry unpaired, but your other devices could not be told. They will stop when they next try it. " +
+        "Tap Sync Spry to tell them."
+    /** Unpair here with a pairing that could not be read: removed on this phone, the node never asked. */
+    const val UNREADABLE_REMOVED = "The Spry pairing on this phone could not be read, so it is removed here, but Spry was not told. " +
+        "Remove this phone's pairing in Spry too."
+    /** Forget failed before anything changed on this phone. */
+    const val FORGET_UNSYNCED = "Spry could not sync, so nothing was forgotten. Check your signer and relays, then try again."
+    /** Forget's account copy was cleared, but this phone's pairing could not be removed. */
+    const val FORGET_LOCAL_FAILED = "Your other devices forget Spry, but this phone could not remove its pairing. Try again."
     const val S11 = "Spry could not be reached, so the pairing is kept. Try again when connected. If the node is gone for good, you can forget it without telling Spry."
     const val S12 = "This revokes this pairing for every device that loaded it from your Nostr account. Once Spry confirms, existing call access ends within five minutes."
     const val S13 = "Spry is not told. Until the pairing is removed on the node, it may keep it, and people in rooms where you shared this relay may keep using it. " +
@@ -464,7 +524,8 @@ internal object SpryWithdrawalWords {
     /** What a stop says once its first settle pass has run. */
     fun afterStop(outcome: SpryWithdrawalOutcome?, kind: SpryPairingKind): String = when (outcome) {
         is SpryWithdrawalOutcome.Settled -> S1
-        is SpryWithdrawalOutcome.Withheld -> if (outcome.enforced) S3 else s4(kind)
+        // S3 names the devices removed: only when some were.
+        is SpryWithdrawalOutcome.Withheld -> if (outcome.enforced && outcome.named > 0) S3 else s4(kind)
         else -> s2(kind)
     }
 
