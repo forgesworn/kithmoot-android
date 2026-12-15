@@ -186,17 +186,26 @@ internal data class SpryWithdrawal(
 
 /**
  * The store's contents: the records, and the entries that did not parse. A
- * damaged entry fails closed: its room, when it can still be read, is gated
- * as an unreadable store would gate it; when it cannot, every room is.
+ * damaged entry is kept as an expired record with no token would be: its
+ * room, when it can still be read, is gated as an unreadable store would gate
+ * it; when it cannot, every room is. It goes when share is turned on in its
+ * readable room, or on a confirmed unpair or Forget of the current pairing,
+ * or when the current pairing changes. It counts under the expired cap, never
+ * the live one.
  */
 internal data class SpryWithdrawalBook(val records: List<SpryWithdrawal>, val damaged: List<JsonElement>) {
-    private fun text(entry: JsonElement, name: String) = runCatching { (entry as JsonObject)[name]?.jsonPrimitive?.takeIf { it.isString }?.content }.getOrNull()
     /** Whether a damaged entry may belong to this room. */
-    fun damages(participant: String, room: String): Boolean = damaged.any { entry ->
-        val who = text(entry, "participant")
-        val where = text(entry, "room")
-        who == null || where == null || who == participant && where == room
-    }
+    fun damages(participant: String, room: String): Boolean = damaged.any { spryDamagedRoom(it).let { at -> at == null || at == participant to room } }
+    /** Without the damaged entries of this readable room: share was turned on there. */
+    fun withoutRoom(participant: String, room: String) = copy(damaged = damaged.filterNot { spryDamagedRoom(it) == participant to room })
+}
+
+/** A damaged entry's participant and room, when both can still be read. */
+internal fun spryDamagedRoom(entry: JsonElement): Pair<String, String>? {
+    fun text(name: String) = runCatching { (entry as JsonObject)[name]?.jsonPrimitive?.takeIf { it.isString }?.content }.getOrNull()
+    val who = text("participant") ?: return null
+    val where = text("room") ?: return null
+    return who to where
 }
 
 /** The store already holds [SPRY_WITHDRAWAL_LIVE_CAP] live records: the new one is refused and sharing continues. */
@@ -210,11 +219,11 @@ internal fun spryWithdrawalAdmit(records: List<SpryWithdrawal>, next: SpryWithdr
     return spryWithdrawalCapExpired(others + next)
 }
 
-/** At most [SPRY_WITHDRAWAL_EXPIRED_CAP] expired records, the oldest dropped first. */
-internal fun spryWithdrawalCapExpired(records: List<SpryWithdrawal>): List<SpryWithdrawal> {
+/** At most [cap] expired records, the oldest dropped first. */
+internal fun spryWithdrawalCapExpired(records: List<SpryWithdrawal>, cap: Int = SPRY_WITHDRAWAL_EXPIRED_CAP): List<SpryWithdrawal> {
     val expired = records.filter { !it.live }
-    if (expired.size <= SPRY_WITHDRAWAL_EXPIRED_CAP) return records
-    val dropped = expired.sortedBy { it.createdAt }.take(expired.size - SPRY_WITHDRAWAL_EXPIRED_CAP).map { it.id }.toSet()
+    if (expired.size <= cap) return records
+    val dropped = expired.sortedBy { it.createdAt }.take(expired.size - maxOf(0, cap)).map { it.id }.toSet()
     return records.filter { it.id !in dropped }
 }
 
@@ -372,9 +381,17 @@ internal class SpryRoomGate(
     /** Whether this pairing may ask `/v1/grants` here: never while one of its own records, or an unreadable one, waits. */
     fun mayRequestGrant(): Boolean = !unreadable && records.none { it.pairing == currentPairing }
     fun tokenBlocked(token: String): Boolean = records.any { it.offer?.token == token }
-    fun endpointBlocked(endpoint: String): Boolean = unreadable && endpoint == ownEndpoint || records.any { it.offer == null && it.endpoint == endpoint }
-    /** Never published, registered on, vouched on or taken from a shared descriptor. */
-    fun blocks(offer: SpryOffer): Boolean = tokenBlocked(offer.token) || endpointBlocked(offer.endpoint)
+    /**
+     * A tokenless record blocks its endpoint. One of another pairing (re-paired on the same node) never
+     * blocks [ownToken], the current pairing's own grant; the current pairing's own tokenless records,
+     * an unreadable store and damaged entries block the endpoint whatever the token.
+     */
+    fun endpointBlocked(endpoint: String, token: String? = null, ownToken: String? = null): Boolean =
+        unreadable && endpoint == ownEndpoint || records.any { record ->
+            record.offer == null && record.endpoint == endpoint && (record.pairing == currentPairing || ownToken == null || token != ownToken)
+        }
+    /** Never published, registered on, vouched on or taken from a shared descriptor. [ownToken]: see [endpointBlocked]. */
+    fun blocks(offer: SpryOffer, ownToken: String? = null): Boolean = tokenBlocked(offer.token) || endpointBlocked(offer.endpoint, offer.token, ownToken)
     /** The token to keep redeeming: the newest record's. */
     fun recorded(): SpryOffer? = records.filter { it.offer != null && it.pairing == currentPairing }.maxByOrNull { it.createdAt }?.offer
     /** With a stop's record held in memory, before it is written (stop step 1). */
@@ -518,9 +535,10 @@ internal object SpryWithdrawalWords {
     /** Unpair here with no pairing kept for this account. */
     const val NOT_PAIRED_HERE = "No Spry pairing is kept on this phone for this account, so there was nothing to unpair."
     /** Forget failed before anything changed on this phone. */
-    const val FORGET_UNSYNCED = "Spry could not sync, so nothing was forgotten. Check your signer and relays, then try again."
+    const val FORGET_UNSYNCED = "Spry could not sync yet, so this phone keeps its pairing. Your other devices may not have been told, " +
+        "and may still be told later. Check your signer and relays, then try again."
     /** Forget's account copy was cleared, but this phone's pairing could not be removed. */
-    const val FORGET_LOCAL_FAILED = "Your other devices forget Spry, but this phone could not remove its pairing. Try again."
+    const val FORGET_LOCAL_FAILED = "Your other devices will forget Spry, but this phone could not remove its pairing. Try again."
     const val S11 = "Spry could not be reached, so the pairing is kept. Try again when connected. If the node is gone for good, you can forget it without telling Spry."
     const val S12 = "This revokes this pairing for every device that loaded it from your Nostr account. Once Spry confirms, existing call access ends within five minutes."
     const val S13 = "Spry is not told. Until the pairing is removed on the node, it may keep it, and people in rooms where you shared this relay may keep using it. " +

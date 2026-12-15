@@ -526,6 +526,21 @@ class SpryWithdrawalTest {
         } finally { scope.cancel() }
     }
 
+    @Test fun `another pairing's tokenless record never blocks this pairing's grant`() {
+        val other = "o".repeat(43)
+        // Re-paired on the same node: the old pairing's record never learned its token.
+        val gate = SpryRoomGate(listOf(record(offer = null, pairing = other)), ownEndpoint = https, currentPairing = pairing)
+        val mine = offer(c = 'n')
+        assertTrue(gate.mayRequestGrant())
+        assertFalse(gate.blocks(mine, ownToken = mine.token))
+        // Any other offer on that endpoint, which may be the old pairing's grant, stays blocked.
+        assertTrue(gate.blocks(offer(c = 'x'), ownToken = mine.token))
+        assertTrue(gate.blocks(mine))
+        // The current pairing's own tokenless record, an unreadable store or a damaged entry block it whatever the token.
+        assertTrue(SpryRoomGate(listOf(record(offer = null)), ownEndpoint = https, currentPairing = pairing).blocks(mine, ownToken = mine.token))
+        assertTrue(SpryRoomGate(emptyList(), unreadable = true, ownEndpoint = https, currentPairing = pairing).blocks(mine, ownToken = mine.token))
+    }
+
     @Test fun `gates are per pairing`() {
         val held = offer()
         val other = "o".repeat(43)
@@ -556,7 +571,7 @@ class SpryWithdrawalTest {
         assertEquals(listOf(record()), store.all())
         assertTrue(store.room(participant, room).second)
         assertFalse(store.room(participant, key(9)).second)
-        // Writes keep it, never overwrite it; and it counts toward the live cap.
+        // Writes keep it, never overwrite it.
         store.put(record(room = key(1)))
         store.remove(record().id)
         assertTrue(store.room(participant, room).second)
@@ -567,6 +582,32 @@ class SpryWithdrawalTest {
         assertTrue(gate.blocks(offer()))
         // With no room to read, it may be any room's.
         damage("""{"v":1,"broken":true}""")
+        assertTrue(store.room(participant, key(9)).second)
+        // Share turned on in its room clears the readable one only; the unreadable one still gates every room.
+        assertTrue(store.clearDamaged(participant, room))
+        assertFalse(storage.bytes!!.toString(Charsets.UTF_8).contains("\"room\":\"$room\"}"))
+        assertTrue(store.room(participant, room).second)
+        assertFalse(store.clearDamaged(participant, room))
+        // A confirmed unpair or Forget, or a pairing change, clears every one; the records stay.
+        assertTrue(store.clearAllDamaged())
+        assertFalse(store.room(participant, room).second)
+        assertFalse(store.room(participant, key(9)).second)
+        assertEquals(listOf(record(room = key(1))), store.all())
+    }
+
+    @Test fun `damaged entries sit under the expired cap`() {
+        val storage = Memory()
+        val store = SpryWithdrawalStore(storage)
+        store.put(record(room = key(5000), state = SpryWithdrawalState.EXPIRED, createdAt = t0))
+        val text = storage.bytes!!.toString(Charsets.UTF_8)
+        val broken = (0 until SPRY_WITHDRAWAL_EXPIRED_CAP).joinToString(",") { """{"v":1,"n":$it}""" }
+        storage.bytes = text.replaceFirst("\"records\":[", "\"records\":[$broken,").toByteArray()
+        // They do not count against the live cap: 64 live records still fit.
+        repeat(SPRY_WITHDRAWAL_LIVE_CAP) { store.put(record(room = key(it))) }
+        assertFailsWith<SpryWithdrawalFull> { store.put(record(room = key(900))) }
+        // Together with expired records they stay within the expired cap, damaged ones kept first.
+        assertEquals(SPRY_WITHDRAWAL_LIVE_CAP, store.all().size)
+        assertTrue(store.all().all { it.live })
         assertTrue(store.room(participant, key(9)).second)
     }
 

@@ -205,7 +205,7 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
             // one foreign `spry:` offer a device redeems.
             if (spryForeignControl(next, pair?.endpoint) && !next.standard) return@collect
             // A descriptor carrying a token this device is withdrawing, its own copy included, is ignored.
-            if (next.token in withdrawn || gate.blocks(next)) return@collect
+            if (next.token in withdrawn || gate.blocks(next, own?.token)) return@collect
             val fresh = shared?.token != next.token
             shared = next
             if (fresh) { windowStart = System.currentTimeMillis(); retryStep = 0 }
@@ -331,7 +331,7 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     private suspend fun publishable(): SpryOffer? {
         val sharing = shares()
         val offer = (if (sharing) own ?: retained else retained) ?: return null
-        if (offer.token in withdrawn || gate.blocks(offer)) return null
+        if (offer.token in withdrawn || gate.blocks(offer, own?.token)) return null
         val pair = pairing.await()?.endpoint
         // Another member's offer, over `spry:` or `https:`, is kept in the room
         // as a marked copy, so its host stays the only unmarked publisher and
@@ -401,7 +401,7 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     private suspend fun registerDevices() {
         val pair = pairing.await() ?: return
         val offer = own ?: return
-        if (gate.blocks(offer)) return
+        if (gate.blocks(offer, own?.token)) return
         registrar.register(offer.token, session.spryRoster(), session.removedParticipants(), shares()) { change, revision ->
             SpryClient.registerDevices(pair, offer, change, revision)
         }
@@ -409,7 +409,7 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
 
     private fun scheduleVouches() {
         if (registrar.unsupported()) return
-        for (due in voucher.due(listOf(shared, retained), own?.token, session.spryRoster()) { it.token in withdrawn || gate.blocks(it) }) scope.launch {
+        for (due in voucher.due(listOf(shared, retained), own?.token, session.spryRoster()) { it.token in withdrawn || gate.blocks(it, own?.token) }) scope.launch {
             delay(due.delayMs)
             try { SpryClient.vouch(due.offer, key, listOf(due.key)) }
             catch (cancelled: CancellationException) { throw cancelled }
@@ -538,7 +538,7 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
             catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* Kept for this visit only. */ }
             share = true
             if (pairing.await() != null && !madeHere) _shareChoice.value = true
-            if (gate.records.isNotEmpty()) shareOn() else scope.launch { refreshQuietly(); publish() }
+            if (gate.active) shareOn() else scope.launch { refreshQuietly(); publish() }
             return SpryShareChange.On
         }
         if (pairing.await() == null) {
@@ -608,8 +608,8 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
                 recorded = record.offer ?: recorded
                 own = null
                 registrar.reset()
-                retained = retained?.takeIf { !gate.blocks(it) } ?: shared?.takeIf { it.token !in withdrawn && !gate.blocks(it) }
-                shared = shared?.takeIf { !gate.blocks(it) }
+                retained = retained?.takeIf { !gate.blocks(it, own?.token) } ?: shared?.takeIf { it.token !in withdrawn && !gate.blocks(it, own?.token) }
+                shared = shared?.takeIf { !gate.blocks(it, own?.token) }
                 stopping = null
             }
             override fun wake() = withdrawals.wake()
@@ -636,6 +636,8 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
         withContext(Dispatchers.IO) {
             for (record in plan.marked) withdrawals.change(record.id) { it.copy(share = true) }
             for (record in plan.deleted) withdrawals.remove(record.id)
+            // Damaged entries known to be this room's go like expired ones.
+            runCatching { withdrawals.forgetDamaged(participant, roomId) }
         }
         applyGate(readGate())
         val again = plan.reshare

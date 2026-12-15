@@ -26,10 +26,12 @@ internal class SpryWithdrawalStore(private val storage: RoomStorage) {
 
     private fun load(): SpryWithdrawalBook = SpryWithdrawal.book(storage.read())
 
-    /** Writes [records] beside every damaged entry, which is never dropped. */
+    /** Writes [records] beside the damaged entries; together with the expired records they keep under the expired cap, damaged ones kept first. */
     private fun store(book: SpryWithdrawalBook, records: List<SpryWithdrawal>) {
-        if (records.isEmpty() && book.damaged.isEmpty()) { storage.reset(); return }
-        val bytes = SpryWithdrawal.encode(records, book.damaged)
+        val damaged = book.damaged.takeLast(SPRY_WITHDRAWAL_EXPIRED_CAP)
+        val kept = spryWithdrawalCapExpired(records, SPRY_WITHDRAWAL_EXPIRED_CAP - damaged.size)
+        if (kept.isEmpty() && damaged.isEmpty()) { storage.reset(); return }
+        val bytes = SpryWithdrawal.encode(kept, damaged)
         if (bytes.size > LIMIT) throw SpryWithdrawalFull()
         storage.write(bytes)
     }
@@ -46,12 +48,27 @@ internal class SpryWithdrawalStore(private val storage: RoomStorage) {
 
     fun get(id: String): SpryWithdrawal? = all().firstOrNull { it.id == id }
 
-    /** Add [record], or replace the one with its id. Throws [SpryWithdrawalFull] past the live cap; damaged entries count as live. */
+    /** Add [record], or replace the one with its id. Throws [SpryWithdrawalFull] past the live cap, which damaged entries do not count toward. */
     fun put(record: SpryWithdrawal) = synchronized(lock) {
         val book = load()
-        val replacing = book.records.any { it.id == record.id && it.live }
-        if (record.live && !replacing && book.records.count { it.live && it.id != record.id } + book.damaged.size >= SPRY_WITHDRAWAL_LIVE_CAP) throw SpryWithdrawalFull()
         store(book, spryWithdrawalAdmit(book.records, record))
+    }
+
+    /** Delete the damaged entries of this readable room: share was turned on there. */
+    fun clearDamaged(participant: String, room: String): Boolean = synchronized(lock) {
+        val book = load()
+        val next = book.withoutRoom(participant, room)
+        if (next.damaged.size == book.damaged.size) return@synchronized false
+        store(next, book.records)
+        true
+    }
+
+    /** Delete every damaged entry: a confirmed unpair or Forget of the current pairing, or the current pairing changed. */
+    fun clearAllDamaged(): Boolean = synchronized(lock) {
+        val book = load()
+        if (book.damaged.isEmpty()) return@synchronized false
+        store(book.copy(damaged = emptyList()), book.records)
+        true
     }
 
     /** Replace the record with [record]'s id; false, writing nothing, when it is gone. */

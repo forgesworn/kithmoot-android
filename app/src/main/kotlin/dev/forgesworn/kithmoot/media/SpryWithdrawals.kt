@@ -95,6 +95,12 @@ internal class SpryWithdrawals(
     fun forgetPairing(id: String, expiredOnly: Boolean = false): Int =
         store.removeWhere { it.pairing == id && (!expiredOnly || !it.live) }.also { if (it > 0) changed(null, null) }
 
+    /** A confirmed unpair or Forget of the current pairing, or the current pairing changed: damaged entries go too. */
+    fun forgetDamaged() { if (store.clearAllDamaged()) changed(null, null) }
+
+    /** Share turned on in a room: its damaged entries, where their room can be read, go. */
+    fun forgetDamaged(participant: String, room: String) { if (store.clearDamaged(participant, room)) changed(null, null) }
+
     /** Delete a room's records: its share was turned on again. */
     fun remove(recordId: String) { if (store.remove(recordId)) changed(recordId, null) }
 
