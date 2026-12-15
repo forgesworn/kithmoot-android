@@ -536,8 +536,8 @@ internal object SpryWithdrawalWords {
     /** Unpair here with no pairing kept for this account. */
     const val NOT_PAIRED_HERE = "No Spry pairing is kept on this phone for this account, so there was nothing to unpair."
     /** Forget failed before anything changed on this phone. */
-    const val FORGET_UNSYNCED = "Your Nostr account could not be updated, so this phone keeps its pairing and nothing was forgotten. " +
-        "Your other devices may still be told later. Check your signer and relays, then try again."
+    const val FORGET_UNSYNCED = "Your Nostr account could not be updated, so nothing has been forgotten yet. " +
+        "If the update goes through later, your other devices and this phone may forget the pairing then. Check your signer and relays, then try again."
     /** Forget's account copy was cleared, but this phone's pairing could not be removed. */
     const val FORGET_LOCAL_FAILED = "Your other devices will forget Spry, but this phone could not remove its pairing. Try again."
     const val S11 = "Spry could not be reached, so the pairing is kept. Try again when connected. If the node is gone for good, you can forget it without telling Spry."
