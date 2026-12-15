@@ -513,7 +513,8 @@ internal object SpryWithdrawalWords {
     const val R2 = "Removing your built-in relay ends access in every room, your own calls included."
     fun remedy(kind: SpryPairingKind) = if (kind == SpryPairingKind.BUILT_IN) R2 else R1
 
-    const val S1 = "Your call relay is no longer shared in this room. Anyone using it loses it within five minutes."
+    const val S1 = "Your call relay is no longer shared in this room from this device. Anyone using it loses it within five minutes, " +
+        "unless another of your devices still shares it here."
     fun s2(kind: SpryPairingKind) = "You have stopped sharing your call relay here, but Spry has not yet confirmed that access already given has ended. " +
         "Until it does, people in this room who have it can keep using it. KithMoot asks again while it is open, for up to 30 days, then stops. " + remedy(kind)
     const val S3 = "You have stopped sharing your call relay here. Spry removed every device KithMoot knew of. " +
@@ -531,12 +532,12 @@ internal object SpryWithdrawalWords {
         "KithMoot tells them when your account next connects."
     /** Unpair here with a pairing that could not be read: removed on this phone, the node never asked. */
     const val UNREADABLE_REMOVED = "The Spry pairing on this phone could not be read, so it is removed here, but Spry was not told. " +
-        "Remove this phone's pairing in Spry too."
+        "Until you remove this phone's pairing in Spry, people in rooms where you shared it may keep using it."
     /** Unpair here with no pairing kept for this account. */
     const val NOT_PAIRED_HERE = "No Spry pairing is kept on this phone for this account, so there was nothing to unpair."
     /** Forget failed before anything changed on this phone. */
-    const val FORGET_UNSYNCED = "Spry could not sync yet, so this phone keeps its pairing. Your other devices may not have been told, " +
-        "and may still be told later. Check your signer and relays, then try again."
+    const val FORGET_UNSYNCED = "Your Nostr account could not be updated, so this phone keeps its pairing and nothing was forgotten. " +
+        "Your other devices may still be told later. Check your signer and relays, then try again."
     /** Forget's account copy was cleared, but this phone's pairing could not be removed. */
     const val FORGET_LOCAL_FAILED = "Your other devices will forget Spry, but this phone could not remove its pairing. Try again."
     const val S11 = "Spry could not be reached, so the pairing is kept. Try again when connected. If the node is gone for good, you can forget it without telling Spry."
