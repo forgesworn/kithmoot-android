@@ -13,6 +13,20 @@ sealed interface AnnouncedLinkStep {
     data class Later(val seconds: Long) : AnnouncedLinkStep
     /** Keep [room]: the room's new link, and this epoch as the room's from the maker's rotatedAt. */
     data class Keep(val room: SavedRoom) : AnnouncedLinkStep
+    /** Share [url], the room's new link, without keeping it: a paired phone, or a room kept in a
+     *  way a link that knocks cannot be. The old link is stopped all the same. */
+    data class ShareOnly(val url: String) : AnnouncedLinkStep
+}
+
+/**
+ * Whether a knock on the room's new link is let straight in: the newest signed word ([states],
+ * any order) says asking is off, and the room has removed nobody, since a removed person and
+ * a newcomer look alike at the door. Nothing said, a room that knocks asks. As the web's
+ * knock policy.
+ */
+fun letsKnocksStraightIn(states: List<dev.forgesworn.kithmoot.protocol.AskFirstState>, removed: Collection<String>): Boolean {
+    val newest = states.maxByOrNull { it.version } ?: return false
+    return !newest.on && removed.isEmpty()
 }
 
 /** The longest wait for this clock to reach the maker's, as the web's. */
@@ -43,5 +57,7 @@ fun followAnnouncedLink(saved: SavedRoom, link: SignedRoomLink, epoch: RoomEpoch
     if (saved.invitation?.invitation?.ownerApprovedRoom != null) return AnnouncedLinkStep.Ignore
     if (link.rotatedAt > now) return AnnouncedLinkStep.Later(minOf(link.rotatedAt - now + 1, LATEST_WAIT_SECONDS))
     val url = saved.askFirstLinkUrl(link.bearer) ?: return AnnouncedLinkStep.Ignore
-    return AnnouncedLinkStep.Keep(saved.withAskFirstLink(url, OwnerApprovedRoomEpoch(epoch, link.rotatedAt, desk = true)))
+    return try {
+        AnnouncedLinkStep.Keep(saved.withAskFirstLink(url, OwnerApprovedRoomEpoch(epoch, link.rotatedAt, desk = true)))
+    } catch (_: IllegalArgumentException) { AnnouncedLinkStep.ShareOnly(url) }
 }

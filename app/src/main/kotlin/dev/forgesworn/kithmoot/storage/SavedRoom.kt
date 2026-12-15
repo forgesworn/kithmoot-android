@@ -706,6 +706,11 @@ class SavedRoom private constructor(internal val json: JsonObject) {
             it.getValue("sig").jsonPrimitive.content)
     }
 
+    /** This room can be kept with a link that knocks (version 8): a primary identity on the
+     *  internet route, neither anonymous nor quiet nor run by this phone's own keeper. */
+    val canKeepKnockingLink: Boolean get() = !secondary && !anonymous && route == RoomRoute.INTERNET &&
+        policy?.quiet != true && json["nativeAuthority"] == null && json["node"] == null
+
     /** When this phone last told the room about its change to asking first, in unix seconds. */
     val askFirstAnnounced: Long? get() = json["askFirstAnnounced"]?.jsonPrimitive?.longOrNull
 

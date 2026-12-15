@@ -14960,10 +14960,12 @@ class RoomViewModel @JvmOverloads constructor(
         if (!dev.forgesworn.kithmoot.session.askFirstRoom(saved, keeper = false,
                 bothy = dev.forgesworn.kithmoot.ui.room.usesBothyRoute(state, saved.id in _start.value.linkConnectedRooms))) return null
         val knocks = saved.invitation?.invitation?.ownerApprovedRoom == saved.id
-        // A link replaced after it was exposed knocks without this switch: its way stays as it was.
-        if (knocks && saved.ownerApprovedEpoch?.desk != true) return null
+        val maker = browserMaker(saved)
+        // A maker whose room cannot keep a link that knocks (a paired phone, an anonymous room),
+        // or whose link was replaced after it was exposed, keeps the way it has: no switch.
+        if (maker && (!saved.canKeepKnockingLink || knocks && saved.ownerApprovedEpoch?.desk != true)) return null
         val newest = listOfNotNull(work.keeperDoor.value?.state, saved.askFirstState?.state).maxByOrNull { it.version }
-        return dev.forgesworn.kithmoot.ui.settings.BrowserAskFirst(browserMaker(saved), knocks, newest?.on,
+        return dev.forgesworn.kithmoot.ui.settings.BrowserAskFirst(maker, knocks, newest?.on,
             change?.takeIf { it.failed == null }?.to, change?.failed)
     }
 
@@ -15113,8 +15115,8 @@ class RoomViewModel @JvmOverloads constructor(
     /** Asking off lets a knock straight in, unless the room has removed somebody. */
     private fun letsStraightIn(roomId: String, work: RoomWork?): Boolean {
         val saved = savedRoom?.takeIf { it.id == roomId } ?: return false
-        val newest = listOfNotNull(work?.keeperDoor?.value?.state, saved.askFirstState?.state).maxByOrNull { it.version } ?: return false
-        return !newest.on && roomEpochs.get(roomId)?.removed.isNullOrEmpty()
+        return dev.forgesworn.kithmoot.session.letsKnocksStraightIn(listOfNotNull(work?.keeperDoor?.value?.state, saved.askFirstState?.state),
+            roomEpochs.get(roomId)?.removed.orEmpty())
     }
 
     /** Turn asking on or off in a room whose link already knocks. As the web's `sayAskFirst`. */
@@ -15217,6 +15219,14 @@ class RoomViewModel @JvmOverloads constructor(
                 Log.i(dev.forgesworn.kithmoot.session.ADMISSION_LOG, "room=${roomId.take(8)} maker asks first: shares its new link")
                 if (kept.keeperAsks) refreshKeeperBookmark(kept)
                 if (roomWork === work) refreshAskFirst(work)
+            }
+            is dev.forgesworn.kithmoot.session.AnnouncedLinkStep.ShareOnly -> {
+                // A paired phone, or a room kept in a way a link that knocks cannot be: shared, not kept.
+                roomInvitation = runCatching { decodeInvitationUrl(step.url) }.getOrNull() ?: return
+                val shared = runCatching { selectedWebApp.roomLink(step.url) }.getOrNull() ?: step.url
+                _room.update { if (it.roomId == roomId) it.copy(joinUrl = shared, ownerApprovedAccess = true,
+                    linkDoor = dev.forgesworn.kithmoot.ui.settings.RoomDoor.OWNER) else it }
+                Log.i(dev.forgesworn.kithmoot.session.ADMISSION_LOG, "room=${roomId.take(8)} maker asks first: its new link is shared, not kept")
             }
             else -> Unit
         }

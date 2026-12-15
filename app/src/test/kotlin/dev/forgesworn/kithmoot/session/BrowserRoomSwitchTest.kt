@@ -217,6 +217,28 @@ class BrowserRoomSwitchTest {
         assertIs<AnnouncedLinkStep.Ignore>(followAnnouncedLink(saved, link, epoch1, browserRoom = false, now = 10))
     }
 
+    @Test fun `a paired phone shares the maker's new link without keeping it, and only a room that can keep it offers the maker's switch`() {
+        val link = assertNotNull(decodeRoomLinkOp(text("linkBody")))
+        val owner = Fixtures.primary(stable, 5, 6)
+        val paired = Fixtures.secondary(stable, owner, 7)
+        val linkUrl = encodeInvitationUrl("https://kithmoot.example/j/", RoomInvitation(ByteArray(32) { 9 }, authority, persistent = true), relays)
+        val room = SavedRoom.create(roomSecret, paired, linkUrl, relays, "Workshop", 0, null, authority)
+        val shared = assertIs<AnnouncedLinkStep.ShareOnly>(followAnnouncedLink(room, link, epoch1, browserRoom = true, now = 10))
+        assertEquals(stable.roomId, assertNotNull(decodeInvitationUrl(shared.url)).invitation.ownerApprovedRoom)
+        assertFalse(room.canKeepKnockingLink)
+        assertTrue(joined().canKeepKnockingLink)
+    }
+
+    @Test fun `asking off lets a knock straight in unless somebody was removed, and the newest signed word decides`() {
+        val on = dev.forgesworn.kithmoot.protocol.AskFirstState(on = true, can = true, version = 4)
+        val off = on.copy(on = false, version = 5)
+        assertTrue(letsKnocksStraightIn(listOf(on, off), emptyList()))
+        assertFalse(letsKnocksStraightIn(listOf(on, off), listOf(Fixtures.primary(stable, 9, 10).participant)))
+        assertFalse(letsKnocksStraightIn(listOf(off.copy(version = 3), on), emptyList()))
+        // Nothing said: a room that knocks asks.
+        assertFalse(letsKnocksStraightIn(emptyList(), emptyList()))
+    }
+
     @Test fun `only an open room with no end, no self-destruct and no named members can change`() {
         assertTrue(askFirstRoom(joined(), keeper = false, bothy = false))
         assertFalse(askFirstRoom(joined(), keeper = true, bothy = false))
