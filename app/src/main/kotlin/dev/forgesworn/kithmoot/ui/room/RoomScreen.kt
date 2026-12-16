@@ -643,35 +643,27 @@ private fun RoomScreenContent(
     fun shareAllowed() = canInvite && actions.onCanShareInvitation(state.nativeHosting)
     androidx.compose.runtime.LaunchedEffect(canInvite) { if (!canInvite) inviteOpen = false }
 
-    // Keep the screen awake while this device is actually on the call, so a
-    // dark timeout does not drop the video or make the mic button hard to
-    // find mid-conversation. Cleared the moment the call ends or this screen
-    // leaves composition, whichever comes first.
+    // Audio keeps its notification and foreground service, but the display
+    // can time out. Keep foreground-only capture and playback in view.
     val view = LocalView.current
-    val onCall = inACall(
-        onCall = state.onCall,
-        mediaRunning = state.mediaRunning,
-        micOn = state.micOn,
-        cameraOn = state.cameraOn,
-        screenOn = state.screenOn,
-        connected = state.mediaConnections.values.any { it == "connected" || it == "completed" },
-    )
-    DisposableEffect(view, onCall) {
-        view.keepScreenOn = onCall
+    val callShowing = showCall && !state.route.nearby && !state.anonymous && !state.chatOnly && state.mediaRunning && state.movedOn == null && !state.conferenceEnded
+    var showLiveAudioGallery by rememberSaveable(state.roomId, state.onCall, state.liveAudio) { mutableStateOf(false) }
+    val audioStage = state.liveAudio && !showLiveAudioGallery && !actions.lockedCallOnly
+    val showingVideo = ((callShowing && !audioStage) || actions.inPictureInPicture) && videoShowing(state, videos)
+    val stayAwake = keepCallScreenAwake(state, showingVideo)
+    DisposableEffect(view, stayAwake) {
+        view.keepScreenOn = stayAwake
         onDispose { view.keepScreenOn = false }
     }
     if (actions.inPictureInPicture && (state.onCall || callOpen) && state.mediaRunning && !state.chatOnly) {
         PipCall(state, videos, eglBase, modifier)
         return
     }
-    val callShowing = showCall && !state.route.nearby && !state.anonymous && !state.chatOnly && state.mediaRunning && state.movedOn == null && !state.conferenceEnded
-    var showLiveAudioGallery by rememberSaveable(state.roomId, state.onCall, state.liveAudio) { mutableStateOf(false) }
-    val audioStage = state.liveAudio && !showLiveAudioGallery && !actions.lockedCallOnly
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val landscapeCall = callShowing && configuration.screenWidthDp > configuration.screenHeightDp && configuration.screenHeightDp <= 540
     val chrome = rememberCallChrome(
         mayHide = callShowing && controlsMayAutoHide(
-            videoShowing = !audioStage && videoShowing(state, videos) && !landscapeCall,
+            videoShowing = showingVideo && !landscapeCall,
             // A sheet or dialog takes the window's focus: the controls
             // stay put under it and are there when it closes.
             windowFocused = LocalWindowInfo.current.isWindowFocused,

@@ -12,6 +12,31 @@ import kotlin.test.assertEquals
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CallSamplingTest {
+    @Test fun `hidden speaking stats follow health cadence and wake immediately on return`() = runTest {
+        val active = MutableStateFlow(true)
+        val visible = MutableStateFlow(false)
+        var samples = 0
+        backgroundScope.launch {
+            while (isActive) {
+                active.awaitSpeechSample(visible) {}
+                if (active.value) samples++
+            }
+        }
+        advanceTimeBy(10_500)
+        assertEquals(5, samples)
+        visible.value = true
+        runCurrent()
+        assertEquals(6, samples)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(11, samples)
+        visible.value = false
+        advanceTimeBy(500)
+        active.value = false
+        advanceTimeBy(10_000)
+        assertEquals(11, samples)
+    }
+
     @Test
     fun `idle chat parks all four samplers and repeated joins retain their cadence`() = runTest {
         val active = MutableStateFlow(false)

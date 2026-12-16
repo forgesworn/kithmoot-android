@@ -1,11 +1,29 @@
 package dev.forgesworn.kithmoot.ui.room
 
+import dev.forgesworn.kithmoot.ui.RoomState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class CallComfortTest {
+    @Test fun `audio and mute allow timeout without withdrawing the call notification`() {
+        val audio = RoomState(mediaRunning = true, onCall = true, micOn = true,
+            mediaConnections = mapOf("other" to "connected"))
+        assertTrue(inACall(audio.onCall, audio.mediaRunning, audio.micOn, audio.cameraOn, audio.screenOn))
+        assertFalse(keepCallScreenAwake(audio, false))
+        assertFalse(keepCallScreenAwake(audio.copy(micMuted = true), false))
+        assertFalse(keepCallScreenAwake(audio.copy(micOn = false), false))
+    }
+
+    @Test fun `visible incoming video local capture and foreground recording prevent timeout`() {
+        val call = RoomState(mediaRunning = true, onCall = true)
+        assertTrue(keepCallScreenAwake(call, true))
+        assertTrue(keepCallScreenAwake(call.copy(cameraOn = true), false))
+        assertTrue(keepCallScreenAwake(call.copy(screenOn = true), false))
+        assertTrue(keepCallScreenAwake(call.copy(nativeRecording = true), false))
+        assertFalse(keepCallScreenAwake(call.copy(mediaRunning = false), true))
+    }
 
     @Test
     fun `off when nothing is on`() {
@@ -85,8 +103,7 @@ class InACallTest {
 
     @Test
     fun `a connection carrying somebody else's media counts only where it is asked about`() {
-        // The screen stays awake for a call this device is receiving; the
-        // notification does not ask, and gets the default.
+        // The notification does not ask, and gets the default.
         assertTrue(
             inACall(onCall = false, mediaRunning = true, micOn = false, cameraOn = false, screenOn = false, connected = true),
         )
