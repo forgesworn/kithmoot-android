@@ -39,7 +39,7 @@ suspend fun requestPersistentAdmission(
         events = query(filters)
     }
     if (events.any { decodeInvitationRetirement(it, invitation) }) {
-        throw GroupInvitationException("This invitation was retired. Ask for the current room link.")
+        throw GroupInvitationException(dev.forgesworn.kithmoot.ui.InvitationWords.LINK_NO_LONGER_VALID)
     }
     val copies = events.mapNotNull { event -> decodePersistentInvitation(event, invitation)?.let { event to it } }
     val admissions = copies.map { it.second }

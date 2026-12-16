@@ -29,6 +29,13 @@ class EpochRecoveryResponder(
     private val members: () -> List<String>? = { null },
     /** Somebody the room does not know asked: once per participant, again every minute. */
     private val onUnknown: (EpochRequest) -> Unit = {},
+    /**
+     * Ask [known] on every request, removal or not: a room whose epoch-0 key went further than
+     * its members, such as one changed to asking first after a link that carried the key. As
+     * fold-kit's `hostRoomEpoch` `requireKnown`; somebody it refuses is still put to the maker
+     * through [onUnknown], so a member the list missed is a card, not a dead end.
+     */
+    private val requireKnown: () -> Boolean = { false },
 ) {
     private val authoritySecretKey = authoritySecretKey.copyOf()
     private val roomKey = roomKey.copyOf()
@@ -46,15 +53,17 @@ class EpochRecoveryResponder(
             durable.phase == EpochPhase.REMOVED || durable.removed.any {
                 it.equals(request.participant, ignoreCase = true)
             } -> "removed"
-            durable.removed.isNotEmpty() && !known(request.participant.lowercase()) -> "unknown"
+            (requireKnown() || durable.removed.isNotEmpty()) && !known(request.participant.lowercase()) -> "unknown"
             else -> null
         }
+        // Refused, never left at a dead end: the asker waits to be let in, and the maker gets the
+        // card, asking first or not.
         synchronized(waiting) {
             if (refused == "unknown") {
                 if (!waiting.add(request.request)) return null
                 if (waiting.size > 256) waiting.remove(waiting.first())
                 val last = reported[request.participant]
-                if (last == null || now() - last >= REPORT_UNKNOWN_EVERY_SECONDS) {
+                if ((last == null || now() - last >= REPORT_UNKNOWN_EVERY_SECONDS)) {
                     reported[request.participant] = now()
                     if (reported.size > 256) reported.remove(reported.keys.first())
                     onUnknown(request)

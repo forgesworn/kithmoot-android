@@ -24,7 +24,7 @@ class PersistentGroupsTest {
         val error = assertFailsWith<GroupInvitationException> {
             requestPersistentAdmission(host.invitation) { listOf(welcome, retirement) }
         }
-        assertTrue(error.message!!.contains("retired"))
+        assertEquals(dev.forgesworn.kithmoot.ui.InvitationWords.LINK_NO_LONGER_VALID, error.message)
     }
 
     @Test fun `an empty first answer is asked again before it is believed`() = runTest {

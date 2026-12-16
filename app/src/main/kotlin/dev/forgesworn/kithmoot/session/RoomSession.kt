@@ -2,6 +2,7 @@ package dev.forgesworn.kithmoot.session
 
 import dev.forgesworn.kithmoot.account.LocalSigner
 import dev.forgesworn.kithmoot.crypto.Entropy
+import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.protocol.CALL_STUDIO_CHANNEL
 import dev.forgesworn.kithmoot.protocol.NodeRoomRecord
@@ -32,6 +33,8 @@ import dev.forgesworn.kithmoot.protocol.decodeEpochGrant
 import dev.forgesworn.kithmoot.protocol.deriveEpoch
 import dev.forgesworn.kithmoot.protocol.encodeEpochRequest
 import dev.forgesworn.kithmoot.protocol.peekRekeyEpoch
+import dev.forgesworn.kithmoot.protocol.encodeRekeyEvent
+import dev.forgesworn.kithmoot.protocol.HISTORY_WINDOW_SECONDS
 import dev.forgesworn.kithmoot.protocol.KIND_MEMBER_EPOCH_GRANT
 import dev.forgesworn.kithmoot.protocol.KIND_MEMBER_EPOCH_REQUEST
 import dev.forgesworn.kithmoot.protocol.MemberEpochGrant
@@ -143,6 +146,41 @@ internal const val MAX_DELIVERY_RECEIPTS_FETCHED = 1_000
 private const val RECORDING_CONFIRM_TIMEOUT_MS = 15_000L
 private const val DEFAULT_EPOCH_SETTLE_MS = 1_500L
 private const val EPOCH_RECOVERY_TIMEOUT_MS = 30_000L
+/**
+ * How long a device the room does not know keeps asking on its own to be let in: as long as
+ * the maker's card for it is kept up, since every ask raises it again at most once a minute.
+ */
+const val LET_IN_WAIT_SECONDS = 10L * 60
+/** The first ask again after a knock, as soon as the web's `EPOCH_RETRY_MS`. */
+internal const val LET_IN_FIRST_ASK_MS = 5_000L
+/** The widest gap between asks, and so the longest wait after somebody lets this device in. */
+internal const val LET_IN_LAST_ASK_MS = 15_000L
+/** The most other devices a session remembers seeing, oldest forgotten first. */
+private const val MAX_DEVICES_SEEN = 1024
+/** The biggest rekey frame a relay is sent: the web's `MAX_REKEY_EVENT_BYTES`. */
+internal const val MAX_REKEY_EVENT_BYTES = 64 * 1024
+
+/**
+ * Encode a rekey for as many of [ordered] as fit in [maxBytes], keeping those at the front;
+ * a device cut off asks the room's desk when it is next online. Nothing is cut when even no
+ * recipients would not fit. The web's `capRecipients`.
+ */
+internal fun capRekeyRecipients(ordered: List<String>, maxBytes: Int = MAX_REKEY_EVENT_BYTES, encode: (List<String>) -> NostrEvent): NostrEvent {
+    fun frameBytes(event: NostrEvent) = "[\"EVENT\",${event.toJson()}]".toByteArray(Charsets.UTF_8).size
+    var n = ordered.size
+    var event = encode(ordered)
+    var size = frameBytes(event)
+    if (size <= maxBytes || n == 0) return event
+    val base = frameBytes(encode(emptyList()))
+    if (base > maxBytes) return event
+    while (size > maxBytes && n > 0) {
+        val each = maxOf(1.0, (size - base).toDouble() / n)
+        n = maxOf(0, n - maxOf(1, kotlin.math.ceil((size - maxBytes) / each).toInt()))
+        event = encode(ordered.take(n))
+        size = frameBytes(event)
+    }
+    return event
+}
 /** How long an unprompted epoch question waits for an answer: the web client's request timeout. */
 private const val EPOCH_PROBE_TIMEOUT_MS = 20_000L
 /** How often a fresh member epoch request goes out while an epoch question is open: fold-kit's `retryMs`. */
@@ -278,7 +316,10 @@ sealed interface RoomEpochState {
     data class Updating(val epoch: Int, val scheduled: Boolean = false) : RoomEpochState
     /** [waitingToBeLetIn]: the authority answered that the room does not know this participant
      *  yet (kithmoot#207). Not a refusal; a member lets them in, and asking again then works. */
-    data class RecoveryNeeded(val expectedEpoch: Int, val reason: String, val waitingToBeLetIn: Boolean = false) : RoomEpochState
+    data class RecoveryNeeded(val expectedEpoch: Int, val reason: String, val waitingToBeLetIn: Boolean = false,
+        /** Waiting to be let in and still asking on its own, so nobody need press Retry: false
+         *  once [LET_IN_WAIT_SECONDS] have passed with nobody letting this device in. */
+        val askingOnItsOwn: Boolean = false) : RoomEpochState
     data class Removed(val epoch: Int) : RoomEpochState
     data class Closed(val epoch: Int) : RoomEpochState
 }
@@ -362,6 +403,13 @@ class RoomSession(
     private val epochProbe: Boolean = false,
     /** The host-approved route renews access through its own invitation. */
     private val epochCatchUp: Boolean = true,
+    /**
+     * The room's keeper is its desk (an owner-approved grant's `desk: "authority"`): catching
+     * up asks the authority alone, never the room's members (fold-kit's
+     * `epochCatchUp: 'authority'`). A keeper that asks first hands its key only to people it
+     * knows, which a member's desk cannot tell.
+     */
+    authorityOnlyCatchUp: Boolean = false,
     /**
      * A device-local, encrypted metadata catalogue for the signed-in person's
      * verified outer events. It is deliberately not a relay operation.
@@ -530,6 +578,8 @@ class RoomSession(
 
     /** True while the authority's latest answer was that it does not know this participant. */
     @Volatile private var unknownHere = false
+    private val letInWaitLock = Any()
+    private var letInWait: Job? = null
 
     /**
      * Devices we have already answered.
@@ -549,6 +599,26 @@ class RoomSession(
      * late entry would have lapsed anyway.
      */
     private val departed = mutableMapOf<String, Long>()
+
+    /**
+     * Every other device this session has seen speak for the room, from its
+     * presence (a farewell or a stale entry still counts) and from the chat it
+     * holds: device to participant and when, by the sender's clock capped at
+     * ours. What a scheduled rekey is sealed to beyond the roster, so a member
+     * offline through it still has a copy. The web's `recentCredentials`.
+     */
+    private val devicesSeen = linkedMapOf<String, Pair<String, Long>>()
+
+    private fun noteSeenLocked(device: String, participant: String, at: Long) {
+        val d = device.lowercase()
+        if (d == identity.devicePubkey.lowercase()) return
+        val seen = minOf(at, now())
+        val held = devicesSeen[d]
+        if (held != null && held.second >= seen) return
+        devicesSeen.remove(d)
+        devicesSeen[d] = participant.lowercase() to seen
+        while (devicesSeen.size > MAX_DEVICES_SEEN) devicesSeen.remove(devicesSeen.keys.first())
+    }
 
     /**
      * When each roster entry last arrived, by our clock. Presence is timed
@@ -1199,6 +1269,7 @@ class RoomSession(
      */
     fun leave() {
         freshJoinJob?.cancel()
+        synchronized(letInWaitLock) { letInWait?.cancel() }
         val cancelling: List<Job>
         val traffic: List<Job>
         val farewell: Boolean
@@ -2449,6 +2520,9 @@ class RoomSession(
             if (!evaluateAccess(it, entry.participant, entry.proof, now(), room.roomId).admitted) return
         }
         if (entry.device == identity.devicePubkey) return
+        // Before the presence checks: a stale entry or a farewell is not presence, but it is
+        // still a device of the room's, which a scheduled rekey keeps a copy for.
+        lock.withStateLock { noteSeenLocked(entry.device, entry.participant, entry.updatedAt) }
         // Presence is timed from arrival, so an entry that was already out of
         // date when it arrived must not start a fresh window: a relay replaying
         // an old announce would otherwise bring back a device that has gone.
@@ -2799,6 +2873,7 @@ class RoomSession(
                 return false
             }
             times += message.sentAt
+            noteSeenLocked(message.device, message.participant, message.sentAt)
             while (chatSenderTimes.size > timing.chatHistory) {
                 chatSenderTimes.remove(chatSenderTimes.keys.first())
             }
@@ -3035,10 +3110,12 @@ class RoomSession(
      * only as far as the authority's own signatures prove it, and never short of the newest
      * rekey seen ([rekeyFloor]). As fold-kit's `requestRoomEpoch({ members })` does.
      */
-    private suspend fun askAuthority(timeoutMs: Long): EpochAnswer? {
+    private suspend fun askAuthority(timeoutMs: Long, untilUnknown: Boolean = false): EpochAnswer? {
         val trusted = requireNotNull(authority)
         return coroutineScope {
             val settled = CompletableDeferred<EpochAnswer>()
+            // Asking again while waiting to be let in: 'unknown' is the answer, and the next ask comes on a timer.
+            val refusedUnknown = CompletableDeferred<Unit>()
             val request = encodeEpochRequest(
                 room.roomId, trusted, room.roomKey, identity.deviceSecretKey, identity.credential, now(), proof,
                 roomEnds = signingEnd(),
@@ -3051,13 +3128,14 @@ class RoomSession(
                         null -> Unit
                         // Not final (kithmoot#207): the room does not know this participant yet.
                         // Keep listening; a member who lets them in answers with a grant.
-                        is EpochGrant.Refused -> if (grant.reason == "unknown") unknownHere = true
+                        is EpochGrant.Refused -> if (grant.reason == "unknown") { unknownHere = true; refusedUnknown.complete(Unit) }
                             else settled.complete(EpochAnswer.Authority(event, grant))
                         is EpochGrant.Current -> settled.complete(EpochAnswer.Authority(event, grant))
                     }
                 }
             }
-            if (nodeRoom == null) {
+            // A room whose keeper is its desk asks the authority alone.
+            if (nodeRoom == null && !authorityOnlyCatchUp) {
             val asked = ArrayDeque<String>()
             listeners += launch(start = CoroutineStart.UNDISPATCHED) {
                 transport.subscribe(listOf(memberGrantFilter())).collect { event ->
@@ -3089,7 +3167,16 @@ class RoomSession(
             try {
                 unknownHere = false
                 transport.publishRecovery(request)
-                withTimeoutOrNull(timeoutMs) { settled.await() }?.also { unknownHere = false }
+                withTimeoutOrNull(timeoutMs) {
+                    if (!untilUnknown) settled.await()
+                    else kotlinx.coroutines.selects.select<EpochAnswer?> {
+                        settled.onAwait { it }
+                        // A member's desk may still hand the key on: a moment for it, never the whole wait.
+                        refusedUnknown.onAwait {
+                            if (nodeRoom == null && !authorityOnlyCatchUp) withTimeoutOrNull(LET_IN_FIRST_ASK_MS) { settled.await() } else null
+                        }
+                    }
+                }?.also { unknownHere = false }
             } finally {
                 listeners.forEach(Job::cancel)
             }
@@ -3103,7 +3190,7 @@ class RoomSession(
         blockForRekey()
         _epochState.value = RoomEpochState.Updating(expectedEpoch)
         val response = try {
-            askAuthority(EPOCH_RECOVERY_TIMEOUT_MS)
+            askAuthority(EPOCH_RECOVERY_TIMEOUT_MS, untilUnknown = true)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -3247,27 +3334,142 @@ class RoomSession(
      * somebody answered a device, and every 20471 may be answered after its jitter. Each
      * answer is a child of the request listener, so leaving the room cancels it.
      */
+    /**
+     * This device answers no member's catch-up again, for as long as the session lasts, and asks
+     * the room's authority alone: the room now asks before letting people in, and only the
+     * authority's desk, which asks who is known, may hand the room's key on. As the web
+     * session's `stopMemberEpochDesk`.
+     */
+    fun stopMemberEpochDesk() {
+        // Nor does it ask a member: the room's authority alone hands its key on now.
+        authorityOnlyCatchUp = true
+        val running = synchronized(memberDeskJobs) {
+            memberDeskOff = true
+            memberDeskJobs.toList().also { memberDeskJobs.clear() }
+        }
+        running.forEach(Job::cancel)
+    }
+
+    /**
+     * The room's authority turns its key, removing nobody, so calls go on: the web session's
+     * `rekey({ scheduled: true })`, as its maker does on changing a room to asking first.
+     * Sealed to every device in the roster now and to this one, with the epoch commitment and
+     * the room's member list ([members] with everybody in the roster and this participant,
+     * less the removed). Published, then followed as any rekey is, through the same gate and
+     * vault, so a restart finds it as it would a rekey from anybody else. The new epoch.
+     */
+    suspend fun rekeyScheduled(authoritySecretKey: ByteArray, members: Collection<String>): Int {
+        val trusted = requireNotNull(authority) { "This room has no authority" }
+        require(Schnorr.publicKeyHex(authoritySecretKey).equals(trusted, ignoreCase = true)) { "Only the room's authority can turn its key" }
+        check(_epochState.value is RoomEpochState.Active) { "This device is still catching up with the room" }
+        val current = epochKeys()
+        val since = now() - HISTORY_WINDOW_SECONDS
+        val (devices, listed) = lock.withStateLock {
+            val removed = removedParticipants.map(String::lowercase).toSet()
+            val present = roster.values.filter { !it.left && it.participant.lowercase() !in removed }
+            // Every member device seen within the month, online or not, as the web's scheduled
+            // rekey does: this device first, then the roster, then the rest newest first.
+            val recent = devicesSeen.entries.filter { (_, seen) -> seen.second >= since && seen.first !in removed }
+                .sortedByDescending { it.value.second }
+            (listOf(identity.devicePubkey.lowercase()) + present.map { it.device.lowercase() } + recent.map { it.key }).distinct() to
+                (members.map(String::lowercase) + present.map { it.participant.lowercase() } +
+                    recent.map { it.value.first } + identity.participant.lowercase())
+                    .filter { it !in removed }.distinct().sorted()
+        }
+        val next = RoomEpoch(current.epoch + 1, Entropy.bytes(32))
+        val event = try {
+            capRekeyRecipients(devices) { sealedTo ->
+                encodeRekeyEvent(room.roomId, authoritySecretKey, current, next, sealedTo, emptyList(), now(),
+                    commit = true, members = listed, scheduled = true)
+            }
+        } finally { next.secret.fill(0) }
+        check(transport.publishConfirmed(event)) { "No relay took the room's new key" }
+        onRekeyEvent(event)
+        check(epochKeys().epoch >= next.epoch) { "This device could not follow the room's new key" }
+        return next.epoch
+    }
+
+    @Volatile private var memberDeskOff = false
+
+    /** Set by [stopMemberEpochDesk]: catch-up asks the room's authority alone. */
+    @Volatile private var authorityOnlyCatchUp = authorityOnlyCatchUp
+
+    /** This device hands the room's key to no member and asks the room's authority alone. */
+    val followsAuthorityOnly: Boolean get() = memberDeskOff && authorityOnlyCatchUp
+    private val memberDeskJobs = mutableListOf<Job>()
+
     private fun startMemberDesk(desk: MemberEpochDesk) {
-        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        synchronized(memberDeskJobs) {
+            if (memberDeskOff) return
+            memberDeskJobs += startMemberDeskJobs(desk)
+        }
+    }
+
+    private fun startMemberDeskJobs(desk: MemberEpochDesk): List<Job> {
+        val started = mutableListOf<Job>()
+        started += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             transport.subscribe(listOf(memberGrantSeenFilter())).collect { desk.onGrant(it) }
         }
-        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        started += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             coroutineScope {
                 transport.subscribe(listOf(memberRequestFilter())).collect { event ->
                     val decision = desk.onRequest(event, inStepEpoch())
                     if (decision is MemberDeskDecision.Answer) launch {
                         if (decision.delayMs > 0) delay(decision.delayMs)
-                        desk.answer(decision.request, inStepEpoch())?.let(transport::publishRecovery)
+                        if (!memberDeskOff) desk.answer(decision.request, inStepEpoch())?.let(transport::publishRecovery)
                     }
                 }
             }
         }
+        jobs += started
+        return started
     }
 
     private suspend fun requireRecovery(epoch: Int, reason: String, waitingToBeLetIn: Boolean = false) {
         blockForRekey()
-        _epochState.value = RoomEpochState.RecoveryNeeded(epoch, reason, waitingToBeLetIn)
+        _epochState.value = RoomEpochState.RecoveryNeeded(epoch, reason, waitingToBeLetIn, askingOnItsOwn = waitingToBeLetIn)
         if (epoch > (_movedOn.value ?: 0)) _movedOn.value = epoch
+        if (waitingToBeLetIn) startLetInWait()
+    }
+
+    /**
+     * Waiting to be let in, ask again on its own: soon after the knock, then less often, for
+     * [LET_IN_WAIT_SECONDS], so the device is in as soon as somebody lets it in. Once that has
+     * passed with no answer, the room says so and Retry starts another wait. One wait at a time.
+     */
+    private fun startLetInWait() {
+        synchronized(letInWaitLock) {
+            if (letInWait?.isActive == true || !lock.withStateLock { joined }) return
+            val until = now() + LET_IN_WAIT_SECONDS
+            letInWait = scope.launch { askUntilLetIn(until) }.also { job -> jobs += job }
+        }
+    }
+
+    private fun waitingToBeLetIn(): RoomEpochState.RecoveryNeeded? =
+        (_epochState.value as? RoomEpochState.RecoveryNeeded)?.takeIf { it.waitingToBeLetIn }
+
+    private suspend fun askUntilLetIn(until: Long) {
+        var gapMs = LET_IN_FIRST_ASK_MS
+        while (true) {
+            delay(gapMs)
+            val waiting = waitingToBeLetIn() ?: return
+            if (now() >= until) {
+                epochMutex.withLock { waitingToBeLetIn()?.let { _epochState.value = it.copy(askingOnItsOwn = false) } }
+                return
+            }
+            val answer = try {
+                askAuthority(gapMs, untilUnknown = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { null }
+            if (answer != null) epochMutex.withLock {
+                // Let in, or removed, or closed: the answer settles it, as a manual retry's would.
+                val still = waitingToBeLetIn() ?: return
+                answerFromAuthority(answer, maxOf(waiting.expectedEpoch, still.expectedEpoch), still.reason)
+                if (waitingToBeLetIn() == null) return
+            }
+            gapMs = minOf(gapMs * 2, LET_IN_LAST_ASK_MS)
+        }
     }
 
     private suspend fun blockForRekey() {

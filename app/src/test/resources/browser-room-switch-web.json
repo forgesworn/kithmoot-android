@@ -1,0 +1,36 @@
+{
+  "source": "kithmoot room-switch 61e27a7a (app/src/main.ts changeToAskFirst, announceAskFirst; src/ask-first.ts; src/control.ts encodeControl) with fold-kit 9764498b encodeRekeyEvent, whose rekey and seal code equals the branch pin e823706f",
+  "roomSecretHex": "0707070707070707070707070707070707070707070707070707070707070707",
+  "roomId": "50d5fd09fdfaa905d4ce25c2239b67e5e3fe345566215dea73d0fb16adeed3a0",
+  "authoritySecretHex": "292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748",
+  "authority": "b16b9419011ff7e2257c6dc44511ed9c355a13063300a5b8eaa83c95542c9b36",
+  "maker": "84bf7562262bbd6940085748f3be6afa52ae317155181ece31b66351ccffa4b0",
+  "member": "c1b0d72a57dc14c1888940b6e053a58b294d0277b72cdd556929518bd0fb2cdf",
+  "memberParticipantSecretHex": "05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324",
+  "memberDeviceSecretHex": "060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425",
+  "memberDevice": "db5f9c2e60ebfb9e9174aaf90ca2ab518bb49a5675d636501d2f05843154b841",
+  "epoch1SecretHex": "4747474747474747474747474747474747474747474747474747474747474747",
+  "rekey": {
+    "kind": 1462,
+    "created_at": 3,
+    "tags": [
+      [
+        "d",
+        "50d5fd09fdfaa905d4ce25c2239b67e5e3fe345566215dea73d0fb16adeed3a0"
+      ],
+      [
+        "epoch",
+        "1"
+      ]
+    ],
+    "content": "AlInkjFj9kEF3G4TD0/4sZzwbWKfX36+cEeTYUNNvYzyhuGRT6orlst4HgLBuAMC3CkJNS89hLnGNng14HwALQPnjX6+VfCX9TgQTCMp4FbKodSHaMX0Lnnieg0gkQ0R7Rxmq2ydd9mOgvyyqn1W8ttzQy1OvIP3sbGkX0jilVo/1bneVYCaUSbWf+WHYTO77g1BGbxl3Y/IVAu71LKu3h98tddxwGzD3rFlDdUXfN4djNi7KtlPXz9fAALdN3Z1KIOXWbua4w4GyaXPGsa6HwfbItQ/aoUAb/B079TZ8dWzmRNZtPnq9nBQUyZdFc56kUcrQg8YcquzwQ+G6LrDV+EzIST1hXYEtdx/e0pQb7UvmxLD+N7pvGdUF7PxNFfvh4NhncTKeN4lsun8aaFnTFCoxQIAp4Cuzo5bp3KYhBKk3TYEIeqSOYIbZELphOMNyfJxg3oTiibG0+0rDFJbvgumvHHspL+hMrHXO4YrdS8PGDm3GAGr0mCYlBkCx7sx2/+MUWbGLfSGe2Oy6rws/t16UA8uLRNuFSQ8bAhhSacp4ZChxOPhRtIIKn+g1Y7tIFJJ5F5u4iTlogi0Fq+RiwCB3lEhAyxyKSUSg9rd3qjCfnxu2pg5uKhv4e9nhbgumqADlL1wBwFjVrmG6zXzTj1Iz2Vcb2XNRK7UG+3FK+e3Zyt7LODAjp3a3CpkGKQDwqMYNCT9wwwyJmT87wm3/R0Fm3GYmjX6Z0tHUdBfzGHnlSu7JSZoXeQXzb79I6Ny9/SctbVC5P0kVn9W3/PqWQPcTwlAjH+Ze08QH2Qo/m4Ecj7Kt+OUudzba7arzKLu37DkvhRqzFko0uIJeWiMvsUrUwx8sqwcHWTlwCfwOnpDHXwxarXXMaoRHP06WLZgHehC0zFxSmAzNsygIFOigPb1BI+lGHLK/MRwRY+b/giQ4IY=",
+    "pubkey": "b16b9419011ff7e2257c6dc44511ed9c355a13063300a5b8eaa83c95542c9b36",
+    "id": "64b0eade66e56620b944f7a6394fc95bb9ed6690e0b7d29d9273ea50bb16b6fa",
+    "sig": "a1ec244f30b39133884cbf56499995f72eaf9b3ee5c6a9df6e490d5decbeb16d9242cd351585986be0b7bcecd8cc4836b012bf60026d4ab93550119e84da785a"
+  },
+  "bearer": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+  "rotatedAt": 2,
+  "version": 2,
+  "linkBody": "{\"op\":\"link\",\"bearer\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"version\":2,\"rotatedAt\":2,\"sig\":\"9d2ad186cd2aa6b50cea9faa0e1385680e0e1dab5a424c44d048871eb3ca806734569746654e13cd5472378285335e194bfa78dc340efe096395266b2037feed\"}",
+  "stateBody": "{\"op\":\"ask-first-state\",\"on\":true,\"can\":true,\"version\":4,\"sig\":\"4907b4cd25222fe697d4e1785ba84689bf2a7f873b03d206bc39f9dd61bf7396743a32fa059a63edf8eadfffe8e82b9df997bed96f9e5822ec885067b83c902c\"}"
+}

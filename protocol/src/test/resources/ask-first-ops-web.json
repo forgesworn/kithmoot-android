@@ -1,0 +1,32 @@
+{
+  "source": "kithmoot src/ask-first.ts (feat/keeper-ask-first f4d8b08d)",
+  "authoritySecretHex": "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b",
+  "authority": "bb58b5feca505c74edc000d8282fc556e51a1024fc8e7d7e56c6f887c5c8d5f2",
+  "roomId": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+  "states": [
+    {
+      "on": true,
+      "can": true,
+      "version": 1800000123,
+      "sig": "63ce1f4e85281a5377f5feb65cfe73770c864ac9595540f29100329c4f62062793802fba65cd2f9a7ace0c9cf81b49371662f84b1bf4061afa26b4672af48ae8"
+    },
+    {
+      "on": false,
+      "can": true,
+      "version": 0,
+      "sig": "f51a301be28cf721e1add6f939de54bd105d85eecc7fbd5d883cd79fd16359e3a9b7742ac9a0803c9c1e0f05d1fa5a5ece3458589625c559a31d49fd3ec8e516"
+    },
+    {
+      "on": false,
+      "can": false,
+      "version": 1800000200,
+      "sig": "fc911b6cb8361f8781c26681545c74a74364054c5e0c0c911336fb72810485b4a3d95bc79e0ff4881f61ec18bbf1ce48a8a12b25192f1953e7c1ea555b1ff22c"
+    }
+  ],
+  "link": {
+    "bearer": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "version": 1800000124,
+    "rotatedAt": 1799990000,
+    "sig": "9bdc9c499644e487f4eb59a60979084449ae8a56157b76332017c666d5859c13388d9c46415cb3ed3416f45d02f934713ff8da0c7435efc868b6b9d9f82549b8"
+  }
+}
