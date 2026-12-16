@@ -57,6 +57,7 @@ fun explicitBoolean(name: String): Boolean {
 }
 val adminInvitationBundle = explicitBoolean("kithmoot.adminInvitationBundle")
 val invitationPreview = explicitBoolean("kithmoot.experimentalInvitationMls")
+val callProbe = explicitBoolean("kithmoot.callProbe")
 val labMetadataObserver = explicitBoolean("kithmoot.labMetadataObserver")
 if (labMetadataObserver) gradle.taskGraph.whenReady {
     require(allTasks.none { it.project == project && it.name.contains("Release", ignoreCase = true) }) {
@@ -181,6 +182,7 @@ android {
 
     buildTypes {
         debug {
+            if (callProbe) applicationIdSuffix = ".callprobe"
             // Explicit local opt-in; release always retains default false.
             buildConfigField("boolean", "EXPERIMENTAL_INVITATION_MLS", invitationPreview.toString())
             buildConfigField("boolean", "LAB_METADATA_OBSERVER", labMetadataObserver.toString())
@@ -218,6 +220,7 @@ android {
         }
     }
 
+    if (callProbe) sourceSets.getByName("androidTest").manifest.srcFile("src/callProbe/AndroidManifest.xml")
     sourceSets.getByName("androidTest").assets.srcDir("../protocol/src/test/resources")
     sourceSets.getByName("androidTest").assets.srcDir("src/test/resources/attachments")
     sourceSets.getByName("androidTest").assets.srcDir(layout.buildDirectory.dir("browser-call-interop"))

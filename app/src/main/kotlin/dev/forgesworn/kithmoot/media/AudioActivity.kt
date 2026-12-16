@@ -32,22 +32,34 @@ internal class WaveformMeter {
     // trace survives until the UI reads it. Keep a primitive scratch buffer
     // and snapshot it once per drain so old readings never change.
     private val peaks = FloatArray(256)
+    private val pcm = ByteArray(4096 * 2)
     private var peakCount = 0
     @Synchronized fun addPcm16(buffer: java.nio.ByteBuffer, bytes: Int) {
-        level.addPcm16(buffer, bytes)
-        val view = buffer.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        val count = (minOf(bytes, view.limit()).coerceAtLeast(0) / 2).coerceAtMost(4096)
+        // A per-sample direct ByteBuffer read on both passes is costly on
+        // Android's audio threads. Copy the bounded trace once in bulk.
+        val length = minOf(bytes, buffer.limit()).coerceAtLeast(0)
+        val count = minOf(length, pcm.size) / 2
         val buckets = minOf(128, count)
-        for (bucket in 0 until buckets) {
-            var low = 1f; var high = -1f
-            for (i in bucket * count / buckets until (bucket + 1) * count / buckets) {
-                val value = view.getShort(i * 2) / 32768f
-                low = minOf(low, value); high = maxOf(high, value)
+        buffer.duplicate().apply { position(0) }.get(pcm, 0, count * 2)
+        try {
+            // Even an oversized callback contributes its entire RMS window.
+            if (length > pcm.size) level.addPcm16(buffer, length)
+            else level.addPcm16(pcm, count * 2)
+            for (bucket in 0 until buckets) {
+                var low = Short.MAX_VALUE.toInt()
+                var high = Short.MIN_VALUE.toInt()
+                for (i in bucket * count / buckets until (bucket + 1) * count / buckets) {
+                    val value = (pcm[2 * i].toInt() and 0xff) or (pcm[2 * i + 1].toInt() shl 8)
+                    if (value < low) low = value
+                    if (value > high) high = value
+                }
+                peaks[2 * bucket] = low / 32768f
+                peaks[2 * bucket + 1] = high / 32768f
             }
-            peaks[2 * bucket] = low
-            peaks[2 * bucket + 1] = high
+            peakCount = 2 * buckets
+        } finally {
+            pcm.fill(0, 0, count * 2)
         }
-        peakCount = 2 * buckets
     }
     @Synchronized fun drain(): AudioReading {
         val rms = level.drain()

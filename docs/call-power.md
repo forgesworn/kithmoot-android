@@ -36,7 +36,7 @@ The sender bitrate ceilings and screen-share format stay unchanged.
 
 ## Local checks on 16 December 2026
 
-Built from Android 0.6.252 (7cdf82cb) with these changes. The debug APK
+The first patch (baf53957) used Android 0.6.252 (7cdf82cb). The debug APK
 SHA-256 was `186d2506c79bf08c3c724265797e9d4281a16fbf0b91e2f4af21b07fcee96c84`.
 The app unit suite passed 4,025 tests with four integration tests skipped.
 
@@ -58,10 +58,130 @@ The emulator did not establish a handset frame rate or thermal response.
 A JDK 21 host microbenchmark ran seven trials of 30,000 fixed 480-sample
 PCM16 blocks per version, draining once per five blocks. After the first
 trial, the JVM thread allocation counter reported 5,305 bytes per block
-before and 348–355 after, with matching checksums of RMS and selected
-peaks. This covers the waveform meter alone, excluding UI rendering.
+before and 348–355 after the first patch. A second change copies the
+bounded input once per callback and clears the temporary bytes before
+returning. Repeating the benchmark gave 5,305.6 bytes per block before
+and 294.4 after, with matching checksums of RMS and selected peaks.
+This covers the waveform meter alone, excluding UI rendering.
 
-## Matched handset comparison
+## Pixel 10 Pro XL on 16 December 2026
+
+GrapheneOS 2026113000, Android 17, disposable secondary user without
+Google Play. The phone was plugged in at 100%. No charge drain, time to
+empty or sustained reduction in temperature can be inferred from these runs.
+
+PhysicalCallPowerTest connected two WebRTC engines in one process, with
+in-memory signalling, no external peer or ICE server and no media export.
+Only one endpoint published a microphone and, for video, the default camera
+background. Both endpoints shared one speaker route. There was no remote
+screen rendering or human check of sound or picture quality. Each phase
+had five seconds to settle before measurement. Brightness
+was fixed at 60 with Battery Saver off. For the hidden and listener phases
+the fixture set visibility directly on both engines with the display on.
+Process CPU includes both endpoints and can exceed 1,000 ms per second
+when multiple cores are busy.
+
+### Comparison with debugging disabled
+
+Both probe builds used the debug variant in temporary source copies
+with `isDebuggable = false`. ART reported `status=speed` for both after
+`cmd package compile -f -m speed dev.forgesworn.kithmoot.callprobe`.
+These builds use the same application code as the two debug probes below.
+They do not include release shrinking or store signing.
+
+| Source | Application APK SHA-256 |
+| --- | --- |
+| 7cdf82cb | `92a4d9e8aefe99791666e7c42c6f5b1569697048317b0ed9ff268f7fb9058cb0` |
+| With changes including bulk waveform reads | `4091f1696abb674769322b4a89f83e1dae20d54b0ecee55689185ce122f83687` |
+
+One original run followed by one revised run, 18 seconds per phase.
+Every interval started and ended with the display on, battery at 35.7 °C
+and thermal status NONE. CPU time is normalised by the measured elapsed
+time. The small sample and fixed order limit precision.
+
+| Phase | Original CPU ms/s | Revised CPU ms/s | Reduction | Original → revised active recorders |
+| --- | ---: | ---: | ---: | ---: |
+| Audio, meters visible | 1,811 | 1,139 | 37% | 2 → 1 |
+| Audio, meters hidden | 1,574 | 728 | 54% | 2 → 1 |
+| Both listening, meters hidden | 1,088 | 161 | 85% | 1 → 0 |
+| Video with microphone | 1,600 | 1,253 | 22% | 2 → 1 |
+
+Audio packet counts increased by 1,808 on both visible runs, by 1,807 and
+1,806 when hidden, and by 1,804 and 1,808 during video. The original
+receiver decoded 66 frames and the revised one decoded 64. Both rates
+were low at about 3.6 fps. The video comparison includes the audio changes
+and does not isolate camera cost. A separate peer is needed to assess
+sustained frame rate and picture quality on a normal call.
+
+### Debug comparison
+
+The first complete pair measured 25 seconds per phase with these debug APKs.
+
+| Source | SHA-256 |
+| --- | --- |
+| 7cdf82cb | `cc56771f99b90af7ecbb0c7a6d1811b385ab4f1a52a1d22689a46cf7482ac17f` |
+| With changes including bulk waveform reads | `08d6f228699e1f660efb96e12d2ffc1551845a5876619c99553264b6dc5f2c06` |
+
+| Phase | Original CPU ms/s | Revised CPU ms/s | Original → revised active recorders |
+| --- | ---: | ---: | ---: |
+| Audio, meters visible | 2,422 | 1,632 | 2 → 1 |
+| Audio, meters hidden | 2,312 | 814 | 2 → 1 |
+| Both listening, meters hidden | 1,901 | 243 | 1 → 0 |
+| Video with microphone | 2,804 | 1,801 | 2 → 1 |
+
+The hidden receiver gained 2,506 audio packets before and 2,510 after.
+The revised meters stayed parked. Android reported thermal status NONE in
+both runs. The original battery reading was 33.2 °C and the revised reading
+was 34.3 °C. Only 84 and 81 frames respectively decoded over the video
+windows. A reverse-order debug pair after requesting compilation reported
+ART status `verify`. The revised receiver decoded only nine frames and the
+original decoded none. Thermal status reached LIGHT and battery temperature
+reached 36.3 °C. That pair is excluded. Earlier setup attempts with failed
+audio initialisation or a varying display state are also excluded.
+
+### Screen timeout
+
+With a 15-second timeout and the revised app's microphone foreground
+service running, the display slept by timeout and MainActivity stopped.
+The test then set both test engines hidden. Over 30.37 seconds with the
+display off the receiver gained 3,042 audio packets. Both meters stayed
+parked. Android reported one recorder, unsilenced at both samples. This
+exercises actual screen sleep and the foreground service. The test owns
+the two engines outside RoomViewModel and does not exercise the full
+room UI, incoming call flow or a locked two-phone conversation.
+
+### Repeating the local probe
+
+After normal native preparation, build with
+`./gradlew -Pkithmoot.callProbe=true :app:assembleDebug :app:assembleDebugAndroidTest`.
+This selects a separate debug application ID and omits unrelated exported
+instrumentation fixtures. Verify both APK IDs before installing them only
+for a newly created, active disposable secondary user. Grant microphone and
+camera access only there. Run the following with the authorised phone and
+user ID selected explicitly.
+
+```sh
+adb -s "$ANDROID_SERIAL" shell am instrument --user "$PROBE_USER" -w -r \
+  -e class dev.forgesworn.kithmoot.media.PhysicalCallPowerTest \
+  -e localCallPower true -e phaseSeconds 25 \
+  dev.forgesworn.kithmoot.callprobe.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+For audio alone, set the test user's timeout to 15 seconds and include
+`-e screenOffAudio true -e phaseSeconds 30` in place of the duration above.
+Save only the aggregate LOCAL_POWER rows. Remove the two probe packages,
+return to the original user and remove the disposable user afterwards.
+
+### Verification and clean-up
+
+The final normal app build passed 4,026 unit tests with four skipped.
+All 754 protocol tests passed. Debug, instrumentation and unsigned release
+APKs built. Lint reported zero errors, with 50 debug and 43 release warnings.
+The test user's permissions were revoked and both probe packages removed.
+The original user was restored, the disposable user deleted and the Pixel
+returned to its locked, dozing state with the original 0.6.252 (275) install.
+
+## Unplugged handset comparison still needed
 
 Use the same GrapheneOS handset without Google Play, build variant, peer,
 audio route, network, display brightness, timeout and room size on both
