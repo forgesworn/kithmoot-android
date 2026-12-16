@@ -181,7 +181,70 @@ The test user's permissions were revoked and both probe packages removed.
 The original user was restored, the disposable user deleted and the Pixel
 returned to its locked, dozing state with the original 0.6.252 (275) install.
 
-## Unplugged handset comparison still needed
+## Unplugged Pixel 10 Pro XL on 16 December 2026
+
+The same GrapheneOS build ran both WebRTC endpoints in a new secondary
+user without Play services. The screen timed out during both audio calls.
+The fixture activated the microphone foreground service and followed the
+activity stopping by setting its two engines hidden. The receiver's actual
+inbound audio counter advanced in every 15-second interval. This was a local
+media test with in-memory signalling, so no incoming-call screen or ringtone
+was expected. There was no external peer, mobile network load, remote video
+renderer or human assessment of sound quality.
+
+Both application builds had debugging disabled and ART reported `speed`.
+The original 7cdf82cb application used a separate `.callprobebase` suffix
+so both versions could be tested in one unplugged session. Its SHA-256 was
+`24119e9cf6d4a3a43ed8a3685daaa75ffa2cbbdd404d43dc052c28a94be55ce0`.
+The revised APK from 49725f22 matched the `4091f169…` application above.
+The test recorded aggregate counters only. No audio or camera frames were
+saved.
+
+### Screen-off audio
+
+One ten-minute call per build, original first. Each had 41 samples with
+the display off, no external power, Battery Saver off, the same speaker
+route and Android thermal status NONE. Both runs started at a displayed
+100%. Charge comes from Android's whole-phone counter, read in µAh.
+
+| Measured over ten minutes | Original | Revised |
+| --- | ---: | ---: |
+| Charge counter start → end (µAh) | 5,305,000 → 5,260,000 | 5,255,000 → 5,220,000 |
+| Charge used | 45 mAh | 35 mAh |
+| Process CPU ms/s | 1,587 | 802 |
+| Incoming audio packets | 59,988 | 60,000 |
+| Active, unsilenced recorders | 2 | 1 |
+| Battery temperature start → end | 33.5 → 32.2 °C | 32.2 → 32.2 °C |
+
+The difference was 10 mAh, about 22% less charge in this pair. The
+counter advanced in steps of 2.5 mAh. The reduction is four such steps.
+The phone was cooling after unplugging and the second call started cooler.
+One pair cannot establish a general battery-life improvement or less heat.
+
+### Video
+
+Reconnecting USB interrupted the first revised video call. The last
+unplugged sample was at 510 seconds. The phone used 102.5 mAh and reported
+a battery temperature change from 30.7 to 33.6 °C. The receiver gained
+51,002 audio packets and decoded 1,818 video frames (3.56 fps). The next
+sample was plugged in and excluded. The original video call had not started. There is no paired video battery
+result. The owner returned to the original profile. Both application and
+instrumentation pairs, the local test files and the disposable profile were
+removed. The 0.6.252 (275) installation and its update time were unchanged.
+
+### Running a single unplugged phase
+
+Use the same explicit local test opt-in, device and disposable user as
+above. Add `-e batteryPhase audio` or `-e batteryPhase video` and use
+`-e phaseSeconds 600`. The test checks for external power and a supported
+charge counter before starting. It records a row at each end and every
+15 seconds in between. The audio phase needs a short display timeout.
+The video phase keeps the display awake and uses the default camera effect.
+Discard samples with external power, lost transport or changed conditions.
+If unplugging also disconnects USB, arrange on-device execution and
+capture of the test runner's output before unplugging.
+
+## Longer two-phone comparison still needed
 
 Use the same GrapheneOS handset without Google Play, build variant, peer,
 audio route, network, display brightness, timeout and room size on both

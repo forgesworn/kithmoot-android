@@ -35,11 +35,24 @@ class PhysicalCallPowerTest {
         assumeTrue(args.getString("localCallPower") == "true")
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        check(context.packageName == "dev.forgesworn.kithmoot.callprobe")
+        val baseline = context.packageName == "dev.forgesworn.kithmoot.callprobebase"
+        check(baseline || context.packageName == "dev.forgesworn.kithmoot.callprobe")
         check(Process.myUid() / 100_000 != 0)
         check(Build.HARDWARE !in setOf("ranchu", "goldfish"))
-        val screenOff = args.getString("screenOffAudio") == "true"
-        val seconds = (args.getString("phaseSeconds")?.toIntOrNull() ?: 30).coerceIn(5, 120)
+        val batteryPhase = args.getString("batteryPhase")
+        require(batteryPhase == null || batteryPhase == "audio" || batteryPhase == "video")
+        val screenOff = batteryPhase == "audio" || args.getString("screenOffAudio") == "true"
+        require(!screenOff || batteryPhase != "video")
+        val maxSeconds = if (batteryPhase == null) 120 else 600
+        val seconds = (args.getString("phaseSeconds")?.toIntOrNull() ?: 30).coerceIn(5, maxSeconds)
+        val battery = context.getSystemService(BatteryManager::class.java)
+        fun batteryStatus() = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        fun checkUnplugged(status: Intent?) {
+            check(status?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) == 0) { "External power detected" }
+            check(battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) >= 20)
+            check(battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) > 0)
+        }
+        if (batteryPhase != null) checkUnplugged(batteryStatus())
         val power = context.getSystemService(PowerManager::class.java)
         val audio = context.getSystemService(AudioManager::class.java)
         ActivityScenario.launch(MainActivity::class.java).use { activity ->
@@ -74,7 +87,7 @@ class PhysicalCallPowerTest {
                         .filter { it.flow == RtpFlow.INBOUND }
                     val packets = inbound.filter { tracks[it.mid]?.track is AudioTrack }.sumOf { it.counter }
                     val decoded = inbound.filter { tracks[it.mid]?.track is VideoTrack }.sumOf { it.counter }
-                    val status = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                    val status = batteryStatus()
                     val recordings = audio.activeRecordingConfigurations
                     val row = JSONObject().put("phase", phase).put("edge", edge)
                         .put("elapsedMs", SystemClock.elapsedRealtime()).put("cpuMs", Process.getElapsedCpuTime())
@@ -83,25 +96,37 @@ class PhysicalCallPowerTest {
                         .put("route", audio.communicationDevice?.type).put("interactive", power.isInteractive)
                         .put("powerSave", power.isPowerSaveMode).put("thermal", power.currentThermalStatus)
                         .put("plugged", status?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1))
+                        .put("chargeMicroAh", battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER))
+                        .put("batteryPercent", battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
+                        .put("voltageMv", status?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1))
                         .put("deciC", status?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1))
                         .put("packets", packets).put("decoded", decoded).put("cameraFrames", frames.get())
                         .put("meter", sender.audioActivity.value.sample).put("peerMeter", receiver.audioActivity.value.sample)
                     instrumentation.sendStatus(0, Bundle().apply { putString("stream", "LOCAL_POWER $row\n") })
+                    if (batteryPhase != null) {
+                        checkUnplugged(status)
+                        check(power.isInteractive != screenOff)
+                        check(recordings.any { !it.isClientSilenced })
+                    }
                     if (screenOff) {
                         check(!power.isInteractive && activity.state == Lifecycle.State.CREATED)
-                        check(recordings.size == 1 && !recordings.single().isClientSilenced)
-                        check(sender.audioActivity.value == DeviceAudioActivity())
-                        check(receiver.audioActivity.value == DeviceAudioActivity())
+                        if (!baseline) {
+                            check(recordings.size == 1 && !recordings.single().isClientSilenced)
+                            check(sender.audioActivity.value == DeviceAudioActivity())
+                            check(receiver.audioActivity.value == DeviceAudioActivity())
+                        }
                     }
                     return packets to decoded
                 }
                 suspend fun phase(name: String) {
                     delay(5_000)
                     val before = sample(name, "start")
-                    repeat(seconds) {
+                    val start = SystemClock.elapsedRealtime()
+                    for (second in 1..seconds) {
                         check(power.currentThermalStatus < PowerManager.THERMAL_STATUS_SEVERE)
                         if (screenOff) check(!power.isInteractive)
-                        delay(1_000)
+                        delay(start + second * 1_000L - SystemClock.elapsedRealtime())
+                        if (batteryPhase != null && second % 15 == 0 && second < seconds) sample(name, "interval")
                     }
                     val after = sample(name, "end")
                     if (name != "listeners") check(after.first > before.first) { "No incoming audio in $name" }
@@ -129,15 +154,17 @@ class PhysicalCallPowerTest {
                         phase("screenOff")
                         return@runBlocking
                     }
-                    phase("audio")
-                    sender.localMedia.setAppVisible(false)
-                    receiver.localMedia.setAppVisible(false)
-                    phase("hidden")
-                    sender.localMedia.stopMicrophone()
-                    phase("listeners")
-                    sender.localMedia.setAppVisible(true)
-                    receiver.localMedia.setAppVisible(true)
-                    checkNotNull(sender.localMedia.startMicrophone())
+                    if (batteryPhase == null) {
+                        phase("audio")
+                        sender.localMedia.setAppVisible(false)
+                        receiver.localMedia.setAppVisible(false)
+                        phase("hidden")
+                        sender.localMedia.stopMicrophone()
+                        phase("listeners")
+                        sender.localMedia.setAppVisible(true)
+                        receiver.localMedia.setAppVisible(true)
+                        checkNotNull(sender.localMedia.startMicrophone())
+                    }
                     session.claim(Roles.CAMERA)
                     val camera = checkNotNull(sender.localMedia.startCamera())
                     camera.addSink(sink)
