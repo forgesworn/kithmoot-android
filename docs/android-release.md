@@ -1,3 +1,15 @@
+## 0.6.252 (275) — Ask before letting people in
+
+On a room's privacy dial, **Decide who can join** is now a switch:
+**Ask before letting people in**. When it's on, anyone who opens the
+room's invite link waits until they're let in. The person who made the
+room, or its admins, can turn it on. Until everyone in a room has
+updated, an older version of KithMoot may still let people in without
+asking.
+
+**Copy text** on a long message now copies all of it, not just the part
+shown.
+
 ## 0.6.251 (274) — Call audio and display choices
 
 When a call reconnects, KithMoot silences the old audio before playing
