@@ -1,3 +1,12 @@
+## 0.6.253 (276) — Lower power use during calls
+
+On audio calls, your screen can now turn off after its usual timeout.
+You can keep listening without switching on your microphone. When the
+app is hidden, the sound meters pause while the call continues.
+
+Video calls reduce camera processing when effects are on, Battery Saver
+is active or your phone gets warm.
+
 ## 0.6.252 (275) — Ask before letting people in
 
 On a room's privacy dial, **Decide who can join** is now a switch:

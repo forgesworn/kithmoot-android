@@ -55,6 +55,27 @@ class SoloMicrophoneActivityTest {
             peerSession.join(); peerEngine.start()
             withTimeout(15_000) { engine.connections.first { it.values.any { state -> state == "connected" } } }
             withTimeout(10_000) { peerEngine.audioActivity.first { it.microphones[identity.devicePubkey]?.waveform?.isNotEmpty() == true } }
+            assertNull("A listener must not open its own microphone", peerEngine.audioActivity.value.privateMicrophone)
+            assertEquals("Only the sender needs a recorder", 1, audio.activeRecordingConfigurations.size)
+            // Backgrounding this end should stop its UI samples only. Check for
+            // fresh PCM on the far end while this phone's meters are asleep.
+            engine.localMedia.setAppVisible(false)
+            withTimeout(2_000) { engine.audioActivity.first { it == DeviceAudioActivity() } }
+            suspend fun receivedPackets() = peerEngine.receivedMediaProgress().values.flatten()
+                .filter { it.flow == RtpFlow.INBOUND }.sumOf { it.counter }
+            val before = withTimeout(5_000) { receivedPackets() }
+            val previous = peerEngine.audioActivity.value.sample
+            withTimeout(5_000) {
+                peerEngine.audioActivity.first {
+                    it.sample > previous + 500 && it.microphones[identity.devicePubkey]?.waveform?.isNotEmpty() == true
+                }
+            }
+            // Check actual transport progress as well as playout callbacks,
+            // which can continue with concealed samples during a dropout.
+            withTimeout(5_000) { while (receivedPackets() <= before) delay(100) }
+            assertEquals(DeviceAudioActivity(), engine.audioActivity.value)
+            engine.localMedia.setAppVisible(true)
+            samples("after returning to the connected call")
             engine.localMedia.setMicrophoneMuted(true)
             val muted = checkNotNull(withTimeoutOrNull(5_000) {
                 engine.audioActivity.first {
@@ -67,6 +88,15 @@ class SoloMicrophoneActivityTest {
             assertTrue(engine.localMedia.micMuted)
             engine.localMedia.setMicrophoneMuted(false)
             assertNull(samples("after unmuting with a connected peer").privateMicrophone)
+            engine.localMedia.stopMicrophone()
+            noSamples()
+            withTimeout(5_000) { while (audio.activeRecordingConfigurations.isNotEmpty()) delay(100) }
+            assertTrue("Both ends stay connected as listeners", engine.connections.value.values.any { it == "connected" })
+            assertNotNull(engine.localMedia.startMicrophone())
+            samples("after enabling the microphone while listening")
+            withTimeout(5_000) {
+                peerEngine.audioActivity.first { it.microphones[identity.devicePubkey]?.waveform?.isNotEmpty() == true }
+            }
             peerEngine.stop(); peerSession.leave()
             withTimeout(10_000) { engine.connections.first { it.isEmpty() } }
             val afterPeerLeft = engine.audioActivity.value.sample

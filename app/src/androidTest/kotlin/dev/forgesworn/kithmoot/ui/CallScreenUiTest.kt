@@ -60,6 +60,39 @@ class CallScreenUiTest {
         }
     }
 
+    @Test fun audio_allows_timeout_and_video_and_sharing_keep_the_display_on() {
+        var state by mutableStateOf(RoomState(roomId = "41".repeat(32), selfParticipant = self, onCall = true, micOn = true))
+        lateinit var view: android.view.View
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    KithMootTheme {
+                        view = androidx.compose.ui.platform.LocalView.current
+                        RoomScreen(state, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {},
+                            modifier = Modifier.fillMaxSize(), chat = { Text("Chat here") })
+                    }
+                }
+            }
+            ui.runOnIdle {
+                assertEquals(false, view.keepScreenOn)
+                state = state.copy(cameraOn = true)
+            }
+            ui.runOnIdle {
+                assertEquals(true, view.keepScreenOn)
+                state = state.copy(cameraOn = false)
+            }
+            ui.runOnIdle {
+                assertEquals(false, view.keepScreenOn)
+                state = state.copy(screenOn = true)
+            }
+            ui.runOnIdle {
+                assertEquals(true, view.keepScreenOn)
+                state = state.copy(screenOn = false, onCall = false, micOn = false)
+            }
+            ui.runOnIdle { assertEquals(false, view.keepScreenOn) }
+        }
+    }
+
     @Test fun audio_location_and_invitation_notices_do_not_overlap_at_large_text_size() {
         onCall(RoomState(roomId = "41".repeat(32), selfParticipant = self, onCall = true, listeningHere = false,
             joinUrl = "https://kithmoot.example/j/#fixture", tiles = listOf(person(self, "Alex", self = true))),

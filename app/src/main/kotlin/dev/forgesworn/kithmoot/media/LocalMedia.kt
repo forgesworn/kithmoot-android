@@ -5,6 +5,7 @@ import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjection
 import android.os.Build
+import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.WindowManager
@@ -94,7 +95,9 @@ class LocalMedia(
     @Volatile private var cameraCapture: CameraCapture? = null
 
     /** What the camera source hands the encoders; see [VideoLadder]. */
-    @Volatile private var cameraRung: VideoRung = VideoLadder.FULL
+    private var cameraRung: VideoRung = VideoLadder.FULL
+    private val power = context.getSystemService(PowerManager::class.java)
+    private var appliedFormat: CameraFormat? = null
     private var cameraTrack: VideoTrack? = null
     private var cameraHelper: SurfaceTextureHelper? = null
     private var frontFacing = true
@@ -112,7 +115,9 @@ class LocalMedia(
     // The dark fill until told otherwise: a camera started before the room's
     // choice arrives must not go out on the room.
     private var backgroundChoice = BackgroundPreference.DEFAULT
-    private var appVisible = true
+    private val visible = MutableStateFlow(true)
+    internal val appVisibility: StateFlow<Boolean> = visible.asStateFlow()
+    private val appVisible get() = visible.value
 
     /** Told when the compositor has given up on a run of frames. */
     var onBackgroundTrouble: ((String) -> Unit)? = null
@@ -224,9 +229,6 @@ class LocalMedia(
         // frame reaches the encoder without having been through the rule in
         // `routeFor`. With no scene chosen it forwards frames untouched.
         source.setVideoProcessor(newBackgroundProcessor())
-        // The sensor runs at the full format; the source scales and drops to
-        // the rung before the processor and every encoder see a frame.
-        source.adaptOutputFormat(cameraRung.width, cameraRung.height, cameraRung.fps)
         capturer.initialize(helper, context, source.capturerObserver)
         val track = RetainedVideoTrack.adopt(factory.createVideoTrack(trackId(Roles.CAMERA), source))
 
@@ -240,6 +242,8 @@ class LocalMedia(
     }
 
     private fun startCameraCapture(capturer: CameraVideoCapturer) {
+        // Keep one capture session across quality and privacy changes.
+        applyCameraFormat()
         cameraCapture = CameraCapture()
         capturer.startCapture(CAMERA_WIDTH, CAMERA_HEIGHT, CAMERA_FPS)
     }
@@ -260,7 +264,28 @@ class LocalMedia(
     @Synchronized
     fun adaptCamera(rung: VideoRung) {
         cameraRung = rung
-        runCatching { cameraSource?.adaptOutputFormat(rung.width, rung.height, rung.fps) }
+        refreshCameraFormat()
+    }
+
+    /** Reuse the existing call health tick. No new timer, camera restart or
+     * power service query while the sensor is stopped. */
+    @Synchronized
+    internal fun refreshCameraFormat() {
+        if (cameraCapture != null) applyCameraFormat()
+    }
+
+    private fun applyCameraFormat() {
+        val source = cameraSource ?: return
+        // A failed power service read must not strand the call health loop.
+        val format = runCatching {
+            cameraRung.cameraFormat(backgroundChoice.on, power?.isPowerSaveMode == true,
+                power?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE)
+        }.getOrElse {
+            cameraRung.cameraFormat(backgroundChoice.on, powerSave = false, thermalStatus = PowerManager.THERMAL_STATUS_NONE)
+        }
+        if (format == appliedFormat) return
+        runCatching { source.adaptOutputFormat(format.width, format.height, format.fps) }
+            .onSuccess { appliedFormat = format }
     }
 
     @Synchronized
@@ -281,6 +306,7 @@ class LocalMedia(
         cameraCapturer = null
         cameraHelper = null
         cameraSource = null
+        appliedFormat = null
         cameraTrack = null
         publish()
     }
@@ -303,6 +329,7 @@ class LocalMedia(
         if (backgroundChoice != choice) invalidateRecordingSource(Roles.CAMERA)
         backgroundChoice = choice
         background?.setChoice(choice)
+        refreshCameraFormat()
     }
 
     @Synchronized
@@ -318,7 +345,7 @@ class LocalMedia(
     fun setAppVisible(visible: Boolean) {
         if (appVisible == visible) return
         invalidateRecordingSource(Roles.CAMERA)
-        appVisible = visible
+        this.visible.value = visible
         background?.setVisible(visible)
         val capturer = cameraCapturer ?: return
         if (visible) startCameraCapture(capturer) else pauseCameraCapture()

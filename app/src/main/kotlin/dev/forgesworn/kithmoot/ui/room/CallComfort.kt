@@ -1,17 +1,22 @@
 package dev.forgesworn.kithmoot.ui.room
 
-/**
- * Whether this device counts as "on a call" for comfort features such as
- * keeping the screen on. Matches the call tab's own "Call - live" label:
- * any of mic, camera or screen share being on means a call is under way,
- * whichever tab happens to be showing.
- */
+import dev.forgesworn.kithmoot.ui.RoomState
+
+/** Hiding the app pauses camera and gallery recording and retires a live broadcast.
+ * An audio call by itself should respect the user's normal display timeout. */
+internal fun keepCallScreenAwake(state: RoomState, showingVideo: Boolean): Boolean =
+    state.mediaRunning && (state.cameraOn || state.screenOn || showingVideo ||
+        state.onCall && (state.nativeRecording || state.nativeRecordingPreparing ||
+            state.broadcastOutput != null || state.broadcastProducerNotice != null ||
+            state.broadcastNotice != null || state.sharing?.enabled == true))
+
+/** Whether this device is publishing local media. */
 fun isOnCall(micOn: Boolean, cameraOn: Boolean, screenOn: Boolean): Boolean =
     micOn || cameraOn || screenOn
 
 /**
- * Whether this device is in a call, for the two things that need to know: the
- * ongoing notification, and keeping the screen awake.
+ * Whether this device is in a call for the ongoing notification.
+ * Display timeout is decided independently by [keepCallScreenAwake].
  *
  * "Membership, or live local media." Not the media engine running, which is
  * true from the moment any room opens - a person reading a quiet room for

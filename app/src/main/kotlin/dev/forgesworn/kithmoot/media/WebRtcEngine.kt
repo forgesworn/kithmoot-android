@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -296,6 +297,7 @@ class WebRtcEngine(
 
     /** This device's microphone, measured on the record thread. See [SpeakingLevels.RMS]. */
     private val microphoneLevel = WaveformMeter()
+    private fun metersVisible() = callActive && localMedia.appVisibility.value
     @Volatile private var microphoneRecorderRunning = false
     private val _audioActivity = MutableStateFlow(DeviceAudioActivity())
     val audioActivity: StateFlow<DeviceAudioActivity> = _audioActivity.asStateFlow()
@@ -337,7 +339,7 @@ class WebRtcEngine(
                 // Measured before any app sound is mixed in, so the speaking
                 // cue follows this person's voice rather than a shared video.
                 if (format == android.media.AudioFormat.ENCODING_PCM_16BIT) {
-                    runCatching { microphoneLevel.addPcm16(buffer, bytes) }
+                    if (metersVisible()) runCatching { microphoneLevel.addPcm16(buffer, bytes) }
                     val threshold = if (playbackAudio.microphone) microphoneGate?.thresholdDb?.value else null
                     captureGate.apply(buffer, channels, rate, bytes, threshold)
                 }
@@ -379,12 +381,10 @@ class WebRtcEngine(
     }
     private val _output = MutableStateFlow(Output(true))
     internal val output: StateFlow<Output> = _output
-    private var quietJoin = false
     @Volatile internal var speakerMuted = false
         private set
 
     private fun setOutput(active: Boolean, soundOff: Boolean) {
-        quietJoin = active && soundOff
         // A receiver may start before the roster or track collector sees it.
         speakerMuted = !active || soundOff
         audioDevice.setSpeakerMute(speakerMuted)
@@ -605,6 +605,12 @@ class WebRtcEngine(
         engineScope.launch(MediaDispatcher) {
             while (isActive) {
                 callActivity.awaitCallSample(HEALTH_SAMPLE_MS)
+                // UI work must not interrupt transport recovery. A solo
+                // recorder still needs retries while its meter is parked.
+                runCatching {
+                    if (localMedia.appVisibility.value) localMedia.refreshCameraFormat()
+                    else updateMicrophoneCapture(localMedia.tracks.value)
+                }
                 val sampling = synchronized(lock) { if (callActive) links.values() else emptyList() }
                 for (link in sampling) runCatching { link.sampleHealth() }
             }
@@ -623,10 +629,11 @@ class WebRtcEngine(
     private suspend fun pollSpeaking() {
         val remote = SpeakingSet(SpeakingLevels.STATS)
         while (kotlin.coroutines.coroutineContext.isActive) {
-            callActivity.awaitCallSample(SPEAKING_SAMPLE_MS) {
+            callActivity.awaitSpeechSample(localMedia.appVisibility) {
                 remote.retain(emptySet())
                 _speakingDevices.value = emptySet()
             }
+            if (!callActive) continue
             val now = android.os.SystemClock.elapsedRealtime()
             val sampling = synchronized(lock) { if (callActive) links.values() else emptyList() }
             var processed: Double? = null
@@ -649,11 +656,22 @@ class WebRtcEngine(
     }
 
     private suspend fun pollAudioActivity() {
+        fun resetMeters() {
+            selfSpeech.reset()
+            _audioActivity.value = DeviceAudioActivity()
+            _selfSpeaking.value = false
+        }
         while (kotlin.coroutines.coroutineContext.isActive) {
-            callActivity.awaitCallSample(50) {
-                selfSpeech.reset()
-                _audioActivity.value = DeviceAudioActivity()
-                _selfSpeaking.value = false
+            callActivity.awaitCallSample(50, ::resetMeters)
+            if (!localMedia.appVisibility.value) {
+                resetMeters()
+                localMedia.appVisibility.first { it }
+                // Drop partial readings from before the screen went dark.
+                // No native audio sink is detached and no track is muted.
+                microphoneLevel.drain()
+                val peers = synchronized(lock) { links.values() } + retiring.snapshot().map { it.second }
+                for (peer in peers) peer.activityLevel(emptyList(), emptyList())
+                continue
             }
             updateMicrophoneCapture(localMedia.tracks.value)
             val microphone = microphoneLevel.drain()
@@ -680,7 +698,7 @@ class WebRtcEngine(
             // dialog reads this peak. Keeping it separate leaves the call's meters muted.
             val privateMicrophone = if (!micLive && (microphoneRecorderRunning || microphone.waveform.isNotEmpty()))
                 MicrophoneTestSample(now, microphone.waveform.maxOfOrNull { kotlin.math.abs(it) }) else null
-            _audioActivity.value = if (callActive) DeviceAudioActivity(mic, incoming.mapValues { it.value.level },
+            _audioActivity.value = if (metersVisible()) DeviceAudioActivity(mic, incoming.mapValues { it.value.level },
                 now, microphone.waveform.takeIf { micLive } ?: emptyList(),
                 incoming.mapValues { it.value.waveform }, loudest { it.microphone },
                 microphoneHearsOthers = mic != null && !speaking && selfSpeech.othersAudible,
@@ -1135,7 +1153,7 @@ class WebRtcEngine(
 
         /** Last `totalAudioEnergy` and `totalSamplesDuration` per stats id. */
         private val audioEnergy = java.util.concurrent.ConcurrentHashMap<String, Pair<Double, Double>>()
-        private val activity = TrackAudioActivity()
+        private val activity = TrackAudioActivity(::metersVisible)
         fun activityLevel(tracks: List<AudioTrack>, microphones: List<AudioTrack>): PeerAudioActivity = activity.drain(tracks, microphones)
         // Read outside the engine lock by `capCamera`; written under it.
         private val senders = java.util.concurrent.ConcurrentHashMap<String, RtpSender>()
@@ -1285,11 +1303,9 @@ class WebRtcEngine(
 
         fun attach(connection: PeerConnection) {
             this.connection = connection
-            // Profile 2 reserves audio send slots even when there is no mic.
-            if (quietJoin) {
-                connection.setAudioRecording(false)
-                recordingEnabled = false
-            }
+            // Reserved send slots can start Android's recorder during negotiation.
+            // Decide before creating the slots, including for audible listeners.
+            syncRecording()
             val handle = WebRtcPeerConnection(
                 connection,
                 ::refreshRemoteTracks,
@@ -1452,6 +1468,11 @@ class WebRtcEngine(
                         val reading = runCatching {
                             if (!closed && continuation.isActive) incomingAudio.update(requestedAt,
                                 report.statsMap.values.asSequence().map { CallRouteStat(it.id, it.type, it.members) })
+                            if (!metersVisible()) {
+                                // The first visible level should not average speech over time away.
+                                audioEnergy.clear()
+                                return@runCatching null
+                            }
                             val (speech, playing) = incomingLevelsFrom(report)
                             SpeechReading(speech, localLevelFrom(report), playing)
                         }.getOrNull()
@@ -1632,7 +1653,9 @@ class WebRtcEngine(
             // A queued track update can outlive the call that sent it. Only a
             // current mic or an explicit audio share may start capture here.
             if (!callActive) return
-            val capture = !quietJoin || tracksFor(device).any { it.microphoneOn || it.role == Roles.SCREEN_AUDIO }
+            // Playback alone needs no input. A muted mic still owns its
+            // track and an explicit app-audio share uses the same input path.
+            val capture = tracksFor(device).any { it.microphoneOn || it.role == Roles.SCREEN_AUDIO }
             if (capture == recordingEnabled) return
             synchronized(statsLock) {
                 if (closed) return
