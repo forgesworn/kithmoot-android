@@ -64,8 +64,10 @@ internal fun selectedLocal(stats: List<CallRouteStat>): SelectedLocal? {
 }
 
 internal enum class RotationProof {
-    /** The selected pair runs over a relay candidate of the current local ICE
-     *  generation, and that generation began after the new login was installed. */
+    /** The selected pair runs over a relay candidate of a local ICE generation
+     *  that began after the new login was installed. A later restart from the
+     *  far end can move the current generation on while the selected pair
+     *  stays on an earlier one; both were gathered with the new login. */
     PROVEN,
     /** The engine names the selected relay candidate without its ufrag, so it
      *  can never prove a move. */
@@ -74,9 +76,10 @@ internal enum class RotationProof {
     UNPROVEN,
 }
 
-internal fun rotationProof(selected: SelectedLocal?, current: String?, installed: String?): RotationProof = when {
-    selected?.type == "relay" && selected.ufrag != null && current != null && selected.ufrag == current && current != installed ->
-        RotationProof.PROVEN
+/** [generations]: every local ufrag seen since the new login was installed,
+ *  other than the one current at that moment. */
+internal fun rotationProof(selected: SelectedLocal?, generations: Set<String>): RotationProof = when {
+    selected?.type == "relay" && selected.ufrag != null && selected.ufrag in generations -> RotationProof.PROVEN
     selected?.type == "relay" && selected.ufrag == null -> RotationProof.UNPROVABLE
     else -> RotationProof.UNPROVEN
 }
@@ -121,6 +124,10 @@ internal class NodeRotationProof(
     var unprovable = false
         private set
 
+    // Every local generation seen since the new login was installed. Only the
+    // proof's own coroutine touches it.
+    private val generations = mutableSetOf<String>()
+
     suspend fun track(onProof: () -> Unit): RotationEnd {
         val untilDeadline = (oldDeadline - clock()).coerceAtLeast(1)
         val end = withTimeoutOrNull(untilDeadline) { prove(onProof) }
@@ -158,10 +165,12 @@ internal class NodeRotationProof(
         while (true) {
             if (!current() || superseded()) return null
             if (!paused()) {
+                currentUfrag()?.takeIf { it != installed }?.let { generations += it }
                 val seen = selected()
                 if (!current() || superseded()) return null
                 if (!paused()) {
-                    when (val verdict = rotationProof(seen, currentUfrag(), installed)) {
+                    currentUfrag()?.takeIf { it != installed }?.let { generations += it }
+                    when (val verdict = rotationProof(seen, generations)) {
                         RotationProof.PROVEN -> return verdict
                         RotationProof.UNPROVABLE -> { unprovable = true; return verdict }
                         RotationProof.UNPROVEN -> if (clock() - from >= limit) return verdict

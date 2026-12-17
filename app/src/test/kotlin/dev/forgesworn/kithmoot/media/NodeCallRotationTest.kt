@@ -55,19 +55,21 @@ class NodeCallRotationTest {
         assertNull(selectedLocal(emptyList()))
     }
 
-    @Test fun `proof needs a relay candidate of the current generation gathered after the new login`() {
-        fun proof(stats: List<CallRouteStat>, current: String? = "new", installed: String? = "old") =
-            rotationProof(selectedLocal(stats), current, installed)
+    @Test fun `proof needs a relay candidate of a generation gathered after the new login`() {
+        fun proof(stats: List<CallRouteStat>, generations: Set<String> = setOf("new")) =
+            rotationProof(selectedLocal(stats), generations)
         assertEquals(RotationProof.PROVEN, proof(stats()))
-        // The restart was deferred: the selected generation is the one from before the new login.
-        assertEquals(RotationProof.UNPROVEN, proof(stats(ufrag = "old"), current = "old"))
+        // A far-end restart has moved the current generation on since.
+        assertEquals(RotationProof.PROVEN, proof(stats(), generations = setOf("new", "newer")))
+        // The restart was deferred: no generation has begun since the new login.
+        assertEquals(RotationProof.UNPROVEN, proof(stats(ufrag = "old"), generations = emptySet()))
         // The new generation exists but the old pair is still selected.
         assertEquals(RotationProof.UNPROVEN, proof(stats(ufrag = "old")))
         // A host or reflexive candidate is never the node's relay.
         assertEquals(RotationProof.UNPROVEN, proof(stats(type = "srflx")))
         assertEquals(RotationProof.UNPROVEN, proof(stats(type = "host")))
         assertEquals(RotationProof.UNPROVEN, proof(emptyList()))
-        assertEquals(RotationProof.UNPROVEN, proof(stats(), current = null))
+        assertEquals(RotationProof.UNPROVEN, proof(stats(), generations = emptySet()))
         // An engine that names the relay without its ufrag can never prove a move.
         assertEquals(RotationProof.UNPROVABLE, proof(stats(ufrag = null)))
         assertEquals(RotationProof.UNPROVEN, proof(stats(type = "host", ufrag = null)))
@@ -131,6 +133,17 @@ class NodeCallRotationTest {
         advanceTimeBy(2_000); link.selected = SelectedLocal("relay", "new")
         assertEquals(RotationEnd.KEPT, end.await())
         assertEquals(37_000L, currentTime)
+    }
+
+    @Test fun `a far-end restart after the proof moving the local generation on keeps the link`() = runTest {
+        val link = Link()
+        val end = async { proof(link).track {} }
+        advanceTimeBy(500); link.restarted()
+        // Answering the far end's own restart: a newer local generation while
+        // the selected pair stays on the one proven on the new login.
+        advanceTimeBy(5_000); link.ufrag = "newer"
+        assertEquals(RotationEnd.KEPT, end.await())
+        assertEquals(35_000L, currentTime)
     }
 
     @Test fun `the old generation selected again before the old login ends replaces the link`() = runTest {
