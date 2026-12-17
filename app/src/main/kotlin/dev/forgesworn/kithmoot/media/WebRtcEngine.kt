@@ -371,6 +371,22 @@ class WebRtcEngine(
     }
 
     private val callActivity = MutableStateFlow(true)
+    private val _speechPause = MutableStateFlow<SpeechPause?>(null)
+    internal val speechPause = _speechPause.asStateFlow()
+    @Volatile private var speechEnabled = true
+    @Volatile private var priority: SpeechPriority? = SpeechPriority()
+
+    internal fun prioritiseSpeech(enabled: Boolean, protection: SpeechPriority = SpeechPriority()) {
+        speechEnabled = enabled
+        priority = if (enabled) protection else null
+    }
+
+    internal fun showCameraAnyway() { priority = null }
+
+    private fun endSpeechProtection() {
+        priority = if (speechEnabled) SpeechPriority() else null
+        _speechPause.value = null
+    }
     val callActive: Boolean get() = callActivity.value
 
     // Identity matters. A delayed playback update from the last call must
@@ -628,6 +644,9 @@ class WebRtcEngine(
      */
     private suspend fun pollSpeaking() {
         val remote = SpeakingSet(SpeakingLevels.STATS)
+        var nextSample = 0L
+        var previous: SpeechTracks? = null
+        var policy: SpeechPriority? = null
         while (kotlin.coroutines.coroutineContext.isActive) {
             callActivity.awaitSpeechSample(localMedia.appVisibility) {
                 remote.retain(emptySet())
@@ -636,18 +655,45 @@ class WebRtcEngine(
             if (!callActive) continue
             val now = android.os.SystemClock.elapsedRealtime()
             val sampling = synchronized(lock) { if (callActive) links.values() else emptyList() }
+            // Reuse the speech poll. A listener or a phone without a live camera
+            // and microphone needs no extra reports, timers or encoder work.
+            val current = priority
+            val tracks = localMedia.speechTracks.takeIf { current != null && localMedia.appVisibility.value }
+            val changed = previous !== tracks || policy !== current
+            val due = changed || now >= nextSample
+            val collect = tracks != null && due
+            val reports = if (collect) mutableMapOf<String, SpeechReport>() else null
+
             var processed: Double? = null
             // The loudest sound playing here, after each person's volume and
             // with shared screens' sound: what the loudspeaker sends back into
             // the microphone.
             var farEnd = 0.0
             for (link in sampling) {
-                val reading = withTimeoutOrNull(SPEAKING_SAMPLE_MS) { link.speechLevel() } ?: continue
+                val reading = withTimeoutOrNull(SPEAKING_SAMPLE_MS) { link.speechLevel(collect) } ?: continue
+                if (reading.stats != null && current != null && tracks != null) {
+                    current.read(reading.stats, tracks)?.let { reports?.put(link.device, it) }
+                }
                 reading.local?.let { processed = maxOf(processed ?: 0.0, it) }
                 reading.playing?.let { farEnd = maxOf(farEnd, it) }
                 val level = reading.remote ?: continue
                 val gain = runCatching { speakingGain(link.device) }.getOrDefault(1.0)
                 remote.update(link.device, if (gain > 0.01) level / gain else 0.0, now)
+            }
+            if (callActive && current === priority && due && (changed || collect || sampling.any { it.pendingCameraChange })) {
+                val owners = sampling.filter { links.isCurrent(it.device, it) &&
+                    runCatching { audience(it.device) }.getOrDefault(false) }.associate { it.device to it.speechGeneration }
+                val sending = tracks != null && localMedia.speechTracks === tracks && localMedia.appVisibility.value
+                val paused = current?.sample(now, owners, reports.orEmpty(), sending).orEmpty()
+                var reason: SpeechPause? = null
+                for (peer in sampling + retiring.snapshot().map { it.second }) {
+                    val pause = paused[peer.device]
+                    if (peer.setCameraPaused(pause != null) && pause != null) reason = pause
+                }
+                if (callActive && current === priority) _speechPause.value = reason
+                previous = tracks
+                policy = current
+                nextSample = now + HEALTH_SAMPLE_MS
             }
             processed?.let { selfSpeech.updateProcessed(it, now, farEnd) }
             remote.retain(sampling.map { it.device }.toSet())
@@ -710,6 +756,7 @@ class WebRtcEngine(
     /** Tears down every connection and every capturer. */
     fun stop() {
         synchronized(lock) { callActivity.value = false }
+        endSpeechProtection()
         updateMicrophoneCapture(emptyList())
         _audioActivity.value = DeviceAudioActivity()
         discardProgrammeCapture()
@@ -728,6 +775,7 @@ class WebRtcEngine(
      */
     fun dispose() {
         synchronized(lock) { callActivity.value = false }
+        endSpeechProtection()
         updateMicrophoneCapture(emptyList())
         discardProgrammeCapture()
         discardAudioRecording()
@@ -1314,6 +1362,7 @@ class WebRtcEngine(
                 // whether a repeated offer would be answered the same way.
                 localMedia = { runCatching { senders.keys.toSet() }.getOrNull() },
                 cameraBitrate = { rung.maxBitrateBps },
+                cameraActive = { !cameraPaused },
             )
             this.handle = handle
             link = PeerLink(
@@ -1459,7 +1508,7 @@ class WebRtcEngine(
          * somebody's laptop is not them speaking. It is in the third, which is
          * everything this device plays: what its loudspeaker can echo.
          */
-        suspend fun speechLevel(): SpeechReading? = suspendCancellableCoroutine { continuation ->
+        suspend fun speechLevel(includeSenders: Boolean): SpeechReading? = suspendCancellableCoroutine { continuation ->
             val started = synchronized(statsLock) {
                 val pc = connection
                 !closed && pc != null && runCatching {
@@ -1474,7 +1523,10 @@ class WebRtcEngine(
                                 return@runCatching null
                             }
                             val (speech, playing) = incomingLevelsFrom(report)
-                            SpeechReading(speech, localLevelFrom(report), playing)
+                            val outgoing = if (includeSenders) report.statsMap.values.map { stat ->
+                                SpeechStat(stat.id, stat.type, stat.timestampUs.toLong() / 1000, stat.members)
+                            } else null
+                            SpeechReading(speech, localLevelFrom(report), playing, outgoing)
                         }.getOrNull()
                         if (continuation.isActive) continuation.resume(reading)
                     }
@@ -1630,7 +1682,7 @@ class WebRtcEngine(
                 .getOrNull()
                 ?.let { sender ->
                     senders[track.trackId] = sender
-                    if (track.role == Roles.CAMERA) capSender(sender, rung.maxBitrateBps)
+                    if (track.role == Roles.CAMERA) handle?.capLegacyCamera(sender, rung.maxBitrateBps)
                 }
         }
 
@@ -1640,13 +1692,25 @@ class WebRtcEngine(
          * A profile-1 pair's senders are the ones `addLocalTrack` kept; a
          * profile-2 pair's live in its slots, which the handle reads.
          */
-        fun capCamera(maxBitrateBps: Int) {
-            if (closed) return
-            if (profileTwo) {
-                handle?.capCameraSenders(maxBitrateBps)
-                return
-            }
-            for ((id, sender) in senders) if (isCameraTrackId(id)) capSender(sender, maxBitrateBps)
+        fun capCamera(maxBitrateBps: Int): Boolean {
+            if (closed) return false
+            val peer = handle ?: return false
+            if (profileTwo) return peer.capCameraSenders(maxBitrateBps)
+            val cameras = senders.filterKeys(::isCameraTrackId)
+            return cameras.isNotEmpty() && cameras.values.all { peer.capLegacyCamera(it, maxBitrateBps) }
+        }
+
+        // The policy may survive a mute. Never retain a disposed link through it.
+        val speechGeneration = Any()
+        @Volatile private var cameraPaused = false
+        var pendingCameraChange = false
+            private set
+
+        fun setCameraPaused(paused: Boolean): Boolean {
+            if (cameraPaused == paused && !pendingCameraChange) return true
+            cameraPaused = paused
+            pendingCameraChange = !capCamera(rung.maxBitrateBps) && (paused || localMedia.localCameraTrack != null)
+            return !pendingCameraChange
         }
 
         fun syncRecording() {
@@ -1738,7 +1802,8 @@ internal const val HEALTH_SAMPLE_MS: Long = 2_000
 internal const val SPEAKING_SAMPLE_MS: Long = 200
 
 /** What one statistics read says about speech: other devices' sound, and our own microphone after echo cancellation. */
-internal data class SpeechReading(val remote: Double?, val local: Double?, val playing: Double? = null)
+internal data class SpeechReading(val remote: Double?, val local: Double?, val playing: Double? = null,
+    val stats: List<SpeechStat>? = null)
 
 /** Dispatcher the engine's own work runs on. WebRTC callbacks arrive on their own threads. */
 internal val MediaDispatcher = Dispatchers.Default

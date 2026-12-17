@@ -1294,6 +1294,7 @@ fun KithMootApp(
                         onPublicProfiles = model::setProfilesEnabled,
                         onAccountNetworkMode = model::setAccountNetworkMode,
                         onHideIpOnCalls = model::setHideIpOnCalls,
+                        onPrioritiseSpeech = model::setPrioritiseSpeech,
                         onSendDeliveryReceipts = model::setSendDeliveryReceipts,
                         onUnblock = { peer -> model.setBlocked(peer, false) },
                         fileChoiceActions = fileChoiceActions,
@@ -1537,6 +1538,7 @@ fun KithMootApp(
                     onLoudspeaker = model::setLoudspeakerOn,
                     onSetVolume = model::setCallVolume,
                     onReadCallConnections = model::readCallConnections,
+                    onShowCameraAnyway = model::showCameraAnyway,
                     onUseHere = { choice ->
                         // A handover that starts a microphone here asks for it first;
                         // refused, nothing moves, since the sound alone moving here

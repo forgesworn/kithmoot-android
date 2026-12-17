@@ -516,7 +516,16 @@ class LocalMedia(
         recordingSources = recordingSources + (role to previous.copy(revision = ++recordingSourceRevision))
     }
 
+    // Snapshot ids while the native tracks still belong to us. A stats callback
+    // may arrive after disposal and must never call track.id() then.
+    @Volatile internal var speechTracks: SpeechTracks? = null
+        private set
+
     @Synchronized private fun publish() {
+        val mic = audioTrack
+        val camera = cameraTrack
+        speechTracks = if (microphoneRequested && !micMuted && mic != null && camera != null)
+            SpeechTracks(mic.id(), camera.id()) else null
         val next = buildList {
             audioTrack?.let { add(LocalTrack(it,
                 if (playbackAudio.active) Roles.SCREEN_AUDIO else Roles.MIC,

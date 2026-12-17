@@ -66,12 +66,15 @@ internal fun isCameraTrackId(trackId: String): Boolean = trackId.startsWith("${R
  * Put a bitrate ceiling on one sender. False when nothing was set: no
  * ceiling asked for, no encodings to set it on yet, or libwebrtc refused.
  */
-internal fun capSender(sender: RtpSender, maxBitrateBps: Int): Boolean {
+internal fun capSender(sender: RtpSender, maxBitrateBps: Int, active: Boolean = true): Boolean {
     if (maxBitrateBps <= 0) return false
     return runCatching {
         val parameters = sender.parameters
         if (parameters.encodings.isEmpty()) return@runCatching false
-        for (encoding in parameters.encodings) encoding.maxBitrateBps = maxBitrateBps
+        for (encoding in parameters.encodings) {
+            encoding.maxBitrateBps = maxBitrateBps
+            encoding.active = active
+        }
         sender.setParameters(parameters)
     }.getOrDefault(false)
 }

@@ -114,10 +114,14 @@ internal fun CallsPage(
     /** Whether the public call relays row is offered (it is not before the panel exists). */
     publicShown: Boolean,
     nodeSummary: String? = null,
+    prioritiseSpeech: Boolean = true,
+    onPrioritiseSpeech: (Boolean) -> Unit = {},
     onOpen: (SettingsPage) -> Unit,
 ) {
     SettingsSection(null) {
         SettingsNavRow("My microphone", "Test your input and set the noise gate") { onOpen(SettingsPage.MICROPHONE) }
+        SettingsSwitchRow("Prioritise speech", "Pause outgoing camera video if your voice starts breaking up. Screen sharing continues.",
+            checked = prioritiseSpeech, onCheckedChange = onPrioritiseSpeech)
     }
     Column(Modifier.fillMaxWidth().padding(start = RowHorizontal, end = RowHorizontal, top = 12.dp, bottom = 4.dp)) {
         Text(view.head, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface,
