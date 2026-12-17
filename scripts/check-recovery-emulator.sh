@@ -86,6 +86,10 @@ run_tests() {
 run_tests storage-and-ui 9 -e class \
   dev.forgesworn.kithmoot.storage.EncryptedRoomStorageTest,dev.forgesworn.kithmoot.storage.DisplayNameAndroidTest,dev.forgesworn.kithmoot.storage.RoomRecoveryUiTest
 run_tests face-privacy 4 -e class dev.forgesworn.kithmoot.media.FacePrivacyDeviceTest
+# The native recorder must see the real denied-permission path first.
+adb_device shell pm revoke dev.forgesworn.kithmoot android.permission.RECORD_AUDIO
+run_tests microphone-recovery 1 -e class dev.forgesworn.kithmoot.media.MicrophoneRecoveryCallTest
+adb_device shell pm revoke dev.forgesworn.kithmoot android.permission.RECORD_AUDIO
 run_tests call-audio-routing 3 -e class dev.forgesworn.kithmoot.media.CallAudioRoutingDeviceTest
 run_tests call-loudspeaker-ui 1 -e class dev.forgesworn.kithmoot.ui.CallScreenUiTest#loudspeaker_switch_changes_the_call_route_choice
 run_tests portrait-camera-framing 1 -e class dev.forgesworn.kithmoot.ui.CallIdentityUiTest#cameraTileKeepsWideContextAndFillsAfterAQuarterTurn

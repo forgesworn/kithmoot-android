@@ -1,3 +1,12 @@
+## 0.6.255 (278) — Get back on the call
+
+If you joined without microphone permission, you can now grant it and
+switch the mic on in the same call. You no longer have to restart KithMoot.
+
+If a node room loses call access while KithMoot is in the background,
+**Join** can request fresh access. If the node is still unreachable,
+you can try again when your connection returns.
+
 ## 0.6.254 (277) — Keep your voice clear
 
 If your voice starts breaking up, KithMoot can pause your outgoing
