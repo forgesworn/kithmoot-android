@@ -54,6 +54,7 @@
 # resolves native symbols and structure fields by name at runtime, so neither
 # the generated bindings nor JNA itself may be renamed or stripped.
 -keep class com.sun.jna.** { *; }
+-keep interface dev.forgesworn.kithmoot.media.broadcast.SpaceAAudio { *; }
 -keepclassmembers class * extends com.sun.jna.Structure { public *; }
 -keep class dev.forgesworn.link.ffi.** { *; }
 -keep class dev.forgesworn.vmls.ffi.** { *; }

@@ -46,7 +46,7 @@ class PlaybackAudio {
     @Synchronized
     fun stop() { recorder?.let { runCatching { it.stop() }; it.release() }; recorder = null }
 
-    /** Always overwrite the input when the microphone is off, even on failure. */
+    /** Apply the outgoing mix and report whether the batch contains only microphone input. */
     @Synchronized
     fun fill(
         buffer: ByteBuffer,
@@ -55,20 +55,21 @@ class PlaybackAudio {
         rate: Int,
         bytes: Int,
         preset: VoiceMaskPreset = VoiceMaskPreset.OFF,
-    ) {
+    ): Boolean {
         val length = minOf(bytes, buffer.capacity())
         val input = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         val mic = microphone
         voiceMask.apply(input, format, channels, rate, bytes, if (mic) preset else VoiceMaskPreset.OFF)
         if (!mic) for (i in 0 until length) input.put(i, 0)
-        if (format != AudioFormat.ENCODING_PCM_16BIT || channels != 1 || rate != 48_000 || length > playback.capacity()) return
-        val record = recorder ?: return
+        val record = recorder ?: return mic
+        if (format != AudioFormat.ENCODING_PCM_16BIT || channels != 1 || rate != 48_000 || length > playback.capacity()) return false
         playback.clear()
         val read = runCatching { record.read(playback, length, AudioRecord.READ_NON_BLOCKING) }.getOrDefault(0)
         for (i in 0 until (read.coerceAtLeast(0) / 2)) {
             val offset = i * 2
             input.putShort(offset, mixPcm(input.getShort(offset), playback.getShort(offset)))
         }
+        return false
     }
 }
 
