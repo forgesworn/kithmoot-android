@@ -585,7 +585,14 @@ class WebRtcEngine(
         // The set of devices to connect to is derived from the roster, so a
         // device that joins, leaves or lapses is reconciled here rather than
         // being handled as an event.
-        engineScope.launch(MediaDispatcher) { session.remoteDevices.collect { reconcile(it) } }
+        engineScope.launch(MediaDispatcher) {
+            session.remoteDevices.collect { devices ->
+                // One roster that cannot be acted on must not end this collector:
+                // nothing restarts it, and without it no link is ever opened again.
+                try { reconcile(devices) } catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { Log.w("KithMootMedia", "roster not reconciled", failure) }
+            }
+        }
         engineScope.launch(MediaDispatcher) {
             session.signals.collect { signal ->
                 val target = managedLinkFor(signal.from) ?: return@collect

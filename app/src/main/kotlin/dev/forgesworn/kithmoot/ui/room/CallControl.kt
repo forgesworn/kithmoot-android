@@ -50,6 +50,33 @@ fun joinDecision(
     else -> JoinDecision.Refuse("This device has no audio or video in this room.")
 }
 
+/**
+ * Whether a node room's call engine must be thrown away and built again.
+ *
+ * A node call that has ended itself (its credentials ran out, or could not be
+ * renewed) leaves an engine that can never open a link. Kept, it makes every
+ * later Join a call that connects to nobody. [engineIsThatCalls] guards
+ * against dropping an engine that has already been replaced.
+ */
+fun nodeCallNeedsRebuilding(sameRoom: Boolean, callEnded: Boolean, engineIsThatCalls: Boolean): Boolean =
+    sameRoom && callEnded && engineIsThatCalls
+
+/**
+ * Whether Join may ask again for a node room's call engine that could not be built.
+ *
+ * The node being out of reach when the app comes back is often over by the
+ * time Join is pressed. [building] is true until the failed build has let go,
+ * and no other can start before that.
+ */
+fun nodeCallMayRetry(failedInThisRoom: Boolean, hasEngine: Boolean, building: Boolean): Boolean =
+    failedInThisRoom && !hasEngine && !building
+
+/** Shown when a node room's call engine could not be built; Join asks again. */
+const val NODE_CALL_UNREACHABLE = "Your node's call relay is unavailable. Press Join to try again."
+
+/** Said to someone who was on the call when the node's call access ran out. */
+const val NODE_CALL_LAPSED = "The call lost its connection through this room's node. Join again."
+
 /** The line beside the call control while a press is waiting on the engine. */
 const val JOIN_PENDING_LABEL = "Joining when audio and video are ready…"
 

@@ -9059,6 +9059,58 @@ class RoomViewModel @JvmOverloads constructor(
         return value
     }
 
+    /**
+     * Drops the engine of a node call that has ended itself and builds another.
+     *
+     * Called under [mediaControlLock], when the call says it has ended and
+     * again at Join. Without it the room keeps an engine whose call access is
+     * closed: Join then "succeeds" onto a call that reaches nobody, until the
+     * app is restarted. Returns true when a fresh engine is now being built.
+     *
+     * [join] is a Join to carry out when it is ready. It is remembered before
+     * the build starts: a build that fails at once clears it, and one set
+     * afterwards would never be cleared and would block every later Join.
+     */
+    private fun rebuildEndedNodeCall(live: RoomSession, join: CallJoinAudio? = null): Boolean {
+        val managed = nodeManagedCall
+        val media = engine
+        if (!dev.forgesworn.kithmoot.ui.room.nodeCallNeedsRebuilding(session === live && live.nodeRoom != null,
+                managed?.ended == true, media != null && managed?.engine === media)) return false
+        // The build that made this engine has not quite let go, and no other can start until it has.
+        if (mediaBuild.inFlight) return false
+        val wasOnCall = _room.value.onCall
+        Log.i(JOIN_LOG, "node call ended itself onCall=$wasOnCall; rebuilding")
+        if (wasOnCall) leaveCall()
+        stopNativeRecording()
+        // Everything that watches the old engine goes with it. Left running, it
+        // would go on writing that engine's empty pictures over the new one's.
+        opening?.cancel()
+        opening = null
+        engine?.let(::disposeRoomMedia)
+        engine = null
+        _videos.value = emptyMap()
+        _audioActivity.value = dev.forgesworn.kithmoot.media.CallAudioActivity()
+        _room.update { it.copy(micOn = false, micMuted = false, cameraOn = false, screenOn = false, mediaFault = null,
+            notice = if (wasOnCall) dev.forgesworn.kithmoot.ui.room.NODE_CALL_LAPSED else it.notice) }
+        return restartNodeMedia(live, join)
+    }
+
+    /** Asks again for a node call engine whose build failed. Called under [mediaControlLock], at Join. */
+    private fun retryFailedNodeCall(live: RoomSession, join: CallJoinAudio): Boolean {
+        if (!dev.forgesworn.kithmoot.ui.room.nodeCallMayRetry(session === live && nodeCallFailedFor === live,
+                engine != null, mediaBuild.inFlight)) return false
+        Log.i(JOIN_LOG, "node call could not be built before; trying again")
+        return restartNodeMedia(live, join)
+    }
+
+    private fun restartNodeMedia(live: RoomSession, join: CallJoinAudio?): Boolean {
+        val restart = mediaRestart?.takeIf { it.first === live }?.second ?: return false
+        nodeCallFailedFor = null
+        _room.update { it.copy(mediaFault = null, pendingCallAudio = join ?: it.pendingCallAudio) }
+        restart()
+        return true
+    }
+
     private fun startMedia(live: RoomSession, scope: CoroutineScope, who: RoomIdentity) {
         if (session !== live || savedRoom?.route?.nearby == true) return
         mediaRestart = live to { startMedia(live, scope, who) }
@@ -9076,15 +9128,19 @@ class RoomViewModel @JvmOverloads constructor(
                         val runtime = nodeLiveRoom ?: return@make null
                         var made: dev.forgesworn.kithmoot.node.NodeManagedCall? = null
                         try {
-                            val managed = withContext(Dispatchers.Default) { runtime.call(getApplication(), live).also { made = it } }
+                            val managed = withContext(Dispatchers.Default) {
+                                runtime.call(getApplication(), live) { act { rebuildEndedNodeCall(live) } }.also { made = it }
+                            }
                             if (session !== live || nodeLiveRoom !== runtime) { managed.dispose(); return@make null }
                             nodeManagedCall = managed
                             _room.update { it.copy(callHasRelay = true) }
                             return@make managed.engine
                         } catch (cancelled: CancellationException) { made?.dispose(); throw cancelled }
-                        catch (_: Exception) {
+                        catch (failure: Exception) {
+                            Log.w(JOIN_LOG, "node call not built: ${failure::class.java.simpleName}")
+                            nodeCallFailedFor = live
                             _room.update { it.copy(mediaStarting = false, pendingCallAudio = null,
-                                mediaFault = "Your node's call relay is unavailable. Reopen the room to retry.") }
+                                mediaFault = dev.forgesworn.kithmoot.ui.room.NODE_CALL_UNREACHABLE) }
                             return@make null
                         }
                     }
@@ -10221,6 +10277,8 @@ class RoomViewModel @JvmOverloads constructor(
     @Volatile private var relayMissingFor: RoomSession? = null
     /** Builds this session's media again, after a yes to the member relay question. */
     @Volatile private var mediaRestart: Pair<RoomSession, () -> Unit>? = null
+    /** The session whose node call engine last failed to build, so Join can ask again. */
+    @Volatile private var nodeCallFailedFor: RoomSession? = null
 
     /**
      * Hide my IP address and another member's own call relay (built-in, or
@@ -11370,8 +11428,14 @@ class RoomViewModel @JvmOverloads constructor(
             _room.update { it.copy(callSoundOff = true, listeningHere = false) }
         }
         if (askRecordingConsent(audio.consent)) return@act
-        val state = _room.value
         val live = session ?: return@act
+        // A node call that ended itself while nobody was looking, or could not
+        // be built: build a fresh one and carry this Join out when it is ready.
+        if (!_room.value.onCall && (rebuildEndedNodeCall(live, audio) || retryFailedNodeCall(live, audio))) {
+            Log.i(JOIN_LOG, "call join remembered reason=node-call-rebuilding")
+            return@act
+        }
+        val state = _room.value
         when (val decision = joinDecision(
             onCall = state.onCall,
             changing = state.callChanging,
