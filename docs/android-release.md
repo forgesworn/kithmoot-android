@@ -1,3 +1,12 @@
+## 0.6.254 (277) — Keep your voice clear
+
+If your voice starts breaking up, KithMoot can pause your outgoing
+camera video. Screen sharing continues. When only one connection is
+struggling, everyone else can still see you.
+
+Tap **Show camera anyway** to keep video on for the rest of the call.
+You can turn off **Prioritise speech** in **Settings → Calls**.
+
 ## 0.6.253 (276) — Lower power use during calls
 
 On audio calls, your screen can now turn off after its usual timeout.
