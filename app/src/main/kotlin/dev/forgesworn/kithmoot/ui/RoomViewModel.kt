@@ -1040,6 +1040,12 @@ data class RoomState(
     // An open room can already be receiving media before joining a call.
     internal val joinBusy get() = onCall || callChanging || callJoinPending
 
+    internal fun nodeMediaFailed() = copy(mediaStarting = false, pendingCallAudio = null,
+        mediaFault = dev.forgesworn.kithmoot.ui.room.NODE_CALL_UNREACHABLE)
+
+    internal fun retryNodeMedia(join: CallJoinAudio?) = copy(mediaFault = null, mediaStarting = true,
+        pendingCallAudio = join ?: pendingCallAudio)
+
     internal fun withCallMedia(): RoomState {
         val quiet = pendingCallAudio?.let { it == CallJoinAudio.WITHOUT_AUDIO } ?: callSoundOff
         return copy(mediaStarting = false, mediaRunning = mediaRunning || callJoinPending,
@@ -9076,10 +9082,9 @@ class RoomViewModel @JvmOverloads constructor(
         val media = engine
         if (!dev.forgesworn.kithmoot.ui.room.nodeCallNeedsRebuilding(session === live && live.nodeRoom != null,
                 managed?.ended == true, media != null && managed?.engine === media)) return false
-        // The build that made this engine has not quite let go, and no other can start until it has.
         if (mediaBuild.inFlight) return false
         val wasOnCall = _room.value.onCall
-        Log.i(JOIN_LOG, "node call ended itself onCall=$wasOnCall; rebuilding")
+        Log.i(JOIN_LOG, "node call ended onCall=$wasOnCall")
         if (wasOnCall) leaveCall()
         stopNativeRecording()
         // Everything that watches the old engine goes with it. Left running, it
@@ -9092,21 +9097,23 @@ class RoomViewModel @JvmOverloads constructor(
         _audioActivity.value = dev.forgesworn.kithmoot.media.CallAudioActivity()
         _room.update { it.copy(micOn = false, micMuted = false, cameraOn = false, screenOn = false, mediaFault = null,
             notice = if (wasOnCall) dev.forgesworn.kithmoot.ui.room.NODE_CALL_LAPSED else it.notice) }
-        return restartNodeMedia(live, join)
+        nodeCallWaitingFor = live
+        return retryNodeCall(live, join)
     }
 
-    /** Asks again for a node call engine whose build failed. Called under [mediaControlLock], at Join. */
-    private fun retryFailedNodeCall(live: RoomSession, join: CallJoinAudio): Boolean {
-        if (!dev.forgesworn.kithmoot.ui.room.nodeCallMayRetry(session === live && nodeCallFailedFor === live,
+    /** A hidden room may lose its network for hours. Don't repeatedly ask for
+     * relay logins there, or after Leave. Keep the retry tied to this session. */
+    private fun retryNodeCall(live: RoomSession, join: CallJoinAudio? = null): Boolean {
+        if (live.epochState.value !is dev.forgesworn.kithmoot.session.RoomEpochState.Active ||
+            _room.value.conferenceEnded) return false
+        if (!dev.forgesworn.kithmoot.ui.room.nodeCallMayRetry(session === live && nodeCallWaitingFor === live,
                 engine != null, mediaBuild.inFlight)) return false
-        Log.i(JOIN_LOG, "node call could not be built before; trying again")
-        return restartNodeMedia(live, join)
-    }
-
-    private fun restartNodeMedia(live: RoomSession, join: CallJoinAudio?): Boolean {
+        val state = _room.value
+        if (!dev.forgesworn.kithmoot.ui.room.shouldRestartNodeMedia(
+                join != null, appVisible, state.mediaRunning && !state.joinBusy)) return false
         val restart = mediaRestart?.takeIf { it.first === live }?.second ?: return false
-        nodeCallFailedFor = null
-        _room.update { it.copy(mediaFault = null, pendingCallAudio = join ?: it.pendingCallAudio) }
+        nodeCallWaitingFor = null
+        _room.update { it.retryNodeMedia(join) }
         restart()
         return true
     }
@@ -9132,15 +9139,19 @@ class RoomViewModel @JvmOverloads constructor(
                                 runtime.call(getApplication(), live) { act { rebuildEndedNodeCall(live) } }.also { made = it }
                             }
                             if (session !== live || nodeLiveRoom !== runtime) { managed.dispose(); return@make null }
+                            check(!managed.ended) { "Node call ended during setup" }
+                            nodeCallWaitingFor = null
                             nodeManagedCall = managed
                             _room.update { it.copy(callHasRelay = true) }
                             return@make managed.engine
                         } catch (cancelled: CancellationException) { made?.dispose(); throw cancelled }
                         catch (failure: Exception) {
                             Log.w(JOIN_LOG, "node call not built: ${failure::class.java.simpleName}")
-                            nodeCallFailedFor = live
-                            _room.update { it.copy(mediaStarting = false, pendingCallAudio = null,
-                                mediaFault = dev.forgesworn.kithmoot.ui.room.NODE_CALL_UNREACHABLE) }
+                            made?.dispose()
+                            if (session === live && nodeLiveRoom === runtime) {
+                                nodeCallWaitingFor = live
+                                _room.update { it.nodeMediaFailed() }
+                            }
                             return@make null
                         }
                     }
@@ -9503,6 +9514,7 @@ class RoomViewModel @JvmOverloads constructor(
     }
 
     private fun stopMediaForEpoch() {
+        nodeCallWaitingFor = null
         stopNativeRecording()
         opening?.cancel()
         opening = null
@@ -9986,6 +9998,8 @@ class RoomViewModel @JvmOverloads constructor(
             finally { if (lease?.roomId == closed.id) lease.release() }
         } }
         session = null
+        nodeCallWaitingFor = null
+        mediaRestart = null
         identity = null
         savedRoom = null
         nip77Plan = null
@@ -10277,8 +10291,8 @@ class RoomViewModel @JvmOverloads constructor(
     @Volatile private var relayMissingFor: RoomSession? = null
     /** Builds this session's media again, after a yes to the member relay question. */
     @Volatile private var mediaRestart: Pair<RoomSession, () -> Unit>? = null
-    /** The session whose node call engine last failed to build, so Join can ask again. */
-    @Volatile private var nodeCallFailedFor: RoomSession? = null
+    /** A failed build or a deferred replacement. No audio choice survives a failed build. */
+    @Volatile private var nodeCallWaitingFor: RoomSession? = null
 
     /**
      * Hide my IP address and another member's own call relay (built-in, or
@@ -11431,7 +11445,7 @@ class RoomViewModel @JvmOverloads constructor(
         val live = session ?: return@act
         // A node call that ended itself while nobody was looking, or could not
         // be built: build a fresh one and carry this Join out when it is ready.
-        if (!_room.value.onCall && (rebuildEndedNodeCall(live, audio) || retryFailedNodeCall(live, audio))) {
+        if (!_room.value.onCall && (rebuildEndedNodeCall(live, audio) || retryNodeCall(live, audio))) {
             Log.i(JOIN_LOG, "call join remembered reason=node-call-rebuilding")
             return@act
         }
@@ -11462,6 +11476,9 @@ class RoomViewModel @JvmOverloads constructor(
             is JoinDecision.Now -> Unit
         }
         val media = engine ?: return@act
+        if (live.nodeRoom != null && nodeManagedCall?.ended != false) {
+            return@act note(dev.forgesworn.kithmoot.ui.room.NODE_CALL_UNREACHABLE)
+        }
         Log.i(JOIN_LOG, "call join now")
         media.setCallActive(true, soundOff = audio == CallJoinAudio.WITHOUT_AUDIO)
         _room.update { it.copy(onCall = true, pendingCallAudio = audio).withCallMedia() }
@@ -11709,9 +11726,17 @@ class RoomViewModel @JvmOverloads constructor(
      * finish opening or closing a session.
      */
     fun setAppVisible(visible: Boolean) {
-        synchronized(nativeRecordingLock) {
-            if (appVisible != visible) recordingVisibilityRevision.incrementAndGet()
+        val resumed = synchronized(nativeRecordingLock) {
+            val changed = appVisible != visible
+            if (changed) recordingVisibilityRevision.incrementAndGet()
             appVisible = visible
+            changed && visible
+        }
+        if (resumed) session?.takeIf { it.nodeRoom != null }?.let { live ->
+            act {
+                if (session !== live || !appVisible) return@act
+                if (!rebuildEndedNodeCall(live)) retryNodeCall(live)
+            }
         }
         runCatching { session?.setCallAway(!visible) }
         if (!visible) broadcastGuest?.retire()

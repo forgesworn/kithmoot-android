@@ -298,6 +298,9 @@ class WebRtcEngine(
     /** This device's microphone, measured on the record thread. See [SpeakingLevels.RMS]. */
     private val microphoneLevel = WaveformMeter()
     private fun metersVisible() = callActive && localMedia.appVisibility.value
+    /** Local diagnostic. A track can be enabled even when Android refused to open the recorder. */
+    @Volatile internal var microphoneOpenFailed = false
+        private set
     @Volatile private var microphoneRecorderRunning = false
     private val _audioActivity = MutableStateFlow(DeviceAudioActivity())
     val audioActivity: StateFlow<DeviceAudioActivity> = _audioActivity.asStateFlow()
@@ -335,17 +338,21 @@ class WebRtcEngine(
                 override fun onWebRtcAudioRecordInitError(message: String?) {
                     // See repairRecorderInit: without this, one failed open silences the microphone until the app restarts.
                     val repaired = repairRecorderInit(audioDevice.audioInput)
-                    Log.w("KithMootMedia", "microphone recorder did not open repaired=$repaired reason=${message?.take(80)}")
+                    microphoneOpenFailed = true
+                    Log.w("KithMootMedia", "microphone recorder did not open repaired=$repaired")
                 }
                 override fun onWebRtcAudioRecordStartError(code: JavaAudioDeviceModule.AudioRecordStartErrorCode?, message: String?) {
-                    Log.w("KithMootMedia", "microphone recorder did not start code=$code reason=${message?.take(80)}")
+                    Log.w("KithMootMedia", "microphone recorder did not start code=$code")
                 }
                 override fun onWebRtcAudioRecordError(message: String?) {
-                    Log.w("KithMootMedia", "microphone recorder error reason=${message?.take(80)}")
+                    Log.w("KithMootMedia", "microphone recorder error")
                 }
             })
             .setAudioRecordStateCallback(object : JavaAudioDeviceModule.AudioRecordStateCallback {
-                override fun onWebRtcAudioRecordStart() { microphoneRecorderRunning = true }
+                override fun onWebRtcAudioRecordStart() {
+                    microphoneOpenFailed = false
+                    microphoneRecorderRunning = true
+                }
                 override fun onWebRtcAudioRecordStop() { microphoneRecorderRunning = false }
             })
             .setAudioBufferCallback { buffer, format, channels, rate, bytes, timestamp ->
@@ -432,7 +439,7 @@ class WebRtcEngine(
 
     fun setCallActive(active: Boolean, soundOff: Boolean = false) {
         synchronized(lock) { setOutput(active, soundOff) }
-        if (active) engineScope.launch(MediaDispatcher) { reconcile(session.remoteDevices.value) } else stop()
+        if (active) engineScope.launch(MediaDispatcher) { reconcileRoster(session.remoteDevices.value) } else stop()
     }
 
     internal fun listenHere() = synchronized(lock) {
@@ -599,12 +606,7 @@ class WebRtcEngine(
         // device that joins, leaves or lapses is reconciled here rather than
         // being handled as an event.
         engineScope.launch(MediaDispatcher) {
-            session.remoteDevices.collect { devices ->
-                // One roster that cannot be acted on must not end this collector:
-                // nothing restarts it, and without it no link is ever opened again.
-                try { reconcile(devices) } catch (cancelled: CancellationException) { throw cancelled }
-                catch (failure: Exception) { Log.w("KithMootMedia", "roster not reconciled", failure) }
-            }
+            session.remoteDevices.collect { reconcileRoster(it) }
         }
         engineScope.launch(MediaDispatcher) {
             session.signals.collect { signal ->
@@ -813,6 +815,18 @@ class WebRtcEngine(
         for (link in closing) runCatching { link.close() }
         _remoteTracks.value = emptyList()
         _connections.value = emptyMap()
+    }
+
+    // Activation and the roster watcher both open links. A lease can
+    // expire during either. Keep the watcher alive for the next roster.
+    private fun reconcileRoster(devices: Set<String>) {
+        try {
+            reconcile(devices)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Log.w("KithMootMedia", "roster not reconciled: ${failure::class.java.simpleName}")
+        }
     }
 
     /**

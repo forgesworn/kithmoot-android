@@ -71,6 +71,12 @@ fun nodeCallNeedsRebuilding(sameRoom: Boolean, callEnded: Boolean, engineIsThatC
 fun nodeCallMayRetry(failedInThisRoom: Boolean, hasEngine: Boolean, building: Boolean): Boolean =
     failedInThisRoom && !hasEngine && !building
 
+/** Never resurrect a call on resume. A visible room that was already
+ * receiving a preview may prepare that preview again. An explicit answer
+ * (including from a notification) is allowed while the activity is hidden. */
+internal fun shouldRestartNodeMedia(joinRequested: Boolean, visible: Boolean, previewRunning: Boolean): Boolean =
+    joinRequested || (visible && previewRunning)
+
 /** Shown when a node room's call engine could not be built; Join asks again. */
 const val NODE_CALL_UNREACHABLE = "Your node's call relay is unavailable. Press Join to try again."
 

@@ -121,6 +121,14 @@ class CallControlTest {
         assertEquals(JoinDecision.WhenReady, joinDecision(onCall = false, changing = false, mediaReady = false, mediaStarting = true, mediaFault = null))
     }
 
+    @Test fun resumeRestoresAnExistingPreviewButNeverRejoinsAfterLeave() {
+        assertFalse(shouldRestartNodeMedia(joinRequested = false, visible = false, previewRunning = true))
+        assertTrue(shouldRestartNodeMedia(joinRequested = false, visible = true, previewRunning = true))
+        assertFalse(shouldRestartNodeMedia(joinRequested = false, visible = true, previewRunning = false))
+        // A notification or Telecom answer can arrive before the activity is visible.
+        assertTrue(shouldRestartNodeMedia(joinRequested = true, visible = false, previewRunning = false))
+    }
+
     @Test fun joinAsksAgainForANodeCallThatCouldNotBeBuilt() {
         // The node was out of reach when the app came back; Join used to be refused until the room was reopened.
         assertTrue(nodeCallMayRetry(failedInThisRoom = true, hasEngine = false, building = false))

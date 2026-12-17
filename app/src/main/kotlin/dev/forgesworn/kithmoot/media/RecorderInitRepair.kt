@@ -1,5 +1,6 @@
 package dev.forgesworn.kithmoot.media
 
+import android.media.AudioRecord
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -19,7 +20,12 @@ internal fun repairRecorderInit(recorder: Any): Boolean = runCatching {
     val type = recorder.javaClass
     fun field(name: String) = type.getDeclaredField(name).apply { isAccessible = true }
     synchronized(field("audioRecordStateLock").get(recorder)) {
-        if (field("audioRecord").get(recorder) != null) return@runCatching false
+        // The SDK can report an unusable AudioRecord before releasing it.
+        // Leave every live or unrecognised handle untouched.
+        val handle = field("audioRecord").get(recorder)
+        if (handle != null && (handle !is AudioRecord || handle.state != AudioRecord.STATE_UNINITIALIZED)) {
+            return@runCatching false
+        }
         val initialised = field("nativeCalledInitRecording").get(recorder) as AtomicBoolean
         val started = field("nativeCalledStartRecording").get(recorder) as AtomicBoolean
         val cleared = initialised.getAndSet(false)
