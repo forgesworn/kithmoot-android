@@ -1,5 +1,7 @@
 package dev.forgesworn.kithmoot.ui.room
 
+import dev.forgesworn.kithmoot.media.SpeechPause
+
 import android.content.Context
 import android.webkit.WebView
 import androidx.compose.animation.AnimatedVisibility
@@ -230,6 +232,7 @@ fun RoomScreen(
     onLoudspeaker: (Boolean) -> Unit = {},
     /** Moves the person's microphone and sound here, together or (a deliberate second choice) one alone. */
     onUseHere: (CallRoleChoice) -> Unit = {},
+    onShowCameraAnyway: () -> Unit = {},
     onCallDiagnostics: (() -> Unit)? = null,
     onLeaveCall: () -> Unit = {},
     onJoinCall: () -> Unit = {},
@@ -366,6 +369,7 @@ fun RoomScreen(
         onMirrorSelf = onMirrorSelf,
         onLoudspeaker = onLoudspeaker,
         onUseHere = onUseHere,
+        onShowCameraAnyway = onShowCameraAnyway,
         onCallDiagnostics = onCallDiagnostics,
         onOpenSettings = onOpenSettings,
         onLeaveCall = onLeaveCall,
@@ -472,6 +476,7 @@ private class RoomScreenActions(
     val onMirrorSelf: (Boolean) -> Unit,
     val onLoudspeaker: (Boolean) -> Unit,
     val onUseHere: (CallRoleChoice) -> Unit,
+    val onShowCameraAnyway: () -> Unit,
     val onCallDiagnostics: (() -> Unit)?,
     val onOpenSettings: ((dev.forgesworn.kithmoot.ui.settings.SettingsPage) -> Unit)?,
     val onLeaveCall: () -> Unit,
@@ -1314,7 +1319,7 @@ private fun RoomScreenContent(
                                 .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics) }
+                        ) { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics, actions.onShowCameraAnyway) }
                     } else CallView(
                         state = state,
                         videos = videos,
@@ -1330,7 +1335,7 @@ private fun RoomScreenContent(
                         audioActivity = audioActivity,
                         audioStage = audioStage,
                         microphoneGate = microphoneGate.takeIf { state.onCall },
-                        notices = { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics) },
+                        notices = { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics, actions.onShowCameraAnyway) },
                     )
                     AgentsAsk(Modifier.align(Alignment.BottomCenter).padding(12.dp))
 
@@ -1497,7 +1502,22 @@ private fun relayLine(state: RoomState): String = when {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun CallStatusNotices(state: RoomState, onUseHere: (CallRoleChoice) -> Unit, onDiagnostics: (() -> Unit)?) {
+internal fun CallStatusNotices(state: RoomState, onUseHere: (CallRoleChoice) -> Unit, onDiagnostics: (() -> Unit)?,
+    onShowCameraAnyway: () -> Unit = {}) {
+    if (state.mediaRunning && state.onCall && state.cameraOn && state.micOn && !state.micMuted) state.speechPause?.let { reason ->
+        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(when (reason) {
+                    SpeechPause.CONNECTION -> "Your video is paused on weak connections to keep your voice clear."
+                    SpeechPause.DEVICE -> "This phone is busy. Your video will resume when it catches up."
+                    SpeechPause.UPLINK -> "Your video is paused to keep your voice clear on this connection."
+                }, Modifier.align(Alignment.CenterVertically).semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = onShowCameraAnyway) { Text("Show camera anyway") }
+            }
+        }
+    }
     state.mediaFault?.let { FaultPanel(it, onDiagnostics) }
     val audioElsewhere = callAudioElsewhereLine(state.listeningHere, state.onCall && state.micElsewhere)
     if (state.mediaRunning && state.onCall && state.callSoundOff) Surface(

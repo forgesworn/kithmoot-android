@@ -595,6 +595,7 @@ data class StartState(
     val mirrorSelf: Boolean = true,
     /** Settings › Privacy › Hide my IP address on calls: calls go through the relay only. Device-wide, off by default. */
     val hideIpOnCalls: Boolean = false,
+    val prioritiseSpeech: Boolean = true,
     /** Settings › Privacy › Confirm when messages reach this device: delivery receipts. Device-wide, on by default. */
     val sendDeliveryReceipts: Boolean = true,
     /** Settings › Privacy › Where files go: this device's choice, and where a file picked now would go. */
@@ -606,6 +607,7 @@ internal const val DEFAULT_TURN_REFRESH_MS = 40 * 60 * 1000L
 
 /** The display preference behind [StartState.hideIpOnCalls]. */
 internal const val HIDE_IP_ON_CALLS = "hideIpOnCalls"
+private const val PRIORITISE_SPEECH = "prioritiseSpeech"
 
 /** The display preference behind [StartState.sendDeliveryReceipts]: the web's `kithmoot.delivery-receipts.v1`. */
 internal const val SEND_DELIVERY_RECEIPTS = "sendDeliveryReceipts"
@@ -871,6 +873,7 @@ data class RoomState(
      */
     val micMuted: Boolean = false,
     val cameraOn: Boolean = false,
+    val speechPause: dev.forgesworn.kithmoot.media.SpeechPause? = null,
     val screenOn: Boolean = false,
     /** The room's authority has the call in meeting mode: only its speakers
      *  can talk or show video. See protocol/Meeting.kt. */
@@ -1567,6 +1570,7 @@ class RoomViewModel @JvmOverloads constructor(
                 publicProfiles = networkPolicy.allowsNostr && preferences.getBoolean("publicProfiles", true),
                 mirrorSelf = preferences.getBoolean(MIRROR_SELF, true),
                 hideIpOnCalls = preferences.getBoolean(HIDE_IP_ON_CALLS, false),
+                prioritiseSpeech = preferences.getBoolean(PRIORITISE_SPEECH, true),
                 sendDeliveryReceipts = preferences.getBoolean(SEND_DELIVERY_RECEIPTS, true),
                 // A stored choice of ForgeSworn's storage is removed once, here, and the notice says why.
                 files = application.getSharedPreferences(MEDIA_STORAGE_PREFERENCES, android.content.Context.MODE_PRIVATE)
@@ -9166,6 +9170,7 @@ class RoomViewModel @JvmOverloads constructor(
                         if (session !== live || engine != null) return@synchronized false
                         Log.i(JOIN_LOG, "media built in ${android.os.SystemClock.elapsedRealtime() - begun}ms")
                         media.microphoneGate = microphoneGate
+                        media.prioritiseSpeech(display.getBoolean(PRIORITISE_SPEECH, true))
                         engine = media
                         iceSelector?.attach { servers -> media.updateIceServers(servers) }
                         if (media.localMedia.usesFrontCamera() != diagnosticCameraFront) media.localMedia.switchCamera()
@@ -9224,6 +9229,11 @@ class RoomViewModel @JvmOverloads constructor(
                 }
             }
             launch { media.connections.collect { connections -> _room.update { if (session === live) it.copy(mediaConnections = connections) else it } } }
+            launch {
+                media.speechPause.collect { pause ->
+                    _room.update { if (session === live && engine === media) it.copy(speechPause = pause) else it }
+                }
+            }
             launch { dev.forgesworn.kithmoot.ui.room.stuckLinks(media.connections).collect { stuck -> _room.update { if (session === live) it.copy(mediaStuck = stuck) else it } } }
             launch {
                 media.speakingGain = { device ->
@@ -11592,6 +11602,16 @@ class RoomViewModel @JvmOverloads constructor(
      *  silence: the join is remembered, and the person is told it is coming. */
     private fun noteIfJoinPending() {
         if (_room.value.callJoinPending) note(mediaMissing())
+    }
+
+    fun setPrioritiseSpeech(on: Boolean) {
+        display.edit().putBoolean(PRIORITISE_SPEECH, on).apply()
+        _start.update { it.copy(prioritiseSpeech = on) }
+        engine?.prioritiseSpeech(on)
+    }
+
+    fun showCameraAnyway() {
+        if (_room.value.speechPause != null) engine?.showCameraAnyway()
     }
 
     fun toggleCamera() = act {

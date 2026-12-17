@@ -52,6 +52,18 @@ class CallsPageUiTest {
 
     private val view = CallPathWords.view(CallPathFacts(builtInRow = "Off", nowMs = 0))
 
+    @Test fun speechPriorityDefaultsOnAndCanBeTurnedOff() {
+        var selected: Boolean? = null
+        compose.setContent {
+            MaterialTheme {
+                CallsPage(view, hideIpOnCalls = false, onHideIpOnCalls = {}, publicShown = true,
+                    onPrioritiseSpeech = { selected = it }, onOpen = {})
+            }
+        }
+        compose.onNodeWithText("Prioritise speech").assertHasClickAction().performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(false, selected) }
+    }
+
     @Test fun summaryHeadIsAPoliteLiveRegionHeading() {
         compose.setContent { MaterialTheme { CallsPage(view, hideIpOnCalls = false, onHideIpOnCalls = {}, publicShown = true, onOpen = {}) } }
         compose.onNodeWithText("Direct only")

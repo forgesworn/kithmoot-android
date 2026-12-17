@@ -32,6 +32,23 @@ import org.junit.Test
 class CallDiagnosticsEntryTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun showCameraAnywayIsVisibleOnlyWhileProtectingLiveSpeech() {
+        var state by mutableStateOf(RoomState(onCall = true, mediaRunning = true, micOn = true, cameraOn = true,
+            speechPause = dev.forgesworn.kithmoot.media.SpeechPause.CONNECTION))
+        var overrides = 0
+        compose.setContent {
+            KithMootTheme {
+                Column { CallStatusNotices(state, {}, null) { overrides++ } }
+            }
+        }
+        val show = compose.onNodeWithText("Show camera anyway")
+        show.assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(1, overrides); state = state.copy(micMuted = true) }
+        show.assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(micMuted = false, cameraOn = false) }
+        show.assertDoesNotExist()
+    }
+
     @Test fun diagnosticsRemainsAvailableWhenAStalledCallFails() {
         var state by mutableStateOf(RoomState(
             onCall = true, callHasRelay = true, mediaRunning = true, listeningHere = true,
