@@ -9608,6 +9608,10 @@ class RoomViewModel @JvmOverloads constructor(
         val room = mutableListOf(state.nodeHosted?.let { "KithMoot room node · ${it.host}" } ?: "Room messaging relays")
         room += "Connected relays: ${state.relaysUp} of ${state.relaysTotal}"
         room += relayUrls.mapNotNull { runCatching { java.net.URI(it).host }.getOrNull() }.distinct().map { "Configured · $it" }
+        // Counts only: whether scheduled call relay login renewals kept connections.
+        media?.nodeRotationCounts()?.let { (kept, replaced) ->
+            room += "Call relay login renewals: $kept kept the connection · $replaced replaced it"
+        }
         val observed = media?.callConnections().orEmpty()
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         check(session === live && engine === media) { "Call changed" }

@@ -186,21 +186,39 @@ class WebRtcEngine(
     }
 
     /** Node TURN allocations must be replaced, not restarted under an old
-     * username. A scoped repair leaves healthy peers on their original lease. */
+     * username. A scoped repair leaves healthy peers on their original lease.
+     * Only the rotation timer's own renewal ([scheduled]) may keep a healthy
+     * link: it rotates that link's login in place and must prove the move
+     * (see [NodeRotationProof]); every other link is replaced as before. */
     internal suspend fun replaceNodePeers(fresh: List<PeerConnection.IceServer>, peers: Set<String>?, graceMillis: Long,
-        stillCurrent: () -> Boolean) =
+        scheduled: Boolean, stillCurrent: () -> Boolean) =
         kotlinx.coroutines.withContext(MediaDispatcher) {
             if (!stillCurrent()) return@withContext
             require(nodeLease != null)
             assertNodeConfiguration(fresh)
             iceServers = fresh
+            // Fixed now, for the login just installed: a later per-pair mint
+            // must not lend a link rotated here its own deadline.
+            val freshDeadline = System.nanoTime() + nodeLease.remainingMillis() * 1_000_000
             val replacing = synchronized(lock) { links.snapshot().filter { peers == null || it.first in peers } }
             for ((device, current) in replacing) {
                 if (!stillCurrent()) break
                 if (!links.isCurrent(device, current)) continue
+                if (scheduled && peers == null && current.rotateInPlace(fresh, freshDeadline, stillCurrent)) continue
                 rebuildLink(device, nextGeneration(current.link.generation, current.link.lastRemoteGeneration), true, graceMillis)
             }
         }
+
+    // An engine whose statistics name the selected relay candidate without
+    // its ufrag can never prove an in-place rotation. After the first such
+    // link it replaces every link at renewal, as before.
+    @Volatile private var nodeRotationUnprovable = false
+    private val nodeRotatedInPlace = java.util.concurrent.atomic.AtomicInteger()
+    private val nodeRotationFallbacks = java.util.concurrent.atomic.AtomicInteger()
+
+    /** Scheduled login renewals proven on a kept link, and kept links that
+     *  were replaced instead. Counts only, in memory; null outside node calls. */
+    internal fun nodeRotationCounts(): Pair<Int, Int>? = nodeLease?.let { nodeRotatedInPlace.get() to nodeRotationFallbacks.get() }
 
     internal var onNodeRecovery: ((String) -> Unit)? = null
 
@@ -828,11 +846,11 @@ class WebRtcEngine(
      * offer the far end is still retransmitting: the new link answers that,
      * rather than opening a generation of its own and glaring with it.
      */
-    private fun rebuildLink(device: String, gen: Long, open: Boolean, graceMillis: Long = 20_000) {
+    private fun rebuildLink(device: String, gen: Long, open: Boolean, graceMillis: Long = 20_000, expected: ManagedLink? = null) {
         val connected = _connections.value[device] == "connected"
         val old = synchronized(lock) {
             val current = links[device]
-            if (!callActive || current == null) return
+            if (!callActive || current == null || expected != null && current !== expected) return
             links.remove(device)
             current.legacyRecovery.replaced()
             links.put(device, openLink(device, gen, open, profileTwo = current.profileTwo, legacyRecovery = current.legacyRecovery))
@@ -1180,8 +1198,118 @@ class WebRtcEngine(
             (links.values() + retiring.snapshot().map { it.second }).any { other ->
                 other !== this && !other.closed && other.connected && other.nodeRoute == nodeRoute
             }
-        private val nodeDeadline = nodeLease?.let { System.nanoTime() + it.remainingMillis() * 1_000_000 }
+        // The end of the login this connection's allocation was made with.
+        // Moved only when an in-place rotation passes its re-check.
+        @Volatile private var nodeDeadline: Long? = nodeLease?.let { System.nanoTime() + it.remainingMillis() * 1_000_000 }
         fun remainingNodeMillis(): Long = nodeDeadline?.let { ((it - System.nanoTime()) / 1_000_000).coerceAtLeast(0) } ?: 0
+        // Set once this link has asked the node call for a per-pair repair,
+        // which always replaces it: a rotation in place waits for that.
+        @Volatile private var nodeRecoveryAsked = false
+        @Volatile private var rotation: Job? = null
+
+        /**
+         * Install a scheduled renewal's login on this live connection, restart
+         * ICE through the pair's protocol and prove the move, detached from the
+         * renewal. False when the link should be replaced instead, as every
+         * renewal did before.
+         */
+        fun rotateInPlace(fresh: List<PeerConnection.IceServer>, freshDeadline: Long, stillCurrent: () -> Boolean): Boolean {
+            val lease = nodeLease ?: return false
+            // A link keeps its route for its life (`nodeRoute` feeds its
+            // gathering fallback), so a moved route still means a new link.
+            if (nodeRotationUnprovable || closed || !connected || nodeRecoveryAsked || rotation?.isCompleted == false
+                || !::link.isInitialized || !links.isCurrent(device, this)
+                || fresh.singleOrNull()?.urls?.singleOrNull() != nodeRoute) return false
+            val window = rotationWindow(remainingNodeMillis()) ?: return false
+            val installed = synchronized(statsLock) {
+                if (closed) return false
+                val peer = connection ?: return false
+                if (peer.signalingState() != PeerConnection.SignalingState.STABLE
+                    || localUfrag(peer.localDescription?.description) == null) return false
+                // A connection that refuses the new login is replaced, not closed.
+                if (!runCatching { peer.setConfiguration(rtcConfiguration(fresh)) }.getOrDefault(false)) return false
+                // Recorded after the new login is in place: any later local ICE
+                // generation, ours or one answering the far end, gathers with it.
+                localUfrag(peer.localDescription?.description)
+            }
+            // The restart can briefly disconnect this transport. Treat that as
+            // part of this episode rather than mint again; proof or the next
+            // `connected` ends it, and a failed proof replaces the link.
+            recoveryRequested = true
+            val clock = { System.nanoTime() / 1_000_000 }
+            val proof = NodeRotationProof(window, installed, clock() + remainingNodeMillis(), clock,
+                current = { !closed && callActive && lease.permitted() && links.isCurrent(device, this) },
+                superseded = { !stillCurrent() },
+                paused = { nodeRecoveryAsked },
+                selected = { withTimeoutOrNull(ROTATION_POLL_MS) { selectedLocalCandidate() } },
+                currentUfrag = { localUfrag(handle?.localDescription()?.sdp) },
+            )
+            // The pair's own restart: profile 2 signals it and defers while an
+            // offer is outstanding; profile 1 takes its usual offer path.
+            engineScope.launch(MediaDispatcher) {
+                try { link.restartIce() }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { /* Unproven, so it is replaced. */ }
+            }
+            val job = engineScope.launch(MediaDispatcher, start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                val end = try {
+                    proof.track {
+                        nodeRotatedInPlace.incrementAndGet()
+                        // The transport may never have left `connected`: end the
+                        // episode here so a later network change is repaired.
+                        if (connected) recoveryRequested = false
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { RotationEnd.REPLACE }
+                if (proof.unprovable) nodeRotationUnprovable = true
+                finishRotation(end, freshDeadline)
+            }
+            rotation = job
+            job.start()
+            return true
+        }
+
+        private fun finishRotation(end: RotationEnd, freshDeadline: Long) {
+            when (end) {
+                // A transport that is down at the re-check gets a new link
+                // rather than a longer life on this one.
+                RotationEnd.KEPT -> if (connected) nodeDeadline = freshDeadline else replaceAfterRotation()
+                RotationEnd.REPLACE -> replaceAfterRotation()
+                RotationEnd.LEFT -> Unit
+            }
+        }
+
+        /**
+         * Replace this link alone, with the login the scheduled renewal has
+         * just installed: `openLink` takes it from the lease, as
+         * `replaceNodePeers` already did for every other link. Asking the node
+         * call instead would mint yet another login first: that waits behind
+         * the renewal's five-second pause, spends another allocation under the
+         * node's per-login cap, and can fail, leaving this link on the old
+         * login near its end. The fresh one has minutes left.
+         */
+        private fun replaceAfterRotation() {
+            if (closed || nodeLease?.permitted() != true || !links.isCurrent(device, this)) return
+            nodeRotationFallbacks.incrementAndGet()
+            rebuildLink(device, nextGeneration(link.generation, link.lastRemoteGeneration), true, expected = this)
+        }
+
+        /** The selected pair's local candidate, read only for a rotation's
+         *  proof. Null when there is no connection or no selected pair. */
+        private suspend fun selectedLocalCandidate(): SelectedLocal? = suspendCancellableCoroutine { continuation ->
+            val started = synchronized(statsLock) {
+                val pc = connection
+                !closed && pc != null && runCatching {
+                    pc.getStats { report ->
+                        val selected = if (closed) null else runCatching {
+                            selectedLocal(report.statsMap.values.map { CallRouteStat(it.id, it.type, it.members) })
+                        }.getOrNull()
+                        if (continuation.isActive) continuation.resume(selected)
+                    }
+                }.isSuccess
+            }
+            if (!started && continuation.isActive) continuation.resume(null)
+        }
 
         fun refreshIce(servers: List<PeerConnection.IceServer>) {
             synchronized(statsLock) {
@@ -1466,6 +1594,7 @@ class WebRtcEngine(
 
         /** Ask the node call for a fresh lease and a rebuild, and say why. */
         private fun askNodeRecovery(reason: String) {
+            nodeRecoveryAsked = true
             traceNodeRepair("reason", reason)
             Log.i("KithMootMedia", "node recovery asked peer=${device.take(8)} reason=$reason")
             onNodeRecovery?.invoke(device)
@@ -1761,6 +1890,7 @@ class WebRtcEngine(
 
         fun close() {
             synchronized(statsLock) { if (closed) return; closed = true }
+            rotation?.cancel()
             activity.close()
             gathering?.close()
             senders.clear()
