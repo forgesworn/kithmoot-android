@@ -31,7 +31,10 @@ class UpdateFlowTest {
 
     private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).toHex()
 
-    private fun manifest(versionCode: Long = 80, applicationId: String = id, bytes: Long = apk.size.toLong(), sha: String = sha256(apk), releaseNotes: String? = null) = """
+    private fun manifest(
+        versionCode: Long = 80, applicationId: String = id, bytes: Long = apk.size.toLong(), sha: String = sha256(apk), releaseNotes: String? = null,
+        published: String? = null, applyWhenIdle: String? = null,
+    ) = """
         {
           "schemaVersion": 1,
           "channel": "production",
@@ -40,7 +43,7 @@ class UpdateFlowTest {
           "versionCode": $versionCode,
           "apkBytes": $bytes,
           "apkSha256": "$sha",
-          "downloadFilename": "kithmoot-0.7.0-production.apk"${releaseNotes?.let { ",\n  \"releaseNotes\": $it" } ?: ""}
+          "downloadFilename": "kithmoot-0.7.0-production.apk"${releaseNotes?.let { ",\n  \"releaseNotes\": $it" } ?: ""}${published?.let { ",\n  \"published\": \"$it\"" } ?: ""}${applyWhenIdle?.let { ",\n  \"applyWhenIdle\": $it" } ?: ""}
         }
     """.trimIndent().encodeToByteArray()
 
@@ -185,6 +188,78 @@ class UpdateFlowTest {
         assertFailsWith<IllegalStateException> { zapstore.download(offered.update, dir) }
         assertEquals(listOf(manifestUrl, "$manifestUrl.sig"), net.requested)
         assertFalse(dir.exists())
+    }
+
+    private val publishedAt = "2026-12-18T10:00:00.000Z"
+    private val publishedMs = java.time.Instant.parse(publishedAt).toEpochMilli()
+    private val oldEnough = publishedMs + UpdateManifest.SOAK_MS
+    private fun flagged(versionCode: Long = 80, sha: String = sha256(apk), published: String? = publishedAt, flag: String? = "true") =
+        manifest(versionCode = versionCode, sha = sha, published = published, applyWhenIdle = flag)
+
+    private suspend fun staged(manifest: ByteArray = flagged()) = (flow(network(manifest)).check() as UpdateFlow.Check.Offered).update
+
+    @Test
+    fun aFlaggedManifestIsOfferedWithItsPublishedTime() = runTest {
+        val update = staged()
+        assertEquals(publishedMs, update.published)
+        assertTrue(update.applyWhenIdle)
+    }
+
+    @Test
+    fun aFieldChangedAfterSigningIsRefused() = runTest {
+        val signed = flagged(flag = "false")
+        val net = network(flagged(flag = "true"), signature = sign(signed))
+        assertFailsWith<UpdateUnverified> { flow(net).check() }
+        val earlier = network(flagged(published = "2026-12-01T10:00:00.000Z"), signature = sign(signed))
+        assertFailsWith<UpdateUnverified> { flow(earlier).check() }
+        assertEquals(listOf(manifestUrl, "$manifestUrl.sig"), net.requested)
+    }
+
+    @Test
+    fun theSameFlaggedReleaseProceedsOnceItIsADayOld() = runTest {
+        val staged = staged()
+        val net = network(flagged())
+        assertEquals(UpdateFlow.Confirmation.Proceed, flow(net).confirmAutomatic(staged, oldEnough))
+        assertEquals(UpdateFlow.Confirmation.NoticeOnly, flow(net).confirmAutomatic(staged, oldEnough - 1))
+    }
+
+    @Test
+    fun aFlagRemovedFromAReSignedManifestFallsBackToTheNotice() = runTest {
+        val staged = staged()
+        assertEquals(UpdateFlow.Confirmation.NoticeOnly, flow(network(flagged(flag = null))).confirmAutomatic(staged, oldEnough + 1000))
+        assertEquals(UpdateFlow.Confirmation.NoticeOnly, flow(network(flagged(flag = "false"))).confirmAutomatic(staged, oldEnough + 1000))
+        assertEquals(UpdateFlow.Confirmation.NoticeOnly, flow(network(flagged(published = null))).confirmAutomatic(staged, oldEnough + 1000))
+    }
+
+    @Test
+    fun aManifestMovedToANewerVersionIsAMoveNotAProceed() = runTest {
+        val staged = staged()
+        val moved = flow(network(flagged(versionCode = 81))).confirmAutomatic(staged, oldEnough + 1000)
+        assertEquals(81L, ((moved as UpdateFlow.Confirmation.Moved).now as UpdateFlow.Check.Offered).update.versionCode)
+    }
+
+    @Test
+    fun aManifestPulledBackToTheInstalledOrAnOlderVersionIsAMove() = runTest {
+        val staged = staged()
+        val moved = flow(network(flagged(versionCode = 76))).confirmAutomatic(staged, oldEnough + 1000)
+        assertEquals(UpdateFlow.Confirmation.Moved(UpdateFlow.Check.Current), moved)
+        val older = flow(network(flagged(versionCode = 78))).confirmAutomatic(staged, oldEnough + 1000)
+        assertEquals(78L, ((older as UpdateFlow.Confirmation.Moved).now as UpdateFlow.Check.Offered).update.versionCode)
+    }
+
+    @Test
+    fun aReSignedReleaseUnderTheSameNumberButAnotherChecksumIsAMove() = runTest {
+        val staged = staged()
+        val moved = flow(network(flagged(sha = "ee".repeat(32)))).confirmAutomatic(staged, oldEnough + 1000)
+        assertTrue(moved is UpdateFlow.Confirmation.Moved)
+    }
+
+    @Test
+    fun theConfirmationFailsClosed() = runTest {
+        val staged = staged()
+        val unsigned = network(flagged(flag = "true"), signature = sign(flagged(flag = "false")))
+        assertFailsWith<UpdateUnverified> { flow(unsigned).confirmAutomatic(staged, oldEnough + 1000) }
+        assertFailsWith<IOException> { flow(FakeNetwork(emptyMap())).confirmAutomatic(staged, oldEnough + 1000) }
     }
 
     private val update = UpdateManifest.AndroidUpdate("0.7.0", 80, 2000, "cd".repeat(32), "k.apk", certificateSha256 = "aa".repeat(32))
