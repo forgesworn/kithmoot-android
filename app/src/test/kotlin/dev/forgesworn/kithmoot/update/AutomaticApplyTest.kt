@@ -69,13 +69,28 @@ class AutomaticApplyTest {
         assertFalse(AutomaticApply.snoozed(now + AutomaticApply.SNOOZE_MS + 1, now))
     }
 
+    private val ours = "dev.forgesworn.kithmoot"
+
     @Test
-    fun silentInstallNeedsNoUpdateOwnerOrOurselves() {
-        val ours = "dev.forgesworn.kithmoot"
-        assertTrue(AutomaticApply.silentInstallAllowed(null, ours))
-        assertTrue(AutomaticApply.silentInstallAllowed(ours, ours))
-        assertFalse(AutomaticApply.silentInstallAllowed("dev.zapstore.app", ours))
-        assertFalse(AutomaticApply.silentInstallAllowed("com.android.vending", ours))
+    fun silentInstallNeedsUsAsInstallerOfRecord() {
+        assertTrue(AutomaticApply.silentInstallAllowed(installer = ours, updateOwner = null, ourPackage = ours))
+        assertTrue(AutomaticApply.silentInstallAllowed(installer = ours, updateOwner = ours, ourPackage = ours))
+    }
+
+    @Test
+    fun theFirstUpdateAfterABrowserOrFileManagerInstallAlwaysAsks() {
+        assertFalse(AutomaticApply.silentInstallAllowed(installer = "com.android.chrome", updateOwner = null, ourPackage = ours))
+        assertFalse(AutomaticApply.silentInstallAllowed(installer = "com.google.android.documentsui", updateOwner = null, ourPackage = ours))
+    }
+
+    @Test
+    fun noRecordedInstallerAsks() {
+        assertFalse(AutomaticApply.silentInstallAllowed(installer = null, updateOwner = null, ourPackage = ours))
+    }
+
+    @Test
+    fun anotherUpdateOwnerAsksEvenWhenWeAreTheInstaller() {
+        assertFalse(AutomaticApply.silentInstallAllowed(installer = ours, updateOwner = "dev.zapstore.app", ourPackage = ours))
     }
 
     @Test

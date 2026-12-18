@@ -486,12 +486,11 @@ class AppUpdates(private val app: Application) {
         prefs.edit().apply { if (versionCode == null) remove(KEY_AUTO_INSTALL) else putLong(KEY_AUTO_INSTALL, versionCode) }.commit()
     }
 
-    /** Whether Android may install without asking: nobody else owns this app's updates. */
+    /** Whether Android may install without asking: this app is its own installer of record and nobody else owns its updates. */
     private fun silentInstall(): Boolean {
-        val owner = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            runCatching { app.packageManager.getInstallSourceInfo(app.packageName).updateOwnerPackageName }.getOrNull()
-        } else null
-        return AutomaticApply.silentInstallAllowed(owner, app.packageName)
+        val source = runCatching { app.packageManager.getInstallSourceInfo(app.packageName) }.getOrNull() ?: return false
+        val owner = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) source.updateOwnerPackageName else null
+        return AutomaticApply.silentInstallAllowed(source.installingPackageName, owner, app.packageName)
     }
 
     /** Shows the installer's held confirmation if there is one. True when it did. */
@@ -617,8 +616,8 @@ class AppUpdates(private val app: Application) {
             setAppPackageName(app.packageName)
             setSize(file.length())
             setInstallReason(PackageManager.INSTALL_REASON_USER)
-            // Android installs without asking only for an updater whose app nobody else owns the updates of, and
-            // only with UPDATE_PACKAGES_WITHOUT_USER_ACTION declared. Otherwise it asks, and the confirmation
+            // Android installs without asking only when this app is its own installer of record and nobody else owns
+            // its updates, and only with UPDATE_PACKAGES_WITHOUT_USER_ACTION declared. Otherwise it asks, and the confirmation
             // is handled below.
             if (silent) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }

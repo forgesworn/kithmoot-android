@@ -64,11 +64,14 @@ object AutomaticApply {
     fun snoozed(untilMs: Long, nowMs: Long): Boolean = untilMs > nowMs && untilMs - nowMs <= SNOOZE_MS
 
     /**
-     * Android may skip the confirmation only for an app that updates itself or
-     * whose installer owns its updates: no update owner recorded, or this app.
-     * A copy another store owns always asks.
+     * Android may skip the confirmation only when this app installed itself:
+     * the installer of record is this app (so the first update after a
+     * browser or file-manager install always asks) and nobody else owns its
+     * updates (no update owner recorded, or this app). Anything else keeps
+     * Android's default prompt.
      */
-    fun silentInstallAllowed(updateOwner: String?, ourPackage: String): Boolean = updateOwner == null || updateOwner == ourPackage
+    fun silentInstallAllowed(installer: String?, updateOwner: String?, ourPackage: String): Boolean =
+        installer == ourPackage && (updateOwner == null || updateOwner == ourPackage)
 }
 
 /**
