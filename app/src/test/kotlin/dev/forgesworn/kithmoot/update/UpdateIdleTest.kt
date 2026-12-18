@@ -1,6 +1,10 @@
 package dev.forgesworn.kithmoot.update
 
 import dev.forgesworn.kithmoot.callrelay.RelayPhase
+import dev.forgesworn.kithmoot.session.ChatArtwork
+import dev.forgesworn.kithmoot.session.ChatAttachment
+import dev.forgesworn.kithmoot.session.WaitingFile
+import dev.forgesworn.kithmoot.ui.RoomState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -88,5 +92,28 @@ class UpdateIdleTest {
     @Test
     fun aRelayThatHasNeverReportedDoesNotBlock() {
         assertFalse(relayBlocks(null, wanted = false))
+    }
+
+    @Test
+    fun aRoomScreenWithNothingUnfinishedIsIdle() {
+        // Being in a room is not busy: an empty composer, nothing staged, nothing sending.
+        assertFalse(roomHasUnfinishedWork(RoomState(), typed = false))
+        val gate = IdleGate()
+        val composer = Any()
+        gate.report(composer, if (roomHasUnfinishedWork(RoomState(), typed = false)) setOf(Busy.COMPOSER) else emptySet())
+        assertTrue(gate.isIdle)
+    }
+
+    @Test
+    fun eachUnfinishedThingInARoomIsBusy() {
+        val empty = RoomState()
+        assertTrue(roomHasUnfinishedWork(empty, typed = true))
+        assertTrue(roomHasUnfinishedWork(empty.copy(chatSending = true), typed = false))
+        assertTrue(roomHasUnfinishedWork(empty.copy(mediaBusy = true), typed = false))
+        assertTrue(roomHasUnfinishedWork(empty.copy(recordingUploadRunning = true), typed = false))
+        assertTrue(roomHasUnfinishedWork(empty.copy(fileUploadRunning = true), typed = false))
+        assertTrue(roomHasUnfinishedWork(empty.copy(chatAttachments = listOf(ChatAttachment("https://x/y", "ab".repeat(32), "cd".repeat(32)))), typed = false))
+        assertTrue(roomHasUnfinishedWork(empty.copy(chatArtwork = listOf(ChatArtwork("p", "i", "k", "ab".repeat(32), "l"))), typed = false))
+        assertTrue(roomHasUnfinishedWork(empty.copy(waitingFiles = listOf(WaitingFile("ab".repeat(32), "f", "w"))), typed = false))
     }
 }

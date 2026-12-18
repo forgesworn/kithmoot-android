@@ -75,11 +75,6 @@ fun UpdateNotice(updates: AppUpdates, modifier: Modifier = Modifier) {
     val dismissed by updates.dismissed.collectAsState()
     val shown = updateNoticeShown(state, dismissed)
     if (!shown) return
-    // The countdown to an automatic install shows here, and Cancel is here: it only runs while this is on screen.
-    DisposableEffect(updates) {
-        updates.setBannerVisible(true)
-        onDispose { updates.setBannerVisible(false) }
-    }
     Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val version = (state as? State.Available)?.versionName ?: (state as? State.Failed)?.versionName
@@ -94,6 +89,68 @@ internal fun updateNoticeShown(state: State, dismissed: String?): Boolean = when
     is State.Downloading, is State.Ready, is State.Installing -> true
     is State.Failed -> state.versionName != null && state.versionName != dismissed
     else -> false
+}
+
+/** Where the countdown is shown: inside a notice that carries it, or in the overlay when none is on screen. */
+internal enum class CountdownSurface { NONE, INLINE, OVERLAY }
+
+internal fun countdownSurface(state: State, counting: Int?, inlineOnScreen: Boolean): CountdownSurface = when {
+    state !is State.Ready || counting == null -> CountdownSurface.NONE
+    inlineOnScreen -> CountdownSurface.INLINE
+    else -> CountdownSurface.OVERLAY
+}
+
+/** "Updating in 10 s", its explanation, and Cancel and Update now: the same wherever it is shown. */
+@Composable
+internal fun CountdownNotice(updates: AppUpdates, versionName: String, counting: Int) {
+    // One announcement when the countdown starts: the description stays the same as the number
+    // changes, so a screen reader is not read a new line every second.
+    Column(
+        Modifier.clearAndSetSemantics {
+            liveRegion = LiveRegionMode.Polite
+            contentDescription = countdownAnnouncement(versionName)
+        },
+    ) {
+        Text(countdownCaption(counting), style = MaterialTheme.typography.titleSmall)
+        Text("KithMoot $versionName installs when you are not using it. Touch the screen to wait.", style = MaterialTheme.typography.bodyMedium)
+    }
+    Actions(null) {
+        TextButton({ updates.cancelCountdown() }, Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
+        Button({ updates.updateNow() }, Modifier.heightIn(min = 48.dp)) { Text("Update now") }
+    }
+}
+
+/**
+ * The countdown over whatever screen the person is on, rooms included: idle
+ * means no call and no unfinished work wherever they are, so the countdown
+ * is not kept to the Chats list. Composed once, at the root of the app. It is
+ * what lets a countdown start at all (see [AppUpdates.setCountdownSurface]),
+ * and it steps aside while a notice that carries the countdown is on screen.
+ */
+@Composable
+fun UpdateCountdownOverlay(updates: AppUpdates, modifier: Modifier = Modifier) {
+    DisposableEffect(updates) {
+        updates.setCountdownSurface(true)
+        onDispose { updates.setCountdownSurface(false) }
+    }
+    val state by updates.state.collectAsState()
+    val seconds by updates.countdown.collectAsState()
+    val inline by updates.inlineCountdown.collectAsState()
+    val counting = seconds ?: return
+    val ready = state as? State.Ready ?: return
+    if (countdownSurface(state, counting, inline) != CountdownSurface.OVERLAY) return
+    Surface(
+        modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        tonalElevation = 6.dp,
+        shadowElevation = 6.dp,
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            CountdownNotice(updates, ready.versionName, counting)
+        }
+    }
 }
 
 @Composable
@@ -178,21 +235,13 @@ private fun UpdateProgress(updates: AppUpdates, state: State, later: (() -> Unit
             val seconds by updates.countdown.collectAsState()
             val counting = seconds
             if (counting != null) {
-                // One announcement when the countdown starts: the description stays the same as the number
-                // changes, so a screen reader is not read a new line every second.
-                Column(
-                    Modifier.clearAndSetSemantics {
-                        liveRegion = LiveRegionMode.Polite
-                        contentDescription = countdownAnnouncement(state.versionName)
-                    },
-                ) {
-                    Text(countdownCaption(counting), style = MaterialTheme.typography.titleSmall)
-                    Text("KithMoot ${state.versionName} installs when you are not using it. Touch the screen to wait.", style = MaterialTheme.typography.bodyMedium)
+                // The overlay over the whole app shows the countdown wherever this is not on screen.
+                val token = remember { Any() }
+                DisposableEffect(updates, token) {
+                    updates.setInlineCountdown(token, true)
+                    onDispose { updates.setInlineCountdown(token, false) }
                 }
-                Actions(null) {
-                    TextButton({ updates.cancelCountdown() }, Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
-                    Button({ updates.updateNow() }, Modifier.heightIn(min = 48.dp)) { Text("Update now") }
-                }
+                CountdownNotice(updates, state.versionName, counting)
             } else {
                 Text("KithMoot ${state.versionName} is ready to install.", style = MaterialTheme.typography.titleSmall, modifier = live)
                 if (callActive) Text("Finish the call to install.", style = MaterialTheme.typography.bodyMedium)

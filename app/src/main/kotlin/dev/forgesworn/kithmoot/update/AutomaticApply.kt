@@ -29,7 +29,7 @@ object AutomaticApply {
         val nowMs: Long,
         val foreground: Boolean,
         /** The update notice, where the countdown shows and can be cancelled, is on screen. */
-        val bannerVisible: Boolean,
+        val surfaceMounted: Boolean,
         /** Epoch milliseconds the last Cancel snoozes until; 0 for none. */
         val snoozedUntilMs: Long,
         /** Version codes this process has already tried to install on its own. */
@@ -50,7 +50,7 @@ object AutomaticApply {
             !i.mayInstallPackages -> "installing apps is not allowed yet"
             snoozed(i.snoozedUntilMs, i.nowMs) -> "cancelled for an hour"
             !i.foreground -> "KithMoot is not on screen"
-            !i.bannerVisible -> "the update notice is not on screen"
+            !i.surfaceMounted -> "no screen is ready to show the countdown"
             i.busy.isNotEmpty() -> "busy: ${i.busy.joinToString { it.name.lowercase() }}"
             else -> null
         }

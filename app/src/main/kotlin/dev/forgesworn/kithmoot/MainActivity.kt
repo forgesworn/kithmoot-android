@@ -27,6 +27,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
@@ -526,6 +527,12 @@ class MainActivity : ComponentActivity() {
                         onOpen = { id -> notificationRoom.value = id },
                         modifier = androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.TopCenter)
                             .statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp))
+                    // The countdown to an automatic install, over whichever screen this is (rooms too): idle means
+                    // no call and no unfinished work, wherever the person is. Below the knocks' strip when they show.
+                    dev.forgesworn.kithmoot.update.UpdateCountdownOverlay(updates,
+                        modifier = (if (away.isEmpty()) androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.TopCenter).statusBarsPadding()
+                            else androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.BottomCenter).navigationBarsPadding())
+                            .padding(horizontal = 12.dp, vertical = 8.dp))
                 }
                 }
               }

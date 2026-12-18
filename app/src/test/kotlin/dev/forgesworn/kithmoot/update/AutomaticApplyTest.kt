@@ -16,7 +16,7 @@ class AutomaticApplyTest {
 
     private val ok = AutomaticApply.Inputs(
         automaticOn = true, directProduction = true, ready = true, update = update(), readyVersionCode = 80, nowMs = now,
-        foreground = true, bannerVisible = true, snoozedUntilMs = 0, attempted = emptySet(), busy = emptySet(), mayInstallPackages = true,
+        foreground = true, surfaceMounted = true, snoozedUntilMs = 0, attempted = emptySet(), busy = emptySet(), mayInstallPackages = true,
     )
 
     @Test
@@ -33,7 +33,7 @@ class AutomaticApplyTest {
         assertNotNull(AutomaticApply.refusal(ok.copy(readyVersionCode = 79)))
         assertNotNull(AutomaticApply.refusal(ok.copy(mayInstallPackages = false)))
         assertNotNull(AutomaticApply.refusal(ok.copy(foreground = false)))
-        assertNotNull(AutomaticApply.refusal(ok.copy(bannerVisible = false)))
+        assertNotNull(AutomaticApply.refusal(ok.copy(surfaceMounted = false)))
         assertEquals("busy: call", AutomaticApply.refusal(ok.copy(busy = setOf(Busy.CALL))))
         for (reason in Busy.entries) assertNotNull(reason.name, AutomaticApply.refusal(ok.copy(busy = setOf(reason))))
     }
@@ -122,5 +122,29 @@ class AutomaticApplyTest {
         countdown.start(0)
         var t = 0L
         repeat(100) { t += 5_000; countdown.touch(t); assertFalse(countdown.expired(t + 1)) }
+    }
+
+    @Test
+    fun theCountdownIsNotKeptToTheChatsList() {
+        // The person is in a room with nothing unfinished: the gate is empty, a screen is mounted, and it counts down.
+        val gate = IdleGate()
+        gate.report(Any(), emptySet())
+        assertNull(AutomaticApply.refusal(ok.copy(busy = gate.busy.value)))
+        // Nothing mounted to show it on any screen means no countdown; the Chats list is not required.
+        assertNotNull(AutomaticApply.refusal(ok.copy(surfaceMounted = false)))
+        // What an open room still holds back is exactly its unfinished work.
+        gate.report(Any(), setOf(Busy.COMPOSER))
+        assertEquals("busy: composer", AutomaticApply.refusal(ok.copy(busy = gate.busy.value)))
+    }
+
+    @Test
+    fun theCountdownShowsInsideANoticeWhenOneIsOnScreenAndOverTheScreenOtherwise() {
+        val ready = AppUpdates.State.Ready("0.7.0")
+        assertEquals(CountdownSurface.OVERLAY, countdownSurface(ready, counting = 10, inlineOnScreen = false))
+        assertEquals(CountdownSurface.INLINE, countdownSurface(ready, counting = 10, inlineOnScreen = true))
+        // No countdown running, or not a verified release waiting: nothing to show.
+        assertEquals(CountdownSurface.NONE, countdownSurface(ready, counting = null, inlineOnScreen = false))
+        assertEquals(CountdownSurface.NONE, countdownSurface(AppUpdates.State.Current, counting = 10, inlineOnScreen = false))
+        assertEquals(CountdownSurface.NONE, countdownSurface(AppUpdates.State.Available("0.7.0", false), counting = 10, inlineOnScreen = false))
     }
 }

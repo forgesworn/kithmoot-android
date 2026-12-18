@@ -133,7 +133,12 @@ class AppUpdates(private val app: Application) {
     private var awaitingPermission = false
 
     private val foregroundFlow = MutableStateFlow(false)
-    private val bannerFlow = MutableStateFlow(false)
+    /** The app-level countdown overlay is composed, so a countdown has somewhere to show on any screen. */
+    private val surfaceFlow = MutableStateFlow(false)
+    private val inlineSources = HashSet<Any>()
+    private val mutableInlineCountdown = MutableStateFlow(false)
+    /** True while a notice that carries the countdown itself is on screen (Chats, Settings): the overlay then stays out of the way. */
+    val inlineCountdown: StateFlow<Boolean> = mutableInlineCountdown.asStateFlow()
     private val snoozeFlow = MutableStateFlow(prefs.getLong(KEY_SNOOZE_UNTIL, 0L))
     private val mutableCountdown = MutableStateFlow<Int?>(null)
     /** Whole seconds left before the update installs on its own, or null when no countdown runs. */
@@ -148,7 +153,7 @@ class AppUpdates(private val app: Application) {
     init {
         // Whether a countdown may run is decided afresh whenever anything it depends on changes.
         scope.launch {
-            merge(mutableState.map { }, idle.busy.map { }, mutableAutomatic.map { }, foregroundFlow.map { }, bannerFlow.map { }, snoozeFlow.map { })
+            merge(mutableState.map { }, idle.busy.map { }, mutableAutomatic.map { }, foregroundFlow.map { }, surfaceFlow.map { }, snoozeFlow.map { })
                 .collect { evaluate() }
         }
         // The built-in call relay carries other people's calls; replacing the app would cut them. Watched
@@ -350,8 +355,19 @@ class AppUpdates(private val app: Application) {
 
     // --- Installing on its own, when KithMoot is idle -------------------------------------------------
 
-    /** The update notice reports whether it is on screen: the countdown shows there, and can only be cancelled there. */
-    fun setBannerVisible(visible: Boolean) { bannerFlow.value = visible }
+    /**
+     * The countdown overlay over the whole app reports whether it is composed. A countdown
+     * only runs while something can show it and offer Cancel, on whichever screen the person is.
+     */
+    fun setCountdownSurface(mounted: Boolean) { surfaceFlow.value = mounted }
+
+    /** A notice that shows the countdown inline reports itself under its own [source], so the overlay does not repeat it. */
+    fun setInlineCountdown(source: Any, mounted: Boolean) {
+        synchronized(inlineSources) {
+            if (mounted) inlineSources.add(source) else inlineSources.remove(source)
+            mutableInlineCountdown.value = inlineSources.isNotEmpty()
+        }
+    }
 
     /** Any touch or key press on KithMoot: the countdown starts again from the full 10 seconds. */
     fun onUserTouch() { countdownClock.touch(SystemClock.elapsedRealtime()) }
@@ -388,7 +404,7 @@ class AppUpdates(private val app: Application) {
             readyVersionCode = offered?.takeIf { it.versionName == ready.versionName }?.versionCode,
             nowMs = System.currentTimeMillis(),
             foreground = foregroundFlow.value,
-            bannerVisible = bannerFlow.value,
+            surfaceMounted = surfaceFlow.value,
             snoozedUntilMs = snoozeFlow.value,
             attempted = attempted,
             busy = idle.busy.value,
@@ -397,7 +413,7 @@ class AppUpdates(private val app: Application) {
     }
 
     /** What must still hold at the last moment before the installer is handed the file. */
-    private fun stillIdle(): Boolean = automatic.value && foregroundFlow.value && bannerFlow.value && idle.busy.value.isEmpty()
+    private fun stillIdle(): Boolean = automatic.value && foregroundFlow.value && surfaceFlow.value && idle.busy.value.isEmpty()
 
     private fun evaluate() {
         val refusal = automaticRefusal()

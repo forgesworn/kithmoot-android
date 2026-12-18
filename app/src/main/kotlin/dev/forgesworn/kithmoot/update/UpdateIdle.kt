@@ -1,6 +1,7 @@
 package dev.forgesworn.kithmoot.update
 
 import androidx.compose.runtime.staticCompositionLocalOf
+import dev.forgesworn.kithmoot.ui.RoomState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -82,6 +83,16 @@ internal fun relayBlocks(phase: dev.forgesworn.kithmoot.callrelay.RelayPhase?, w
         else -> true
     }
 }
+
+/**
+ * Whether an open room holds anything an update would lose: [typed] text in the
+ * composer (this visit's or a saved draft), staged files, artwork, recordings
+ * waiting to be shared, or a send or upload in flight. An open room with none
+ * of these is idle like any other screen: being in a room is not busy.
+ */
+fun roomHasUnfinishedWork(state: RoomState, typed: Boolean): Boolean =
+    typed || state.chatAttachments.isNotEmpty() || state.chatArtwork.isNotEmpty() || state.recordingDrafts.isNotEmpty() ||
+        state.chatSending || state.mediaBusy || state.recordingUploadRunning || state.fileUploadRunning || state.waitingFiles.isNotEmpty()
 
 /** The gate, for the composables that hold a draft. Null in previews and tests, where nothing reports. */
 val LocalUpdateIdle = staticCompositionLocalOf<IdleGate?> { null }

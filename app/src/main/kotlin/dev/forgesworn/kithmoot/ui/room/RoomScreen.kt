@@ -651,8 +651,7 @@ private fun RoomScreenContent(
             chatVisit.draft.value.text.isNotBlank() || state.composerDraft?.value?.text?.isNotBlank() == true
         }
     }
-    val composing = typed || state.chatAttachments.isNotEmpty() || state.chatArtwork.isNotEmpty() || state.recordingDrafts.isNotEmpty() ||
-        state.chatSending || state.mediaBusy || state.recordingUploadRunning || state.fileUploadRunning || state.waitingFiles.isNotEmpty()
+    val composing = dev.forgesworn.kithmoot.update.roomHasUnfinishedWork(state, typed)
     DisposableEffect(updateIdle, composing) {
         updateIdle?.report(composerToken, if (composing) setOf(dev.forgesworn.kithmoot.update.Busy.COMPOSER) else emptySet())
         onDispose { updateIdle?.report(composerToken, emptySet()) }
