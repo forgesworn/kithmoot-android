@@ -18,6 +18,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +48,11 @@ fun UpdateNotice(updates: AppUpdates, modifier: Modifier = Modifier) {
     val dismissed by updates.dismissed.collectAsState()
     val shown = updateNoticeShown(state, dismissed)
     if (!shown) return
+    // The countdown to an automatic install shows here, and Cancel is here: it only runs while this is on screen.
+    DisposableEffect(updates) {
+        updates.setBannerVisible(true)
+        onDispose { updates.setBannerVisible(false) }
+    }
     Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val version = (state as? State.Available)?.versionName ?: (state as? State.Failed)?.versionName
@@ -144,9 +150,29 @@ private fun UpdateProgress(updates: AppUpdates, state: State, later: (() -> Unit
             LinearProgressIndicator({ state.fraction }, Modifier.fillMaxWidth())
         }
         is State.Ready -> {
-            Text("KithMoot ${state.versionName} is ready to install.", style = MaterialTheme.typography.titleSmall, modifier = live)
-            if (callActive) Text("Finish the call to install.", style = MaterialTheme.typography.bodyMedium)
-            Actions(null) { Button({ updates.install() }, Modifier.heightIn(min = 48.dp), enabled = !callActive) { Text("Install") } }
+            val seconds by updates.countdown.collectAsState()
+            val counting = seconds
+            if (counting != null) {
+                // One announcement when the countdown starts: the description stays the same as the number
+                // changes, so a screen reader is not read a new line every second.
+                Column(
+                    Modifier.semantics(mergeDescendants = true) {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription = "KithMoot ${state.versionName} will update in ${AutomaticApply.COUNTDOWN_MS / 1000} seconds. Cancel to stop it."
+                    },
+                ) {
+                    Text("Updating in $counting s", style = MaterialTheme.typography.titleSmall)
+                    Text("KithMoot ${state.versionName} installs when you are not using it. Touch the screen to wait.", style = MaterialTheme.typography.bodyMedium)
+                }
+                Actions(null) {
+                    TextButton({ updates.cancelCountdown() }, Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
+                    Button({ updates.updateNow() }, Modifier.heightIn(min = 48.dp)) { Text("Update now") }
+                }
+            } else {
+                Text("KithMoot ${state.versionName} is ready to install.", style = MaterialTheme.typography.titleSmall, modifier = live)
+                if (callActive) Text("Finish the call to install.", style = MaterialTheme.typography.bodyMedium)
+                Actions(null) { Button({ updates.install() }, Modifier.heightIn(min = 48.dp), enabled = !callActive) { Text("Install") } }
+            }
         }
         is State.Installing -> Text("Installing KithMoot ${state.versionName}…", style = MaterialTheme.typography.titleSmall, modifier = live)
         is State.Failed -> {

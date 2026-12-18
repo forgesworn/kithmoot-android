@@ -220,15 +220,18 @@ class UpdateFlowTest {
         val staged = staged()
         val net = network(flagged())
         assertEquals(UpdateFlow.Confirmation.Proceed, flow(net).confirmAutomatic(staged, oldEnough))
-        assertEquals(UpdateFlow.Confirmation.NoticeOnly, flow(net).confirmAutomatic(staged, oldEnough - 1))
+        assertTrue(flow(net).confirmAutomatic(staged, oldEnough - 1) is UpdateFlow.Confirmation.NoticeOnly)
     }
 
     @Test
     fun aFlagRemovedFromAReSignedManifestFallsBackToTheNotice() = runTest {
         val staged = staged()
-        assertEquals(UpdateFlow.Confirmation.NoticeOnly, flow(network(flagged(flag = null))).confirmAutomatic(staged, oldEnough + 1000))
-        assertEquals(UpdateFlow.Confirmation.NoticeOnly, flow(network(flagged(flag = "false"))).confirmAutomatic(staged, oldEnough + 1000))
-        assertEquals(UpdateFlow.Confirmation.NoticeOnly, flow(network(flagged(published = null))).confirmAutomatic(staged, oldEnough + 1000))
+        for (changed in listOf(flagged(flag = null), flagged(flag = "false"), flagged(published = null))) {
+            val verdict = flow(network(changed)).confirmAutomatic(staged, oldEnough + 1000)
+            assertTrue(verdict is UpdateFlow.Confirmation.NoticeOnly)
+            // What the manifest says now, so the caller stops counting down for this release.
+            assertFalse((verdict as UpdateFlow.Confirmation.NoticeOnly).now.mayApplyAutomatically(oldEnough + 1000))
+        }
     }
 
     @Test

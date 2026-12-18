@@ -563,6 +563,12 @@ class MainActivity : ComponentActivity() {
         answeredOverLock.value = false
     }
 
+    /** Any touch or key press: an update's countdown starts again, so it never finishes under a hand. */
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        (application as KithMootApplication).updates.onUserTouch()
+    }
+
     override fun onStart() {
         super.onStart()
         visible.value = true

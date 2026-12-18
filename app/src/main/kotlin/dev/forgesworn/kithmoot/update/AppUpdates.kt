@@ -31,6 +31,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -118,12 +120,30 @@ class AppUpdates(private val app: Application) {
     private var work: Job? = null
     /** The quiet download of [offered], while it runs: see [startPrefetch]. */
     private var prefetch: Job? = null
-    private var offered: UpdateManifest.AndroidUpdate? = null
-    private var apk: File? = null
+    @Volatile private var offered: UpdateManifest.AndroidUpdate? = null
+    @Volatile private var apk: File? = null
     /** Install was pressed and sent the person to allow installs from KithMoot. */
     private var awaitingPermission = false
 
+    private val foregroundFlow = MutableStateFlow(false)
+    private val bannerFlow = MutableStateFlow(false)
+    private val snoozeFlow = MutableStateFlow(prefs.getLong(KEY_SNOOZE_UNTIL, 0L))
+    private val mutableCountdown = MutableStateFlow<Int?>(null)
+    /** Whole seconds left before the update installs on its own, or null when no countdown runs. */
+    val countdown: StateFlow<Int?> = mutableCountdown.asStateFlow()
+    private val countdownClock = Countdown()
+    private var countdownJob: Job? = null
+    /** Releases this process has already tried to install on its own: one attempt each, then the notice only. */
+    private val attempted = HashSet<Long>()
+    /** The installer's confirmation, held until KithMoot is on screen: see [onInstallStatus]. */
+    private var pendingConfirm: Intent? = null
+
     init {
+        // Whether a countdown may run is decided afresh whenever anything it depends on changes.
+        scope.launch {
+            merge(mutableState.map { }, idle.busy.map { }, mutableAutomatic.map { }, foregroundFlow.map { }, bannerFlow.map { }, snoozeFlow.map { })
+                .collect { evaluate() }
+        }
         // The built-in call relay carries other people's calls; replacing the app would cut them. Watched
         // from the start, since the connection to its process is only made when something asks for it.
         scope.launch {
@@ -147,14 +167,12 @@ class AppUpdates(private val app: Application) {
         prefs.edit().putBoolean(KEY_AUTOMATIC, on).apply()
         mutableAutomatic.value = on
         if (!on) prefetch?.cancel()
-        onForeground(foreground)
+        onForeground(foregroundFlow.value)
     }
-
-    private var foreground = false
 
     /** MainActivity's visibility: checks run only while KithMoot is on screen. */
     fun onForeground(shown: Boolean) {
-        foreground = shown
+        foregroundFlow.value = shown
         loop?.cancel()
         loop = null
         if (!shown) return
@@ -162,9 +180,11 @@ class AppUpdates(private val app: Application) {
             awaitingPermission = false
             install()
         }
+        // The installer's confirmation waited for the screen: show it now.
+        val confirming = showPendingConfirm()
         // Back from the installer's confirmation without an answer from it:
         // the verified file is still there, so Install works again.
-        (mutableState.value as? State.Installing)?.let { if (apk?.isFile == true) mutableState.value = State.Ready(it.versionName) }
+        if (!confirming && work?.isActive != true) (mutableState.value as? State.Installing)?.let { if (apk?.isFile == true) mutableState.value = State.Ready(it.versionName) }
         if (!automatic.value) return
         loop = scope.launch {
             var returning = true
@@ -319,6 +339,167 @@ class AppUpdates(private val app: Application) {
 
     fun dismiss(versionName: String) { mutableDismissed.value = versionName }
 
+    // --- Installing on its own, when KithMoot is idle -------------------------------------------------
+
+    /** The update notice reports whether it is on screen: the countdown shows there, and can only be cancelled there. */
+    fun setBannerVisible(visible: Boolean) { bannerFlow.value = visible }
+
+    /** Any touch or key press on KithMoot: the countdown starts again from the full 20 seconds. */
+    fun onUserTouch() { countdownClock.touch(SystemClock.elapsedRealtime()) }
+
+    /** The countdown's Cancel: nothing installs on its own for an hour. The Install button stays. */
+    fun cancelCountdown() {
+        val until = System.currentTimeMillis() + AutomaticApply.SNOOZE_MS
+        prefs.edit().putLong(KEY_SNOOZE_UNTIL, until).apply()
+        snoozeFlow.value = until
+        stopCountdown()
+    }
+
+    /** The countdown's Update now: the same as pressing Install. */
+    fun updateNow() {
+        stopCountdown()
+        install()
+    }
+
+    private fun stopCountdown() {
+        countdownJob?.cancel()
+        countdownJob = null
+        mutableCountdown.value = null
+    }
+
+    /** Why no countdown may run now, or null when one may: see [AutomaticApply.refusal]. */
+    private fun automaticRefusal(): String? {
+        val ready = mutableState.value as? State.Ready
+        if (ready == null) return "no verified update is waiting"
+        return AutomaticApply.refusal(AutomaticApply.Inputs(
+            automaticOn = automatic.value,
+            directProduction = !debuggable && app.packageName == PRODUCTION_ID && installedFrom == InstalledFrom.DIRECT,
+            ready = apk?.isFile == true,
+            update = offered,
+            readyVersionCode = offered?.takeIf { it.versionName == ready.versionName }?.versionCode,
+            nowMs = System.currentTimeMillis(),
+            foreground = foregroundFlow.value,
+            bannerVisible = bannerFlow.value,
+            snoozedUntilMs = snoozeFlow.value,
+            attempted = attempted,
+            busy = idle.busy.value,
+            mayInstallPackages = app.packageManager.canRequestPackageInstalls(),
+        ))
+    }
+
+    /** What must still hold at the last moment before the installer is handed the file. */
+    private fun stillIdle(): Boolean = automatic.value && foregroundFlow.value && bannerFlow.value && idle.busy.value.isEmpty()
+
+    private fun evaluate() {
+        val refusal = automaticRefusal()
+        if (refusal != null) {
+            if (countdownJob?.isActive == true) Log.d(TAG, "automatic update stopped: $refusal")
+            stopCountdown()
+            return
+        }
+        if (countdownJob?.isActive != true) startCountdown()
+    }
+
+    private fun startCountdown() {
+        val update = offered ?: return
+        countdownClock.start(SystemClock.elapsedRealtime())
+        mutableCountdown.value = countdownClock.seconds(SystemClock.elapsedRealtime())
+        countdownJob = scope.launch {
+            while (isActive) {
+                delay(COUNTDOWN_TICK_MS)
+                // Anything that appears during the countdown stops it: back to the notice.
+                if (automaticRefusal() != null) break
+                val now = SystemClock.elapsedRealtime()
+                mutableCountdown.value = countdownClock.seconds(now)
+                if (countdownClock.expired(now)) {
+                    mutableCountdown.value = null
+                    applyAutomatically(update)
+                    return@launch
+                }
+            }
+            mutableCountdown.value = null
+        }
+    }
+
+    /**
+     * The countdown ran out with nothing in the way. This is the one automatic
+     * attempt for this release in this run, whatever happens next: the signed
+     * manifest is fetched and verified again, the verified file is copied into
+     * an installer session, the idle checks are made once more, and only then
+     * is the session committed. A second failure never counts down again.
+     */
+    private fun applyAutomatically(update: UpdateManifest.AndroidUpdate) {
+        if (work?.isActive == true || automaticRefusal() != null) return
+        val file = apk?.takeIf { it.isFile } ?: return
+        attempted += update.versionCode
+        work = scope.launch {
+            mutableState.value = State.Installing(update.versionName)
+            try {
+                // Fails closed: a failed fetch or a manifest that does not verify throws, and nothing is installed.
+                when (val verdict = withContext(Dispatchers.IO) { flow.confirmAutomatic(update, System.currentTimeMillis()) }) {
+                    UpdateFlow.Confirmation.Proceed -> Unit
+                    is UpdateFlow.Confirmation.NoticeOnly -> {
+                        Log.i(TAG, "the manifest no longer allows an automatic update")
+                        offered = verdict.now
+                        mutableState.value = State.Ready(update.versionName)
+                        return@launch
+                    }
+                    is UpdateFlow.Confirmation.Moved -> { moved(verdict.now); return@launch }
+                }
+                withContext(Dispatchers.IO) { commit(update, file, automatic = true, stillAllowed = { stillIdle() }) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AutomaticAbandoned) {
+                Log.i(TAG, "automatic update stopped: KithMoot stopped being idle")
+                mutableState.value = State.Ready(update.versionName)
+            } catch (e: UpdateUnverified) {
+                Log.w(TAG, "update refused at install: ${e.message}")
+                forget()
+                mutableState.value = State.Failed(UNVERIFIED, update.versionName)
+            } catch (e: Exception) {
+                // Quietly back to the notice: Install is still there, and this release will not count down again.
+                Log.w(TAG, "automatic update failed: $e")
+                mutableState.value = State.Ready(update.versionName)
+            }
+        }
+    }
+
+    /** The manifest no longer names what was staged: drop it and take what it names now. */
+    private fun moved(now: UpdateFlow.Check) {
+        forget()
+        when (now) {
+            UpdateFlow.Check.Current -> mutableState.value = State.Current
+            is UpdateFlow.Check.Offered -> offer(now, State.Idle, wasStaged = false, manual = false)
+        }
+    }
+
+    /** The marker for the notification after an install that needed no one's answer: the release's version code, or none. */
+    private fun markAutomatic(versionCode: Long?) {
+        prefs.edit().apply { if (versionCode == null) remove(KEY_AUTO_INSTALL) else putLong(KEY_AUTO_INSTALL, versionCode) }.commit()
+    }
+
+    /** Whether Android may install without asking: nobody else owns this app's updates. */
+    private fun silentInstall(): Boolean {
+        val owner = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            runCatching { app.packageManager.getInstallSourceInfo(app.packageName).updateOwnerPackageName }.getOrNull()
+        } else null
+        return AutomaticApply.silentInstallAllowed(owner, app.packageName)
+    }
+
+    /** Shows the installer's held confirmation if there is one. True when it did. */
+    private fun showPendingConfirm(): Boolean {
+        val confirm = pendingConfirm ?: return false
+        pendingConfirm = null
+        runCatching { app.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure {
+            Log.w(TAG, "could not show the install confirmation: $it")
+            mutableState.value = State.Failed(INSTALL_FAILED, offered?.versionName, retry = true)
+        }
+        return true
+    }
+
+    /** An automatic install stopped because something appeared that must not be cut short. */
+    private class AutomaticAbandoned : Exception("KithMoot stopped being idle")
+
     /**
      * The Install button: asks for the unknown-apps permission if it is
      * missing, downloads and verifies the APK if that is not done yet, then
@@ -344,7 +525,7 @@ class AppUpdates(private val app: Application) {
             if (callActive.value) { mutableState.value = State.Ready(update.versionName); return@launch }
             mutableState.value = State.Installing(update.versionName)
             try {
-                withContext(Dispatchers.IO) { commit(update, file) }
+                withContext(Dispatchers.IO) { commit(update, file, automatic = false, stillAllowed = { true }) }
             } catch (e: UpdateUnverified) {
                 Log.w(TAG, "update refused at install: ${e.message}")
                 forget()
@@ -421,12 +602,17 @@ class AppUpdates(private val app: Application) {
      * the bytes the installer gets are the bytes that were verified, not
      * whatever sits in the cache by now.
      */
-    private fun commit(update: UpdateManifest.AndroidUpdate, file: File) {
+    private fun commit(update: UpdateManifest.AndroidUpdate, file: File, automatic: Boolean, stillAllowed: () -> Boolean) {
         val installer = app.packageManager.packageInstaller
+        val silent = silentInstall()
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(app.packageName)
             setSize(file.length())
             setInstallReason(PackageManager.INSTALL_REASON_USER)
+            // Android installs without asking only for an updater whose app nobody else owns the updates of, and
+            // only with UPDATE_PACKAGES_WITHOUT_USER_ACTION declared. Otherwise it asks, and the confirmation
+            // is handled below.
+            if (silent) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
         val id = installer.createSession(params)
         installer.openSession(id).use { session ->
@@ -445,6 +631,10 @@ class AppUpdates(private val app: Application) {
                     session.fsync(out)
                 }
                 if (digest.bytes != update.apkBytes || digest.finish() != update.apkSha256) throw UpdateUnverified("the downloaded file changed before install")
+                // The copy took time: a call, a draft or a sign-in may have appeared since the countdown ended.
+                if (!stillAllowed()) throw AutomaticAbandoned()
+                // Written synchronously, before the commit that ends this process: see UpdatedNotice.
+                if (automatic && silent) markAutomatic(update.versionCode)
                 // Mutable so the installer can add its status, and explicit,
                 // which Android 14 requires of a mutable PendingIntent.
                 val status = Intent(app, UpdateInstallReceiver::class.java).setPackage(app.packageName)
@@ -452,6 +642,7 @@ class AppUpdates(private val app: Application) {
                 session.commit(pending.intentSender)
             } catch (e: Throwable) {
                 session.abandon()
+                if (automatic) markAutomatic(null)
                 if (e is BoundedDigest.TooLong) throw UpdateUnverified("the downloaded file changed before install")
                 throw e
             }
@@ -463,21 +654,27 @@ class AppUpdates(private val app: Application) {
         val version = offered?.versionName
         when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                // Android is asking: this install is not one that needed no one's answer.
+                markAutomatic(null)
                 val confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
                 if (confirm == null) {
                     mutableState.value = State.Failed(INSTALL_FAILED, version, retry = true)
                     return
                 }
-                runCatching { app.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure {
-                    Log.w(TAG, "could not show the install confirmation: $it")
-                    mutableState.value = State.Failed(INSTALL_FAILED, version, retry = true)
-                }
+                // Only on screen: a confirmation over another app, started by an update the person did not
+                // press for, would be a surprise. It waits for the next time KithMoot is shown.
+                pendingConfirm = confirm
+                if (foregroundFlow.value) showPendingConfirm()
             }
             // Usually never seen: Android stops this process to replace it.
             PackageInstaller.STATUS_SUCCESS -> { forget(); mutableState.value = State.Idle }
             // The person said no. The verified file stays, so Install works again.
-            PackageInstaller.STATUS_FAILURE_ABORTED -> mutableState.value = version?.let { State.Ready(it) } ?: State.Idle
+            PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                markAutomatic(null)
+                mutableState.value = version?.let { State.Ready(it) } ?: State.Idle
+            }
             else -> {
+                markAutomatic(null)
                 Log.w(TAG, "update install failed: $status ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}")
                 mutableState.value = State.Failed(INSTALL_FAILED, version, retry = true)
             }
@@ -499,6 +696,10 @@ class AppUpdates(private val app: Application) {
         const val ZAPSTORE = "dev.zapstore.app"
         private val RELAY_SOURCE = Any()
         private const val KEY_AUTOMATIC = "automatic"
+        private const val KEY_SNOOZE_UNTIL = "snooze_until"
+        /** The version code of an update installed on its own with no one's answer; read after the app is replaced. */
+        internal const val KEY_AUTO_INSTALL = "auto_install_version_code"
+        private const val COUNTDOWN_TICK_MS = 250L
 
         const val CHECK_FAILED = "Could not check for updates. Try again later."
         const val UNVERIFIED = "An update was offered that KithMoot could not verify, so it was not installed."

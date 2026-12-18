@@ -1,0 +1,106 @@
+package dev.forgesworn.kithmoot.update
+
+import dev.forgesworn.kithmoot.protocol.UpdateManifest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AutomaticApplyTest {
+    private val published = java.time.Instant.parse("2026-12-18T10:00:00Z").toEpochMilli()
+    private val now = published + UpdateManifest.SOAK_MS + 60_000
+    private fun update(code: Long = 80, flag: Boolean = true, at: Long? = published) =
+        UpdateManifest.AndroidUpdate("0.7.0", code, 2000, "cd".repeat(32), "k.apk", null, emptyList(), published = at, applyWhenIdle = flag)
+
+    private val ok = AutomaticApply.Inputs(
+        automaticOn = true, directProduction = true, ready = true, update = update(), readyVersionCode = 80, nowMs = now,
+        foreground = true, bannerVisible = true, snoozedUntilMs = 0, attempted = emptySet(), busy = emptySet(), mayInstallPackages = true,
+    )
+
+    @Test
+    fun aFlaggedSoakedVerifiedUpdateOnAnIdleScreenMayCountDown() {
+        assertNull(AutomaticApply.refusal(ok))
+    }
+
+    @Test
+    fun eachConditionAloneStopsIt() {
+        assertNotNull(AutomaticApply.refusal(ok.copy(automaticOn = false)))
+        assertNotNull(AutomaticApply.refusal(ok.copy(directProduction = false)))
+        assertNotNull(AutomaticApply.refusal(ok.copy(ready = false)))
+        assertNotNull(AutomaticApply.refusal(ok.copy(update = null)))
+        assertNotNull(AutomaticApply.refusal(ok.copy(readyVersionCode = 79)))
+        assertNotNull(AutomaticApply.refusal(ok.copy(mayInstallPackages = false)))
+        assertNotNull(AutomaticApply.refusal(ok.copy(foreground = false)))
+        assertNotNull(AutomaticApply.refusal(ok.copy(bannerVisible = false)))
+        assertEquals("busy: call", AutomaticApply.refusal(ok.copy(busy = setOf(Busy.CALL))))
+        for (reason in Busy.entries) assertNotNull(reason.name, AutomaticApply.refusal(ok.copy(busy = setOf(reason))))
+    }
+
+    @Test
+    fun withoutTheFlagOrTheSoakTheReleaseGetsTheNoticeOnly() {
+        assertNotNull(AutomaticApply.refusal(ok.copy(update = update(flag = false))))
+        assertNotNull(AutomaticApply.refusal(ok.copy(update = update(at = null))))
+        assertNotNull(AutomaticApply.refusal(ok.copy(nowMs = published + UpdateManifest.SOAK_MS - 1)))
+        assertNull(AutomaticApply.refusal(ok.copy(nowMs = published + UpdateManifest.SOAK_MS)))
+    }
+
+    @Test
+    fun oneAutomaticAttemptPerVersionPerProcess() {
+        assertNotNull(AutomaticApply.refusal(ok.copy(attempted = setOf(80))))
+        // Another release is a fresh start.
+        assertNull(AutomaticApply.refusal(ok.copy(attempted = setOf(79))))
+        assertNull(AutomaticApply.refusal(ok.copy(update = update(code = 81), readyVersionCode = 81, attempted = setOf(80))))
+    }
+
+    @Test
+    fun cancelSnoozesForAnHourAndNoLonger() {
+        val until = now + AutomaticApply.SNOOZE_MS
+        assertNotNull(AutomaticApply.refusal(ok.copy(snoozedUntilMs = until)))
+        assertNotNull(AutomaticApply.refusal(ok.copy(snoozedUntilMs = now + 1)))
+        assertNull(AutomaticApply.refusal(ok.copy(snoozedUntilMs = now)))
+        assertNull(AutomaticApply.refusal(ok.copy(snoozedUntilMs = now - 1)))
+    }
+
+    @Test
+    fun aSnoozeFurtherAheadThanAnHourMeansTheClockMovedBackAndIsIgnored() {
+        assertTrue(AutomaticApply.snoozed(now + AutomaticApply.SNOOZE_MS, now))
+        assertFalse(AutomaticApply.snoozed(now + AutomaticApply.SNOOZE_MS + 1, now))
+    }
+
+    @Test
+    fun silentInstallNeedsNoUpdateOwnerOrOurselves() {
+        val ours = "dev.forgesworn.kithmoot"
+        assertTrue(AutomaticApply.silentInstallAllowed(null, ours))
+        assertTrue(AutomaticApply.silentInstallAllowed(ours, ours))
+        assertFalse(AutomaticApply.silentInstallAllowed("dev.zapstore.app", ours))
+        assertFalse(AutomaticApply.silentInstallAllowed("com.android.vending", ours))
+    }
+
+    @Test
+    fun theCountdownIsTwentySecondsAndAnyTouchRestartsIt() {
+        val countdown = Countdown()
+        countdown.start(1_000)
+        assertEquals(20, countdown.seconds(1_000))
+        assertEquals(20, countdown.seconds(1_500))
+        assertEquals(19, countdown.seconds(2_000))
+        assertEquals(1, countdown.seconds(20_500))
+        assertFalse(countdown.expired(20_999))
+        assertTrue(countdown.expired(21_000))
+        assertEquals(0, countdown.seconds(21_000))
+        // A touch at 15 s puts the deadline back to 35 s.
+        countdown.touch(15_000)
+        assertFalse(countdown.expired(21_000))
+        assertEquals(20, countdown.seconds(15_000))
+        assertTrue(countdown.expired(35_000))
+    }
+
+    @Test
+    fun aCountdownThatKeepsBeingTouchedNeverFinishes() {
+        val countdown = Countdown()
+        countdown.start(0)
+        var t = 0L
+        repeat(100) { t += 5_000; countdown.touch(t); assertFalse(countdown.expired(t + 1)) }
+    }
+}

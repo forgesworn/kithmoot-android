@@ -58,8 +58,8 @@ class UpdateFlow(
     sealed interface Confirmation {
         /** Still the same release (version, size, checksum, certificate), flagged `applyWhenIdle` and old enough. */
         data object Proceed : Confirmation
-        /** Still the same release, but not (or no longer) allowed to install itself: the notice only. */
-        data object NoticeOnly : Confirmation
+        /** Still the same release, but not (or no longer) allowed to install itself: the notice only. [now] is what the manifest says. */
+        data class NoticeOnly(val now: UpdateManifest.AndroidUpdate) : Confirmation
         /** The manifest names something else, or nothing newer than this copy: restage or drop what is staged. */
         data class Moved(val now: Check) : Confirmation
     }
@@ -81,7 +81,7 @@ class UpdateFlow(
             update.apkSha256 == staged.apkSha256 && update.apkBytes == staged.apkBytes &&
             update.downloadFilename == staged.downloadFilename && update.certificateSha256 == staged.certificateSha256
         if (!same) return Confirmation.Moved(offered)
-        return if (update.mayApplyAutomatically(nowMs)) Confirmation.Proceed else Confirmation.NoticeOnly
+        return if (update.mayApplyAutomatically(nowMs)) Confirmation.Proceed else Confirmation.NoticeOnly(update)
     }
 
     /**

@@ -43,6 +43,9 @@
          after the person presses Install, and only an APK the signed release
          manifest pins. See update/AppUpdates.kt. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Lets an update to this app skip Android's confirmation when nobody else
+         owns the app's updates. Without it Android always asks. -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <!-- Neither is required: the application is useful on a device with no
          camera at all, as a screen and a voice. -->
