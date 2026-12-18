@@ -84,7 +84,7 @@ class AppUpdates(private val app: Application) {
     /** The version whose home notice the person put off with Later, this run. */
     val dismissed: StateFlow<String?> = mutableDismissed.asStateFlow()
 
-    private val prefs = app.getSharedPreferences("kithmoot.updates.v1", Context.MODE_PRIVATE)
+    private val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val dir = File(app.cacheDir, "updates")
 
@@ -695,6 +695,7 @@ class AppUpdates(private val app: Application) {
         /** Zapstore's application id: `applicationId` in zapstore/zapstore's android/app/build.gradle.kts. */
         const val ZAPSTORE = "dev.zapstore.app"
         private val RELAY_SOURCE = Any()
+        internal const val PREFS_NAME = "kithmoot.updates.v1"
         private const val KEY_AUTOMATIC = "automatic"
         private const val KEY_SNOOZE_UNTIL = "snooze_until"
         /** The version code of an update installed on its own with no one's answer; read after the app is replaced. */

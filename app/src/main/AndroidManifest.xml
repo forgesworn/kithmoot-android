@@ -230,6 +230,17 @@
             android:name=".service.BackgroundRingActionReceiver"
             android:exported="false" />
 
+        <!-- MY_PACKAGE_REPLACED is a protected broadcast: only the system can send
+             it. After an update that installed on its own, posts one notification
+             and never starts an activity. See update/UpdatedNotice.kt. -->
+        <receiver
+            android:name=".update.UpdatedReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- BOOT_COMPLETED, MY_PACKAGE_REPLACED and APP_BLOCK_STATE_CHANGED are
              protected broadcasts: only the system can send them, so this is
              safe to export.
