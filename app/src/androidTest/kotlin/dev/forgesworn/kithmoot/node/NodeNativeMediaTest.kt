@@ -46,6 +46,10 @@ class NodeNativeMediaTest {
         val config = Json.parseToJsonElement(File(requireNotNull(path)).readText()).jsonObject
         val link = config["browserLink"]?.jsonPrimitive?.content
         assumeTrue("Browser guest mode was not requested", link != null)
+        // Longer runs cover several scheduled login renewals and outlive each
+        // old login, so a connection kept on a false proof loses its media.
+        val sustainSeconds = InstrumentationRegistry.getArguments().getString("sustainSeconds")?.toInt() ?: 300
+        assertTrue(sustainSeconds >= 300)
         val context = instrumentation.targetContext
         for (permission in listOf(android.Manifest.permission.CAMERA, android.Manifest.permission.RECORD_AUDIO))
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, permission)
@@ -60,7 +64,7 @@ class NodeNativeMediaTest {
         val teardown = mutableListOf<() -> Unit>()
         var session: RoomSession? = null
         var stage = "ask browser keeper"
-        try { runBlocking { withTimeout(480_000) {
+        try { runBlocking { withTimeout((sustainSeconds + 240) * 1000L) {
             val admitted = joinNodeAsGuest(node, identity, store, sockets, { true }, now, name = "Native guest")
             val secret = admitted.roomSecret
             val room = deriveRoom(secret); secret.fill(0)
@@ -89,8 +93,14 @@ class NodeNativeMediaTest {
             teardown += call::dispose
             watch.start(scope)
             call.engine.start()
+            // The default background runs MediaPipe, which stops with SIGILL on the M4's emulated CPU.
+            call.engine.localMedia.setBackground(dev.forgesworn.kithmoot.media.effects.BackgroundChoice())
             assertNotNull(call.engine.localMedia.startCamera())
             assertNotNull(call.engine.localMedia.startMicrophone())
+            stage = "join browser call"
+            // Node media connects only devices on the same call, so join the keeper's as Join does.
+            val ongoing = withTimeout(30_000) { while (live.calls().isEmpty()) delay(200); live.calls().first().id }
+            live.setCall(CallMembership(ongoing, now()))
             stage = "browser/native media"
             live.sendChatConfirmed("Native guest joined browser room")
             scope.launch { repeat(18) {
@@ -177,7 +187,7 @@ class NodeNativeMediaTest {
                 val audioCounters = java.util.IdentityHashMap<Any, Long>()
                 var totalAudio = 0L
                 var sample = 0
-                while (android.os.SystemClock.elapsedRealtime() - started < 300_000) {
+                while (android.os.SystemClock.elapsedRealtime() - started < sustainSeconds * 1000L) {
                     delay(2_000)
                     assertTrue("Browser video must keep arriving", frames.get() > previous)
                     previous = frames.get(); assertEquals(0, leaked.get())
@@ -195,7 +205,14 @@ class NodeNativeMediaTest {
                 }
                 assertTrue(relayed.get() > 0); assertEquals(0, leaked.get())
                 assertTrue("Native TURN must renew after route recovery during sustained media", turnResponses.get() > renewalBefore)
-                live.sendChatConfirmed("Native guest completed 300 seconds of browser video")
+                val (kept, fellBack) = call.engine.nodeRotationCounts() ?: (0 to 0)
+                // Links are keyed by engine identity: a rebuild adds one, a rotation kept in place does not.
+                val rotation = "Native node rotation: kept=$kept fellBack=$fellBack renewals=${turnResponses.get() - renewalBefore} links=${audioCounters.size}"
+                println(rotation)
+                // Three or more renewals: an in-place rotation that never holds is a regression, not chance.
+                if (sustainSeconds >= 600) assertTrue("A scheduled renewal must keep a native link in place", kept >= 1)
+                live.sendChatConfirmed(rotation)
+                live.sendChatConfirmed("Native guest completed $sustainSeconds seconds of browser video")
                 stage = "browser removes native guest"
                 withTimeout(45_000) { while (!unavailable.get()) delay(100) }
                 assertTrue(call.engine.connections.value.isEmpty())

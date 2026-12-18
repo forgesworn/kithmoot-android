@@ -47,8 +47,8 @@ internal class NodeManagedCall private constructor(val engine: WebRtcEngine, pri
                     val permission = readNodeForRoute(lease) { access.refresh() as? NodeAccess.Active ?: throw NodeRequestException(403) }
                     lease.install(readNodeForRoute(lease) { client.turn(node, permission, device) })
                     if (!awaitSignalling()) throw NodeRequestException()
-                }, replace = { peers, grace, stillCurrent ->
-                    engine.replaceNodePeers(lease.servers(), peers, grace, stillCurrent)
+                }, replace = { peers, grace, scheduled, stillCurrent ->
+                    engine.replaceNodePeers(lease.servers(), peers, grace, scheduled, stillCurrent)
                 }, terminate = { result.close(); onUnavailable() })
             fun request(peer: String? = null) {
                 if (result.closed.get()) return

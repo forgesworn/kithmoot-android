@@ -15,13 +15,14 @@ class NodeCallRecoveryTest {
     private var failures = 0
     private var calls = 0
     private var stopped = 0
-    private val replacements = mutableListOf<Pair<Set<String>?, Long>>()
+    // Peers (null for every peer), grace and whether the rotation timer asked.
+    private val replacements = mutableListOf<Triple<Set<String>?, Long, Boolean>>()
     private fun recovery(fetch: suspend () -> Unit = {
         calls++
         if (failures-- > 0) throw NodeRequestException(503)
         expiry = clock + 300_000
     }) = NodeCallRecovery({ allowed }, { expiry - clock }, fetch,
-        { peers, grace, stillCurrent -> if (stillCurrent()) replacements.add(peers to grace) }, { stopped++ }, { clock })
+        { peers, grace, scheduled, stillCurrent -> if (stillCurrent()) replacements.add(Triple(peers, grace, scheduled)) }, { stopped++ }, { clock })
 
     @Test fun `pair recovery replaces only failed peers and retains the original global renewal deadline`() = runTest {
         val recovery = recovery()
@@ -87,6 +88,46 @@ class NodeCallRecoveryTest {
         clock = 299_000; recovery.request("peer"); recovery.tick()
         assertNull(replacements.single().first); assertEquals(1_000L, replacements.single().second)
         clock = 300_000; recovery.tick(); assertEquals(1, stopped)
+    }
+    @Test fun `only the rotation timer's own renewal may rotate links in place`() = runTest {
+        val recovery = recovery()
+        clock = 240_000; recovery.tick()
+        assertNull(replacements.single().first); assertTrue(replacements.single().third)
+        // And again at the next rotation.
+        clock = 480_000; recovery.tick()
+        assertEquals(2, replacements.size); assertTrue(replacements.last().third)
+    }
+    @Test fun `a network change or engine recovery before the mint replaces every link`() = runTest {
+        val recovery = recovery()
+        clock = 240_000; recovery.request(); recovery.tick()
+        assertNull(replacements.single().first); assertFalse(replacements.single().third)
+        // The forced replacement does not outlive its own renewal.
+        clock = 480_000; recovery.tick(); assertTrue(replacements.last().third)
+    }
+    @Test fun `a network change while the scheduled mint is in flight replaces every link`() = runTest {
+        val started = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
+        val recovery = recovery {
+            calls++
+            if (calls == 1) { started.complete(Unit); release.await() }
+            expiry = clock + 300_000
+        }
+        clock = 240_000
+        val scheduled = async { recovery.tick() }; started.await()
+        recovery.request(); release.complete(Unit); scheduled.await()
+        assertTrue(replacements.isEmpty())
+        recovery.tick()
+        assertEquals(2, calls); assertNull(replacements.single().first); assertFalse(replacements.single().third)
+    }
+    @Test fun `a retried scheduled mint replaces every link`() = runTest {
+        val recovery = recovery(); failures = 1
+        clock = 240_000; recovery.tick(); assertTrue(replacements.isEmpty())
+        clock = 242_000; recovery.tick()
+        assertNull(replacements.single().first); assertFalse(replacements.single().third)
+    }
+    @Test fun `a per-pair repair is never a rotation in place`() = runTest {
+        val recovery = recovery()
+        clock = 100_000; recovery.request("failed"); recovery.tick()
+        assertEquals(setOf("failed"), replacements.single().first); assertFalse(replacements.single().third)
     }
     @Test fun `withdrawal while credentials are in flight cannot install a replacement`() = runTest {
         val recovery = recovery { allowed = false }

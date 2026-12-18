@@ -1,3 +1,10 @@
+## 0.6.256 (279) — Stay connected through long calls
+
+Node rooms renew their call access every four minutes. KithMoot now
+usually keeps the existing connection when that happens, instead of
+rebuilding the call each time, so video and sound drop out less often
+in long calls.
+
 ## 0.6.255 (278) — Get back on the call
 
 If you joined without microphone permission, you can now grant it and
