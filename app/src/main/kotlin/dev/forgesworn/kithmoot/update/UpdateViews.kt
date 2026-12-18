@@ -37,6 +37,26 @@ import dev.forgesworn.kithmoot.ui.settings.SettingsNote
 import dev.forgesworn.kithmoot.ui.settings.SettingsSwitchRow
 import dev.forgesworn.kithmoot.update.AppUpdates.State
 
+/** The Updates switch's title: a Zapstore copy only checks, a direct install also installs. */
+internal fun updateSwitchTitle(from: InstalledFrom): String =
+    if (from == InstalledFrom.ZAPSTORE) "Check for updates automatically" else "Update automatically"
+
+/**
+ * What the Updates switch tells the person it does: how often it asks, what
+ * it fetches and when it installs. A copy Zapstore installed only checks;
+ * Zapstore does the rest.
+ */
+internal fun updateSwitchWords(from: InstalledFrom): String {
+    val origin = UpdateFlow.ORIGIN.removePrefix("https://")
+    val checks = "Asks $origin for the signed list of releases about every 30 minutes while KithMoot is open, and when you come back to it. "
+    val trust = "An update installs only if its signature and checksum match the keys built into the app."
+    if (from == InstalledFrom.ZAPSTORE) return checks + "Zapstore installed this copy, so KithMoot never downloads an update itself. " + trust
+    return checks +
+        "On Wi-Fi or another unmetered connection, with battery saver off and installing apps allowed for KithMoot, it downloads a new version quietly. " +
+        "It installs only when KithMoot is idle (no call, ringing, unsent message or file, voice note, board, recording, sign-in or running call relay), " +
+        "and no sooner than a day after release. You see a 20 second countdown first, and Cancel pauses it for an hour. " + trust
+}
+
 /**
  * The update notice above the rooms list: only once there is something to
  * act on, and Later puts it away until the next launch. Checks that fail
