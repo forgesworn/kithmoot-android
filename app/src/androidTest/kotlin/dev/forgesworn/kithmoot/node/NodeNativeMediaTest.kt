@@ -93,8 +93,14 @@ class NodeNativeMediaTest {
             teardown += call::dispose
             watch.start(scope)
             call.engine.start()
+            // The default background runs MediaPipe, which stops with SIGILL on the M4's emulated CPU.
+            call.engine.localMedia.setBackground(dev.forgesworn.kithmoot.media.effects.BackgroundChoice())
             assertNotNull(call.engine.localMedia.startCamera())
             assertNotNull(call.engine.localMedia.startMicrophone())
+            stage = "join browser call"
+            // Node media connects only devices on the same call, so join the keeper's as Join does.
+            val ongoing = withTimeout(30_000) { while (live.calls().isEmpty()) delay(200); live.calls().first().id }
+            live.setCall(CallMembership(ongoing, now()))
             stage = "browser/native media"
             live.sendChatConfirmed("Native guest joined browser room")
             scope.launch { repeat(18) {
