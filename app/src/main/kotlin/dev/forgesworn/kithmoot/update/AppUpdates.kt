@@ -201,6 +201,8 @@ class AppUpdates(private val app: Application) {
                 delay(cadence.nextDelayMs(now - startedAt, lastCheck?.let { now - it }, returning))
                 returning = false
                 runCheck()
+                // A release passing its first day, or a snooze running out, changes no flow: look again.
+                evaluate()
             }
         }
     }

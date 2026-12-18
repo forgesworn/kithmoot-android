@@ -45,8 +45,9 @@
          is idle. A copy Zapstore installed never downloads one. See
          update/AppUpdates.kt. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- Lets an update to this app skip Android's confirmation when nobody else
-         owns the app's updates. Without it Android always asks. -->
+    <!-- Lets an update to this app skip Android's confirmation, but only when this
+         app is its own installer of record and nobody else owns its updates (see
+         update/AppUpdates.kt). Without it Android always asks. -->
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <!-- Neither is required: the application is useful on a device with no

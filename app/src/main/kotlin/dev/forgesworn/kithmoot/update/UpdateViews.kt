@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -174,7 +175,7 @@ private fun UpdateProgress(updates: AppUpdates, state: State, later: (() -> Unit
                 // One announcement when the countdown starts: the description stays the same as the number
                 // changes, so a screen reader is not read a new line every second.
                 Column(
-                    Modifier.semantics(mergeDescendants = true) {
+                    Modifier.clearAndSetSemantics {
                         liveRegion = LiveRegionMode.Polite
                         contentDescription = "KithMoot ${state.versionName} will update in ${AutomaticApply.COUNTDOWN_MS / 1000} seconds. Cancel to stop it."
                     },
