@@ -43,9 +43,17 @@ import java.security.MessageDigest
  * In-app updates for a copy installed from the downloads page.
  *
  * [UpdateFlow] decides what to trust; this wires it to Android. Checks run
- * shortly after launch and then at most every six hours while KithMoot is on
- * screen, never in the background. Nothing downloads until the person presses
- * Install, since an APK is well over a hundred megabytes.
+ * shortly after launch, on return to the screen when the last one is ten
+ * minutes old, and about every 30 minutes while KithMoot is on screen, from
+ * in-process timers only (see [UpdateCadence]).
+ *
+ * A direct install with automatic updates on fetches a new release quietly,
+ * over the unmetered network it was found on and with battery saver off, and
+ * shows nothing until the file is verified ([QuietPrefetch]). Whether it then
+ * installs without being asked is the signed manifest's say: a release flagged
+ * `applyWhenIdle` and at least a day old counts down 20 seconds, with Cancel,
+ * once KithMoot is on screen and idle ([AutomaticApply], [Busy]). Any other
+ * release waits for Install to be pressed.
  *
  * A copy Zapstore installed is Zapstore's to update: the app says a release is
  * out and opens Zapstore, and never downloads one itself.

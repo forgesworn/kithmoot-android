@@ -101,10 +101,8 @@ fun UpdateSettings(updates: AppUpdates) {
         SettingsNote("Zapstore installed this copy, so updates come through Zapstore.")
     }
     SettingsSwitchRow(
-        "Check for updates automatically",
-        (if (updates.automaticByDefault) "" else "Off by default in this build. ") +
-            "At most every six hours while KithMoot is open, asks ${UpdateFlow.ORIGIN.removePrefix("https://")} for the signed list of releases. " +
-            "An update installs only if its signature and checksum match the keys built into the app.",
+        updateSwitchTitle(updates.installedFrom),
+        (if (updates.automaticByDefault) "" else "Off by default in this build. ") + updateSwitchWords(updates.installedFrom),
         checked = automatic,
     ) { updates.setAutomatic(it) }
     val live = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
