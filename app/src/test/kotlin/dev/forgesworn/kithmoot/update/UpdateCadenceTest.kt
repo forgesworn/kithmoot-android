@@ -28,15 +28,10 @@ class UpdateCadenceTest {
     }
 
     @Test
-    fun comingBackChecksAtOnceOnlyWhenTheLastCheckIsAboutTenMinutesOld() {
-        assertEquals(0L, cadence(0.5).nextDelayMs(99 * min, 10 * min, returning = true))
-        assertEquals(0L, cadence(0.5).nextDelayMs(99 * min, 11 * min, returning = true))
-        // Not old enough: waits out the rest of the 30 minute interval instead.
-        assertEquals(30 * min - 9 * min, cadence(0.5).nextDelayMs(99 * min, 9 * min, returning = true))
-        // The ten minute threshold is jittered too: 8 to 12 minutes.
-        assertEquals(0L, cadence(0.0).nextDelayMs(99 * min, 8 * min, returning = true))
-        assertEquals(24 * min - 7 * min, cadence(0.0).nextDelayMs(99 * min, 7 * min, returning = true))
-        assertEquals(36 * min - 11 * min, cadence(1.0).nextDelayMs(99 * min, 11 * min, returning = true))
+    fun comingBackChecksAtOnceHoweverRecentTheLastCheckWas() {
+        for (since in listOf(0L, 1_000L, 9 * min, 10 * min, 29 * min, 31 * min, 600 * min)) {
+            for (r in listOf(0.0, 0.5, 1.0)) assertEquals("$since $r", 0L, cadence(r).nextDelayMs(99 * min, since, returning = true))
+        }
     }
 
     @Test
@@ -44,7 +39,7 @@ class UpdateCadenceTest {
         assertEquals(30 * min, cadence(0.5).nextDelayMs(99 * min, 0, returning = false))
         assertEquals(20 * min, cadence(0.5).nextDelayMs(99 * min, 10 * min, returning = false))
         assertEquals(0L, cadence(0.5).nextDelayMs(99 * min, 31 * min, returning = false))
-        // Not returning: a last check ten minutes ago is never an immediate one.
+        // Staying on screen: a last check twelve minutes ago is never an immediate one.
         assertEquals(24 * min - 12 * min, cadence(0.0).nextDelayMs(99 * min, 12 * min, returning = false))
     }
 }

@@ -43,8 +43,7 @@ import java.security.MessageDigest
  * In-app updates for a copy installed from the downloads page.
  *
  * [UpdateFlow] decides what to trust; this wires it to Android. Checks run
- * shortly after launch, on return to the screen when the last one is ten
- * minutes old, and about every 30 minutes while KithMoot is on screen, from
+ * shortly after launch, on every return to the screen, and about every 30 minutes while KithMoot is on screen, from
  * in-process timers only (see [UpdateCadence]).
  *
  * A direct install with automatic updates on fetches a new release quietly,
@@ -201,7 +200,7 @@ class AppUpdates(private val app: Application) {
                 delay(cadence.nextDelayMs(now - startedAt, lastCheck?.let { now - it }, returning))
                 returning = false
                 runCheck()
-                // A release passing its first day, or a snooze running out, changes no flow: look again.
+                // A snooze running out, or a fresh check result, changes no flow: look again.
                 evaluate()
             }
         }
@@ -221,12 +220,12 @@ class AppUpdates(private val app: Application) {
      * downloads quietly.
      */
     private suspend fun runCheck(manual: Boolean = false) {
-        lastCheck = SystemClock.elapsedRealtime()
         when (mutableState.value) {
             is State.Checking, is State.Downloading, is State.Installing -> return
             else -> Unit
         }
         if (prefetch?.isActive == true || work?.isActive == true) return
+        lastCheck = SystemClock.elapsedRealtime()
         val before = mutableState.value
         val staged = before as? State.Ready
         if (staged == null) mutableState.value = State.Checking
