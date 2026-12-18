@@ -49,12 +49,13 @@ internal fun updateSwitchTitle(from: InstalledFrom): String =
  */
 internal fun updateSwitchWords(from: InstalledFrom): String {
     val origin = UpdateFlow.ORIGIN.removePrefix("https://")
-    val checks = "Asks $origin for the signed list of releases about every 30 minutes while KithMoot is open, and when you come back to it. "
+    val checks = "Asks $origin for the signed list of releases when KithMoot opens, whenever you come back to it, and about every 30 minutes while it is open. "
     val trust = "An update installs only if its signature and checksum match the keys built into the app."
     if (from == InstalledFrom.ZAPSTORE) return checks + "Zapstore installed this copy, so KithMoot never downloads an update itself. " + trust
     return checks +
-        "On Wi-Fi or another unmetered connection, with battery saver off and installing apps allowed for KithMoot, it downloads a new version quietly. " +
-        "It installs only when KithMoot is idle (no call, ringing, unsent message or file, voice note, board, recording, sign-in or running call relay). You see a 10 second countdown first, and Cancel pauses it for an hour. " + trust
+        "On Wi-Fi or another unmetered connection, with battery saver off and installing apps allowed for KithMoot, it downloads a new version quietly, without asking. " +
+        "It installs only when KithMoot is idle (no call, ringing, unsent message or file, voice note, board, recording, sign-in or running call relay), after a 10 second countdown. Cancel pauses it for an hour. " +
+        "Where Android needs it, you are asked to confirm the install. " + trust
 }
 
 /** The countdown's line: "Updating in 10 s", beside its Cancel and Update now buttons. */
