@@ -55,8 +55,15 @@ internal fun updateSwitchWords(from: InstalledFrom): String {
     return checks +
         "On Wi-Fi or another unmetered connection, with battery saver off and installing apps allowed for KithMoot, it downloads a new version quietly. " +
         "It installs only when KithMoot is idle (no call, ringing, unsent message or file, voice note, board, recording, sign-in or running call relay), " +
-        "and no sooner than a day after release. You see a 20 second countdown first, and Cancel pauses it for an hour. " + trust
+        "and no sooner than a day after release. You see a 10 second countdown first, and Cancel pauses it for an hour. " + trust
 }
+
+/** The countdown's line: "Updating in 10 s", beside its Cancel and Update now buttons. */
+internal fun countdownCaption(seconds: Int): String = "Updating in $seconds s"
+
+/** Said once, when the countdown starts, to a screen reader: the number changing every second is not announced. */
+internal fun countdownAnnouncement(versionName: String): String =
+    "KithMoot $versionName will update in ${AutomaticApply.COUNTDOWN_MS / 1000} seconds. Cancel to stop it."
 
 /**
  * The update notice above the rooms list: only once there is something to
@@ -177,10 +184,10 @@ private fun UpdateProgress(updates: AppUpdates, state: State, later: (() -> Unit
                 Column(
                     Modifier.clearAndSetSemantics {
                         liveRegion = LiveRegionMode.Polite
-                        contentDescription = "KithMoot ${state.versionName} will update in ${AutomaticApply.COUNTDOWN_MS / 1000} seconds. Cancel to stop it."
+                        contentDescription = countdownAnnouncement(state.versionName)
                     },
                 ) {
-                    Text("Updating in $counting s", style = MaterialTheme.typography.titleSmall)
+                    Text(countdownCaption(counting), style = MaterialTheme.typography.titleSmall)
                     Text("KithMoot ${state.versionName} installs when you are not using it. Touch the screen to wait.", style = MaterialTheme.typography.bodyMedium)
                 }
                 Actions(null) {

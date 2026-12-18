@@ -9,8 +9,8 @@ import kotlin.math.ceil
  * test: [refusal] says why a countdown must not run, or null when one may.
  */
 object AutomaticApply {
-    /** The countdown the person sees, and may cancel, before anything is installed. */
-    const val COUNTDOWN_MS = 20_000L
+    /** The 10 second countdown the person sees, and may cancel, before anything is installed. */
+    const val COUNTDOWN_MS = 10_000L
 
     /** What Cancel buys: the update waits an hour, then the countdown may start again. */
     const val SNOOZE_MS = 60L * 60 * 1000
@@ -75,7 +75,7 @@ object AutomaticApply {
 }
 
 /**
- * The 20 second countdown. Any touch restarts it from the full 20 seconds, so
+ * The 10 second countdown. Any touch restarts it from the full 10 seconds, so
  * it can only finish while nobody is touching the screen. Times are a
  * monotonic clock's milliseconds.
  */

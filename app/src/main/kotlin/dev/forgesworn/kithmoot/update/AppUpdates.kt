@@ -51,7 +51,7 @@ import java.security.MessageDigest
  * over the unmetered network it was found on and with battery saver off, and
  * shows nothing until the file is verified ([QuietPrefetch]). Whether it then
  * installs without being asked is the signed manifest's say: a release flagged
- * `applyWhenIdle` and at least a day old counts down 20 seconds, with Cancel,
+ * `applyWhenIdle` and at least a day old counts down 10 seconds, with Cancel,
  * once KithMoot is on screen and idle ([AutomaticApply], [Busy]). Any other
  * release waits for Install to be pressed.
  *
@@ -354,7 +354,7 @@ class AppUpdates(private val app: Application) {
     /** The update notice reports whether it is on screen: the countdown shows there, and can only be cancelled there. */
     fun setBannerVisible(visible: Boolean) { bannerFlow.value = visible }
 
-    /** Any touch or key press on KithMoot: the countdown starts again from the full 20 seconds. */
+    /** Any touch or key press on KithMoot: the countdown starts again from the full 10 seconds. */
     fun onUserTouch() { countdownClock.touch(SystemClock.elapsedRealtime()) }
 
     /** The countdown's Cancel: nothing installs on its own for an hour. The Install button stays. */

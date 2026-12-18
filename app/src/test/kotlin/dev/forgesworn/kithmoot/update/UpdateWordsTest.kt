@@ -14,7 +14,7 @@ class UpdateWordsTest {
         assertTrue(words, "unmetered" in words)
         assertTrue(words, "battery saver" in words)
         assertTrue(words, "installs only when KithMoot is idle" in words)
-        assertTrue(words, "20 second countdown" in words)
+        assertTrue(words, "10 second countdown" in words)
         assertTrue(words, "Cancel" in words)
         assertTrue(words, "relay" in words)
         assertFalse(words, "six hours" in words)
@@ -34,5 +34,21 @@ class UpdateWordsTest {
     @Test
     fun theWordsCarryNoEmDash() {
         for (from in InstalledFrom.entries) assertFalse(updateSwitchWords(from).contains('\u2014'))
+    }
+}
+
+class UpdateCountdownWordsTest {
+    @Test
+    fun theCaptionReadsUpdatingInTenSeconds() {
+        assertEquals("Updating in 10 s", countdownCaption(10))
+        assertEquals("Updating in 1 s", countdownCaption(1))
+    }
+
+    @Test
+    fun theLiveRegionAnnouncesTenSecondsOnceAndHowToStopIt() {
+        val words = countdownAnnouncement("0.7.0")
+        assertTrue(words, "in 10 seconds" in words)
+        assertTrue(words, "Cancel" in words)
+        assertFalse(words, "\u2014" in words)
     }
 }

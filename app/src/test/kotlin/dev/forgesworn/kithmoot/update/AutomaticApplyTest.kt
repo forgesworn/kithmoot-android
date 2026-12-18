@@ -94,21 +94,21 @@ class AutomaticApplyTest {
     }
 
     @Test
-    fun theCountdownIsTwentySecondsAndAnyTouchRestartsIt() {
+    fun theCountdownIsTenSecondsAndAnyTouchRestartsIt() {
         val countdown = Countdown()
         countdown.start(1_000)
-        assertEquals(20, countdown.seconds(1_000))
-        assertEquals(20, countdown.seconds(1_500))
-        assertEquals(19, countdown.seconds(2_000))
-        assertEquals(1, countdown.seconds(20_500))
-        assertFalse(countdown.expired(20_999))
-        assertTrue(countdown.expired(21_000))
-        assertEquals(0, countdown.seconds(21_000))
-        // A touch at 15 s puts the deadline back to 35 s.
-        countdown.touch(15_000)
-        assertFalse(countdown.expired(21_000))
-        assertEquals(20, countdown.seconds(15_000))
-        assertTrue(countdown.expired(35_000))
+        assertEquals(10, countdown.seconds(1_000))
+        assertEquals(10, countdown.seconds(1_500))
+        assertEquals(9, countdown.seconds(2_000))
+        assertEquals(1, countdown.seconds(10_500))
+        assertFalse(countdown.expired(10_999))
+        assertTrue(countdown.expired(11_000))
+        assertEquals(0, countdown.seconds(11_000))
+        // A touch at 5 s puts the deadline back to 15 s.
+        countdown.touch(5_000)
+        assertFalse(countdown.expired(11_000))
+        assertEquals(10, countdown.seconds(5_000))
+        assertTrue(countdown.expired(15_000))
     }
 
     @Test
