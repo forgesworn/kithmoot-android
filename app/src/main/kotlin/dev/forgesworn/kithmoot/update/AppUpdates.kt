@@ -8,18 +8,25 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.pm.SigningInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.protocol.BoundedDigest
 import dev.forgesworn.kithmoot.protocol.UpdateManifest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -94,28 +101,42 @@ class AppUpdates(private val app: Application) {
     private val packageInfo by lazy { app.packageManager.getPackageInfo(app.packageName, 0) }
     val versionName: String get() = packageInfo.versionName.orEmpty()
 
-    private val flow by lazy {
-        UpdateFlow(OkHttpUpdateNetwork(), app.packageName, packageInfo.longVersionCode, installedFrom)
-    }
+    private fun newFlow(network: UpdateNetwork) = UpdateFlow(network, app.packageName, packageInfo.longVersionCode, installedFrom)
+
+    private val flow by lazy { newFlow(OkHttpUpdateNetwork()) }
+
+    private val connectivity by lazy { app.getSystemService(ConnectivityManager::class.java) }
+    private val power by lazy { app.getSystemService(PowerManager::class.java) }
 
     private val cadence = UpdateCadence()
     private val startedAt = SystemClock.elapsedRealtime()
     private var lastCheck: Long? = null
     private var loop: Job? = null
     private var work: Job? = null
+    /** The quiet download of [offered], while it runs: see [startPrefetch]. */
+    private var prefetch: Job? = null
     private var offered: UpdateManifest.AndroidUpdate? = null
     private var apk: File? = null
     /** Install was pressed and sent the person to allow installs from KithMoot. */
     private var awaitingPermission = false
 
     init {
-        // Whatever an earlier run downloaded is either installed by now or stale.
-        scope.launch(Dispatchers.IO) { dir.deleteRecursively() }
+        // Whatever an earlier run downloaded is either installed by now or stale,
+        // and so is any installer session it left behind (the process can die
+        // between creating one and committing it).
+        scope.launch(Dispatchers.IO) {
+            dir.deleteRecursively()
+            runCatching {
+                val installer = app.packageManager.packageInstaller
+                installer.mySessions.forEach { session -> runCatching { installer.abandonSession(session.sessionId) } }
+            }
+        }
     }
 
     fun setAutomatic(on: Boolean) {
         prefs.edit().putBoolean(KEY_AUTOMATIC, on).apply()
         mutableAutomatic.value = on
+        if (!on) prefetch?.cancel()
         onForeground(foreground)
     }
 
@@ -149,33 +170,133 @@ class AppUpdates(private val app: Application) {
     /** Settings' Check for updates. */
     fun checkNow() {
         if (work?.isActive == true) return
-        work = scope.launch { runCheck() }
+        work = scope.launch { runCheck(manual = true) }
     }
 
-    private suspend fun runCheck() {
+    /**
+     * One check. A staged update (Ready) is rechecked without taking its
+     * notice down: if the manifest has moved to another release, what was
+     * staged is dropped and the new release is offered in its place. [manual]
+     * is the person's own Check now: it shows what it finds and never
+     * downloads quietly.
+     */
+    private suspend fun runCheck(manual: Boolean = false) {
         lastCheck = SystemClock.elapsedRealtime()
         when (mutableState.value) {
-            is State.Checking, is State.Downloading, is State.Ready, is State.Installing -> return
+            is State.Checking, is State.Downloading, is State.Installing -> return
             else -> Unit
         }
+        if (prefetch?.isActive == true || work?.isActive == true) return
         val before = mutableState.value
-        mutableState.value = State.Checking
-        mutableState.value = try {
-            when (val result = withContext(Dispatchers.IO) { flow.check() }) {
-                UpdateFlow.Check.Current -> { offered = null; State.Current }
-                is UpdateFlow.Check.Offered -> {
-                    offered = result.update
-                    State.Available(result.update.versionName, result.viaZapstore, result.update.releaseNotes)
-                }
-            }
+        val staged = before as? State.Ready
+        if (staged == null) mutableState.value = State.Checking
+        val result = try {
+            withContext(Dispatchers.IO) { flow.check() }
+        } catch (e: CancellationException) {
+            if (mutableState.value is State.Checking) mutableState.value = before
+            throw e
         } catch (e: UpdateUnverified) {
             Log.w(TAG, "update check refused: ${e.message}")
+            // What is staged was verified against an earlier signed manifest;
+            // an automatic install re-verifies and fails closed, a manual one
+            // is the person's own decision.
+            if (staged != null) return
             offered = null
-            State.Failed(UNVERIFIED)
+            mutableState.value = State.Failed(UNVERIFIED)
+            return
         } catch (e: Exception) {
             Log.w(TAG, "update check failed: $e")
+            if (staged != null) return
             // An update already on offer stays on offer through a failed recheck.
-            if (offered != null && (before is State.Available || before is State.Failed)) before else State.Failed(CHECK_FAILED)
+            mutableState.value = if (offered != null && (before is State.Available || before is State.Failed)) before else State.Failed(CHECK_FAILED)
+            return
+        }
+        when (result) {
+            UpdateFlow.Check.Current -> {
+                if (staged != null) forget()
+                offered = null
+                mutableState.value = State.Current
+            }
+            is UpdateFlow.Check.Offered -> offer(result, before, staged != null, manual)
+        }
+    }
+
+    /** What a check found: show it, or start fetching it quietly. */
+    private fun offer(result: UpdateFlow.Check.Offered, before: State, wasStaged: Boolean, manual: Boolean) {
+        val update = result.update
+        val earlier = offered
+        if (wasStaged && earlier != null && sameRelease(earlier, update)) {
+            offered = update // Same release: pick up any change to its flags.
+            return
+        }
+        // The manifest moved on from what was staged (a newer release, or this one withdrawn).
+        if (wasStaged) forget()
+        offered = update
+        val network = if (result.viaZapstore || manual) null else quietNetwork()
+        if (network == null) {
+            mutableState.value = State.Available(update.versionName, result.viaZapstore, update.releaseNotes)
+            return
+        }
+        // Quiet path: no banner until Ready. An Available notice already up for this release stays.
+        mutableState.value = if (before is State.Available && before.versionName == update.versionName) before else State.Idle
+        startPrefetch(update, network)
+    }
+
+    private fun sameRelease(a: UpdateManifest.AndroidUpdate, b: UpdateManifest.AndroidUpdate) =
+        a.versionCode == b.versionCode && a.apkSha256 == b.apkSha256 && a.apkBytes == b.apkBytes && a.downloadFilename == b.downloadFilename
+
+    /** The network a quiet download may use, or null when the conditions of [QuietPrefetch] do not hold. */
+    private fun quietNetwork(): Network? {
+        val manager = connectivity
+        val network = manager?.activeNetwork
+        val capabilities = if (manager != null && network != null) manager.getNetworkCapabilities(network) else null
+        val refusal = QuietPrefetch.refusal(QuietPrefetch.Conditions(
+            automaticOn = automatic.value,
+            debuggable = debuggable,
+            productionId = app.packageName == PRODUCTION_ID,
+            installedFrom = installedFrom,
+            mayInstallPackages = app.packageManager.canRequestPackageInstalls(),
+            unmetered = capabilities != null && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                isUnmetered(capabilities),
+            batterySaver = power?.isPowerSaveMode == true,
+        ))
+        if (refusal != null) Log.d(TAG, "no quiet download: $refusal")
+        return if (refusal == null) network else null
+    }
+
+    private fun isUnmetered(capabilities: NetworkCapabilities) = QuietPrefetch.unmetered(
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_TEMPORARILY_NOT_METERED),
+    )
+
+    /**
+     * Downloads and verifies [update] over [network] with no notice at all:
+     * nothing shows until it is Ready, and a failure is only logged. Cancelled
+     * the moment [network] stops being unmetered or goes away.
+     */
+    private fun startPrefetch(update: UpdateManifest.AndroidUpdate, network: Network) {
+        prefetch?.cancel()
+        prefetch = scope.launch {
+            val me = coroutineContext[Job]
+            val manager = connectivity
+            val watcher = object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(changed: Network, capabilities: NetworkCapabilities) {
+                    if (changed == network && !isUnmetered(capabilities)) me?.cancel()
+                }
+                override fun onLost(lost: Network) { if (lost == network) me?.cancel() }
+            }
+            try {
+                manager?.registerNetworkCallback(NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), watcher)
+                val file = download(update, quiet = true, via = newFlow(OkHttpUpdateNetwork.boundTo(network))) ?: return@launch
+                if (offered?.versionCode == update.versionCode) {
+                    mutableState.value = State.Ready(update.versionName)
+                } else {
+                    file.delete()
+                    apk = null
+                }
+            } finally {
+                runCatching { manager?.unregisterNetworkCallback(watcher) }
+            }
         }
     }
 
@@ -207,6 +328,8 @@ class AppUpdates(private val app: Application) {
             return
         }
         work = scope.launch {
+            // A quiet download of the same file must be over before this one starts.
+            prefetch?.cancelAndJoin()
             val file = apk?.takeIf { it.isFile } ?: download(update) ?: return@launch
             if (callActive.value) { mutableState.value = State.Ready(update.versionName); return@launch }
             mutableState.value = State.Installing(update.versionName)
@@ -223,14 +346,15 @@ class AppUpdates(private val app: Application) {
         }
     }
 
-    private suspend fun download(update: UpdateManifest.AndroidUpdate): File? {
-        mutableState.value = State.Downloading(update.versionName, 0f)
+    /** Downloads and verifies [update]. [quiet] shows no progress and no failure: see [startPrefetch]. */
+    private suspend fun download(update: UpdateManifest.AndroidUpdate, quiet: Boolean = false, via: UpdateFlow = flow): File? {
+        if (!quiet) mutableState.value = State.Downloading(update.versionName, 0f)
         return try {
             val file = withContext(Dispatchers.IO) {
                 var shown = 0L
-                flow.download(update, dir) { bytes ->
+                via.download(update, dir) { bytes ->
                     // A state per percent, not per 64 KiB chunk.
-                    if (bytes - shown >= update.apkBytes / 100 || bytes == update.apkBytes) {
+                    if (!quiet && (bytes - shown >= update.apkBytes / 100 || bytes == update.apkBytes)) {
                         shown = bytes
                         mutableState.value = State.Downloading(update.versionName, bytes.toFloat() / update.apkBytes)
                     }
@@ -243,14 +367,17 @@ class AppUpdates(private val app: Application) {
             }
             apk = file
             file
+        } catch (e: CancellationException) {
+            // Cancelled (the network went metered, or Install took over): not a failure.
+            throw e
         } catch (e: UpdateUnverified) {
             Log.w(TAG, "update download refused: ${e.message}")
             forget()
-            mutableState.value = State.Failed(UNVERIFIED, update.versionName)
+            if (!quiet) mutableState.value = State.Failed(UNVERIFIED, update.versionName)
             null
         } catch (e: Exception) {
             Log.w(TAG, "update download failed: $e")
-            mutableState.value = State.Failed(DOWNLOAD_FAILED, update.versionName, retry = true)
+            if (!quiet) mutableState.value = State.Failed(DOWNLOAD_FAILED, update.versionName, retry = true)
             null
         }
     }
