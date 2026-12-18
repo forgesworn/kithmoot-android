@@ -206,9 +206,12 @@ class NodeNativeMediaTest {
                 assertTrue(relayed.get() > 0); assertEquals(0, leaked.get())
                 assertTrue("Native TURN must renew after route recovery during sustained media", turnResponses.get() > renewalBefore)
                 val (kept, fellBack) = call.engine.nodeRotationCounts() ?: (0 to 0)
-                println("Native node rotation: kept=$kept fellBack=$fellBack renewals=${turnResponses.get() - renewalBefore}")
+                // Links are keyed by engine identity: a rebuild adds one, a rotation kept in place does not.
+                val rotation = "Native node rotation: kept=$kept fellBack=$fellBack renewals=${turnResponses.get() - renewalBefore} links=${audioCounters.size}"
+                println(rotation)
                 // Three or more renewals: an in-place rotation that never holds is a regression, not chance.
                 if (sustainSeconds >= 600) assertTrue("A scheduled renewal must keep a native link in place", kept >= 1)
+                live.sendChatConfirmed(rotation)
                 live.sendChatConfirmed("Native guest completed $sustainSeconds seconds of browser video")
                 stage = "browser removes native guest"
                 withTimeout(45_000) { while (!unavailable.get()) delay(100) }
