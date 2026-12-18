@@ -116,6 +116,190 @@
       "manifest": "{\n  \"schemaVersion\": 1,\n  \"applicationId\": \"dev.forgesworn.kithmoot\",\n  \"versionName\": \"0.7.0\",\n  \"versionCode\": 80,\n  \"apkSha256\": \"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\n  \"apkBytes\": 2000,\n  \"downloadFilename\": \"kithmoot-0.7.0-production.apk\"\n}\n",
       "signature": "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!==",
       "valid": false
+    },
+    {
+      "description": "downloads/release.json: published and applyWhenIdle present, signed by the trusted key",
+      "label": "downloads/release.json",
+      "manifest": "{\n  \"version\": \"0.2.0\",\n  \"published\": \"2026-12-18T09:30:00Z\",\n  \"applyWhenIdle\": true,\n  \"files\": [\n    {\"filename\": \"KithMoot-0.2.0-windows-x64.zip\", \"version\": \"0.2.0\", \"sha256\": \"abababababababababababababababababababababababababababababababab\", \"bytes\": 1000}\n  ]\n}\n",
+      "signature": "i/ZkQL4r2VsClwHLwJ+HJRhvz6lfp14y6d6qG2MLAOE5LoVgdk9b5RTjN3nG9CjeBKvvjd4b/pEhDe6MtQEbDA==",
+      "valid": true
+    },
+    {
+      "description": "downloads/release.json: published moved a day earlier after signing",
+      "label": "downloads/release.json",
+      "manifest": "{\n  \"version\": \"0.2.0\",\n  \"published\": \"2026-12-17T09:30:00Z\",\n  \"applyWhenIdle\": true,\n  \"files\": [\n    {\"filename\": \"KithMoot-0.2.0-windows-x64.zip\", \"version\": \"0.2.0\", \"sha256\": \"abababababababababababababababababababababababababababababababab\", \"bytes\": 1000}\n  ]\n}\n",
+      "signature": "i/ZkQL4r2VsClwHLwJ+HJRhvz6lfp14y6d6qG2MLAOE5LoVgdk9b5RTjN3nG9CjeBKvvjd4b/pEhDe6MtQEbDA==",
+      "valid": false
+    },
+    {
+      "description": "downloads/release.json: applyWhenIdle switched off after signing",
+      "label": "downloads/release.json",
+      "manifest": "{\n  \"version\": \"0.2.0\",\n  \"published\": \"2026-12-18T09:30:00Z\",\n  \"applyWhenIdle\": false,\n  \"files\": [\n    {\"filename\": \"KithMoot-0.2.0-windows-x64.zip\", \"version\": \"0.2.0\", \"sha256\": \"abababababababababababababababababababababababababababababababab\", \"bytes\": 1000}\n  ]\n}\n",
+      "signature": "i/ZkQL4r2VsClwHLwJ+HJRhvz6lfp14y6d6qG2MLAOE5LoVgdk9b5RTjN3nG9CjeBKvvjd4b/pEhDe6MtQEbDA==",
+      "valid": false
+    },
+    {
+      "description": "downloads/release.json: applyWhenIdle added after signing",
+      "label": "downloads/release.json",
+      "manifest": "{\n  \"version\": \"0.2.0\",\n  \"published\": \"2026-12-18T09:30:00Z\",\n  \"applyWhenIdle\": true, \"applyWhenIdle\": true,\n  \"files\": [\n    {\"filename\": \"KithMoot-0.2.0-windows-x64.zip\", \"version\": \"0.2.0\", \"sha256\": \"abababababababababababababababababababababababababababababababab\", \"bytes\": 1000}\n  ]\n}\n",
+      "signature": "i/ZkQL4r2VsClwHLwJ+HJRhvz6lfp14y6d6qG2MLAOE5LoVgdk9b5RTjN3nG9CjeBKvvjd4b/pEhDe6MtQEbDA==",
+      "valid": false
+    },
+    {
+      "description": "downloads/release.json: applyWhenIdle removed after signing (the server cannot switch it off either)",
+      "label": "downloads/release.json",
+      "manifest": "{\n  \"version\": \"0.2.0\",\n  \"published\": \"2026-12-18T09:30:00Z\",\n  \"files\": [\n    {\"filename\": \"KithMoot-0.2.0-windows-x64.zip\", \"version\": \"0.2.0\", \"sha256\": \"abababababababababababababababababababababababababababababababab\", \"bytes\": 1000}\n  ]\n}\n",
+      "signature": "i/ZkQL4r2VsClwHLwJ+HJRhvz6lfp14y6d6qG2MLAOE5LoVgdk9b5RTjN3nG9CjeBKvvjd4b/pEhDe6MtQEbDA==",
+      "valid": false
+    },
+    {
+      "description": "android-release.json: published and applyWhenIdle present, signed by the trusted key",
+      "label": "android-release.json",
+      "manifest": "{\n  \"schemaVersion\": 1,\n  \"applicationId\": \"dev.forgesworn.kithmoot\",\n  \"versionName\": \"0.7.0\",\n  \"versionCode\": 80,\n  \"published\": \"2026-12-18T09:30:00.250Z\",\n  \"applyWhenIdle\": true,\n  \"apkSha256\": \"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\n  \"apkBytes\": 2000,\n  \"downloadFilename\": \"kithmoot-0.7.0-production.apk\"\n}\n",
+      "signature": "1jK/a/MPhjHQQ9i+vesU3mahYNbVo2pL5V8Hm7DSm9z5YdXRO0LuK3SEuZ3uizyTAPL3NJwB1uCrR8WkO6wwAQ==",
+      "valid": true
+    },
+    {
+      "description": "android-release.json: published moved a day earlier after signing",
+      "label": "android-release.json",
+      "manifest": "{\n  \"schemaVersion\": 1,\n  \"applicationId\": \"dev.forgesworn.kithmoot\",\n  \"versionName\": \"0.7.0\",\n  \"versionCode\": 80,\n  \"published\": \"2026-12-17T09:30:00Z\",\n  \"applyWhenIdle\": true,\n  \"apkSha256\": \"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\n  \"apkBytes\": 2000,\n  \"downloadFilename\": \"kithmoot-0.7.0-production.apk\"\n}\n",
+      "signature": "1jK/a/MPhjHQQ9i+vesU3mahYNbVo2pL5V8Hm7DSm9z5YdXRO0LuK3SEuZ3uizyTAPL3NJwB1uCrR8WkO6wwAQ==",
+      "valid": false
+    },
+    {
+      "description": "android-release.json: applyWhenIdle switched off after signing",
+      "label": "android-release.json",
+      "manifest": "{\n  \"schemaVersion\": 1,\n  \"applicationId\": \"dev.forgesworn.kithmoot\",\n  \"versionName\": \"0.7.0\",\n  \"versionCode\": 80,\n  \"published\": \"2026-12-18T09:30:00.250Z\",\n  \"applyWhenIdle\": false,\n  \"apkSha256\": \"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\n  \"apkBytes\": 2000,\n  \"downloadFilename\": \"kithmoot-0.7.0-production.apk\"\n}\n",
+      "signature": "1jK/a/MPhjHQQ9i+vesU3mahYNbVo2pL5V8Hm7DSm9z5YdXRO0LuK3SEuZ3uizyTAPL3NJwB1uCrR8WkO6wwAQ==",
+      "valid": false
+    },
+    {
+      "description": "android-release.json: applyWhenIdle added after signing",
+      "label": "android-release.json",
+      "manifest": "{\n  \"schemaVersion\": 1,\n  \"applicationId\": \"dev.forgesworn.kithmoot\",\n  \"versionName\": \"0.7.0\",\n  \"versionCode\": 80,\n  \"published\": \"2026-12-18T09:30:00.250Z\",\n  \"applyWhenIdle\": true, \"applyWhenIdle\": true,\n  \"apkSha256\": \"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\n  \"apkBytes\": 2000,\n  \"downloadFilename\": \"kithmoot-0.7.0-production.apk\"\n}\n",
+      "signature": "1jK/a/MPhjHQQ9i+vesU3mahYNbVo2pL5V8Hm7DSm9z5YdXRO0LuK3SEuZ3uizyTAPL3NJwB1uCrR8WkO6wwAQ==",
+      "valid": false
+    },
+    {
+      "description": "android-release.json: applyWhenIdle removed after signing (the server cannot switch it off either)",
+      "label": "android-release.json",
+      "manifest": "{\n  \"schemaVersion\": 1,\n  \"applicationId\": \"dev.forgesworn.kithmoot\",\n  \"versionName\": \"0.7.0\",\n  \"versionCode\": 80,\n  \"published\": \"2026-12-18T09:30:00.250Z\",\n  \"apkSha256\": \"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\n  \"apkBytes\": 2000,\n  \"downloadFilename\": \"kithmoot-0.7.0-production.apk\"\n}\n",
+      "signature": "1jK/a/MPhjHQQ9i+vesU3mahYNbVo2pL5V8Hm7DSm9z5YdXRO0LuK3SEuZ3uizyTAPL3NJwB1uCrR8WkO6wwAQ==",
+      "valid": false
+    }
+  ],
+  "policyCases": [
+    {
+      "description": "flag on, 24 h old to the second",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00Z\",\"applyWhenIdle\":true}",
+      "now": 1797672600000,
+      "applyWhenIdle": true,
+      "publishedMs": 1797586200000,
+      "mayApply": true
+    },
+    {
+      "description": "flag on, one millisecond short of 24 h",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00Z\",\"applyWhenIdle\":true}",
+      "now": 1797672599999,
+      "applyWhenIdle": true,
+      "publishedMs": 1797586200000,
+      "mayApply": false
+    },
+    {
+      "description": "fractional seconds are accepted",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00.250Z\",\"applyWhenIdle\":true}",
+      "now": 1797672600250,
+      "applyWhenIdle": true,
+      "publishedMs": 1797586200250,
+      "mayApply": true
+    },
+    {
+      "description": "flag false",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00Z\",\"applyWhenIdle\":false}",
+      "now": 1798363800000,
+      "applyWhenIdle": false,
+      "publishedMs": 1797586200000,
+      "mayApply": false
+    },
+    {
+      "description": "flag absent (a manifest from before the fields)",
+      "manifest": "{\"version\":\"0.2.0\"}",
+      "now": 1798363800000,
+      "applyWhenIdle": false,
+      "publishedMs": null,
+      "mayApply": false
+    },
+    {
+      "description": "flag is the string \"true\", not the boolean",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00Z\",\"applyWhenIdle\":\"true\"}",
+      "now": 1798363800000,
+      "applyWhenIdle": false,
+      "publishedMs": 1797586200000,
+      "mayApply": false
+    },
+    {
+      "description": "flag is 1, not the boolean",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00Z\",\"applyWhenIdle\":1}",
+      "now": 1798363800000,
+      "applyWhenIdle": false,
+      "publishedMs": 1797586200000,
+      "mayApply": false
+    },
+    {
+      "description": "published absent",
+      "manifest": "{\"version\":\"0.2.0\",\"applyWhenIdle\":true}",
+      "now": 1798363800000,
+      "applyWhenIdle": true,
+      "publishedMs": null,
+      "mayApply": false
+    },
+    {
+      "description": "published is a bare date",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18\",\"applyWhenIdle\":true}",
+      "now": 1798363800000,
+      "applyWhenIdle": true,
+      "publishedMs": null,
+      "mayApply": false
+    },
+    {
+      "description": "published has a zone offset",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00+00:00\",\"applyWhenIdle\":true}",
+      "now": 1798363800000,
+      "applyWhenIdle": true,
+      "publishedMs": null,
+      "mayApply": false
+    },
+    {
+      "description": "published has no zone",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00\",\"applyWhenIdle\":true}",
+      "now": 1798363800000,
+      "applyWhenIdle": true,
+      "publishedMs": null,
+      "mayApply": false
+    },
+    {
+      "description": "published is not a real day",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-02-31T09:30:00Z\",\"applyWhenIdle\":true}",
+      "now": 1806139800000,
+      "applyWhenIdle": true,
+      "publishedMs": null,
+      "mayApply": false
+    },
+    {
+      "description": "published is a number",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":1797586200000,\"applyWhenIdle\":true}",
+      "now": 1798363800000,
+      "applyWhenIdle": true,
+      "publishedMs": null,
+      "mayApply": false
+    },
+    {
+      "description": "published is in the future",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00Z\",\"applyWhenIdle\":true}",
+      "now": 1797499800000,
+      "applyWhenIdle": true,
+      "publishedMs": 1797586200000,
+      "mayApply": false
     }
   ]
 }

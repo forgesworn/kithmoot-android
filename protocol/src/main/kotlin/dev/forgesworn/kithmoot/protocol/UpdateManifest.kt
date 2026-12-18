@@ -52,7 +52,7 @@ object UpdateManifest {
     private val SHA256 = Regex("^[0-9a-f]{64}$")
     private val FILENAME = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]*\\.apk$")
     private val INTEGER = Regex("^(0|[1-9][0-9]*)$")
-    private val PUBLISHED = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$")
+    private val PUBLISHED = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,3})?Z$")
 
     /** The bytes a manifest's signature covers: a domain tag, the manifest's
      *  path on the site, then the file exactly as served. */
@@ -104,10 +104,30 @@ object UpdateManifest {
          * in the future means the notice only. Removing the flag from a
          * re-signed manifest is the kill switch.
          */
-        fun mayApplyAutomatically(nowMs: Long): Boolean {
-            val at = published ?: return false
-            return applyWhenIdle && nowMs - at >= SOAK_MS
+        fun mayApplyAutomatically(nowMs: Long): Boolean = Policy(applyWhenIdle, published).mayApply(nowMs)
+    }
+
+    /**
+     * What any verified manifest says about installing without being asked:
+     * the same reading the desktop's `manifestPolicy` has, checked by the
+     * shared vectors' `policyCases`. Only a JSON `true` switches it on.
+     */
+    data class Policy(val applyWhenIdle: Boolean, val publishedMs: Long?) {
+        /** The flag is on and `published` is a valid time, not in the future, at least [SOAK_MS] before [nowMs]. */
+        fun mayApply(nowMs: Long): Boolean {
+            val at = publishedMs ?: return false
+            return applyWhenIdle && at <= nowMs && nowMs - at >= SOAK_MS
         }
+    }
+
+    /** Reads [Policy] from verified manifest bytes. Throws [MalformedManifest] when they are not a JSON object. */
+    fun policy(bytes: ByteArray): Policy {
+        val manifest = try {
+            Json.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject
+        } catch (e: Exception) {
+            throw MalformedManifest("not a JSON object")
+        }
+        return Policy(manifest.flag("applyWhenIdle"), manifest.published())
     }
 
     /** A verified manifest that is not one this app will act on. */
@@ -148,7 +168,7 @@ object UpdateManifest {
     /** `published` as epoch milliseconds: an ISO 8601 UTC instant ending in `Z`; null when absent or anything else. */
     private fun JsonObject.published(): Long? {
         val text = text("published")?.takeIf { PUBLISHED.matches(it) } ?: return null
-        return try { java.time.Instant.parse(text).toEpochMilli() } catch (e: java.time.format.DateTimeParseException) { null }
+        return try { java.time.Instant.parse(text).toEpochMilli() } catch (e: java.time.DateTimeException) { null }
     }
 
     /** A JSON `true`: not the string "true", not 1. */

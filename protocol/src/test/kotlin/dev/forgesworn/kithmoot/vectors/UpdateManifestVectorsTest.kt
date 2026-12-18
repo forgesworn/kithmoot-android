@@ -28,7 +28,7 @@ class UpdateManifestVectorsTest {
 
     @Test
     fun everyCaseVerifiesOrFailsAsRecorded() {
-        assertEquals(16, cases.size)
+        assertEquals(26, cases.size)
         assertEquals(setOf(UpdateManifest.ANDROID, UpdateManifest.DESKTOP), cases.map { it.text("label") }.toSet())
         for (c in cases) {
             val verified = UpdateManifest.verify(
@@ -78,6 +78,20 @@ class UpdateManifestVectorsTest {
         assertFalse(UpdateManifest.verify(UpdateManifest.ANDROID, manifest + '\n'.code.toByte(), signature))
         val update = UpdateManifest.androidUpdate(manifest, "dev.forgesworn.kithmoot", currentVersionCode = 1)
         assertEquals("kithmoot-${update!!.versionName}-production.apk", update.downloadFilename)
+    }
+
+    @Test
+    fun theSharedPolicyCasesReadTheSameWay() {
+        val policyCases = root.getValue("policyCases").jsonArray.map { it.jsonObject }
+        assertEquals(14, policyCases.size)
+        for (c in policyCases) {
+            val policy = UpdateManifest.policy(c.text("manifest").encodeToByteArray())
+            val description = c.text("description")
+            assertEquals(description, c.getValue("applyWhenIdle").jsonPrimitive.boolean, policy.applyWhenIdle)
+            val published = c.getValue("publishedMs").let { if (it is kotlinx.serialization.json.JsonNull) null else it.jsonPrimitive.content.toLong() }
+            assertEquals(description, published, policy.publishedMs)
+            assertEquals(description, c.getValue("mayApply").jsonPrimitive.boolean, policy.mayApply(c.text("now").toLong()))
+        }
     }
 
     private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
