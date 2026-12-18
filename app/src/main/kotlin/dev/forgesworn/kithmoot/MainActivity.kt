@@ -176,7 +176,8 @@ class MainActivity : ComponentActivity() {
                     { chosen -> Palette.save(this, chosen); palette = chosen })
             }
             KithMootTheme(textScale = textSize.scale, appearance = appearance, palette = palette) {
-              CompositionLocalProvider(LocalTextSizeSetting provides textSetting, LocalAppearanceSetting provides appearanceSetting) {
+              CompositionLocalProvider(LocalTextSizeSetting provides textSetting, LocalAppearanceSetting provides appearanceSetting,
+                  dev.forgesworn.kithmoot.update.LocalUpdateIdle provides (application as KithMootApplication).updates.idle) {
                 val model = roomModel
                 val spryPairing by model.spryPairingRequest.collectAsState()
                 val spryBusy by model.spryPairingBusy.collectAsState()
@@ -407,6 +408,21 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(onScreen) { updates.onForeground(onScreen) }
                 val callActive = answeringNow || callStage == Stage.ROOM && (callRoom.onCall || callRoom.callJoinPending || callRoom.callChanging)
                 LaunchedEffect(callActive) { updates.setCallActive(callActive) }
+                // Everything else an update would lose when it replaces the app: see update/UpdateIdle.kt.
+                val ringingCall by dev.forgesworn.kithmoot.notifications.IncomingCallRinger.active.collectAsState()
+                val boardSaveWaiting by model.boardSave.collectAsState()
+                val boardOpen by model.roomBoard.collectAsState()
+                val exportKept by model.recordingExport.collectAsState()
+                val exportBusy by model.recordingExportBusy.collectAsState()
+                val appActivity = dev.forgesworn.kithmoot.update.Activity(
+                    call = callActive,
+                    ringing = ringingCall != null,
+                    board = boardSaveWaiting != null || boardOpen != null,
+                    recording = callRoom.nativeRecording || callRoom.nativeRecordingBusy || callRoom.nativeRecordingPreparing ||
+                        exportBusy || exportKept != null,
+                    signIn = spryAccountState.signingIn || spryAccountState.busy,
+                )
+                LaunchedEffect(appActivity) { updates.idle.report(appActivity.javaClass, appActivity.busy()) }
                 // Ring when KithMoot is closed is on by default (see
                 // `service/BackgroundRingSettings.kt`), so most installs
                 // reach the service through here rather than the Settings

@@ -75,6 +75,9 @@ class AppUpdates(private val app: Application) {
     /** True while a call is joined, joining or changing: see [setCallActive]. */
     val callActive: StateFlow<Boolean> = mutableCallActive.asStateFlow()
 
+    /** What stops an automatic install: reported by the screens that hold unsaved work. See [Busy]. */
+    val idle = IdleGate()
+
     private val mutableDismissed = MutableStateFlow<String?>(null)
     /** The version whose home notice the person put off with Later, this run. */
     val dismissed: StateFlow<String?> = mutableDismissed.asStateFlow()
@@ -121,6 +124,13 @@ class AppUpdates(private val app: Application) {
     private var awaitingPermission = false
 
     init {
+        // The built-in call relay carries other people's calls; replacing the app would cut them. Watched
+        // from the start, since the connection to its process is only made when something asks for it.
+        scope.launch {
+            dev.forgesworn.kithmoot.callrelay.BuiltInRelay.get(app).state.collect { relay ->
+                idle.report(RELAY_SOURCE, if (relayBlocks(relay?.phase, relay?.wanted == true)) setOf(Busy.RELAY) else emptySet())
+            }
+        }
         // Whatever an earlier run downloaded is either installed by now or stale,
         // and so is any installer session it left behind (the process can die
         // between creating one and committing it).
@@ -487,6 +497,7 @@ class AppUpdates(private val app: Application) {
         const val PRODUCTION_ID = "dev.forgesworn.kithmoot"
         /** Zapstore's application id: `applicationId` in zapstore/zapstore's android/app/build.gradle.kts. */
         const val ZAPSTORE = "dev.zapstore.app"
+        private val RELAY_SOURCE = Any()
         private const val KEY_AUTOMATIC = "automatic"
 
         const val CHECK_FAILED = "Could not check for updates. Try again later."
