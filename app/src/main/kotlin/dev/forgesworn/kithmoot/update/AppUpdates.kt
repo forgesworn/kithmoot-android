@@ -98,6 +98,7 @@ class AppUpdates(private val app: Application) {
         UpdateFlow(OkHttpUpdateNetwork(), app.packageName, packageInfo.longVersionCode, installedFrom)
     }
 
+    private val cadence = UpdateCadence()
     private val startedAt = SystemClock.elapsedRealtime()
     private var lastCheck: Long? = null
     private var loop: Job? = null
@@ -135,10 +136,11 @@ class AppUpdates(private val app: Application) {
         (mutableState.value as? State.Installing)?.let { if (apk?.isFile == true) mutableState.value = State.Ready(it.versionName) }
         if (!automatic.value) return
         loop = scope.launch {
+            var returning = true
             while (isActive) {
                 val now = SystemClock.elapsedRealtime()
-                val wait = lastCheck?.let { CHECK_INTERVAL_MS - (now - it) } ?: (FIRST_CHECK_DELAY_MS - (now - startedAt))
-                delay(wait.coerceAtLeast(0))
+                delay(cadence.nextDelayMs(now - startedAt, lastCheck?.let { now - it }, returning))
+                returning = false
                 runCheck()
             }
         }
@@ -359,8 +361,6 @@ class AppUpdates(private val app: Application) {
         /** Zapstore's application id: `applicationId` in zapstore/zapstore's android/app/build.gradle.kts. */
         const val ZAPSTORE = "dev.zapstore.app"
         private const val KEY_AUTOMATIC = "automatic"
-        private const val FIRST_CHECK_DELAY_MS = 20_000L
-        private const val CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
 
         const val CHECK_FAILED = "Could not check for updates. Try again later."
         const val UNVERIFIED = "An update was offered that KithMoot could not verify, so it was not installed."
