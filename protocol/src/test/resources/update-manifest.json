@@ -190,7 +190,15 @@
   ],
   "policyCases": [
     {
-      "description": "flag on, 24 h old to the second",
+      "description": "flag on, published a second ago",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00Z\",\"applyWhenIdle\":true}",
+      "now": 1797586201000,
+      "applyWhenIdle": true,
+      "publishedMs": 1797586200000,
+      "mayApply": true
+    },
+    {
+      "description": "flag on, published a day ago",
       "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00Z\",\"applyWhenIdle\":true}",
       "now": 1797672600000,
       "applyWhenIdle": true,
@@ -198,19 +206,59 @@
       "mayApply": true
     },
     {
-      "description": "flag on, one millisecond short of 24 h",
+      "description": "flag on, published in the future by the client clock",
       "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00Z\",\"applyWhenIdle\":true}",
-      "now": 1797672599999,
+      "now": 1797499800000,
       "applyWhenIdle": true,
       "publishedMs": 1797586200000,
-      "mayApply": false
+      "mayApply": true
     },
     {
-      "description": "fractional seconds are accepted",
+      "description": "fractional seconds are read",
       "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00.250Z\",\"applyWhenIdle\":true}",
-      "now": 1797672600250,
+      "now": 1797586200250,
       "applyWhenIdle": true,
       "publishedMs": 1797586200250,
+      "mayApply": true
+    },
+    {
+      "description": "flag on, published absent",
+      "manifest": "{\"version\":\"0.2.0\",\"applyWhenIdle\":true}",
+      "now": 1797586200000,
+      "applyWhenIdle": true,
+      "publishedMs": null,
+      "mayApply": true
+    },
+    {
+      "description": "flag on, published is a bare date",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18\",\"applyWhenIdle\":true}",
+      "now": 1797586200000,
+      "applyWhenIdle": true,
+      "publishedMs": null,
+      "mayApply": true
+    },
+    {
+      "description": "flag on, published has a zone offset",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00+00:00\",\"applyWhenIdle\":true}",
+      "now": 1797586200000,
+      "applyWhenIdle": true,
+      "publishedMs": null,
+      "mayApply": true
+    },
+    {
+      "description": "flag on, published is not a real day",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-02-31T09:30:00Z\",\"applyWhenIdle\":true}",
+      "now": 1797586200000,
+      "applyWhenIdle": true,
+      "publishedMs": null,
+      "mayApply": true
+    },
+    {
+      "description": "flag on, published is a number",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":1797586200000,\"applyWhenIdle\":true}",
+      "now": 1797586200000,
+      "applyWhenIdle": true,
+      "publishedMs": null,
       "mayApply": true
     },
     {
@@ -246,58 +294,10 @@
       "mayApply": false
     },
     {
-      "description": "published absent",
-      "manifest": "{\"version\":\"0.2.0\",\"applyWhenIdle\":true}",
+      "description": "flag is null",
+      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00Z\",\"applyWhenIdle\":null}",
       "now": 1798363800000,
-      "applyWhenIdle": true,
-      "publishedMs": null,
-      "mayApply": false
-    },
-    {
-      "description": "published is a bare date",
-      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18\",\"applyWhenIdle\":true}",
-      "now": 1798363800000,
-      "applyWhenIdle": true,
-      "publishedMs": null,
-      "mayApply": false
-    },
-    {
-      "description": "published has a zone offset",
-      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00+00:00\",\"applyWhenIdle\":true}",
-      "now": 1798363800000,
-      "applyWhenIdle": true,
-      "publishedMs": null,
-      "mayApply": false
-    },
-    {
-      "description": "published has no zone",
-      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00\",\"applyWhenIdle\":true}",
-      "now": 1798363800000,
-      "applyWhenIdle": true,
-      "publishedMs": null,
-      "mayApply": false
-    },
-    {
-      "description": "published is not a real day",
-      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-02-31T09:30:00Z\",\"applyWhenIdle\":true}",
-      "now": 1806139800000,
-      "applyWhenIdle": true,
-      "publishedMs": null,
-      "mayApply": false
-    },
-    {
-      "description": "published is a number",
-      "manifest": "{\"version\":\"0.2.0\",\"published\":1797586200000,\"applyWhenIdle\":true}",
-      "now": 1798363800000,
-      "applyWhenIdle": true,
-      "publishedMs": null,
-      "mayApply": false
-    },
-    {
-      "description": "published is in the future",
-      "manifest": "{\"version\":\"0.2.0\",\"published\":\"2026-12-18T09:30:00Z\",\"applyWhenIdle\":true}",
-      "now": 1797499800000,
-      "applyWhenIdle": true,
+      "applyWhenIdle": false,
       "publishedMs": 1797586200000,
       "mayApply": false
     }

@@ -45,7 +45,7 @@ object AutomaticApply {
             !i.automaticOn -> "automatic updates are off"
             !i.directProduction -> "not a direct production install"
             !i.ready || update == null || i.readyVersionCode != update.versionCode -> "no verified update is waiting"
-            !update.mayApplyAutomatically(i.nowMs) -> "the release is not flagged, or not a day old yet: the notice only"
+            !update.mayApplyAutomatically() -> "the release is not flagged applyWhenIdle: the notice only"
             update.versionCode in i.attempted -> "already tried once for this release in this run"
             !i.mayInstallPackages -> "installing apps is not allowed yet"
             snoozed(i.snoozedUntilMs, i.nowMs) -> "cancelled for an hour"

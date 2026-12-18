@@ -54,8 +54,7 @@ internal fun updateSwitchWords(from: InstalledFrom): String {
     if (from == InstalledFrom.ZAPSTORE) return checks + "Zapstore installed this copy, so KithMoot never downloads an update itself. " + trust
     return checks +
         "On Wi-Fi or another unmetered connection, with battery saver off and installing apps allowed for KithMoot, it downloads a new version quietly. " +
-        "It installs only when KithMoot is idle (no call, ringing, unsent message or file, voice note, board, recording, sign-in or running call relay), " +
-        "and no sooner than a day after release. You see a 10 second countdown first, and Cancel pauses it for an hour. " + trust
+        "It installs only when KithMoot is idle (no call, ringing, unsent message or file, voice note, board, recording, sign-in or running call relay). You see a 10 second countdown first, and Cancel pauses it for an hour. " + trust
 }
 
 /** The countdown's line: "Updating in 10 s", beside its Cancel and Update now buttons. */

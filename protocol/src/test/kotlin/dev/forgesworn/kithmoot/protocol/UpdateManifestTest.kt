@@ -71,7 +71,6 @@ class UpdateManifestTest {
     }
 
     private val published = java.time.Instant.parse("2026-12-18T10:00:00.000Z").toEpochMilli()
-    private val day = UpdateManifest.SOAK_MS
 
     private fun offered(vararg overrides: Pair<String, String?>) = UpdateManifest.androidUpdate(manifest(*overrides), id, 76)!!
 
@@ -80,37 +79,24 @@ class UpdateManifestTest {
         val update = offered()
         assertNull(update.published)
         assertFalse(update.applyWhenIdle)
-        assertFalse(update.mayApplyAutomatically(published + 365 * day))
+        assertFalse(update.mayApplyAutomatically())
     }
 
     @Test
-    fun aTrueFlagAndAPublishedTimeAtLeastADayOldAllowAnAutomaticInstall() {
+    fun aTrueFlagAloneAllowsAnAutomaticInstallWhateverTheAge() {
         val update = offered("published" to "\"2026-12-18T10:00:00.000Z\"", "applyWhenIdle" to "true")
         assertEquals(published, update.published)
         assertTrue(update.applyWhenIdle)
-        assertFalse(update.mayApplyAutomatically(published))
-        assertFalse(update.mayApplyAutomatically(published + day - 1))
-        assertTrue(update.mayApplyAutomatically(published + day))
-        assertTrue(update.mayApplyAutomatically(published + 30 * day))
-    }
-
-    @Test
-    fun aPublishedTimeInTheFutureNeverAllowsIt() {
-        val update = offered("published" to "\"2026-12-18T10:00:00Z\"", "applyWhenIdle" to "true")
-        assertFalse(update.mayApplyAutomatically(published - 5 * day))
-    }
-
-    @Test
-    fun theFlagWithoutAPublishedTimeIsTheNoticeOnly() {
-        val update = offered("applyWhenIdle" to "true")
-        assertTrue(update.applyWhenIdle)
-        assertFalse(update.mayApplyAutomatically(published + 365 * day))
+        assertTrue(update.mayApplyAutomatically())
+        // The release time is read but never gates: a future or missing one makes no difference.
+        assertTrue(offered("published" to "\"2099-01-01T00:00:00Z\"", "applyWhenIdle" to "true").mayApplyAutomatically())
+        assertTrue(offered("applyWhenIdle" to "true").mayApplyAutomatically())
     }
 
     @Test
     fun aPublishedTimeWithoutTheFlagOrWithItFalseIsTheNoticeOnly() {
-        assertFalse(offered("published" to "\"2026-12-18T10:00:00.000Z\"").mayApplyAutomatically(published + 9 * day))
-        assertFalse(offered("published" to "\"2026-12-18T10:00:00.000Z\"", "applyWhenIdle" to "false").mayApplyAutomatically(published + 9 * day))
+        assertFalse(offered("published" to "\"2026-12-18T10:00:00.000Z\"").mayApplyAutomatically())
+        assertFalse(offered("published" to "\"2026-12-18T10:00:00.000Z\"", "applyWhenIdle" to "false").mayApplyAutomatically())
     }
 
     @Test
@@ -118,17 +104,17 @@ class UpdateManifestTest {
         for (wrong in listOf("\"true\"", "1", "null", "\"yes\"", "[true]", "{}", "\"TRUE\"")) {
             val update = offered("published" to "\"2026-12-18T10:00:00.000Z\"", "applyWhenIdle" to wrong)
             assertFalse(wrong, update.applyWhenIdle)
-            assertFalse(wrong, update.mayApplyAutomatically(published + 9 * day))
+            assertFalse(wrong, update.mayApplyAutomatically())
         }
     }
 
     @Test
-    fun anUnreadablePublishedTimeIsTheNoticeOnlyAndTheReleaseStaysInstallable() {
+    fun anUnreadablePublishedTimeIsIgnoredAndTheReleaseStaysInstallable() {
         for (wrong in listOf("\"yesterday\"", "\"2026-12-18\"", "\"2026-12-18T10:00:00+00:00\"", "\"2026-12-18T10:00:00\"",
             "\"2026-13-18T10:00:00Z\"", "\"2026-02-30T10:00:00Z\"", "1766052000", "null", "\" 2026-12-18T10:00:00Z\"", "\"2026-12-18t10:00:00z\"")) {
             val update = offered("published" to wrong, "applyWhenIdle" to "true")
             assertNull(wrong, update.published)
-            assertFalse(wrong, update.mayApplyAutomatically(published + 9 * day))
+            assertTrue(wrong, update.mayApplyAutomatically())
             assertEquals(80L, update.versionCode)
         }
     }

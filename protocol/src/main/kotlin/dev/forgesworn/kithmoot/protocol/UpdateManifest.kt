@@ -40,9 +40,6 @@ object UpdateManifest {
     const val ANDROID = "android-release.json"
     const val DESKTOP = "downloads/release.json"
 
-    /** A release is applied without being asked only once its signed `published` time is this old: 24 hours. */
-    const val SOAK_MS: Long = 24L * 60 * 60 * 1000
-
     /** At most this many bytes of APK, whatever a manifest says. */
     const val MAX_APK_BYTES: Long = 512L * 1024 * 1024
 
@@ -97,14 +94,13 @@ object UpdateManifest {
         val applyWhenIdle: Boolean = false,
     ) {
         /**
-         * Whether this copy may install the release without being asked, at
-         * [nowMs] (epoch milliseconds, this device's clock). All of: the
-         * signed manifest says `applyWhenIdle: true`, names a `published`
-         * time, and that time is at least [SOAK_MS] ago. Anything missing or
-         * in the future means the notice only. Removing the flag from a
-         * re-signed manifest is the kill switch.
+         * Whether this copy may install the release without being asked: the
+         * signed manifest says `applyWhenIdle: true`, and nothing else about
+         * it. There is no age requirement; `published` is read but does not
+         * gate. Absent, false or any other value means the notice only, and
+         * removing the flag from a re-signed manifest is the kill switch.
          */
-        fun mayApplyAutomatically(nowMs: Long): Boolean = Policy(applyWhenIdle, published).mayApply(nowMs)
+        fun mayApplyAutomatically(): Boolean = Policy(applyWhenIdle, published).mayApply()
     }
 
     /**
@@ -113,11 +109,8 @@ object UpdateManifest {
      * shared vectors' `policyCases`. Only a JSON `true` switches it on.
      */
     data class Policy(val applyWhenIdle: Boolean, val publishedMs: Long?) {
-        /** The flag is on and `published` is a valid time, not in the future, at least [SOAK_MS] before [nowMs]. */
-        fun mayApply(nowMs: Long): Boolean {
-            val at = publishedMs ?: return false
-            return applyWhenIdle && at <= nowMs && nowMs - at >= SOAK_MS
-        }
+        /** The flag is on. `published` is carried for display and audit; it never gates. */
+        fun mayApply(): Boolean = applyWhenIdle
     }
 
     /** Reads [Policy] from verified manifest bytes. Throws [MalformedManifest] when they are not a JSON object. */

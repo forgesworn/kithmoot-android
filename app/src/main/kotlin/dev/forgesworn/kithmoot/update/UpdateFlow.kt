@@ -71,7 +71,7 @@ class UpdateFlow(
      * and the caller does not install. Compares the checksum and size as well
      * as the version, so a re-signed release under the same number is a move.
      */
-    suspend fun confirmAutomatic(staged: UpdateManifest.AndroidUpdate, nowMs: Long): Confirmation {
+    suspend fun confirmAutomatic(staged: UpdateManifest.AndroidUpdate): Confirmation {
         val offered = when (val now = check()) {
             Check.Current -> return Confirmation.Moved(now)
             is Check.Offered -> now
@@ -81,7 +81,7 @@ class UpdateFlow(
             update.apkSha256 == staged.apkSha256 && update.apkBytes == staged.apkBytes &&
             update.downloadFilename == staged.downloadFilename && update.certificateSha256 == staged.certificateSha256
         if (!same) return Confirmation.Moved(offered)
-        return if (update.mayApplyAutomatically(nowMs)) Confirmation.Proceed else Confirmation.NoticeOnly(update)
+        return if (update.mayApplyAutomatically()) Confirmation.Proceed else Confirmation.NoticeOnly(update)
     }
 
     /**

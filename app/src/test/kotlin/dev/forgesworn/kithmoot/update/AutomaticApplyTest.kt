@@ -10,7 +10,7 @@ import org.junit.Test
 
 class AutomaticApplyTest {
     private val published = java.time.Instant.parse("2026-12-18T10:00:00Z").toEpochMilli()
-    private val now = published + UpdateManifest.SOAK_MS + 60_000
+    private val now = published + 60_000
     private fun update(code: Long = 80, flag: Boolean = true, at: Long? = published) =
         UpdateManifest.AndroidUpdate("0.7.0", code, 2000, "cd".repeat(32), "k.apk", null, emptyList(), published = at, applyWhenIdle = flag)
 
@@ -20,7 +20,7 @@ class AutomaticApplyTest {
     )
 
     @Test
-    fun aFlaggedSoakedVerifiedUpdateOnAnIdleScreenMayCountDown() {
+    fun aFlaggedVerifiedUpdateOnAnIdleScreenMayCountDown() {
         assertNull(AutomaticApply.refusal(ok))
     }
 
@@ -39,11 +39,16 @@ class AutomaticApplyTest {
     }
 
     @Test
-    fun withoutTheFlagOrTheSoakTheReleaseGetsTheNoticeOnly() {
+    fun withoutTheFlagTheReleaseGetsTheNoticeOnly() {
         assertNotNull(AutomaticApply.refusal(ok.copy(update = update(flag = false))))
-        assertNotNull(AutomaticApply.refusal(ok.copy(update = update(at = null))))
-        assertNotNull(AutomaticApply.refusal(ok.copy(nowMs = published + UpdateManifest.SOAK_MS - 1)))
-        assertNull(AutomaticApply.refusal(ok.copy(nowMs = published + UpdateManifest.SOAK_MS)))
+    }
+
+    @Test
+    fun thereIsNoAgeRequirement() {
+        // Moments after release, before it, or with no release time: only the flag decides.
+        assertNull(AutomaticApply.refusal(ok.copy(nowMs = published + 1)))
+        assertNull(AutomaticApply.refusal(ok.copy(nowMs = published - 1_000)))
+        assertNull(AutomaticApply.refusal(ok.copy(update = update(at = null))))
     }
 
     @Test

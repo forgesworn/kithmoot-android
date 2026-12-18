@@ -90,7 +90,8 @@ class UpdateManifestVectorsTest {
             assertEquals(description, c.getValue("applyWhenIdle").jsonPrimitive.boolean, policy.applyWhenIdle)
             val published = c.getValue("publishedMs").let { if (it is kotlinx.serialization.json.JsonNull) null else it.jsonPrimitive.content.toLong() }
             assertEquals(description, published, policy.publishedMs)
-            assertEquals(description, c.getValue("mayApply").jsonPrimitive.boolean, policy.mayApply(c.text("now").toLong()))
+            // No age requirement: the signed flag alone decides, whatever the release time says or the clock reads.
+            assertEquals(description, c.getValue("mayApply").jsonPrimitive.boolean, policy.mayApply())
         }
     }
 

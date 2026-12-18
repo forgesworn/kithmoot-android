@@ -51,7 +51,7 @@ import java.security.MessageDigest
  * over the unmetered network it was found on and with battery saver off, and
  * shows nothing until the file is verified ([QuietPrefetch]). Whether it then
  * installs without being asked is the signed manifest's say: a release flagged
- * `applyWhenIdle` and at least a day old counts down 10 seconds, with Cancel,
+ * `applyWhenIdle` counts down 10 seconds, with Cancel,
  * once KithMoot is on screen and idle ([AutomaticApply], [Busy]). Any other
  * release waits for Install to be pressed.
  *
@@ -446,7 +446,7 @@ class AppUpdates(private val app: Application) {
             mutableState.value = State.Installing(update.versionName)
             try {
                 // Fails closed: a failed fetch or a manifest that does not verify throws, and nothing is installed.
-                when (val verdict = withContext(Dispatchers.IO) { flow.confirmAutomatic(update, System.currentTimeMillis()) }) {
+                when (val verdict = withContext(Dispatchers.IO) { flow.confirmAutomatic(update) }) {
                     UpdateFlow.Confirmation.Proceed -> Unit
                     is UpdateFlow.Confirmation.NoticeOnly -> {
                         Log.i(TAG, "the manifest no longer allows an automatic update")
