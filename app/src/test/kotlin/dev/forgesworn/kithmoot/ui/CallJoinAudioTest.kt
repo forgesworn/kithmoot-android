@@ -25,6 +25,25 @@ class CallJoinAudioTest {
         }
     }
 
+    @Test fun failedNodeJoinCannotRestoreAnOldMicrophoneRequestOrBlockAQuietRetry() {
+        val parked = RoomState(mediaRunning = false, listeningHere = false)
+        val waiting = parked.retryNodeMedia(CallJoinAudio.WITH_MIC)
+        assertTrue(waiting.joinBusy)
+        val failed = waiting.nodeMediaFailed()
+        assertFalse(failed.joinBusy)
+        assertFalse(failed.mediaStarting)
+        assertNotNull(failed.mediaFault)
+        assertNull(failed.retryNodeMedia(null).pendingCallAudio)
+        val retry = failed.retryNodeMedia(CallJoinAudio.WITHOUT_AUDIO)
+        assertNull(retry.mediaFault)
+        assertEquals(CallJoinAudio.WITHOUT_AUDIO, retry.pendingCallAudio)
+        val ready = retry.withCallMedia()
+        assertFalse(ready.callJoinPending)
+        assertTrue(ready.mediaRunning)
+        assertTrue(ready.callSoundOff)
+        assertFalse(ready.micOn)
+    }
+
     @Test fun permissionDeniedAndQuietJoinRemainDistinctThroughConsentAndRejoin() {
         assertEquals(RecordingConsent.JOIN, CallJoinAudio.LISTEN.consent)
         assertEquals(RecordingConsent.JOIN_WITH_MIC, CallJoinAudio.WITH_MIC.consent)
