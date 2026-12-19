@@ -109,6 +109,9 @@ val requiredSpryRelayFiles = listOf(
     "jniLibs/arm64-v8a/libspry_relay.so",
     "jniLibs/x86_64/libspry_relay.so",
     "provenance.json",
+    "notices/spry/LICENSE",
+    "notices/spry/NOTICE",
+    "notices/spry/THIRD_PARTY_LICENSES.txt",
 )
 val verifySpryRelayPrepared by tasks.registering {
     inputs.file(rootProject.file("scripts/prepare-spry-relay.py"))
@@ -236,6 +239,8 @@ android {
     sourceSets.getByName("main").java.srcDir(vmlsFfiDirectory.map { it.dir("kotlin") })
     sourceSets.getByName("main").jniLibs.srcDir(vmlsFfiDirectory.map { it.dir("jniLibs") })
     sourceSets.getByName("main").jniLibs.srcDir(spryRelayDirectory.map { it.dir("jniLibs") })
+    // Spry's licence, notice and third-party licences, as assets/spry/.
+    sourceSets.getByName("main").assets.srcDir(spryRelayDirectory.map { it.dir("notices") })
 
     packaging {
         // Compress dex and native libraries inside the APK. With minSdk 33 AGP
