@@ -18,14 +18,14 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-EXPECTED_ARCHIVE_SHA256 = "632eb598adcc7306cf83ea9a07fa628cf2dea70242eff01af89ea80e1d0e5bd7"
-EXPECTED_COMMIT = "8db0f6e1da2748949df0b7e31f7cecb8a46b13a3"
-EXPECTED_RELEASE = "v0.4.1"
+EXPECTED_ARCHIVE_SHA256 = "61c2a929e1681d4d072dda5f50221f74dfbe3d315c2e3fc15a7d84636f1be986"
+EXPECTED_COMMIT = "e1ef2a3f38dbbb4a50185c3f6dcf727b44e6a4a7"
+EXPECTED_RELEASE = "v0.5.3"
 EXPECTED_ABI = 1
 # Exact provenance bytes from the archive pinned above bind the library hashes
 # to the reviewed release even when the original archive is no longer kept.
-EXPECTED_PROVENANCE_SHA256 = "2073436d28c5f90fdf1b8fb45d62c8142dad1a3a399fb1c75a01ea7a972043f2"
-PREFIX = "spry-relay-v0.4.1-android/"
+EXPECTED_PROVENANCE_SHA256 = "50f8ad601e51c995f542625fcf3025943f0c51f94c5be6d88d48072e06b7ffb5"
+PREFIX = "spry-relay-v0.5.3-android/"
 ARCHIVE_FILES = {
     "Cargo.lock",
     "LICENSE",
