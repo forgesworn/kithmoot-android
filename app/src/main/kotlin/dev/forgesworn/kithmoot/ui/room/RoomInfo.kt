@@ -76,6 +76,8 @@ import dev.forgesworn.kithmoot.ui.settings.PrivacyMilestone
 import dev.forgesworn.kithmoot.ui.settings.PrivacyRoute
 import dev.forgesworn.kithmoot.ui.settings.PrivacyTrust
 import dev.forgesworn.kithmoot.ui.settings.RELAY_METADATA
+import dev.forgesworn.kithmoot.ui.settings.RoomDoor
+import dev.forgesworn.kithmoot.ui.settings.RoomPrivacyPowers
 import dev.forgesworn.kithmoot.ui.settings.callPrivacyChecks
 import dev.forgesworn.kithmoot.ui.settings.privacyLevel
 import dev.forgesworn.kithmoot.ui.settings.privacyRelayRoute
@@ -103,7 +105,7 @@ internal fun roomInfoWho(state: RoomState): String {
     val who = if (state.tiles.isEmpty()) "" else "$people ${if (people == 1) "person" else "people"}" +
         if (agents > 0) ", $agents agent${if (agents == 1) "" else "s"}" else ""
     val admits = when {
-        state.nodeHosted != null || state.ownerApprovedAccess -> "People ask to join"
+        state.asksBeforeLettingIn -> "People ask to join"
         state.membersOnly -> "Only members can join"
         else -> "Anyone with the link can join"
     }
@@ -129,6 +131,39 @@ internal data class RoomPrivacyCheck(val label: String, val points: Int, val max
 
 internal data class RoomPrivacyRoutes(val relays: PrivacyRoute, val files: PrivacyRoute, val call: CallPrivacy)
 
+/** The Settings page that holds a room dial step's fix, where the fix lives in Settings. */
+internal fun privacySettingsPage(action: PrivacyAction): dev.forgesworn.kithmoot.ui.settings.SettingsPage? = when (action) {
+    PrivacyAction.PairNode -> dev.forgesworn.kithmoot.ui.settings.SettingsPage.NODE
+    PrivacyAction.Calls, PrivacyAction.CallRelays -> dev.forgesworn.kithmoot.ui.settings.SettingsPage.CALLS
+    else -> null
+}
+
+/** The room's messages go over its selected Bothy. */
+internal fun usesBothyRoute(state: RoomState, privateFileRoute: Boolean): Boolean =
+    privateFileRoute && state.roomRelayUrls.isNotEmpty() && state.roomRelayUrls.all { LinkRelayAddress.canonical(it) != null } && state.lane != Lane.SHELTERED
+
+/** What this person can change in this room, for the privacy dial: in step with the web's `roomPrivacyPowers`. */
+internal fun roomPrivacyPowers(state: RoomState, privateFileRoute: Boolean): RoomPrivacyPowers {
+    val keeper = state.roomKeeper != null
+    return RoomPrivacyPowers(
+        door = when {
+            keeper -> RoomDoor.KEEPER
+            state.nativeHosting != null -> RoomDoor.NATIVE
+            usesBothyRoute(state, privateFileRoute) -> RoomDoor.BOTHY
+            else -> state.linkDoor
+        },
+        // The room's own authority, not whoever made a link: only it can move the room.
+        maker = state.roomMaker || state.canMoveRoomToNode,
+        move = state.canMoveRoomToNode && !state.movingRoomToNode,
+        recover = state.canRecoverExposedLink,
+        keeper = keeper,
+        node = state.nodeHosted != null,
+        askFirst = state.askFirst.takeIf { keeper },
+        browserAskFirst = state.browserAskFirst?.takeIf { !keeper && state.nodeHosted == null && !usesBothyRoute(state, privateFileRoute) }
+            ?.let { dev.forgesworn.kithmoot.ui.settings.browserAskFirstSwitch(it) },
+    )
+}
+
 internal fun roomPrivacyRoutes(
     state: RoomState, deviceCall: CallPrivacy, deviceFiles: String?, privateFileRoute: Boolean,
 ): RoomPrivacyRoutes {
@@ -137,8 +172,7 @@ internal fun roomPrivacyRoutes(
         "${if (it.pairedNode) "Your paired KithMoot node" else "This room’s KithMoot node"} · ${it.host}.") }
     val relays = nodeRoute ?: when {
         !state.route.internet -> PrivacyRoute(PrivacyTrust.OFF, "This room sends messages over nearby Bluetooth.")
-        privateFileRoute && state.roomRelayUrls.isNotEmpty() && state.roomRelayUrls.all { LinkRelayAddress.canonical(it) != null } && state.lane != Lane.SHELTERED ->
-            PrivacyRoute(PrivacyTrust.CHOSEN, "This room uses its selected Bothy.")
+        usesBothyRoute(state, privateFileRoute) -> PrivacyRoute(PrivacyTrust.CHOSEN, "This room uses its selected Bothy.")
         else -> privacyRelayRoute(state.roomRelayUrls, state.lane == Lane.SHELTERED)
     }
     val files = when {
@@ -177,7 +211,7 @@ internal fun roomPrivacyChecks(
 
 internal fun roomPrivacyChecks(state: RoomState, routes: RoomPrivacyRoutes): List<RoomPrivacyCheck> {
     val (relays, files, call) = routes
-    val approved = state.nodeHosted != null || state.ownerApprovedAccess
+    val approved = state.asksBeforeLettingIn
     val members = state.membersOnly || state.privateConversation
     val messageRoute = if (state.anonymous && state.roomRelayUrls.isNotEmpty()) {
         RoomPrivacyCheck("Room message relays", 3, 15,
@@ -267,8 +301,15 @@ internal fun RoomInfo(
     milestones: List<PrivacyMilestone>,
     deliveryReceipts: Boolean,
     onDeliveryReceipts: ((Boolean) -> Unit)?,
+    /** Opens a page of the app's Settings, leaving the room running; null where there is no way there. */
+    onOpenSettings: ((dev.forgesworn.kithmoot.ui.settings.SettingsPage) -> Unit)? = null,
+    /** An admin turned a keeper room's "Ask before letting people in". */
+    onAskFirst: (Boolean) -> Unit = {},
 ) {
     val preview = rememberSaveable(state.roomId) { mutableStateOf<Int?>(null) }
+    var confirmAskFirst by rememberSaveable(state.roomId) { mutableStateOf(false) }
+    if (confirmAskFirst) AskFirstConfirm(maker = state.browserAskFirst != null,
+        onDismiss = { confirmAskFirst = false }, onConfirm = { confirmAskFirst = false; onAskFirst(true) })
     val level = privacyLevel(milestones)
     var details by remember { mutableStateOf(false) }
     val detailAnchor = remember { BringIntoViewRequester() }
@@ -295,12 +336,22 @@ internal fun RoomInfo(
             when (page) {
                 RoomInfoPage.INVITE -> Unit
                 RoomInfoPage.PRIVACY -> {
+                    // Only real controls: Move room to your node sits at the top of the details,
+                    // Replace this room's shared key on the invite page, and the rest in Settings.
                     val actions = buildMap {
-                        put(PrivacyAction.RoomRoutes, showDetails)
-                        put(PrivacyAction.RoomFiles, showDetails)
-                        if (onInvite != null) put(PrivacyAction.Invitations, onInvite)
+                        if (state.canMoveRoomToNode) put(PrivacyAction.MoveRoom, showDetails)
+                        if (onInvite != null && state.canRecoverExposedLink) put(PrivacyAction.ReplaceKey, onInvite)
+                        if (onOpenSettings != null) for (action in PrivacyAction.entries) {
+                            privacySettingsPage(action)?.let { settings -> put(action) { onOpenSettings(settings) } }
+                        }
                     }
-                    PrivacyDial(milestones, room = true, actions = actions, preview = preview) { action, pin ->
+                    PrivacyDial(milestones, room = true, actions = actions, preview = preview, onToggle = { _, to ->
+                        // The first turn on changes the room's link for good, so it says what changes first.
+                        // Off, and on again in a room whose link already knocks, are plain switches.
+                        // A browser room mid-recording says why it cannot change before asking anything.
+                        val blocked = state.browserAskFirst != null && askFirstRecordingBlock(state) != null
+                        if (to && !state.ownerApprovedAccess && !blocked) confirmAskFirst = true else onAskFirst(to)
+                    }) { action, pin ->
                         if (action == PrivacyAction.Messages && onDeliveryReceipts != null) {
                             dev.forgesworn.kithmoot.ui.settings.SettingsSwitchRow(
                                 dev.forgesworn.kithmoot.ui.DeliveryWords.SETTING_LABEL,
@@ -462,6 +513,38 @@ internal fun InvitationCloseRow(
             }
         },
         dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
+    )
+}
+
+internal const val ASK_FIRST_CONFIRM_TITLE = "Ask before letting people in?"
+internal const val ASK_FIRST_CONFIRM_TEXT = "This room gets a new link, and the old one stops letting people in. " +
+    "Everyone already here stays in. Anyone who had the old link can still read messages from before the switch."
+/** A browser maker's warning, the web's word for word: the maker's own devices are the only door. */
+internal const val ASK_FIRST_MAKER_CONFIRM_TEXT = "Only you can let people in, from this device and any of yours that had the room open " +
+    "when it changed. Nobody new can join while none of them has it open. $ASK_FIRST_CONFIRM_TEXT"
+internal const val ASK_FIRST_RECORDING = "Somebody is recording this call. Try again once the recording stops."
+
+/**
+ * Why a browser room cannot change to asking first yet: a recording runs, this phone's or a
+ * member's, and a new key mid-recording would cut it. Only the first turn; once the link
+ * knocks, turning the switch changes no key. As the web's `askFirstBlocked`.
+ */
+internal fun askFirstRecordingBlock(state: RoomState): String? =
+    ASK_FIRST_RECORDING.takeIf {
+        state.browserAskFirst?.knocks != true && (state.nativeRecording ||
+            state.recording !is dev.forgesworn.kithmoot.protocol.RecordingView.Off ||
+            state.recordingWarnings.any { warning -> warning.view !is dev.forgesworn.kithmoot.protocol.RecordingView.Off })
+    }
+
+/** Said before a room's link changes for good: a browser room's [maker] also hears that only their devices let people in. */
+@Composable
+private fun AskFirstConfirm(maker: Boolean, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(ASK_FIRST_CONFIRM_TITLE) },
+        text = { Text(if (maker) ASK_FIRST_MAKER_CONFIRM_TEXT else ASK_FIRST_CONFIRM_TEXT) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("Ask first") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 

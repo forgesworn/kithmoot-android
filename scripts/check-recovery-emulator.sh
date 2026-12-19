@@ -86,6 +86,10 @@ run_tests() {
 run_tests storage-and-ui 9 -e class \
   dev.forgesworn.kithmoot.storage.EncryptedRoomStorageTest,dev.forgesworn.kithmoot.storage.DisplayNameAndroidTest,dev.forgesworn.kithmoot.storage.RoomRecoveryUiTest
 run_tests face-privacy 4 -e class dev.forgesworn.kithmoot.media.FacePrivacyDeviceTest
+# The native recorder must see the real denied-permission path first.
+adb_device shell pm revoke dev.forgesworn.kithmoot android.permission.RECORD_AUDIO
+run_tests microphone-recovery 1 -e class dev.forgesworn.kithmoot.media.MicrophoneRecoveryCallTest
+adb_device shell pm revoke dev.forgesworn.kithmoot android.permission.RECORD_AUDIO
 run_tests call-audio-routing 3 -e class dev.forgesworn.kithmoot.media.CallAudioRoutingDeviceTest
 run_tests call-loudspeaker-ui 1 -e class dev.forgesworn.kithmoot.ui.CallScreenUiTest#loudspeaker_switch_changes_the_call_route_choice
 run_tests portrait-camera-framing 1 -e class dev.forgesworn.kithmoot.ui.CallIdentityUiTest#cameraTileKeepsWideContextAndFillsAfterAQuarterTurn
@@ -106,7 +110,8 @@ run_tests native-member-commands 5 -e class dev.forgesworn.kithmoot.epoch.Native
 run_tests native-retirement-store-refusal 6 -e class dev.forgesworn.kithmoot.ui.NativeRetirementStoreRefusalTest
 run_tests composer-repeat-taps 1 -e class dev.forgesworn.kithmoot.ui.ComposerRepeatTapUiTest
 run_tests relay-server-page 1 -e class dev.forgesworn.kithmoot.ui.settings.RelayServerPageUiTest
-run_tests calls-page 6 -e class dev.forgesworn.kithmoot.ui.settings.CallsPageUiTest
+run_tests calls-page 7 -e class dev.forgesworn.kithmoot.ui.settings.CallsPageUiTest
+run_tests call-status-notices 2 -e class dev.forgesworn.kithmoot.ui.room.CallDiagnosticsEntryTest
 run_tests nostr-inbox-setup 6 -e class dev.forgesworn.kithmoot.ui.NostrInboxSetupUiTest
 run_tests people-thread-ui 5 -e class dev.forgesworn.kithmoot.ui.PeopleThreadUiTest
 run_tests home-screen 28 -e class dev.forgesworn.kithmoot.ui.HomeScreenUiTest
@@ -157,7 +162,7 @@ pull_proof "/sdcard/Android/data/dev.forgesworn.kithmoot/files/artwork-review"
 run_tests box-discovery-consent 1 -e class dev.forgesworn.kithmoot.ui.BoxDiscoveryUiTest
 pull_proof "/sdcard/Android/data/dev.forgesworn.kithmoot/files/ui-proof/box-discovery.png"
 run_tests cadence-ui 1 -e class dev.forgesworn.kithmoot.ui.CadenceUiTest
-run_tests room-epoch-ui 1 -e class dev.forgesworn.kithmoot.ui.RoomEpochUiTest
+run_tests room-epoch-ui 2 -e class dev.forgesworn.kithmoot.ui.RoomEpochUiTest
 run_tests shared-work-ui 3 -e class dev.forgesworn.kithmoot.ui.SharedWorkUiTest
 run_tests workspace-inbox-ui 5 -e class dev.forgesworn.kithmoot.ui.WorkspaceInboxUiTest
 run_tests workspace-inbox-relay 1 -e class dev.forgesworn.kithmoot.ui.WorkspaceInboxRelayUiTest

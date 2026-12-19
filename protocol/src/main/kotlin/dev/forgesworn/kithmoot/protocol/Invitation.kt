@@ -166,7 +166,23 @@ data class RoomAdmission(
     val ownerApprovedEpoch: OwnerApprovedRoomEpoch? = null,
 )
 
-data class OwnerApprovedRoomEpoch(val key: RoomEpoch, val rotatedAt: Long)
+data class OwnerApprovedRoomEpoch(
+    val key: RoomEpoch,
+    val rotatedAt: Long,
+    /**
+     * The grant names the room's authority as its desk (`desk: "authority"`): it answers epoch
+     * requests for this room, so a member that misses a rekey may ask it, and only it, to catch
+     * up. False for every grant that says nothing, which is every grant before keeper rooms
+     * asked first. fold-kit's `OwnerApprovedRoomEpoch.desk`.
+     */
+    val desk: Boolean = false,
+    /**
+     * The room's earlier epochs a member still reads, oldest first: each after epoch 0 and
+     * before [key]'s, listed once, at most [MAX_HISTORY_EPOCHS], left between [rotatedAt] and
+     * the grant and within [HISTORY_WINDOW_SECONDS] of it. Empty when there are none.
+     */
+    val passed: List<LeftEpoch> = emptyList(),
+)
 
 class OwnerApprovedRoomAdmission(val secret: ByteArray, val epoch: OwnerApprovedRoomEpoch)
 
@@ -547,6 +563,17 @@ fun encodeInvitationGrant(
             put("epoch", approvedEpoch.key.epoch)
             put("epochSecret", base64UrlEncode(approvedEpoch.key.secret))
             put("rotatedAt", approvedEpoch.rotatedAt)
+            if (approvedEpoch.desk) put("desk", "authority")
+            // One the window no longer covers is dropped rather than refused, as fold-kit's writer does.
+            val passed = approvedEpoch.passed.filter { it.leftAt >= now - HISTORY_WINDOW_SECONDS }.sortedBy { it.epoch }
+            approvedPassedProblem(passed, approvedEpoch, now)?.let { problem -> throw IllegalArgumentException(problem) }
+            if (passed.isNotEmpty()) put("passed", buildJsonArray {
+                for (left in passed) add(buildJsonObject {
+                    put("epoch", left.epoch)
+                    put("secret", base64UrlEncode(left.secret))
+                    put("leftAt", left.leftAt)
+                })
+            })
         } else {
             val authorityExpiry = host.delegation.minOfOrNull { it.expiresAt } ?: Long.MAX_VALUE
             val expiresAt = minOf(authorityExpiry, now + INVITATION_DELEGATION_TTL_SECONDS)
@@ -571,6 +598,40 @@ fun encodeInvitationGrant(
 
 private fun validApprovedEpoch(approved: OwnerApprovedRoomEpoch, original: ByteArray, at: Long): Boolean =
     approved.key.epoch in 1..MAX_EPOCH && approved.rotatedAt in 1..at && !approved.key.secret.contentEquals(original)
+
+/** Why these passed epochs cannot ride in a grant made at [at] beside [approved], or null when
+ *  they can. fold-kit's `approvedPassedProblem`, rule for rule. */
+private fun approvedPassedProblem(passed: List<LeftEpoch>, approved: OwnerApprovedRoomEpoch, at: Long): String? {
+    if (passed.size > MAX_HISTORY_EPOCHS) return "a grant carries at most $MAX_HISTORY_EPOCHS passed epochs"
+    val seen = HashSet<Int>()
+    for (left in passed) {
+        if (left.epoch < 1 || left.epoch >= approved.key.epoch) return "a passed epoch comes after epoch 0 and before the one granted"
+        if (!seen.add(left.epoch)) return "a passed epoch is listed once"
+        if (left.secret.size != 32) return "a passed epoch secret must be 32 bytes"
+        if (left.leftAt < approved.rotatedAt || left.leftAt > at) return "a passed epoch was left between rotatedAt and the grant"
+        if (left.leftAt < at - HISTORY_WINDOW_SECONDS) return "a passed epoch is outside the history window"
+    }
+    return null
+}
+
+/** A grant's passed epochs as written, oldest first, or null for anything not in that form.
+ *  fold-kit's `readApprovedPassed`: the field is `leftAt`, not the epoch grant's `left`. */
+private fun readApprovedPassed(raw: kotlinx.serialization.json.JsonElement?): List<LeftEpoch>? {
+    val list = raw as? JsonArray ?: return null
+    if (list.size > MAX_HISTORY_EPOCHS) return null
+    val out = mutableListOf<LeftEpoch>()
+    for (entry in list) {
+        val value = entry as? JsonObject ?: return null
+        val epoch = value["epoch"].exactLong()?.takeIf { it in 0..MAX_EPOCH.toLong() }?.toInt() ?: return null
+        val leftAt = value["leftAt"].exactLong() ?: return null
+        val text = (value["secret"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+        // Unpadded, as `base64urlnopad` insists; Java's decoder would take the padding too.
+        if ('=' in text) return null
+        val secret = runCatching { base64UrlDecode(text) }.getOrNull()?.takeIf { it.size == 32 } ?: return null
+        try { out += LeftEpoch(epoch, secret, leftAt) } finally { secret.fill(0) }
+    }
+    return out.sortedBy { it.epoch }
+}
 
 fun decodeInvitationGrant(
     event: NostrEvent,
@@ -635,7 +696,13 @@ fun decodeOwnerApprovedRoomAdmissionGrant(
         val encodedKey = (body["epochSecret"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
         val rotatedAt = body.number("rotatedAt") ?: return null
         val approved = OwnerApprovedRoomEpoch(RoomEpoch(number, base64UrlDecode(encodedKey)), rotatedAt)
-        if (validApprovedEpoch(approved, secret, event.createdAt)) OwnerApprovedRoomAdmission(secret, approved) else null
+        if (!validApprovedEpoch(approved, secret, event.createdAt)) return null
+        // A desk this reader does not know is no desk it can use, as before.
+        val desk = (body["desk"] as? JsonPrimitive)?.takeIf { it.isString }?.content == "authority"
+        // A bad list refuses the whole grant, as fold-kit's reader does.
+        val passed = if ("passed" in body) readApprovedPassed(body["passed"])
+            ?.takeIf { approvedPassedProblem(it, approved, event.createdAt) == null } ?: return null else emptyList()
+        OwnerApprovedRoomAdmission(secret, approved.copy(desk = desk, passed = passed))
     } catch (_: Exception) {
         null
     }

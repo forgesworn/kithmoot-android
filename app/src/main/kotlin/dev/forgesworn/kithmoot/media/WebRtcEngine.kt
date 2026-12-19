@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -185,21 +186,39 @@ class WebRtcEngine(
     }
 
     /** Node TURN allocations must be replaced, not restarted under an old
-     * username. A scoped repair leaves healthy peers on their original lease. */
+     * username. A scoped repair leaves healthy peers on their original lease.
+     * Only the rotation timer's own renewal ([scheduled]) may keep a healthy
+     * link: it rotates that link's login in place and must prove the move
+     * (see [NodeRotationProof]); every other link is replaced as before. */
     internal suspend fun replaceNodePeers(fresh: List<PeerConnection.IceServer>, peers: Set<String>?, graceMillis: Long,
-        stillCurrent: () -> Boolean) =
+        scheduled: Boolean, stillCurrent: () -> Boolean) =
         kotlinx.coroutines.withContext(MediaDispatcher) {
             if (!stillCurrent()) return@withContext
             require(nodeLease != null)
             assertNodeConfiguration(fresh)
             iceServers = fresh
+            // Fixed now, for the login just installed: a later per-pair mint
+            // must not lend a link rotated here its own deadline.
+            val freshDeadline = System.nanoTime() + nodeLease.remainingMillis() * 1_000_000
             val replacing = synchronized(lock) { links.snapshot().filter { peers == null || it.first in peers } }
             for ((device, current) in replacing) {
                 if (!stillCurrent()) break
                 if (!links.isCurrent(device, current)) continue
+                if (scheduled && peers == null && current.rotateInPlace(fresh, freshDeadline, stillCurrent)) continue
                 rebuildLink(device, nextGeneration(current.link.generation, current.link.lastRemoteGeneration), true, graceMillis)
             }
         }
+
+    // An engine whose statistics name the selected relay candidate without
+    // its ufrag can never prove an in-place rotation. After the first such
+    // link it replaces every link at renewal, as before.
+    @Volatile private var nodeRotationUnprovable = false
+    private val nodeRotatedInPlace = java.util.concurrent.atomic.AtomicInteger()
+    private val nodeRotationFallbacks = java.util.concurrent.atomic.AtomicInteger()
+
+    /** Scheduled login renewals proven on a kept link, and kept links that
+     *  were replaced instead. Counts only, in memory; null outside node calls. */
+    internal fun nodeRotationCounts(): Pair<Int, Int>? = nodeLease?.let { nodeRotatedInPlace.get() to nodeRotationFallbacks.get() }
 
     internal var onNodeRecovery: ((String) -> Unit)? = null
 
@@ -296,6 +315,10 @@ class WebRtcEngine(
 
     /** This device's microphone, measured on the record thread. See [SpeakingLevels.RMS]. */
     private val microphoneLevel = WaveformMeter()
+    private fun metersVisible() = callActive && localMedia.appVisibility.value
+    /** Local diagnostic. A track can be enabled even when Android refused to open the recorder. */
+    @Volatile internal var microphoneOpenFailed = false
+        private set
     @Volatile private var microphoneRecorderRunning = false
     private val _audioActivity = MutableStateFlow(DeviceAudioActivity())
     val audioActivity: StateFlow<DeviceAudioActivity> = _audioActivity.asStateFlow()
@@ -329,15 +352,32 @@ class WebRtcEngine(
         )
         audioDevice = JavaAudioDeviceModule.builder(context.applicationContext)
             .setSampleRate(48_000)
+            .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                override fun onWebRtcAudioRecordInitError(message: String?) {
+                    // See repairRecorderInit: without this, one failed open silences the microphone until the app restarts.
+                    val repaired = repairRecorderInit(audioDevice.audioInput)
+                    microphoneOpenFailed = true
+                    Log.w("KithMootMedia", "microphone recorder did not open repaired=$repaired")
+                }
+                override fun onWebRtcAudioRecordStartError(code: JavaAudioDeviceModule.AudioRecordStartErrorCode?, message: String?) {
+                    Log.w("KithMootMedia", "microphone recorder did not start code=$code")
+                }
+                override fun onWebRtcAudioRecordError(message: String?) {
+                    Log.w("KithMootMedia", "microphone recorder error")
+                }
+            })
             .setAudioRecordStateCallback(object : JavaAudioDeviceModule.AudioRecordStateCallback {
-                override fun onWebRtcAudioRecordStart() { microphoneRecorderRunning = true }
+                override fun onWebRtcAudioRecordStart() {
+                    microphoneOpenFailed = false
+                    microphoneRecorderRunning = true
+                }
                 override fun onWebRtcAudioRecordStop() { microphoneRecorderRunning = false }
             })
             .setAudioBufferCallback { buffer, format, channels, rate, bytes, timestamp ->
                 // Measured before any app sound is mixed in, so the speaking
                 // cue follows this person's voice rather than a shared video.
                 if (format == android.media.AudioFormat.ENCODING_PCM_16BIT) {
-                    runCatching { microphoneLevel.addPcm16(buffer, bytes) }
+                    if (metersVisible()) runCatching { microphoneLevel.addPcm16(buffer, bytes) }
                     val threshold = if (playbackAudio.microphone) microphoneGate?.thresholdDb?.value else null
                     captureGate.apply(buffer, channels, rate, bytes, threshold)
                 }
@@ -369,6 +409,22 @@ class WebRtcEngine(
     }
 
     private val callActivity = MutableStateFlow(true)
+    private val _speechPause = MutableStateFlow<SpeechPause?>(null)
+    internal val speechPause = _speechPause.asStateFlow()
+    @Volatile private var speechEnabled = true
+    @Volatile private var priority: SpeechPriority? = SpeechPriority()
+
+    internal fun prioritiseSpeech(enabled: Boolean, protection: SpeechPriority = SpeechPriority()) {
+        speechEnabled = enabled
+        priority = if (enabled) protection else null
+    }
+
+    internal fun showCameraAnyway() { priority = null }
+
+    private fun endSpeechProtection() {
+        priority = if (speechEnabled) SpeechPriority() else null
+        _speechPause.value = null
+    }
     val callActive: Boolean get() = callActivity.value
 
     // Identity matters. A delayed playback update from the last call must
@@ -379,12 +435,10 @@ class WebRtcEngine(
     }
     private val _output = MutableStateFlow(Output(true))
     internal val output: StateFlow<Output> = _output
-    private var quietJoin = false
     @Volatile internal var speakerMuted = false
         private set
 
     private fun setOutput(active: Boolean, soundOff: Boolean) {
-        quietJoin = active && soundOff
         // A receiver may start before the roster or track collector sees it.
         speakerMuted = !active || soundOff
         audioDevice.setSpeakerMute(speakerMuted)
@@ -403,7 +457,7 @@ class WebRtcEngine(
 
     fun setCallActive(active: Boolean, soundOff: Boolean = false) {
         synchronized(lock) { setOutput(active, soundOff) }
-        if (active) engineScope.launch(MediaDispatcher) { reconcile(session.remoteDevices.value) } else stop()
+        if (active) engineScope.launch(MediaDispatcher) { reconcileRoster(session.remoteDevices.value) } else stop()
     }
 
     internal fun listenHere() = synchronized(lock) {
@@ -569,7 +623,9 @@ class WebRtcEngine(
         // The set of devices to connect to is derived from the roster, so a
         // device that joins, leaves or lapses is reconciled here rather than
         // being handled as an event.
-        engineScope.launch(MediaDispatcher) { session.remoteDevices.collect { reconcile(it) } }
+        engineScope.launch(MediaDispatcher) {
+            session.remoteDevices.collect { reconcileRoster(it) }
+        }
         engineScope.launch(MediaDispatcher) {
             session.signals.collect { signal ->
                 val target = managedLinkFor(signal.from) ?: return@collect
@@ -605,6 +661,12 @@ class WebRtcEngine(
         engineScope.launch(MediaDispatcher) {
             while (isActive) {
                 callActivity.awaitCallSample(HEALTH_SAMPLE_MS)
+                // UI work must not interrupt transport recovery. A solo
+                // recorder still needs retries while its meter is parked.
+                runCatching {
+                    if (localMedia.appVisibility.value) localMedia.refreshCameraFormat()
+                    else updateMicrophoneCapture(localMedia.tracks.value)
+                }
                 val sampling = synchronized(lock) { if (callActive) links.values() else emptyList() }
                 for (link in sampling) runCatching { link.sampleHealth() }
             }
@@ -622,25 +684,56 @@ class WebRtcEngine(
      */
     private suspend fun pollSpeaking() {
         val remote = SpeakingSet(SpeakingLevels.STATS)
+        var nextSample = 0L
+        var previous: SpeechTracks? = null
+        var policy: SpeechPriority? = null
         while (kotlin.coroutines.coroutineContext.isActive) {
-            callActivity.awaitCallSample(SPEAKING_SAMPLE_MS) {
+            callActivity.awaitSpeechSample(localMedia.appVisibility) {
                 remote.retain(emptySet())
                 _speakingDevices.value = emptySet()
             }
+            if (!callActive) continue
             val now = android.os.SystemClock.elapsedRealtime()
             val sampling = synchronized(lock) { if (callActive) links.values() else emptyList() }
+            // Reuse the speech poll. A listener or a phone without a live camera
+            // and microphone needs no extra reports, timers or encoder work.
+            val current = priority
+            val tracks = localMedia.speechTracks.takeIf { current != null && localMedia.appVisibility.value }
+            val changed = previous !== tracks || policy !== current
+            val due = changed || now >= nextSample
+            val collect = tracks != null && due
+            val reports = if (collect) mutableMapOf<String, SpeechReport>() else null
+
             var processed: Double? = null
             // The loudest sound playing here, after each person's volume and
             // with shared screens' sound: what the loudspeaker sends back into
             // the microphone.
             var farEnd = 0.0
             for (link in sampling) {
-                val reading = withTimeoutOrNull(SPEAKING_SAMPLE_MS) { link.speechLevel() } ?: continue
+                val reading = withTimeoutOrNull(SPEAKING_SAMPLE_MS) { link.speechLevel(collect) } ?: continue
+                if (reading.stats != null && current != null && tracks != null) {
+                    current.read(reading.stats, tracks)?.let { reports?.put(link.device, it) }
+                }
                 reading.local?.let { processed = maxOf(processed ?: 0.0, it) }
                 reading.playing?.let { farEnd = maxOf(farEnd, it) }
                 val level = reading.remote ?: continue
                 val gain = runCatching { speakingGain(link.device) }.getOrDefault(1.0)
                 remote.update(link.device, if (gain > 0.01) level / gain else 0.0, now)
+            }
+            if (callActive && current === priority && due && (changed || collect || sampling.any { it.pendingCameraChange })) {
+                val owners = sampling.filter { links.isCurrent(it.device, it) &&
+                    runCatching { audience(it.device) }.getOrDefault(false) }.associate { it.device to it.speechGeneration }
+                val sending = tracks != null && localMedia.speechTracks === tracks && localMedia.appVisibility.value
+                val paused = current?.sample(now, owners, reports.orEmpty(), sending).orEmpty()
+                var reason: SpeechPause? = null
+                for (peer in sampling + retiring.snapshot().map { it.second }) {
+                    val pause = paused[peer.device]
+                    if (peer.setCameraPaused(pause != null) && pause != null) reason = pause
+                }
+                if (callActive && current === priority) _speechPause.value = reason
+                previous = tracks
+                policy = current
+                nextSample = now + HEALTH_SAMPLE_MS
             }
             processed?.let { selfSpeech.updateProcessed(it, now, farEnd) }
             remote.retain(sampling.map { it.device }.toSet())
@@ -649,11 +742,22 @@ class WebRtcEngine(
     }
 
     private suspend fun pollAudioActivity() {
+        fun resetMeters() {
+            selfSpeech.reset()
+            _audioActivity.value = DeviceAudioActivity()
+            _selfSpeaking.value = false
+        }
         while (kotlin.coroutines.coroutineContext.isActive) {
-            callActivity.awaitCallSample(50) {
-                selfSpeech.reset()
-                _audioActivity.value = DeviceAudioActivity()
-                _selfSpeaking.value = false
+            callActivity.awaitCallSample(50, ::resetMeters)
+            if (!localMedia.appVisibility.value) {
+                resetMeters()
+                localMedia.appVisibility.first { it }
+                // Drop partial readings from before the screen went dark.
+                // No native audio sink is detached and no track is muted.
+                microphoneLevel.drain()
+                val peers = synchronized(lock) { links.values() } + retiring.snapshot().map { it.second }
+                for (peer in peers) peer.activityLevel(emptyList(), emptyList())
+                continue
             }
             updateMicrophoneCapture(localMedia.tracks.value)
             val microphone = microphoneLevel.drain()
@@ -680,7 +784,7 @@ class WebRtcEngine(
             // dialog reads this peak. Keeping it separate leaves the call's meters muted.
             val privateMicrophone = if (!micLive && (microphoneRecorderRunning || microphone.waveform.isNotEmpty()))
                 MicrophoneTestSample(now, microphone.waveform.maxOfOrNull { kotlin.math.abs(it) }) else null
-            _audioActivity.value = if (callActive) DeviceAudioActivity(mic, incoming.mapValues { it.value.level },
+            _audioActivity.value = if (metersVisible()) DeviceAudioActivity(mic, incoming.mapValues { it.value.level },
                 now, microphone.waveform.takeIf { micLive } ?: emptyList(),
                 incoming.mapValues { it.value.waveform }, loudest { it.microphone },
                 microphoneHearsOthers = mic != null && !speaking && selfSpeech.othersAudible,
@@ -692,6 +796,7 @@ class WebRtcEngine(
     /** Tears down every connection and every capturer. */
     fun stop() {
         synchronized(lock) { callActivity.value = false }
+        endSpeechProtection()
         updateMicrophoneCapture(emptyList())
         _audioActivity.value = DeviceAudioActivity()
         discardProgrammeCapture()
@@ -710,6 +815,7 @@ class WebRtcEngine(
      */
     fun dispose() {
         synchronized(lock) { callActivity.value = false }
+        endSpeechProtection()
         updateMicrophoneCapture(emptyList())
         discardProgrammeCapture()
         discardAudioRecording()
@@ -727,6 +833,18 @@ class WebRtcEngine(
         for (link in closing) runCatching { link.close() }
         _remoteTracks.value = emptyList()
         _connections.value = emptyMap()
+    }
+
+    // Activation and the roster watcher both open links. A lease can
+    // expire during either. Keep the watcher alive for the next roster.
+    private fun reconcileRoster(devices: Set<String>) {
+        try {
+            reconcile(devices)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Log.w("KithMootMedia", "roster not reconciled: ${failure::class.java.simpleName}")
+        }
     }
 
     /**
@@ -762,11 +880,11 @@ class WebRtcEngine(
      * offer the far end is still retransmitting: the new link answers that,
      * rather than opening a generation of its own and glaring with it.
      */
-    private fun rebuildLink(device: String, gen: Long, open: Boolean, graceMillis: Long = 20_000) {
+    private fun rebuildLink(device: String, gen: Long, open: Boolean, graceMillis: Long = 20_000, expected: ManagedLink? = null) {
         val connected = _connections.value[device] == "connected"
         val old = synchronized(lock) {
             val current = links[device]
-            if (!callActive || current == null) return
+            if (!callActive || current == null || expected != null && current !== expected) return
             links.remove(device)
             current.legacyRecovery.replaced()
             links.put(device, openLink(device, gen, open, profileTwo = current.profileTwo, legacyRecovery = current.legacyRecovery))
@@ -1114,8 +1232,118 @@ class WebRtcEngine(
             (links.values() + retiring.snapshot().map { it.second }).any { other ->
                 other !== this && !other.closed && other.connected && other.nodeRoute == nodeRoute
             }
-        private val nodeDeadline = nodeLease?.let { System.nanoTime() + it.remainingMillis() * 1_000_000 }
+        // The end of the login this connection's allocation was made with.
+        // Moved only when an in-place rotation passes its re-check.
+        @Volatile private var nodeDeadline: Long? = nodeLease?.let { System.nanoTime() + it.remainingMillis() * 1_000_000 }
         fun remainingNodeMillis(): Long = nodeDeadline?.let { ((it - System.nanoTime()) / 1_000_000).coerceAtLeast(0) } ?: 0
+        // Set once this link has asked the node call for a per-pair repair,
+        // which always replaces it: a rotation in place waits for that.
+        @Volatile private var nodeRecoveryAsked = false
+        @Volatile private var rotation: Job? = null
+
+        /**
+         * Install a scheduled renewal's login on this live connection, restart
+         * ICE through the pair's protocol and prove the move, detached from the
+         * renewal. False when the link should be replaced instead, as every
+         * renewal did before.
+         */
+        fun rotateInPlace(fresh: List<PeerConnection.IceServer>, freshDeadline: Long, stillCurrent: () -> Boolean): Boolean {
+            val lease = nodeLease ?: return false
+            // A link keeps its route for its life (`nodeRoute` feeds its
+            // gathering fallback), so a moved route still means a new link.
+            if (nodeRotationUnprovable || closed || !connected || nodeRecoveryAsked || rotation?.isCompleted == false
+                || !::link.isInitialized || !links.isCurrent(device, this)
+                || fresh.singleOrNull()?.urls?.singleOrNull() != nodeRoute) return false
+            val window = rotationWindow(remainingNodeMillis()) ?: return false
+            val installed = synchronized(statsLock) {
+                if (closed) return false
+                val peer = connection ?: return false
+                if (peer.signalingState() != PeerConnection.SignalingState.STABLE
+                    || localUfrag(peer.localDescription?.description) == null) return false
+                // A connection that refuses the new login is replaced, not closed.
+                if (!runCatching { peer.setConfiguration(rtcConfiguration(fresh)) }.getOrDefault(false)) return false
+                // Recorded after the new login is in place: any later local ICE
+                // generation, ours or one answering the far end, gathers with it.
+                localUfrag(peer.localDescription?.description)
+            }
+            // The restart can briefly disconnect this transport. Treat that as
+            // part of this episode rather than mint again; proof or the next
+            // `connected` ends it, and a failed proof replaces the link.
+            recoveryRequested = true
+            val clock = { System.nanoTime() / 1_000_000 }
+            val proof = NodeRotationProof(window, installed, clock() + remainingNodeMillis(), clock,
+                current = { !closed && callActive && lease.permitted() && links.isCurrent(device, this) },
+                superseded = { !stillCurrent() },
+                paused = { nodeRecoveryAsked },
+                selected = { withTimeoutOrNull(ROTATION_POLL_MS) { selectedLocalCandidate() } },
+                currentUfrag = { localUfrag(handle?.localDescription()?.sdp) },
+            )
+            // The pair's own restart: profile 2 signals it and defers while an
+            // offer is outstanding; profile 1 takes its usual offer path.
+            engineScope.launch(MediaDispatcher) {
+                try { link.restartIce() }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { /* Unproven, so it is replaced. */ }
+            }
+            val job = engineScope.launch(MediaDispatcher, start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                val end = try {
+                    proof.track {
+                        nodeRotatedInPlace.incrementAndGet()
+                        // The transport may never have left `connected`: end the
+                        // episode here so a later network change is repaired.
+                        if (connected) recoveryRequested = false
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { RotationEnd.REPLACE }
+                if (proof.unprovable) nodeRotationUnprovable = true
+                finishRotation(end, freshDeadline)
+            }
+            rotation = job
+            job.start()
+            return true
+        }
+
+        private fun finishRotation(end: RotationEnd, freshDeadline: Long) {
+            when (end) {
+                // A transport that is down at the re-check gets a new link
+                // rather than a longer life on this one.
+                RotationEnd.KEPT -> if (connected) nodeDeadline = freshDeadline else replaceAfterRotation()
+                RotationEnd.REPLACE -> replaceAfterRotation()
+                RotationEnd.LEFT -> Unit
+            }
+        }
+
+        /**
+         * Replace this link alone, with the login the scheduled renewal has
+         * just installed: `openLink` takes it from the lease, as
+         * `replaceNodePeers` already did for every other link. Asking the node
+         * call instead would mint yet another login first: that waits behind
+         * the renewal's five-second pause, spends another allocation under the
+         * node's per-login cap, and can fail, leaving this link on the old
+         * login near its end. The fresh one has minutes left.
+         */
+        private fun replaceAfterRotation() {
+            if (closed || nodeLease?.permitted() != true || !links.isCurrent(device, this)) return
+            nodeRotationFallbacks.incrementAndGet()
+            rebuildLink(device, nextGeneration(link.generation, link.lastRemoteGeneration), true, expected = this)
+        }
+
+        /** The selected pair's local candidate, read only for a rotation's
+         *  proof. Null when there is no connection or no selected pair. */
+        private suspend fun selectedLocalCandidate(): SelectedLocal? = suspendCancellableCoroutine { continuation ->
+            val started = synchronized(statsLock) {
+                val pc = connection
+                !closed && pc != null && runCatching {
+                    pc.getStats { report ->
+                        val selected = if (closed) null else runCatching {
+                            selectedLocal(report.statsMap.values.map { CallRouteStat(it.id, it.type, it.members) })
+                        }.getOrNull()
+                        if (continuation.isActive) continuation.resume(selected)
+                    }
+                }.isSuccess
+            }
+            if (!started && continuation.isActive) continuation.resume(null)
+        }
 
         fun refreshIce(servers: List<PeerConnection.IceServer>) {
             synchronized(statsLock) {
@@ -1135,7 +1363,7 @@ class WebRtcEngine(
 
         /** Last `totalAudioEnergy` and `totalSamplesDuration` per stats id. */
         private val audioEnergy = java.util.concurrent.ConcurrentHashMap<String, Pair<Double, Double>>()
-        private val activity = TrackAudioActivity()
+        private val activity = TrackAudioActivity(::metersVisible)
         fun activityLevel(tracks: List<AudioTrack>, microphones: List<AudioTrack>): PeerAudioActivity = activity.drain(tracks, microphones)
         // Read outside the engine lock by `capCamera`; written under it.
         private val senders = java.util.concurrent.ConcurrentHashMap<String, RtpSender>()
@@ -1285,11 +1513,9 @@ class WebRtcEngine(
 
         fun attach(connection: PeerConnection) {
             this.connection = connection
-            // Profile 2 reserves audio send slots even when there is no mic.
-            if (quietJoin) {
-                connection.setAudioRecording(false)
-                recordingEnabled = false
-            }
+            // Reserved send slots can start Android's recorder during negotiation.
+            // Decide before creating the slots, including for audible listeners.
+            syncRecording()
             val handle = WebRtcPeerConnection(
                 connection,
                 ::refreshRemoteTracks,
@@ -1298,6 +1524,7 @@ class WebRtcEngine(
                 // whether a repeated offer would be answered the same way.
                 localMedia = { runCatching { senders.keys.toSet() }.getOrNull() },
                 cameraBitrate = { rung.maxBitrateBps },
+                cameraActive = { !cameraPaused },
             )
             this.handle = handle
             link = PeerLink(
@@ -1401,6 +1628,7 @@ class WebRtcEngine(
 
         /** Ask the node call for a fresh lease and a rebuild, and say why. */
         private fun askNodeRecovery(reason: String) {
+            nodeRecoveryAsked = true
             traceNodeRepair("reason", reason)
             Log.i("KithMootMedia", "node recovery asked peer=${device.take(8)} reason=$reason")
             onNodeRecovery?.invoke(device)
@@ -1443,7 +1671,7 @@ class WebRtcEngine(
          * somebody's laptop is not them speaking. It is in the third, which is
          * everything this device plays: what its loudspeaker can echo.
          */
-        suspend fun speechLevel(): SpeechReading? = suspendCancellableCoroutine { continuation ->
+        suspend fun speechLevel(includeSenders: Boolean): SpeechReading? = suspendCancellableCoroutine { continuation ->
             val started = synchronized(statsLock) {
                 val pc = connection
                 !closed && pc != null && runCatching {
@@ -1452,8 +1680,16 @@ class WebRtcEngine(
                         val reading = runCatching {
                             if (!closed && continuation.isActive) incomingAudio.update(requestedAt,
                                 report.statsMap.values.asSequence().map { CallRouteStat(it.id, it.type, it.members) })
+                            if (!metersVisible()) {
+                                // The first visible level should not average speech over time away.
+                                audioEnergy.clear()
+                                return@runCatching null
+                            }
                             val (speech, playing) = incomingLevelsFrom(report)
-                            SpeechReading(speech, localLevelFrom(report), playing)
+                            val outgoing = if (includeSenders) report.statsMap.values.map { stat ->
+                                SpeechStat(stat.id, stat.type, stat.timestampUs.toLong() / 1000, stat.members)
+                            } else null
+                            SpeechReading(speech, localLevelFrom(report), playing, outgoing)
                         }.getOrNull()
                         if (continuation.isActive) continuation.resume(reading)
                     }
@@ -1609,7 +1845,7 @@ class WebRtcEngine(
                 .getOrNull()
                 ?.let { sender ->
                     senders[track.trackId] = sender
-                    if (track.role == Roles.CAMERA) capSender(sender, rung.maxBitrateBps)
+                    if (track.role == Roles.CAMERA) handle?.capLegacyCamera(sender, rung.maxBitrateBps)
                 }
         }
 
@@ -1619,20 +1855,34 @@ class WebRtcEngine(
          * A profile-1 pair's senders are the ones `addLocalTrack` kept; a
          * profile-2 pair's live in its slots, which the handle reads.
          */
-        fun capCamera(maxBitrateBps: Int) {
-            if (closed) return
-            if (profileTwo) {
-                handle?.capCameraSenders(maxBitrateBps)
-                return
-            }
-            for ((id, sender) in senders) if (isCameraTrackId(id)) capSender(sender, maxBitrateBps)
+        fun capCamera(maxBitrateBps: Int): Boolean {
+            if (closed) return false
+            val peer = handle ?: return false
+            if (profileTwo) return peer.capCameraSenders(maxBitrateBps)
+            val cameras = senders.filterKeys(::isCameraTrackId)
+            return cameras.isNotEmpty() && cameras.values.all { peer.capLegacyCamera(it, maxBitrateBps) }
+        }
+
+        // The policy may survive a mute. Never retain a disposed link through it.
+        val speechGeneration = Any()
+        @Volatile private var cameraPaused = false
+        var pendingCameraChange = false
+            private set
+
+        fun setCameraPaused(paused: Boolean): Boolean {
+            if (cameraPaused == paused && !pendingCameraChange) return true
+            cameraPaused = paused
+            pendingCameraChange = !capCamera(rung.maxBitrateBps) && (paused || localMedia.localCameraTrack != null)
+            return !pendingCameraChange
         }
 
         fun syncRecording() {
             // A queued track update can outlive the call that sent it. Only a
             // current mic or an explicit audio share may start capture here.
             if (!callActive) return
-            val capture = !quietJoin || tracksFor(device).any { it.microphoneOn || it.role == Roles.SCREEN_AUDIO }
+            // Playback alone needs no input. A muted mic still owns its
+            // track and an explicit app-audio share uses the same input path.
+            val capture = tracksFor(device).any { it.microphoneOn || it.role == Roles.SCREEN_AUDIO }
             if (capture == recordingEnabled) return
             synchronized(statsLock) {
                 if (closed) return
@@ -1674,6 +1924,7 @@ class WebRtcEngine(
 
         fun close() {
             synchronized(statsLock) { if (closed) return; closed = true }
+            rotation?.cancel()
             activity.close()
             gathering?.close()
             senders.clear()
@@ -1715,7 +1966,8 @@ internal const val HEALTH_SAMPLE_MS: Long = 2_000
 internal const val SPEAKING_SAMPLE_MS: Long = 200
 
 /** What one statistics read says about speech: other devices' sound, and our own microphone after echo cancellation. */
-internal data class SpeechReading(val remote: Double?, val local: Double?, val playing: Double? = null)
+internal data class SpeechReading(val remote: Double?, val local: Double?, val playing: Double? = null,
+    val stats: List<SpeechStat>? = null)
 
 /** Dispatcher the engine's own work runs on. WebRTC callbacks arrive on their own threads. */
 internal val MediaDispatcher = Dispatchers.Default

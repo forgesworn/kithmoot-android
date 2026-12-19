@@ -2,6 +2,7 @@ package dev.forgesworn.kithmoot.ui.room
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -103,5 +104,36 @@ class CallControlTest {
     fun `only a press of Join starts a call`() {
         assertEquals("fresh", callToDeclare(visible = null, remembered = null, pressed = true) { "fresh" })
         assertNull(callToDeclare(visible = null, remembered = null, pressed = false) { "fresh" })
+    }
+
+    @Test fun aNodeCallThatEndedItselfIsRebuiltOnlyWhileItsEngineIsStillTheRoomsEngine() {
+        // The fault this guards: the engine was kept, and every later Join reached nobody.
+        assertTrue(nodeCallNeedsRebuilding(sameRoom = true, callEnded = true, engineIsThatCalls = true))
+        // A working call is left alone.
+        assertFalse(nodeCallNeedsRebuilding(sameRoom = true, callEnded = false, engineIsThatCalls = true))
+        // The room has moved on, or the engine was already replaced: nothing here to drop.
+        assertFalse(nodeCallNeedsRebuilding(sameRoom = false, callEnded = true, engineIsThatCalls = true))
+        assertFalse(nodeCallNeedsRebuilding(sameRoom = true, callEnded = true, engineIsThatCalls = false))
+    }
+
+    @Test fun aJoinPressedWhileTheNodeCallIsBeingRebuiltIsRememberedNotRefused() {
+        // What the rebuild leaves behind: no engine, no fault, a build under way.
+        assertEquals(JoinDecision.WhenReady, joinDecision(onCall = false, changing = false, mediaReady = false, mediaStarting = true, mediaFault = null))
+    }
+
+    @Test fun resumeRestoresAnExistingPreviewButNeverRejoinsAfterLeave() {
+        assertFalse(shouldRestartNodeMedia(joinRequested = false, visible = false, previewRunning = true))
+        assertTrue(shouldRestartNodeMedia(joinRequested = false, visible = true, previewRunning = true))
+        assertFalse(shouldRestartNodeMedia(joinRequested = false, visible = true, previewRunning = false))
+        // A notification or Telecom answer can arrive before the activity is visible.
+        assertTrue(shouldRestartNodeMedia(joinRequested = true, visible = false, previewRunning = false))
+    }
+
+    @Test fun joinAsksAgainForANodeCallThatCouldNotBeBuilt() {
+        // The node was out of reach when the app came back; Join used to be refused until the room was reopened.
+        assertTrue(nodeCallMayRetry(failedInThisRoom = true, hasEngine = false, building = false))
+        assertFalse(nodeCallMayRetry(failedInThisRoom = false, hasEngine = false, building = false))
+        assertFalse(nodeCallMayRetry(failedInThisRoom = true, hasEngine = true, building = false))
+        assertFalse(nodeCallMayRetry(failedInThisRoom = true, hasEngine = false, building = true))
     }
 }

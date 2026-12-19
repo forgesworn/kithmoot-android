@@ -114,12 +114,27 @@ class EpochVault(private val storage: RoomStorage, private val history: RoomStor
         if (existing != null) {
             require(existing.authority == authority && existing.currentEpoch > 0) { "room authority conflicts with durable host approval" }
             if (existing.currentEpoch == next.epoch) require(existing.currentSecret.contentEquals(next.secret)) { "room key conflicts with its host grant" }
-            if (existing.currentEpoch >= next.epoch || existing.phase != EpochPhase.ACTIVE) return existing.copyOut()
+            if (existing.currentEpoch >= next.epoch || existing.phase != EpochPhase.ACTIVE) {
+                rememberPassed(existing, approved)
+                return existing.copyOut()
+            }
         }
         val record = StoredRoomEpoch(stableRoom, authority, next.epoch, next.secret, existing?.removed.orEmpty(),
             EpochPhase.ACTIVE, null, null, now)
         write(records.filterNot { it.stableRoom == stableRoom } + record)
+        rememberPassed(record, approved)
         return record.copyOut()
+    }
+
+    /** The epochs a keeper's grant says the room passed, kept beside the journal so a
+     *  newcomer reads the room's last month; asked again on every opening, since the grant
+     *  is kept with the room and a crash may fall between the two writes. */
+    private fun rememberPassed(record: StoredRoomEpoch, approved: OwnerApprovedRoomEpoch) {
+        if (record.phase == EpochPhase.REMOVED || record.phase == EpochPhase.CLOSED) return
+        val passed = approved.passed.filter { it.epoch in 1 until record.currentEpoch }
+        if (passed.isEmpty()) return
+        rememberChecked(record.stableRoom, record.authority, passed.map { RoomEpoch(it.epoch, it.secret) }, emptyList(),
+            passed.associate { it.epoch to it.leftAt })
     }
 
     @Synchronized fun beginTransition(

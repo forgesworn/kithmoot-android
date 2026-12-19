@@ -1,5 +1,7 @@
 package dev.forgesworn.kithmoot.ui.room
 
+import dev.forgesworn.kithmoot.media.SpeechPause
+
 import android.content.Context
 import android.webkit.WebView
 import androidx.compose.animation.AnimatedVisibility
@@ -216,6 +218,10 @@ fun RoomScreen(
     onRetryRoomUpdate: () -> Unit = {},
     onDismissEpochTrouble: () -> Unit = {},
     onAnswerLetIn: (String, Boolean) -> Unit = { _, _ -> },
+    /** An admin's answer to a keeper's knock card: its id, and Let in or Not now. */
+    onAnswerKnock: (String, Boolean) -> Unit = { _, _ -> },
+    /** An admin turned a keeper room's "Ask before letting people in". */
+    onAskFirst: (Boolean) -> Unit = {},
     onAnswerInvitationAdmission: (String, Boolean) -> Unit = { _, _ -> },
     onDismissInvitationAdmission: (String) -> Unit = {},
     /** Rename the room for everybody in it. */
@@ -228,6 +234,7 @@ fun RoomScreen(
     onLoudspeaker: (Boolean) -> Unit = {},
     /** Moves the person's microphone and sound here, together or (a deliberate second choice) one alone. */
     onUseHere: (CallRoleChoice) -> Unit = {},
+    onShowCameraAnyway: () -> Unit = {},
     onCallDiagnostics: (() -> Unit)? = null,
     onLeaveCall: () -> Unit = {},
     onJoinCall: () -> Unit = {},
@@ -315,6 +322,8 @@ fun RoomScreen(
     sendDeliveryReceipts: Boolean = true,
     onSendDeliveryReceipts: ((Boolean) -> Unit)? = null,
     onJoinWithoutAudio: (() -> Unit)? = null,
+    /** Opens a page of the app's Settings with the room left running, for the privacy dial's fixes. */
+    onOpenSettings: ((dev.forgesworn.kithmoot.ui.settings.SettingsPage) -> Unit)? = null,
 ) {
     RoomScreenContent(state, callPrivacy, privateFileRoute, sendDeliveryReceipts, videos, eglBase, audioActivity, microphoneGate, privateMicTestAvailable, modifier, RoomScreenActions(
         onToggleMic = onToggleMic,
@@ -351,6 +360,8 @@ fun RoomScreen(
         onRetryRoomUpdate = onRetryRoomUpdate,
         onDismissEpochTrouble = onDismissEpochTrouble,
         onAnswerLetIn = onAnswerLetIn,
+        onAnswerKnock = onAnswerKnock,
+        onAskFirst = onAskFirst,
         onAnswerInvitationAdmission = onAnswerInvitationAdmission,
         onDismissInvitationAdmission = onDismissInvitationAdmission,
         onRenameRoom = onRenameRoom,
@@ -361,7 +372,9 @@ fun RoomScreen(
         onMirrorSelf = onMirrorSelf,
         onLoudspeaker = onLoudspeaker,
         onUseHere = onUseHere,
+        onShowCameraAnyway = onShowCameraAnyway,
         onCallDiagnostics = onCallDiagnostics,
+        onOpenSettings = onOpenSettings,
         onLeaveCall = onLeaveCall,
         onJoinCall = onJoinCall,
         onJoinWithoutAudio = onJoinWithoutAudio,
@@ -455,6 +468,8 @@ private class RoomScreenActions(
     val onRetryRoomUpdate: () -> Unit,
     val onDismissEpochTrouble: () -> Unit,
     val onAnswerLetIn: (String, Boolean) -> Unit,
+    val onAnswerKnock: (String, Boolean) -> Unit,
+    val onAskFirst: (Boolean) -> Unit,
     val onAnswerInvitationAdmission: (String, Boolean) -> Unit,
     val onDismissInvitationAdmission: (String) -> Unit,
     val onRenameRoom: (String) -> Unit,
@@ -465,7 +480,9 @@ private class RoomScreenActions(
     val onMirrorSelf: (Boolean) -> Unit,
     val onLoudspeaker: (Boolean) -> Unit,
     val onUseHere: (CallRoleChoice) -> Unit,
+    val onShowCameraAnyway: () -> Unit,
     val onCallDiagnostics: (() -> Unit)?,
+    val onOpenSettings: ((dev.forgesworn.kithmoot.ui.settings.SettingsPage) -> Unit)?,
     val onLeaveCall: () -> Unit,
     val onJoinCall: () -> Unit,
     val onJoinWithoutAudio: (() -> Unit)?,
@@ -555,8 +572,8 @@ private fun RoomScreenContent(
 ) {
     val routes = roomPrivacyRoutes(state, callPrivacy, actions.filesLine, privateFileRoute)
     val milestones = roomPrivacyJourney(
-        state.nodeHosted != null || state.ownerApprovedAccess || state.membersOnly || state.privateConversation,
-        state.quiet, sendDeliveryReceipts, routes.relays, routes.files, routes.call,
+        state.asksBeforeLettingIn || state.membersOnly || state.privateConversation,
+        state.quiet, sendDeliveryReceipts, routes.relays, routes.files, routes.call, roomPrivacyPowers(state, privateFileRoute),
     )
     if (state.recordingConsent != null) RecordingConsentDialog(actions.onAnswerRecordingConsent, recordingCaptureDescription(state))
     state.memberRelayHost?.let { name -> MemberRelayDialog(name, actions.onAnswerMemberRelay) }
@@ -629,41 +646,47 @@ private fun RoomScreenContent(
     }
     val chatState = rememberSaveableStateHolder()
     val chatVisit = remember(state.roomId, state.selfParticipant, state.selfDevice) { ChatVisitState() }
+    // Anything waiting in this room's composer is lost if an update replaces the app:
+    // text of this visit or a saved draft, staged files, artwork, recordings, a send in flight.
+    val updateIdle = dev.forgesworn.kithmoot.update.LocalUpdateIdle.current
+    val composerToken = remember { Any() }
+    val typed by remember(chatVisit, state.composerDraft) {
+        androidx.compose.runtime.derivedStateOf {
+            chatVisit.draft.value.text.isNotBlank() || state.composerDraft?.value?.text?.isNotBlank() == true
+        }
+    }
+    val composing = dev.forgesworn.kithmoot.update.roomHasUnfinishedWork(state, typed)
+    DisposableEffect(updateIdle, composing) {
+        updateIdle?.report(composerToken, if (composing) setOf(dev.forgesworn.kithmoot.update.Busy.COMPOSER) else emptySet())
+        onDispose { updateIdle?.report(composerToken, emptySet()) }
+    }
     // Every member can share the room's link; a two-person conversation's
     // went to the other person sealed, and an ended room's no longer works.
     val canInvite = state.canShareInvitation
     fun shareAllowed() = canInvite && actions.onCanShareInvitation(state.nativeHosting)
     androidx.compose.runtime.LaunchedEffect(canInvite) { if (!canInvite) inviteOpen = false }
 
-    // Keep the screen awake while this device is actually on the call, so a
-    // dark timeout does not drop the video or make the mic button hard to
-    // find mid-conversation. Cleared the moment the call ends or this screen
-    // leaves composition, whichever comes first.
+    // Audio keeps its notification and foreground service, but the display
+    // can time out. Keep foreground-only capture and playback in view.
     val view = LocalView.current
-    val onCall = inACall(
-        onCall = state.onCall,
-        mediaRunning = state.mediaRunning,
-        micOn = state.micOn,
-        cameraOn = state.cameraOn,
-        screenOn = state.screenOn,
-        connected = state.mediaConnections.values.any { it == "connected" || it == "completed" },
-    )
-    DisposableEffect(view, onCall) {
-        view.keepScreenOn = onCall
+    val callShowing = showCall && !state.route.nearby && !state.anonymous && !state.chatOnly && state.mediaRunning && state.movedOn == null && !state.conferenceEnded
+    var showLiveAudioGallery by rememberSaveable(state.roomId, state.onCall, state.liveAudio) { mutableStateOf(false) }
+    val audioStage = state.liveAudio && !showLiveAudioGallery && !actions.lockedCallOnly
+    val showingVideo = ((callShowing && !audioStage) || actions.inPictureInPicture) && videoShowing(state, videos)
+    val stayAwake = keepCallScreenAwake(state, showingVideo)
+    DisposableEffect(view, stayAwake) {
+        view.keepScreenOn = stayAwake
         onDispose { view.keepScreenOn = false }
     }
     if (actions.inPictureInPicture && (state.onCall || callOpen) && state.mediaRunning && !state.chatOnly) {
         PipCall(state, videos, eglBase, modifier)
         return
     }
-    val callShowing = showCall && !state.route.nearby && !state.anonymous && !state.chatOnly && state.mediaRunning && state.movedOn == null && !state.conferenceEnded
-    var showLiveAudioGallery by rememberSaveable(state.roomId, state.onCall, state.liveAudio) { mutableStateOf(false) }
-    val audioStage = state.liveAudio && !showLiveAudioGallery && !actions.lockedCallOnly
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val landscapeCall = callShowing && configuration.screenWidthDp > configuration.screenHeightDp && configuration.screenHeightDp <= 540
     val chrome = rememberCallChrome(
         mayHide = callShowing && controlsMayAutoHide(
-            videoShowing = !audioStage && videoShowing(state, videos) && !landscapeCall,
+            videoShowing = showingVideo && !landscapeCall,
             // A sheet or dialog takes the window's focus: the controls
             // stay put under it and are there when it closes.
             windowFocused = LocalWindowInfo.current.isWindowFocused,
@@ -842,6 +865,8 @@ private fun RoomScreenContent(
             milestones = milestones,
             deliveryReceipts = sendDeliveryReceipts,
             onDeliveryReceipts = actions.onSendDeliveryReceipts,
+            onOpenSettings = actions.onOpenSettings,
+            onAskFirst = actions.onAskFirst,
             // An invitation retired while its page is open takes the page with it.
             page = if (infoPage == RoomInfoPage.INVITE && !(canInvite && shareAllowed())) RoomInfoPage.MAIN else infoPage,
             onPage = { infoPage = it },
@@ -1119,6 +1144,11 @@ private fun RoomScreenContent(
                 LetInPanel(ask, actions.onAnswerLetIn)
             }
         }
+        for (knock in state.knockCards) androidx.compose.runtime.key(knock.id) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                KnockCard(knock, actions.onAnswerKnock)
+            }
+        }
        }
       }
         if (!actions.lockedCallOnly && !actions.inPictureInPicture) state.nodeHosted?.let {
@@ -1309,7 +1339,7 @@ private fun RoomScreenContent(
                                 .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics) }
+                        ) { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics, actions.onShowCameraAnyway) }
                     } else CallView(
                         state = state,
                         videos = videos,
@@ -1325,7 +1355,7 @@ private fun RoomScreenContent(
                         audioActivity = audioActivity,
                         audioStage = audioStage,
                         microphoneGate = microphoneGate.takeIf { state.onCall },
-                        notices = { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics) },
+                        notices = { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics, actions.onShowCameraAnyway) },
                     )
                     AgentsAsk(Modifier.align(Alignment.BottomCenter).padding(12.dp))
 
@@ -1492,7 +1522,22 @@ private fun relayLine(state: RoomState): String = when {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun CallStatusNotices(state: RoomState, onUseHere: (CallRoleChoice) -> Unit, onDiagnostics: (() -> Unit)?) {
+internal fun CallStatusNotices(state: RoomState, onUseHere: (CallRoleChoice) -> Unit, onDiagnostics: (() -> Unit)?,
+    onShowCameraAnyway: () -> Unit = {}) {
+    if (state.mediaRunning && state.onCall && state.cameraOn && state.micOn && !state.micMuted) state.speechPause?.let { reason ->
+        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(when (reason) {
+                    SpeechPause.CONNECTION -> "Your video is paused on weak connections to keep your voice clear."
+                    SpeechPause.DEVICE -> "This phone is busy. Your video will resume when it catches up."
+                    SpeechPause.UPLINK -> "Your video is paused to keep your voice clear on this connection."
+                }, Modifier.align(Alignment.CenterVertically).semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = onShowCameraAnyway) { Text("Show camera anyway") }
+            }
+        }
+    }
     state.mediaFault?.let { FaultPanel(it, onDiagnostics) }
     val audioElsewhere = callAudioElsewhereLine(state.listeningHere, state.onCall && state.micElsewhere)
     if (state.mediaRunning && state.onCall && state.callSoundOff) Surface(
@@ -1664,6 +1709,38 @@ private fun LetInPanel(ask: dev.forgesworn.kithmoot.ui.LetInAsk, onAnswer: (Stri
     }
 }
 
+/** What a keeper's knock card says: who wants to join, as they named themselves. */
+internal fun knockCardText(knock: dev.forgesworn.kithmoot.protocol.KeeperKnock): String = "${knock.name ?: "Somebody"} wants to join"
+
+/** Somebody knocking on a keeper room's link, put to this room's admins by its keeper. */
+@Composable
+internal fun KnockCard(knock: dev.forgesworn.kithmoot.protocol.KeeperKnock, onAnswer: (String, Boolean) -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .semantics(mergeDescendants = false) { liveRegion = LiveRegionMode.Polite }
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+    ) {
+        Text(
+            text = knockCardText(knock),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        Text(
+            // A name is only what they typed; an account is what they proved.
+            text = knock.participant?.let { "Signed in as ${dev.forgesworn.kithmoot.account.shortNpub(it)}" } ?: "Name not checked",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        Row(modifier = Modifier.align(Alignment.End)) {
+            TextButton(onClick = { onAnswer(knock.id, false) }) { Text("Not now") }
+            Button(onClick = { onAnswer(knock.id, true) }) { Text("Let in") }
+        }
+    }
+}
+
 /** Why this device has not followed its room's move to a node yet. It stays while that is so. */
 @Composable
 private fun NodeFollowPanel(words: String) {
@@ -1678,6 +1755,9 @@ private fun NodeFollowPanel(words: String) {
     }
 }
 
+internal const val LET_IN_ASKING = "Waiting for somebody in this room to let you in. You join as soon as they do."
+internal const val LET_IN_WAITED = "Nobody has let you in yet. Ask again once somebody in this room is there to let you in."
+
 @Composable
 private fun RoomUpdatePanel(state: String?, detail: String?, onRetry: () -> Unit) {
     val title = when (state) {
@@ -1686,7 +1766,7 @@ private fun RoomUpdatePanel(state: String?, detail: String?, onRetry: () -> Unit
         "ended" -> "This conference room has ended"
         "updating" -> "Updating this secure room"
         "recovery" -> "Room update needs attention"
-        "letin" -> "Waiting to be let in"
+        "letin", "letin-waited" -> "Waiting to be let in"
         else -> "This room has moved on"
     }
     val message = detail ?: when (state) {
@@ -1695,7 +1775,8 @@ private fun RoomUpdatePanel(state: String?, detail: String?, onRetry: () -> Unit
         "ended" -> "Nothing more can be sent, and relays delete what was said."
         "updating" -> "Nothing will be sent under the previous room key while Bothy retires its old schedule."
         "recovery" -> "Nothing will be sent under the previous room key. Retry when the authority and Bothy are reachable."
-        "letin" -> "Waiting for somebody in this room to let you in. Retry once they have."
+        "letin" -> LET_IN_ASKING
+        "letin-waited" -> LET_IN_WAITED
         else -> "The room changed its key and this device cannot safely continue."
     }
     Column(
@@ -1719,6 +1800,10 @@ private fun RoomUpdatePanel(state: String?, detail: String?, onRetry: () -> Unit
         if (state == "updating" || state == "recovery") {
             Spacer(Modifier.height(12.dp))
             OutlinedButton(onClick = onRetry) { Text("Retry secure update") }
+        }
+        if (state == "letin-waited") {
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(onClick = onRetry) { Text("Ask again") }
         }
     }
 }

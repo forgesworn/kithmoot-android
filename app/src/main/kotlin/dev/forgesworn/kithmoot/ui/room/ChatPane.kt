@@ -64,7 +64,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-internal data class ExpandedAttachment(val message: MessageRef, val index: Int, val attachment: ChatAttachment)
+/** [copy] is set when Copy text on a long paste opened the document to copy all of it. */
+internal data class ExpandedAttachment(val message: MessageRef, val index: Int, val attachment: ChatAttachment, val copy: CopyOnOpen? = null)
 
 internal fun expandedAttachmentMessage(selection: ExpandedAttachment, conversation: Conversation): ResolvedMessage? =
     conversation.byKey[selection.message.key]?.takeIf { resolved ->
@@ -904,7 +905,7 @@ fun ChatPane(
                     FileAttachmentDialog(selection.attachment, onClose = { expandedImage = null }, groupSource = groupFileSource,
                         sender = message.shown.name ?: nameIn(message.shown.participant))
                 } else AttachmentViewer(selection.attachment, onClose = { expandedImage = null }, fetchGroup = fetchGroupAttachment,
-                    sender = message.shown.name ?: nameIn(message.shown.participant))
+                    sender = message.shown.name ?: nameIn(message.shown.participant), copyOnOpen = selection.copy)
             }
         } else LaunchedEffect(selection) { expandedImage = null }
     }
@@ -974,11 +975,23 @@ fun ChatPane(
                 answer(refOf(target)); reactionTarget = null; replyFocusRequest++
             }) { Text("Reply") }
             if (bodyText != null) TextButton(onClick = {
-                clipboard.setText(androidx.compose.ui.text.AnnotatedString(bodyText))
-                // Android 13+ shows its own clipboard confirmation toast; a
-                // second one here would just be noise.
-                if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
-                    android.widget.Toast.makeText(context, "Copied", android.widget.Toast.LENGTH_SHORT).show()
+                // A long paste shows only its first lines; the whole text is in
+                // its encrypted document, which the viewer opens and copies.
+                val held = resolvedTarget
+                val share = held?.let { longTextShare(bodyText, it.shown.attachments) }
+                val document = if (held != null && share != null) held.shown.attachments[share.index] else null
+                if (held != null && share != null && document != null && targetKey != null && internetAllowed &&
+                    attachmentPresentation(document) == AttachmentPresentation.DOCUMENT) {
+                    expandedImage = ExpandedAttachment(refOf(held.original), share.index, document, CopyOnOpen(share, bodyText))
+                } else {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(bodyText))
+                    if (share != null) android.widget.Toast.makeText(context,
+                        "Copied the preview only. Open the attached document to copy everything.", android.widget.Toast.LENGTH_LONG).show()
+                    // Android 13+ shows its own clipboard confirmation toast; a
+                    // second one here would just be noise.
+                    else if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
+                        android.widget.Toast.makeText(context, "Copied", android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }
                 reactionTarget = null
             }) { Text("Copy text") }

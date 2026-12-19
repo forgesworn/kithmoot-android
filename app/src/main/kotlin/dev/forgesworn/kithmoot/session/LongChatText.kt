@@ -57,6 +57,32 @@ private val documentName = Regex("message-\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d
 /** Whether [name] is the name [longChatDocumentName] gives a long paste's document. */
 fun isLongChatDocumentName(name: String?): Boolean = name != null && documentName.matches(name)
 
+/**
+ * The long paste behind a message: which attachment holds the full text, and
+ * the start of that text as the message shows it, without the closing ellipsis.
+ * Copy text on such a message reads the document, as the web client does
+ * (`app/src/long-text-share.ts`). The sender writes both the words and the
+ * file name, so neither decides whether the file is read as text: the
+ * attachment safety decision in the viewer does.
+ */
+data class LongTextShare(val index: Int, val head: String)
+
+/** The count is grouped in the sender's own locale on the web: "12,345", "12.345", "12 345". */
+private val longTextHeader = Regex("^Shared full text \\([^()\\n]{1,40} characters\\)\\. Open the encrypted document to read or copy everything\\.\\n\\n")
+
+/** The long paste behind [body], or null for an ordinary message. */
+fun longTextShare(body: String, attachments: List<ChatAttachment>): LongTextShare? {
+    val header = longTextHeader.find(body) ?: return null
+    if (!body.endsWith('…')) return null
+    val index = attachments.indexOfLast { isLongChatDocumentName(it.name) && (it.type.isNullOrEmpty() || isTextDocumentType(it.type)) }
+    return if (index < 0) null else LongTextShare(index, body.substring(header.value.length, body.length - 1))
+}
+
+/** The document's text when it starts with what the message showed, so a copy
+ *  never hands over words that differ from the ones on screen; otherwise null. */
+fun fullTextOf(share: LongTextShare, documentText: String): String? =
+    if (documentText.startsWith(share.head)) documentText else null
+
 /** The paste, sealed exactly as an image is, with nothing of the plaintext left behind. */
 fun sealLongChatDocument(fullText: String, at: Instant): SealedMedia {
     val bytes = fullText.toByteArray(Charsets.UTF_8)

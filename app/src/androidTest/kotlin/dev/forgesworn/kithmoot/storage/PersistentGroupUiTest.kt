@@ -146,7 +146,7 @@ class PersistentGroupUiTest {
         ui.click("Back to chats")
         reset()
         activity.scenario.onActivity { ViewModelProvider(it)[RoomViewModel::class.java].joinFromUrl(created.joinUrl) }
-        ui.await("retirement of previous group link") { ui.hasText("This invitation was retired. Ask for the current room link.") }
+        ui.await("retirement of previous group link") { ui.hasText("This invite link is no longer valid. Ask somebody in the room for its current invite link.") }
         ui.home()
         activity.scenario.onActivity { ViewModelProvider(it)[RoomViewModel::class.java].joinFromUrl(rotated.joinUrl) }
         ui.room()
@@ -257,7 +257,7 @@ class PersistentGroupUiTest {
         server.events.add(NostrEvent.fromJson(fixture.getValue("event")))
         server.events.add(NostrEvent.fromJson(fixture.getValue("retirement")))
         activity.scenario.onActivity { ViewModelProvider(it)[RoomViewModel::class.java].joinFromUrl(webLink(server)) }
-        ui.await("retired invitation") { ui.hasText("This invitation was retired. Ask for the current room link.") }
+        ui.await("retired invitation") { ui.hasText("This invite link is no longer valid. Ask somebody in the room for its current invite link.") }
         assertTrue(app.savedRooms.list().isEmpty())
     }
 }

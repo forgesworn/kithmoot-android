@@ -3,6 +3,7 @@ package dev.forgesworn.kithmoot.media
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * A room's engine survives leaving and rejoining its call. Park each sampler
@@ -17,5 +18,15 @@ internal suspend fun StateFlow<Boolean>.awaitCallSample(intervalMs: Long, onIdle
         }
         delay(intervalMs)
         if (value) return
+    }
+}
+
+/** Keep the incoming audio quality window current off-screen without fetching
+ * a full WebRTC report for every speaking indicator tick. Wake on return. */
+internal suspend fun StateFlow<Boolean>.awaitSpeechSample(visible: StateFlow<Boolean>, onIdle: () -> Unit) {
+    awaitCallSample(SPEAKING_SAMPLE_MS, onIdle)
+    if (!visible.value) {
+        onIdle()
+        withTimeoutOrNull(HEALTH_SAMPLE_MS - SPEAKING_SAMPLE_MS) { visible.first { it } }
     }
 }

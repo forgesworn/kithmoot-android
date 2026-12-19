@@ -49,6 +49,14 @@ internal fun VoiceNoteComposer(model: RoomViewModel, roomId: String, upload: (By
         refused = !it
     }
     var phase by remember { mutableStateOf(Phase.IDLE) }
+    // A note being recorded, or waiting to be uploaded, is lost if an update replaces the app.
+    val updateIdle = dev.forgesworn.kithmoot.update.LocalUpdateIdle.current
+    val voiceToken = remember { Any() }
+    val noteHeld = phase == Phase.RECORDING || phase == Phase.READY
+    DisposableEffect(updateIdle, noteHeld) {
+        updateIdle?.report(voiceToken, if (noteHeld) setOf(dev.forgesworn.kithmoot.update.Busy.VOICE_NOTE) else emptySet())
+        onDispose { updateIdle?.report(voiceToken, emptySet()) }
+    }
     val draft = remember(model, roomId, owner) {
         VoiceNoteDraft(VoiceNoteRecorder(context), allowed = {
             val state = model.room.value

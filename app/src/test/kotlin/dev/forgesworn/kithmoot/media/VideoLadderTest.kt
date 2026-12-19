@@ -1,11 +1,30 @@
 package dev.forgesworn.kithmoot.media
 
+import android.os.PowerManager
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class VideoLadderTest {
+    @Test fun `effect frames are limited before processing and raw video restores audience quality`() {
+        val cool = PowerManager.THERMAL_STATUS_NONE
+        for (rung in listOf(VideoLadder.FULL, VideoLadder.MEDIUM, VideoLadder.SMALL)) {
+            assertEquals(CameraFormat(640, 360, 15), rung.cameraFormat(true, false, cool))
+            assertEquals(CameraFormat(rung.width, rung.height, rung.fps), rung.cameraFormat(false, false, cool))
+        }
+    }
+
+    @Test fun `battery saver and rising heat cap raw video and severe heat reduces effects too`() {
+        val full = VideoLadder.FULL
+        val moderate = CameraFormat(640, 360, 15)
+        assertEquals(moderate, full.cameraFormat(false, true, PowerManager.THERMAL_STATUS_NONE))
+        assertEquals(moderate, full.cameraFormat(false, false, PowerManager.THERMAL_STATUS_MODERATE))
+        assertEquals(CameraFormat(480, 270, 10), full.cameraFormat(true, false, PowerManager.THERMAL_STATUS_SEVERE))
+        assertEquals(CameraFormat(480, 270, 10), full.cameraFormat(false, true, PowerManager.THERMAL_STATUS_CRITICAL))
+        assertEquals(CameraFormat(1280, 720, 30), full.cameraFormat(false, false, PowerManager.THERMAL_STATUS_LIGHT))
+    }
+
     @Test fun `a one-to-one call keeps the camera as captured`() {
         assertEquals(VideoLadder.FULL, VideoLadder.rungFor(0))
         assertEquals(VideoLadder.FULL, VideoLadder.rungFor(1))

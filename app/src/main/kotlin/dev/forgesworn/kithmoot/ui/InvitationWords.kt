@@ -24,6 +24,12 @@ internal object InvitationWords {
     const val REQUEST = "Request to join"
     const val CLOSE_INVITATION = "Close invitation"
 
+    // Where a request to join ended, in the web's words.
+    const val LINK_NO_LONGER_VALID_TITLE = "This invite link is no longer valid"
+    const val LINK_NO_LONGER_VALID = "$LINK_NO_LONGER_VALID_TITLE. Ask somebody in the room for its current invite link."
+    const val REQUEST_DECLINED = "Your request was declined. Ask someone in the room before trying again."
+    const val NOBODY_ANSWERED_IN_TIME = "Nobody who can let you in answered in time. Try again when the room’s admins are around."
+
     /** What the start screen says while a link opens: the room's own name when the link carries one. */
     fun opening(room: String?): String = room?.trim()?.takeIf { it.isNotEmpty() }?.let { "Opening $it…" } ?: "Opening the invitation…"
 

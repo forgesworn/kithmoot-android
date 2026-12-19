@@ -85,6 +85,9 @@ data class AvailableAssignmentAction(val owner:String,val agentName:String,val d
     val description get()=definition.assignmentText("description")!!
 }
 
+/** The keeper's signed word on its door, and when this device last heard it said. */
+data class KeeperDoor(val state: dev.forgesworn.kithmoot.protocol.AskFirstState, val heardAt: Long)
+
 data class RoomAgentOffer(val host: String, val hostName: String, val id: String, val name: String, val running: Boolean)
 
 private val agentId = Regex("[a-z0-9][a-z0-9_-]{0,31}")
@@ -267,6 +270,152 @@ class RoomWork(
     private var invitationAdminsAt = Long.MIN_VALUE
     private val mutableInvitationCloseKeeper = MutableStateFlow<String?>(null)
     internal val invitationCloseKeeper = mutableInvitationCloseKeeper.asStateFlow()
+    private val mutableRoomKeeper = MutableStateFlow<String?>(null)
+    /** The keeper whose signed admin list this room carries, for every member: a keeper room. */
+    internal val roomKeeper = mutableRoomKeeper.asStateFlow()
+    private val mutableKeeperDoor = MutableStateFlow<KeeperDoor?>(null)
+    internal val keeperDoor = mutableKeeperDoor.asStateFlow()
+    private val mutableKeeperLink = MutableStateFlow<dev.forgesworn.kithmoot.protocol.SignedRoomLink?>(null)
+    internal val keeperLink = mutableKeeperLink.asStateFlow()
+    private val mutableKeeperRunning = MutableStateFlow(false)
+    /**
+     * The room's keeper is plainly running at this key: its signed admin list, or its answer to
+     * `catalogue?`, was heard here. Every keeper that asks first says its door with both, so one
+     * that is running here and has never said it ([keeperDoor] still null) needs an update. A
+     * keeper not heard at this key yet says nothing either way.
+     */
+    internal val keeperRunning = mutableKeeperRunning.asStateFlow()
+    private val mutableKeeperAdmin = MutableStateFlow(false)
+    internal val keeperAdmin = mutableKeeperAdmin.asStateFlow()
+    private val mutableKnocks = MutableStateFlow<List<dev.forgesworn.kithmoot.protocol.KeeperKnock>>(emptyList())
+    /** Somebody knocking on the keeper's link, while this person is one of its admins and
+     *  nobody has answered: the keeper's own cards, newest last, each until it expires. */
+    internal val knocks = mutableKnocks.asStateFlow()
+    // What the room's keeper asks first about. Not an epoch's: a rekey keeps it all.
+    private val keeperAdmins = HashSet<String>()
+    private class HeardKnock(val knock: dev.forgesworn.kithmoot.protocol.KeeperKnock, val from: String)
+    private val heardKnocks = linkedMapOf<String, HeardKnock>()
+    private val answeredKnocks = linkedSetOf<String>()
+    private var knockExpiry: Job? = null
+
+    /** The signed `ask-first-state`: any member may repost it, only the authority's
+     *  signature counts, the highest version wins, and the same one said again later says
+     *  when the keeper last said it. Not epoch-scoped. */
+    private fun receiveAskFirstState(message: ChatMessage) {
+        val pinned = authority ?: return
+        if (nodeRoom != null || message.sentAt > now() + 5) return
+        val signed = dev.forgesworn.kithmoot.protocol.decodeAskFirstStateOp(message.body) ?: return
+        if (!dev.forgesworn.kithmoot.protocol.verifyAskFirstState(roomId, signed.state, signed.sig, pinned)) return
+        synchronized(recordingTrafficLock) {
+            if (closed) return
+            val held = mutableKeeperDoor.value
+            // An equal version is taken, as the keeper's own reader takes it, unless it is older news.
+            if (held != null && (held.state.version > signed.state.version ||
+                    held.state.version == signed.state.version && held.heardAt >= message.sentAt)) return
+            mutableKeeperDoor.value = KeeperDoor(signed.state, message.sentAt)
+        }
+    }
+
+    /** The signed `link`: the room's link is now the keeper's version 8 one. Believed as the
+     *  door state is; only a higher version replaces one held. */
+    private fun receiveRoomLink(message: ChatMessage) {
+        val pinned = authority ?: return
+        if (nodeRoom != null || message.sentAt > now() + 5) return
+        val signed = dev.forgesworn.kithmoot.protocol.decodeRoomLinkOp(message.body) ?: return
+        if (!dev.forgesworn.kithmoot.protocol.verifyRoomLink(roomId, signed.version, signed.rotatedAt, signed.bearer, signed.sig, pinned)) return
+        synchronized(recordingTrafficLock) {
+            if (closed) return
+            val held = mutableKeeperLink.value
+            if (held != null && held.version >= signed.version) return
+            mutableKeeperLink.value = signed
+        }
+    }
+
+    private fun receiveKnock(message: ChatMessage) {
+        if (nodeRoom != null || authority == null) return
+        val knock = dev.forgesworn.kithmoot.protocol.decodeKeeperKnock(message.body) ?: return
+        synchronized(recordingTrafficLock) {
+            if (closed || knock.id in heardKnocks) return
+            heardKnocks[knock.id] = HeardKnock(knock, message.participant.lowercase())
+            while (heardKnocks.size > 32) heardKnocks.remove(heardKnocks.keys.first())
+        }
+        showKnocks()
+    }
+
+    /** An `approval` from the keeper or one of its admins answers the card for everybody. */
+    private fun receiveApproval(message: ChatMessage) {
+        val (id, _) = dev.forgesworn.kithmoot.protocol.decodeApprovalOp(message.body) ?: return
+        if (!id.startsWith(dev.forgesworn.kithmoot.protocol.KNOCK_ID_PREFIX)) return
+        val by = message.participant.lowercase()
+        synchronized(recordingTrafficLock) {
+            if (closed || (by !in keeperAdmins && by != mutableRoomKeeper.value)) return
+            answered(id)
+        }
+        showKnocks()
+    }
+
+    private fun answered(id: String) {
+        answeredKnocks += id
+        while (answeredKnocks.size > 128) answeredKnocks.remove(answeredKnocks.first())
+    }
+
+    private fun showKnocks() {
+        val shown: List<dev.forgesworn.kithmoot.protocol.KeeperKnock>
+        synchronized(recordingTrafficLock) {
+            val keeper = mutableRoomKeeper.value
+            val at = now()
+            shown = if (closed || keeper == null || !mutableKeeperAdmin.value) emptyList() else heardKnocks.values
+                .filter { it.from == keeper && it.knock.id !in answeredKnocks && it.knock.expiresAt > at }
+                .map { it.knock }
+            mutableKnocks.value = shown
+            knockExpiry?.cancel()
+            knockExpiry = shown.minOfOrNull { it.expiresAt }?.let { next ->
+                scope.launch { delay((next - at).coerceAtLeast(0) * 1000 + 1); showKnocks() }
+            }
+        }
+    }
+
+    /** Send [id]'s answer to the keeper, which takes the first answer from an admin. */
+    internal suspend fun answerKnock(id: String, letIn: Boolean) {
+        check(knocks.value.any { it.id == id }) { "Somebody else already answered, or the request ran out." }
+        val verdict = if (letIn) dev.forgesworn.kithmoot.protocol.KNOCK_LET_IN else dev.forgesworn.kithmoot.protocol.KNOCK_NOT_NOW
+        sendGuardedControl(dev.forgesworn.kithmoot.protocol.encodeApprovalOp(id, verdict),
+            { knocks.value.any { it.id == id } }, "No relay took your answer. Try again.")
+        synchronized(recordingTrafficLock) { answered(id) }
+        showKnocks()
+    }
+
+    /** Ask the room's keeper to start, or stop, asking before letting people in. Only an
+     *  admin it announced may; the keeper says what it did in its signed state. Returns when
+     *  the request went, unix seconds. */
+    internal suspend fun requestAskFirst(on: Boolean): Long {
+        check(roomKeeper.value != null) { "This room's keeper isn't here. Wait for it to come back, then try again." }
+        check(keeperAdmin.value) { "Only this room's admins can change this." }
+        return sendGuardedControl(dev.forgesworn.kithmoot.protocol.encodeAskFirstOp(on),
+            { roomKeeper.value != null && keeperAdmin.value }, "No relay took the request. Check your connection, then try again.")
+    }
+
+    /** The maker's signed word on its room's link or door, confirmed by a relay; unix seconds sent. */
+    internal suspend fun sendRoomControl(body: String): Long =
+        sendGuardedControl(body, { true }, "No relay took the change. Check your connection, then try again.")
+
+    /** A control message only while [stillWanted], confirmed by a relay; unix seconds sent. */
+    private suspend fun sendGuardedControl(body: String, stillWanted: () -> Boolean, failure: String): Long {
+        val generation = transport.publicationGeneration()
+        val (id, key) = synchronized(recordingTrafficLock) { trafficRoomId to trafficRoomKey }
+        fun current(): Boolean = !closed && trafficRoomId == id && stillWanted()
+        check(current()) { failure }
+        val sentAt = now()
+        val deadline = identity.credential.tagValue("expiration")?.toLongOrNull() ?: 0L
+        check(verifyDeviceCredential(identity.credential, roomId, sentAt) is CredentialCheck.Valid &&
+            (ends == null || sentAt < ends)) { "This room access is no longer current." }
+        val event = encodeChatEvent(body, identity.participant, identity.credential, id, key,
+            identity.deviceSecretKey, sentAt, channel = CONTROL_CHANNEL, credentialRoomId = roomId, roomEnds = signingEnd())
+        check(transport.publishConfirmedGuarded(event, generation, {
+            current() && now() < deadline && (ends == null || now() < ends)
+        }, transport.guardedConfirmationTimeoutMs(event.kind))) { failure }
+        return sentAt
+    }
     private val names=RoomNameBook().apply { initialRoomName?.let { seed(it.name,it.id,it.at) } }
     private val nameMessages=HashSet<String>()
     private val renameIds=HashSet<String>()
@@ -290,6 +439,12 @@ class RoomWork(
         if (operation == "admins") {
             receiveInvitationAdmins(message, control, epoch)
             return
+        }
+        when (operation) {
+            "ask-first-state" -> { receiveAskFirstState(message); return }
+            "link" -> { receiveRoomLink(message); return }
+            "approval-request" -> { receiveKnock(message); return }
+            "approval" -> { receiveApproval(message); return }
         }
         if(nodeRoom!=null&&(operation=="relays"||nodeRoom.existing==null&&operation in setOf("storage","storage-grant","storage-grant?")))return
         when(operation) {
@@ -331,6 +486,10 @@ class RoomWork(
                 if(run.assignmentText("id")!=id||!owner.matches(Regex("[0-9a-f]{64}")))continue
                 actions.addAll(definitions.map{AvailableAssignmentAction(owner,name,it.jsonObject)})
             }
+        }
+        // The keeper's own answer to `catalogue?`, at this key: it is running here.
+        synchronized(recordingTrafficLock) {
+            if (!closed && epoch == trafficEpoch && message.participant == mutableRoomKeeper.value) mutableKeeperRunning.value = true
         }
         synchronized(catalogues) {
             if(closed||catalogues[message.participant]?.sentAt?.let{it>message.sentAt}==true)return
@@ -377,10 +536,16 @@ class RoomWork(
         synchronized(recordingTrafficLock) {
             if (closed || epoch != trafficEpoch || message.sentAt < invitationAdminsAt) return
             invitationAdminsAt = message.sentAt
+            mutableRoomKeeper.value = keeper
             // The signature covers membership in the admin list. Only the keeper
             // can act on a close request or issue the signed terminal rekey.
             mutableInvitationCloseKeeper.value = keeper.takeIf { admins.any { it.equals(identity.participant, ignoreCase = true) } }
+            keeperAdmins.clear()
+            admins.mapTo(keeperAdmins) { it.lowercase() }
+            mutableKeeperAdmin.value = identity.participant.lowercase() in keeperAdmins
+            mutableKeeperRunning.value = true
         }
+        showKnocks()
     }
 
     internal suspend fun requestInvitationRoomClose(keeper: String, activeEpoch: Int, keeperPresent: () -> Boolean) {
@@ -1269,6 +1434,8 @@ class RoomWork(
             trafficRoomId=id;trafficRoomKey=key.copyOf();trafficEpoch=epoch
             invitationAdminsAt = Long.MIN_VALUE
             mutableInvitationCloseKeeper.value = null
+            // Heard again at the new key, or not at all.
+            mutableKeeperRunning.value = false
         }
         mutableStudioRoles.value = null
         mutableStudioEdits.value = emptyList()
@@ -1299,6 +1466,6 @@ class RoomWork(
         }
     }
     fun close() {closed=true;journal.close();collector?.cancel();studioCollector?.cancel();liveRecordingCollector?.cancel();participantRecordingCollector?.cancel();recordingRepost?.cancel();synchronized(names){nameCarry?.cancel()};synchronized(logos){logoCarry?.cancel()};synchronized(this){meetingRepost?.cancel()};mutableActions.value=emptyList();mutableAgentOffers.value=emptyList()
-        synchronized(recordingTrafficLock) { mutableInvitationCloseKeeper.value = null }
+        synchronized(recordingTrafficLock) { mutableInvitationCloseKeeper.value = null; knockExpiry?.cancel(); mutableKnocks.value = emptyList() }
     }
 }

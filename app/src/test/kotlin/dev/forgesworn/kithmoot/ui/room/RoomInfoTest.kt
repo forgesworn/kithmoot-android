@@ -4,6 +4,7 @@ import dev.forgesworn.kithmoot.account.shortNpub
 import dev.forgesworn.kithmoot.ui.RoomState
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class RoomInfoTest {
     private val me = "aa".repeat(32)
@@ -60,5 +61,67 @@ class RoomInfoTest {
         val twins = room.copy(tiles = listOf(tile(me, "Ada"), tile(rowan, "Rowan"), tile(tally, "rowan")))
         assertEquals("Rowan (${shortNpub(rowan)})", memberName(twins, tile(rowan, "Rowan")))
         assertEquals("Ada (you)", memberName(twins, tile(me, "Ada")))
+    }
+
+    @Test fun `a keeper room says who can join by its keeper's signed word, and the dial gets its switch`() {
+        val keeper = "dd".repeat(32)
+        val off = dev.forgesworn.kithmoot.protocol.AskFirstState(on = false, can = true, version = 9)
+        val room = RoomState(roomId = "aa".repeat(32), name = "Grove", roomKeeper = keeper, ownerApprovedAccess = true,
+            askFirst = dev.forgesworn.kithmoot.ui.settings.KeeperAskFirst(off, admin = true))
+        // Its link knocks, but its keeper lets people straight in.
+        assertEquals("Anyone with the link can join", roomInfoWho(room))
+        assertEquals(0, roomPrivacyChecks(room, roomPrivacyRoutes(room, dev.forgesworn.kithmoot.ui.settings.CallPrivacy(), null, false))
+            .single { it.label == "Who can join" }.points)
+        val asking = room.copy(askFirst = room.askFirst!!.copy(state = off.copy(on = true)))
+        assertEquals("People ask to join", roomInfoWho(asking))
+        assertEquals(asking.askFirst, roomPrivacyPowers(asking, false).askFirst)
+        // Outside a keeper room there is no keeper switch.
+        assertNull(roomPrivacyPowers(asking.copy(roomKeeper = null), false).askFirst)
+        val knock = dev.forgesworn.kithmoot.protocol.KeeperKnock("knock-1", null, null, false, 1)
+        assertEquals("Somebody wants to join", knockCardText(knock))
+        assertEquals("Rowan wants to join", knockCardText(knock.copy(name = "Rowan")))
+    }
+
+    @Test fun `the privacy dial knows a keeper room for every member, and who answers a phone's link`() {
+        val keeper = "dd".repeat(32)
+        val plain = RoomState(selfParticipant = me)
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.THIS_DEVICE, roomPrivacyPowers(plain, false).door)
+        val kept = roomPrivacyPowers(plain.copy(roomKeeper = keeper, canRotateInvitation = true), false)
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.KEEPER, kept.door)
+        assertEquals(true, kept.keeper)
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.WALK_IN, roomPrivacyPowers(plain.copy(linkDoor = dev.forgesworn.kithmoot.ui.settings.RoomDoor.WALK_IN), false).door)
+        val maker = roomPrivacyPowers(plain.copy(canMoveRoomToNode = true), false)
+        assertEquals(true, maker.maker && maker.move)
+        val unpaired = roomPrivacyPowers(plain.copy(roomMaker = true), false)
+        assertEquals(true, unpaired.maker && !unpaired.move)
+        // A member who made their own link is not the room's maker.
+        assertEquals(false, roomPrivacyPowers(plain.copy(canRotateInvitation = true), false).maker)
+        assertEquals(false, roomPrivacyPowers(plain.copy(canMoveRoomToNode = true, movingRoomToNode = true), false).move)
+        // The dial's Settings fixes open the page that holds them, and nothing else goes to Settings.
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.SettingsPage.NODE, privacySettingsPage(dev.forgesworn.kithmoot.ui.settings.PrivacyAction.PairNode))
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.SettingsPage.CALLS, privacySettingsPage(dev.forgesworn.kithmoot.ui.settings.PrivacyAction.CallRelays))
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.SettingsPage.CALLS, privacySettingsPage(dev.forgesworn.kithmoot.ui.settings.PrivacyAction.Calls))
+        assertEquals(null, privacySettingsPage(dev.forgesworn.kithmoot.ui.settings.PrivacyAction.MoveRoom))
+        assertEquals(null, privacySettingsPage(dev.forgesworn.kithmoot.ui.settings.PrivacyAction.Files))
+        val unavailable = dev.forgesworn.kithmoot.storage.AdmissionStatus.Unavailable("delegation expired")
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.OTHERS, linkDoor(false, false, unavailable))
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.WALK_IN, linkDoor(false, true, unavailable))
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.LEGACY, linkDoor(true, false, dev.forgesworn.kithmoot.storage.AdmissionStatus.Own))
+        assertEquals(dev.forgesworn.kithmoot.ui.settings.RoomDoor.THIS_DEVICE, linkDoor(false, false, dev.forgesworn.kithmoot.storage.AdmissionStatus.Own))
+    }
+
+    @Test fun `the first turn waits for a recording to stop, and the maker's confirm says who can let people in`() {
+        val room = dev.forgesworn.kithmoot.ui.RoomState(roomId = "3a".repeat(32))
+        kotlin.test.assertNull(askFirstRecordingBlock(room))
+        assertEquals(ASK_FIRST_RECORDING, askFirstRecordingBlock(room.copy(recording = dev.forgesworn.kithmoot.protocol.RecordingView.On("r", 1))))
+        assertEquals(ASK_FIRST_RECORDING, askFirstRecordingBlock(room.copy(nativeRecording = true)))
+        assertEquals(ASK_FIRST_RECORDING, askFirstRecordingBlock(room.copy(recording = dev.forgesworn.kithmoot.protocol.RecordingView.Unconfirmed("r", 1, 2))))
+        assertEquals(ASK_FIRST_RECORDING, askFirstRecordingBlock(room.copy(recordingWarnings = listOf(
+            dev.forgesworn.kithmoot.session.RecordingWarning(dev.forgesworn.kithmoot.protocol.RecordingView.On("r", 1), null, call = "c")))))
+        // Once the link knocks, turning the switch changes no key, so a recording is no reason to wait.
+        kotlin.test.assertNull(askFirstRecordingBlock(room.copy(nativeRecording = true,
+            browserAskFirst = dev.forgesworn.kithmoot.ui.settings.BrowserAskFirst(maker = true, knocks = true, on = false))))
+        assertEquals("Only you can let people in, from this device and any of yours that had the room open when it changed. " +
+            "Nobody new can join while none of them has it open. $ASK_FIRST_CONFIRM_TEXT", ASK_FIRST_MAKER_CONFIRM_TEXT)
     }
 }

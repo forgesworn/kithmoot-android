@@ -49,6 +49,7 @@ object UpdateManifest {
     private val SHA256 = Regex("^[0-9a-f]{64}$")
     private val FILENAME = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]*\\.apk$")
     private val INTEGER = Regex("^(0|[1-9][0-9]*)$")
+    private val PUBLISHED = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,3})?Z$")
 
     /** The bytes a manifest's signature covers: a domain tag, the manifest's
      *  path on the site, then the file exactly as served. */
@@ -87,7 +88,40 @@ object UpdateManifest {
         /** The release certificate's SHA-256, lower-case hex, when the manifest names one. */
         val certificateSha256: String?,
         val releaseNotes: List<String> = emptyList(),
-    )
+        /** When the release was signed, epoch milliseconds, from the manifest's `published`; null when absent or unreadable. */
+        val published: Long? = null,
+        /** The manifest's `applyWhenIdle`: only a JSON `true` sets it. Absent, false or any other value is false. */
+        val applyWhenIdle: Boolean = false,
+    ) {
+        /**
+         * Whether this copy may install the release without being asked: the
+         * signed manifest says `applyWhenIdle: true`, and nothing else about
+         * it. There is no age requirement; `published` is read but does not
+         * gate. Absent, false or any other value means the notice only, and
+         * removing the flag from a re-signed manifest is the kill switch.
+         */
+        fun mayApplyAutomatically(): Boolean = Policy(applyWhenIdle, published).mayApply()
+    }
+
+    /**
+     * What any verified manifest says about installing without being asked:
+     * the same reading the desktop's `manifestPolicy` has, checked by the
+     * shared vectors' `policyCases`. Only a JSON `true` switches it on.
+     */
+    data class Policy(val applyWhenIdle: Boolean, val publishedMs: Long?) {
+        /** The flag is on. `published` is carried for display and audit; it never gates. */
+        fun mayApply(): Boolean = applyWhenIdle
+    }
+
+    /** Reads [Policy] from verified manifest bytes. Throws [MalformedManifest] when they are not a JSON object. */
+    fun policy(bytes: ByteArray): Policy {
+        val manifest = try {
+            Json.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject
+        } catch (e: Exception) {
+            throw MalformedManifest("not a JSON object")
+        }
+        return Policy(manifest.flag("applyWhenIdle"), manifest.published())
+    }
 
     /** A verified manifest that is not one this app will act on. */
     class MalformedManifest(message: String) : Exception(message)
@@ -116,8 +150,23 @@ object UpdateManifest {
         val size = manifest.integer("apkBytes")?.takeIf { it in 1..MAX_APK_BYTES } ?: throw MalformedManifest("bad apkBytes")
         val certificate = if (manifest["currentCertificateSha256"] == null) null
             else manifest.text("currentCertificateSha256")?.takeIf { SHA256.matches(it) } ?: throw MalformedManifest("bad currentCertificateSha256")
-        return AndroidUpdate(versionName, versionCode, size, sha256, filename, certificate, manifest.releaseNotes())
+        // Both new fields only ever add permission, so anything unreadable
+        // means less of it (the notice only), never a refused manifest: a
+        // release must stay installable by hand. They are read from the same
+        // bytes the signature covers, so a server cannot add or change them.
+        return AndroidUpdate(versionName, versionCode, size, sha256, filename, certificate, manifest.releaseNotes(),
+            published = manifest.published(), applyWhenIdle = manifest.flag("applyWhenIdle"))
     }
+
+    /** `published` as epoch milliseconds: an ISO 8601 UTC instant ending in `Z`; null when absent or anything else. */
+    private fun JsonObject.published(): Long? {
+        val text = text("published")?.takeIf { PUBLISHED.matches(it) } ?: return null
+        return try { java.time.Instant.parse(text).toEpochMilli() } catch (e: java.time.DateTimeException) { null }
+    }
+
+    /** A JSON `true`: not the string "true", not 1. */
+    private fun JsonObject.flag(key: String): Boolean =
+        (this[key] as? JsonPrimitive)?.let { !it.isString && it.content == "true" } ?: false
 
     private fun JsonObject.releaseNotes(): List<String> {
         val raw = this["releaseNotes"] ?: return emptyList()

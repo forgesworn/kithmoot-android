@@ -1,5 +1,6 @@
 package dev.forgesworn.kithmoot.media
 
+import android.os.PowerManager
 import dev.forgesworn.kithmoot.session.Roles
 import org.webrtc.RtpSender
 
@@ -18,6 +19,20 @@ import org.webrtc.RtpSender
  * choice, and the far end plays what arrives.
  */
 data class VideoRung(val width: Int, val height: Int, val fps: Int, val maxBitrateBps: Int)
+
+/** The WebRTC source applies this before the compositor and the encoders.
+ * The audience's per-sender bitrate ceiling remains a separate upper bound. */
+internal data class CameraFormat(val width: Int, val height: Int, val fps: Int)
+
+internal fun VideoRung.cameraFormat(effects: Boolean, powerSave: Boolean, thermalStatus: Int): CameraFormat {
+    val limit = when {
+        thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE -> CameraFormat(480, 270, 10)
+        // The compositor already reduces the long side to 640 pixels.
+        effects || powerSave || thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE -> CameraFormat(640, 360, 15)
+        else -> return CameraFormat(width, height, fps)
+    }
+    return CameraFormat(minOf(width, limit.width), minOf(height, limit.height), minOf(fps, limit.fps))
+}
 
 object VideoLadder {
     /** One far end: the camera as captured. */
@@ -51,12 +66,15 @@ internal fun isCameraTrackId(trackId: String): Boolean = trackId.startsWith("${R
  * Put a bitrate ceiling on one sender. False when nothing was set: no
  * ceiling asked for, no encodings to set it on yet, or libwebrtc refused.
  */
-internal fun capSender(sender: RtpSender, maxBitrateBps: Int): Boolean {
+internal fun capSender(sender: RtpSender, maxBitrateBps: Int, active: Boolean = true): Boolean {
     if (maxBitrateBps <= 0) return false
     return runCatching {
         val parameters = sender.parameters
         if (parameters.encodings.isEmpty()) return@runCatching false
-        for (encoding in parameters.encodings) encoding.maxBitrateBps = maxBitrateBps
+        for (encoding in parameters.encodings) {
+            encoding.maxBitrateBps = maxBitrateBps
+            encoding.active = active
+        }
         sender.setParameters(parameters)
     }.getOrDefault(false)
 }

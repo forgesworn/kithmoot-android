@@ -1,3 +1,60 @@
+## 0.6.257 (280) — Updates install themselves when you are not using KithMoot
+
+KithMoot now looks for a new version when it opens, whenever you come
+back to it and about every 30 minutes. On Wi-Fi or another unmetered
+connection it downloads the new version quietly once you have allowed it
+to install apps. When you are not on a call and have nothing unsent, it
+shows "Updating in 10 s" with Cancel, then installs. Android asks you to
+confirm only until KithMoot has installed an update itself. A copy
+installed from Zapstore is still updated through Zapstore. Turn off
+Update automatically in Settings to choose when to update.
+
+## 0.6.256 (279) — Stay connected through long calls
+
+Node rooms renew their call access every four minutes. KithMoot now
+usually keeps the existing connection when that happens, instead of
+rebuilding the call each time, so video and sound drop out less often
+in long calls.
+
+## 0.6.255 (278) — Get back on the call
+
+If you joined without microphone permission, you can now grant it and
+switch the mic on in the same call. You no longer have to restart KithMoot.
+
+If a node room loses call access while KithMoot is in the background,
+**Join** can request fresh access. If the node is still unreachable,
+you can try again when your connection returns.
+
+## 0.6.254 (277) — Keep your voice clear
+
+If your voice starts breaking up, KithMoot can pause your outgoing
+camera video. Screen sharing continues. When only one connection is
+struggling, everyone else can still see you.
+
+Tap **Show camera anyway** to keep video on for the rest of the call.
+You can turn off **Prioritise speech** in **Settings → Calls**.
+
+## 0.6.253 (276) — Lower power use during calls
+
+On audio calls, your screen can now turn off after its usual timeout.
+You can keep listening without switching on your microphone. When the
+app is hidden, the sound meters pause while the call continues.
+
+Video calls reduce camera processing when effects are on, Battery Saver
+is active or your phone gets warm.
+
+## 0.6.252 (275) — Ask before letting people in
+
+On a room's privacy dial, **Decide who can join** is now a switch:
+**Ask before letting people in**. When it's on, anyone who opens the
+room's invite link waits until they're let in. The person who made the
+room, or its admins, can turn it on. Until everyone in a room has
+updated, an older version of KithMoot may still let people in without
+asking.
+
+**Copy text** on a long message now copies all of it, not just the part
+shown.
+
 ## 0.6.251 (274) — Call audio and display choices
 
 When a call reconnects, KithMoot silences the old audio before playing

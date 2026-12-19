@@ -5,20 +5,27 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Serialises renewal and route repairs without moving the oldest allocation's
- * deadline when only one pair is repaired. Credentials stay in the caller. */
+ * deadline when only one pair is repaired. Credentials stay in the caller.
+ *
+ * `replace` is told whether the work is the rotation timer's own renewal
+ * (`scheduled`): only that may keep healthy links and rotate their login in
+ * place. A network change, an engine recovery, a retried mint and a per-pair
+ * repair replace their links as before. */
 internal class NodeCallRecovery(
     private val permitted: () -> Boolean,
     private val remainingMillis: () -> Long,
     private val refresh: suspend () -> Unit,
-    private val replace: suspend (Set<String>?, Long, stillCurrent: () -> Boolean) -> Unit,
+    private val replace: suspend (Set<String>?, Long, scheduled: Boolean, stillCurrent: () -> Boolean) -> Unit,
     private val terminate: () -> Unit,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private val operation = Mutex()
     private val lock = Any()
-    private data class Work(val peers: Set<String>?, val route: Long)
+    private data class Work(val peers: Set<String>?, val route: Long, val scheduled: Boolean)
     private var route = 0L
     private var all = false
+    // Every peer was asked for by something other than the rotation timer.
+    private var forced = false
     private val peers = linkedSetOf<String>()
     private var rotationAt = clock() + remainingMillis() - 60_000
     private var retryAt = Long.MIN_VALUE
@@ -29,6 +36,7 @@ internal class NodeCallRecovery(
             if (peer == null) {
                 route++
                 all = true
+                forced = true
                 peers.clear()
                 retryAt = Long.MIN_VALUE
             }
@@ -43,8 +51,8 @@ internal class NodeCallRecovery(
             if (clock() < retryAt) return@withLock
             if (clock() >= rotationAt) all = true
             if (!all && peers.isEmpty()) return@withLock
-            val targets = Work(if (all) null else peers.toSet(), route)
-            all = false; peers.clear()
+            val targets = Work(if (all) null else peers.toSet(), route, scheduled = all && !forced)
+            all = false; forced = false; peers.clear()
             targets
         }
         fun stillCurrent() = synchronized(lock) { route == work.route }
@@ -54,7 +62,9 @@ internal class NodeCallRecovery(
             if (stopped) return@withLock
             check(permitted() && remainingMillis() > 0)
             if (!stillCurrent()) return@withLock
-            replace(work.peers, grace, ::stillCurrent)
+            // `stillCurrent` also tells an in-place rotation that a network
+            // change or engine recovery has since asked for every peer.
+            replace(work.peers, grace, work.scheduled, ::stillCurrent)
             synchronized(lock) {
                 if (route != work.route) return@withLock
                 // A pair-only refresh must not postpone every other pair's renewal.
@@ -66,7 +76,8 @@ internal class NodeCallRecovery(
             if (failure is NodeRequestException && failure.retryable && permitted() && remainingMillis() > 0) {
                 synchronized(lock) {
                     if (route != work.route) return@withLock
-                    if (work.peers == null) { all = true; peers.clear() }
+                    // A retried mint replaces every link, as before.
+                    if (work.peers == null) { all = true; forced = true; peers.clear() }
                     else if (!all) peers.addAll(work.peers)
                     retryAt = clock() + 2_000
                 }

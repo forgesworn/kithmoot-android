@@ -28,38 +28,54 @@ internal data class PeerAudioActivity(val incoming: AudioReading?, val microphon
 /** The latest PCM block reduced to 128 min/max pairs. No accumulating audio buffer. */
 internal class WaveformMeter {
     private val level = LevelMeter()
-    private var peaks = emptyList<Float>()
+    // Audio callbacks arrive every 10 ms. Only the most recent block's
+    // trace survives until the UI reads it. Keep a primitive scratch buffer
+    // and snapshot it once per drain so old readings never change.
+    private val peaks = FloatArray(256)
+    private val pcm = ByteArray(4096 * 2)
+    private var peakCount = 0
     @Synchronized fun addPcm16(buffer: java.nio.ByteBuffer, bytes: Int) {
-        level.addPcm16(buffer, bytes)
-        val view = buffer.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        val count = (minOf(bytes, view.limit()).coerceAtLeast(0) / 2).coerceAtMost(4096)
+        // A per-sample direct ByteBuffer read on both passes is costly on
+        // Android's audio threads. Copy the bounded trace once in bulk.
+        val length = minOf(bytes, buffer.limit()).coerceAtLeast(0)
+        val count = minOf(length, pcm.size) / 2
         val buckets = minOf(128, count)
-        peaks = buildList(buckets * 2) {
+        buffer.duplicate().apply { position(0) }.get(pcm, 0, count * 2)
+        try {
+            // Even an oversized callback contributes its entire RMS window.
+            if (length > pcm.size) level.addPcm16(buffer, length)
+            else level.addPcm16(pcm, count * 2)
             for (bucket in 0 until buckets) {
-                var low = 1f; var high = -1f
+                var low = Short.MAX_VALUE.toInt()
+                var high = Short.MIN_VALUE.toInt()
                 for (i in bucket * count / buckets until (bucket + 1) * count / buckets) {
-                    val value = view.getShort(i * 2) / 32768f
-                    low = minOf(low, value); high = maxOf(high, value)
+                    val value = (pcm[2 * i].toInt() and 0xff) or (pcm[2 * i + 1].toInt() shl 8)
+                    if (value < low) low = value
+                    if (value > high) high = value
                 }
-                add(low); add(high)
+                peaks[2 * bucket] = low / 32768f
+                peaks[2 * bucket + 1] = high / 32768f
             }
+            peakCount = 2 * buckets
+        } finally {
+            pcm.fill(0, 0, count * 2)
         }
     }
     @Synchronized fun drain(): AudioReading {
         val rms = level.drain()
-        val trace = if (rms != null) peaks else emptyList()
-        peaks = emptyList()
+        val trace = if (peakCount == 0) emptyList() else peaks.copyOf(peakCount).asList()
+        peakCount = 0
         return AudioReading(rms, trace)
     }
 }
 
 /** Owned alongside a peer's receivers; detach before disposing that peer. */
-internal class TrackAudioActivity {
-    private class Input {
+internal class TrackAudioActivity(private val metering: () -> Boolean = { true }) {
+    private class Input(metering: () -> Boolean) {
         val meter = WaveformMeter()
         @Volatile var active = true
         val sink = AudioTrackSink { buffer, bits, _, channels, frames, _ ->
-            if (active && bits == 16 && channels > 0 && frames > 0) meter.addPcm16(buffer, frames * channels * 2)
+            if (active && metering() && bits == 16 && channels > 0 && frames > 0) meter.addPcm16(buffer, frames * channels * 2)
         }
     }
     private val inputs = IdentityHashMap<AudioTrack, Input>()
@@ -75,7 +91,7 @@ internal class TrackAudioActivity {
             runCatching { track.removeSink(input.sink) }
         }
         for (track in tracks) if (!inputs.containsKey(track)) {
-            val input = Input()
+            val input = Input(metering)
             inputs[track] = input
             runCatching { track.addSink(input.sink) }.onFailure {
                 input.active = false

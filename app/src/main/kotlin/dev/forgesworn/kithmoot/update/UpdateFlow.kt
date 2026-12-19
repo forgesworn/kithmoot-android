@@ -54,6 +54,36 @@ class UpdateFlow(
         return Check.Offered(update, viaZapstore = installedFrom == InstalledFrom.ZAPSTORE)
     }
 
+    /** What the signed manifest says now about a release that is staged for an automatic install. */
+    sealed interface Confirmation {
+        /** Still the same release (version, size, checksum, certificate), flagged `applyWhenIdle` and old enough. */
+        data object Proceed : Confirmation
+        /** Still the same release, but not (or no longer) allowed to install itself: the notice only. [now] is what the manifest says. */
+        data class NoticeOnly(val now: UpdateManifest.AndroidUpdate) : Confirmation
+        /** The manifest names something else, or nothing newer than this copy: restage or drop what is staged. */
+        data class Moved(val now: Check) : Confirmation
+    }
+
+    /**
+     * Fetches and verifies the manifest again, right before [staged] is handed
+     * to the installer on its own. Fails closed: a failed fetch, a signature
+     * that does not verify or a manifest this app does not act on all throw,
+     * and the caller does not install. Compares the checksum and size as well
+     * as the version, so a re-signed release under the same number is a move.
+     */
+    suspend fun confirmAutomatic(staged: UpdateManifest.AndroidUpdate): Confirmation {
+        val offered = when (val now = check()) {
+            Check.Current -> return Confirmation.Moved(now)
+            is Check.Offered -> now
+        }
+        val update = offered.update
+        val same = update.versionCode == staged.versionCode && update.versionName == staged.versionName &&
+            update.apkSha256 == staged.apkSha256 && update.apkBytes == staged.apkBytes &&
+            update.downloadFilename == staged.downloadFilename && update.certificateSha256 == staged.certificateSha256
+        if (!same) return Confirmation.Moved(offered)
+        return if (update.mayApplyAutomatically()) Confirmation.Proceed else Confirmation.NoticeOnly(update)
+    }
+
     /**
      * Streams the APK [update] pins into [dir], refusing anything that is not
      * exactly its size with its SHA-256. Deletes what it wrote on any failure;

@@ -165,6 +165,46 @@ class MemberEpochCatchUpTest {
         assertEquals(asked, relay.countOfKind(KIND_MEMBER_EPOCH_REQUEST))
     }
 
+    @Test fun `a room whose keeper is its desk asks only the authority and never its members`() = runTest {
+        val relay = FakeRelay()
+        val behind = Fixtures.primary(stable, 1, 2)
+        val live = session(
+            stable, behind, relay, authority = authority, expectedEpoch = 1, authorityOnlyCatchUp = true,
+            epochGate = { _, _ -> error("nothing may be committed") },
+        )
+        live.join()
+        advanceTimeBy(30_001)
+        runCurrent()
+        assertEquals(1, relay.countOfKind(KIND_EPOCH_REQUEST))
+        assertEquals(0, relay.countOfKind(KIND_MEMBER_EPOCH_REQUEST))
+    }
+
+    @Test fun `once the keeper asks first, this device's member desk answers nobody`() = runTest {
+        val relay = FakeRelay()
+        val memberVault = vault()
+        val memberIdentity = Fixtures.primary(stable, 5, 6)
+        val member = member(relay, memberVault, memberIdentity)
+        member.join()
+        runCurrent()
+        relay.publish(rekeyToOne(memberIdentity.devicePubkey))
+        runCurrent()
+        assertEquals(1, member.epochKeys().epoch)
+        member.stopMemberEpochDesk()
+        runCurrent()
+
+        val behind = Fixtures.primary(stable, 1, 2)
+        val live = session(
+            stable, behind, relay, authority = authority, expectedEpoch = 1,
+            epochGate = { _, _ -> error("nothing may be committed") },
+        )
+        live.join()
+        advanceTimeBy(10_001)
+        runCurrent()
+        assertTrue(relay.countOfKind(KIND_MEMBER_EPOCH_REQUEST) >= 2, "it asked")
+        assertEquals(0, relay.countOfKind(KIND_MEMBER_EPOCH_GRANT))
+        assertEquals(0, live.epochKeys().epoch)
+    }
+
     @Test fun `a removed requester gets nothing from a member`() = runTest {
         val relay = FakeRelay()
         val memberVault = vault()

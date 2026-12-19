@@ -130,6 +130,8 @@ internal fun PrivacyDial(
     room: Boolean = false,
     actions: Map<PrivacyAction, () -> Unit>,
     preview: MutableState<Int?> = rememberSaveable { mutableStateOf(null) },
+    /** A step's own switch was turned towards the second argument. */
+    onToggle: (StepSwitch, Boolean) -> Unit = { _, _ -> },
     setting: @Composable (PrivacyAction, pinLevel: () -> Unit) -> Unit = { _, _ -> },
 ) {
     val level = privacyLevel(milestones)
@@ -165,9 +167,10 @@ internal fun PrivacyDial(
             Text(milestone.why, style = MaterialTheme.typography.bodyMedium)
             milestone.observed?.let { Text(it, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium) }
             when {
-                !milestone.ready -> Text(milestone.step, style = MaterialTheme.typography.bodyMedium)
+                !milestone.ready -> if (milestone.step.isNotBlank()) Text(milestone.step, style = MaterialTheme.typography.bodyMedium)
                 selected > level -> Text("This step is ready. Finish level $next to keep moving.", style = MaterialTheme.typography.bodyMedium)
             }
+            milestone.toggle?.let { toggle -> StepSwitchRow(toggle) { to -> preview.value = selected; onToggle(toggle, to) } }
             for ((label, ready) in milestone.requirements) {
                 Text("${if (ready) "✓ Ready" else "○ To do"} · $label", style = MaterialTheme.typography.bodySmall)
             }
@@ -190,6 +193,20 @@ internal fun PrivacyDial(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton(enabled = selected > 1, onClick = { preview.value = selected - 1 }, modifier = Modifier.weight(1f)) { Text("Previous level") }
             TextButton(enabled = selected < milestones.size, onClick = { preview.value = selected + 1 }, modifier = Modifier.weight(1f)) { Text("Next level") }
+        }
+    }
+}
+
+/** A dial step's own switch, and the one line under it. */
+@Composable
+private fun StepSwitchRow(toggle: StepSwitch, onChange: (Boolean) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        SettingsSwitchRow(toggle.label, checked = toggle.checked, enabled = toggle.enabled, onCheckedChange = onChange)
+        toggle.note?.let { note ->
+            Text(note, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (toggle.status == StepSwitchStatus.FAILED) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

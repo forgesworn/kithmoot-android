@@ -19,6 +19,9 @@ internal class NodeManagedCall private constructor(val engine: WebRtcEngine, pri
     private var requestRecovery: ((String?) -> Unit)? = null
     internal fun recoverNetwork() { requestRecovery?.invoke(null) }
     private val closed = AtomicBoolean(false)
+    // After sleep the UI can return before the deadline coroutine runs.
+    // Check the actual capability before letting Join use this engine.
+    val ended: Boolean get() = closed.get() || !lease.permitted()
     private val shutdown = NodeCallShutdown(stop = {
         closed.set(true)
         unregisterNetwork?.invoke(); unregisterNetwork = null; requestRecovery = null
@@ -44,8 +47,8 @@ internal class NodeManagedCall private constructor(val engine: WebRtcEngine, pri
                     val permission = readNodeForRoute(lease) { access.refresh() as? NodeAccess.Active ?: throw NodeRequestException(403) }
                     lease.install(readNodeForRoute(lease) { client.turn(node, permission, device) })
                     if (!awaitSignalling()) throw NodeRequestException()
-                }, replace = { peers, grace, stillCurrent ->
-                    engine.replaceNodePeers(lease.servers(), peers, grace, stillCurrent)
+                }, replace = { peers, grace, scheduled, stillCurrent ->
+                    engine.replaceNodePeers(lease.servers(), peers, grace, scheduled, stillCurrent)
                 }, terminate = { result.close(); onUnavailable() })
             fun request(peer: String? = null) {
                 if (result.closed.get()) return

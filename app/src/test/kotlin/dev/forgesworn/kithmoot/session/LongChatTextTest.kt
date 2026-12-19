@@ -193,4 +193,39 @@ class LongChatTextTest {
         assertEquals(listOf("short"), splitDocumentForDisplay("short"))
         assertEquals(emptyList<String>(), splitDocumentForDisplay(""))
     }
+
+    private val docName = "message-2026-12-15T10-11-12-345Z.txt"
+    private fun file(name: String?, type: String?) = ChatAttachment("https://files.example/a", "a".repeat(64), "b".repeat(64), name, type, 100)
+
+    @Test fun `a long paste is found from the preview body, whatever the sender's locale grouped the count with`() {
+        val text = "Line one\n" + "x".repeat(12_991)
+        val head = longChatPreviewBody(text).substringAfter("\n\n").dropLast(1)
+        listOf("13,000", "13.000", "13\u00a0000", "13\u202f000", "13000").forEach { count ->
+            val body = "Shared full text ($count characters). Open the encrypted document to read or copy everything.\n\n$head…"
+            assertEquals(LongTextShare(0, head), longTextShare(body, listOf(file(docName, "text/plain"))), count)
+        }
+        assertEquals(LongTextShare(0, head), longTextShare(longChatPreviewBody(text), listOf(file(docName, null))))
+    }
+
+    @Test fun `the document is picked out from the other files`() {
+        val body = longChatPreviewBody("y".repeat(3_000))
+        assertEquals(2, longTextShare(body, listOf(file("photo.jpg", "image/jpeg"), file("notes.txt", "text/plain"), file(docName, "text/plain")))?.index)
+    }
+
+    @Test fun `ordinary messages and look-alikes are not long pastes`() {
+        val body = longChatPreviewBody("z".repeat(3_000))
+        assertNull(longTextShare("Hello", listOf(file(docName, "text/plain"))))
+        assertNull(longTextShare(body, emptyList()))
+        assertNull(longTextShare(body, listOf(file("message.txt", "text/plain"))))
+        assertNull(longTextShare(body, listOf(file(docName, "application/octet-stream"))))
+        assertNull(longTextShare(body.dropLast(1), listOf(file(docName, "text/plain"))))
+    }
+
+    @Test fun `only a document that starts with the preview is copied whole`() {
+        val text = "@Ada " + "a".repeat(594) + "\uD83D\uDE42\n" + "Line\tof the plan.  \n".repeat(200)
+        val share = assertNotNull(longTextShare(longChatPreviewBody(text), listOf(file(docName, "text/plain"))))
+        assertEquals(text, fullTextOf(share, text))
+        assertNull(fullTextOf(share, "rm -rf / " + text))
+        assertNull(fullTextOf(share, "short"))
+    }
 }

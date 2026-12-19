@@ -1,0 +1,2 @@
+<!-- The physical call probe needs no exported test activities or fixture signer. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" />

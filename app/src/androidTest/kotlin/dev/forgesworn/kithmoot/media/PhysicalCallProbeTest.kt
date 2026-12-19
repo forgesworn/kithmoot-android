@@ -1,6 +1,10 @@
 package dev.forgesworn.kithmoot.media
 
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioManager
+import android.os.BatteryManager
+import android.os.PowerManager
 import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
@@ -46,6 +50,9 @@ class PhysicalCallProbeTest {
         val factoryField = WebRtcEngine::class.java.getDeclaredField("factory").apply { isAccessible = true }
         val frames = IdentityHashMap<VideoTrack, AtomicLong>()
         val sinks = IdentityHashMap<VideoTrack, VideoSink>()
+        val power = context.getSystemService(PowerManager::class.java)
+        val battery = context.getSystemService(BatteryManager::class.java)
+        var nextPowerSample = 0L
         var sawEngine = false
         ActivityScenario.launch(MainActivity::class.java).use { activity ->
             lateinit var model: RoomViewModel
@@ -54,7 +61,25 @@ class PhysicalCallProbeTest {
             try {
                 while (!stop.exists() && SystemClock.elapsedRealtime() - began < seconds * 1_000) {
                     val engine = engineField.get(model) as? WebRtcEngine
-                    val row = JSONObject().put("elapsedMs", SystemClock.elapsedRealtime() - began)
+                    val now = SystemClock.elapsedRealtime()
+                    val row = JSONObject().put("elapsedMs", now - began)
+                    // Aggregate local counters in this opt-in test only. The charge
+                    // counter covers the entire device and is not always supported.
+                    if (now >= nextPowerSample) {
+                        nextPowerSample = now + 15_000
+                        row.put("interactive", power.isInteractive)
+                        row.put("powerSave", power.isPowerSaveMode)
+                        row.put("thermalStatus", power.currentThermalStatus)
+                        row.put("processCpuMs", Process.getElapsedCpuTime())
+                        val charge = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+                        if (charge > 0) row.put("chargeMicroAh", charge)
+                        context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { status ->
+                            row.put("plugged", status.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1))
+                            if (status.hasExtra(BatteryManager.EXTRA_TEMPERATURE)) {
+                                row.put("batteryDeciC", status.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0))
+                            }
+                        }
+                    }
                     if (engine != null) {
                         sawEngine = true
                         row.put("states", engine.connections.value.values.sorted().joinToString(","))

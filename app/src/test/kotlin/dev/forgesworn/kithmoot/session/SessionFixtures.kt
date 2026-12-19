@@ -69,6 +69,7 @@ fun TestScope.session(
     epochResponder: (suspend (NostrEvent) -> NostrEvent?)? = null,
     expectedEpoch: Int? = null,
     epochProbe: Boolean = false,
+    authorityOnlyCatchUp: Boolean = false,
     onEpochBlocked: () -> Unit = {},
     onEpochReady: (EpochKeys) -> Unit = {},
     onVerifiedOwnEvent: (NostrEvent) -> Unit = {},
@@ -84,6 +85,7 @@ fun TestScope.session(
     receiptWriter: DeliveryReceiptWriter? = null,
     deliveredLedger: DeliveredLedger? = null,
     blockedParticipant: (String) -> Boolean = { false },
+    onMembers: suspend (List<String>) -> Unit = {},
 ): RoomSession = RoomSession(
     room = room,
     identity = identity,
@@ -104,6 +106,7 @@ fun TestScope.session(
     requireFreshEpoch = requireFreshEpoch,
     freshEpochTimeoutMs = freshEpochTimeoutMs,
     epochProbe = epochProbe,
+    authorityOnlyCatchUp = authorityOnlyCatchUp,
     onEpochBlocked = onEpochBlocked,
     onEpochReady = onEpochReady,
     onVerifiedOwnEvent = onVerifiedOwnEvent,
@@ -116,4 +119,5 @@ fun TestScope.session(
     receiptWriter = receiptWriter,
     deliveredLedger = deliveredLedger,
     blockedParticipant = blockedParticipant,
+    onMembers = onMembers,
 )

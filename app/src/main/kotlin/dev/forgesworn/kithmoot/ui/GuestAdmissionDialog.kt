@@ -110,7 +110,7 @@ internal fun GuestAdmissionDialog(
         GuestAdmissionPhase.DECLINED -> "Your request was declined"
         GuestAdmissionPhase.EXPIRED -> "Your request expired"
         GuestAdmissionPhase.UNAVAILABLE -> "This invitation is unavailable"
-        GuestAdmissionPhase.REVOKED -> "This invitation was retired"
+        GuestAdmissionPhase.REVOKED -> InvitationWords.LINK_NO_LONGER_VALID_TITLE
         GuestAdmissionPhase.ROOM_ENDED -> "This room has ended"
         GuestAdmissionPhase.CANCELLED -> if (persistent) "Opening was cancelled" else "Your request was cancelled"
         GuestAdmissionPhase.WAITING -> "Waiting to be admitted"

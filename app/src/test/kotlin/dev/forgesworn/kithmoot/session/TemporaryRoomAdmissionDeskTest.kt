@@ -32,7 +32,7 @@ class TemporaryRoomAdmissionDeskTest {
         }
     }
 
-    private class Fixture(scope: CoroutineScope, blocked: Set<String> = emptySet()) {
+    private class Fixture(scope: CoroutineScope, blocked: Set<String> = emptySet(), letsStraightIn: () -> Boolean = { false }) {
         val transport = Transport()
         val host = createRoomInvitation()
         val roomSecret = ByteArray(32) { 9 }
@@ -44,7 +44,7 @@ class TemporaryRoomAdmissionDeskTest {
         var retired = 0
         val desk = TemporaryRoomAdmissionDesk(scope, transport, host, roomSecret, { epoch }, { current },
             onRetired = { retired++ }, onGrantAccepted = { accepted++ }, onDeclineAccepted = { declined++ }, now = { clock },
-            blocked = { it in blocked })
+            blocked = { it in blocked }, letsStraightIn = letsStraightIn)
         val job = desk.start()
         fun request(key: ByteArray = ByteArray(32) { 4 }, name: String = "Rowan",
             account: ByteArray? = null, prove: Boolean = false): NostrEvent {
@@ -68,6 +68,19 @@ class TemporaryRoomAdmissionDeskTest {
         val admission = decodeRoomAdmissionGrant(f.transport.offers.single(), f.host.invitation,
             ByteArray(32) { 4 }, request.id, f.clock)!!
         assertContentEquals(f.roomSecret, admission.secret)
+    }
+
+    @Test fun `with asking off a request is let straight in without a decision, and with it on it waits`() = runTest {
+        var straight = true
+        val f = Fixture(backgroundScope, letsStraightIn = { straight })
+        f.transport.incoming.emit(f.request()); runCurrent()
+        assertTrue(f.desk.pending.value.isEmpty())
+        assertEquals(1, f.accepted)
+        assertEquals(1, f.transport.offers.size)
+        straight = false
+        f.transport.incoming.emit(f.request(ByteArray(32) { 5 }, "Ash")); runCurrent()
+        assertEquals(1, f.desk.pending.value.size)
+        assertEquals(1, f.transport.offers.size)
     }
 
     @Test fun `identical names retain separate device request identities and retries do not add cards`() = runTest {

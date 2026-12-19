@@ -1181,7 +1181,7 @@ class MixedInvitationAppTest {
                     // The roster is collected separately from the epoch. Both
                     // must show the replacement before the controller proceeds.
                     active != null && active.epoch > 0 && publicationAllowed.getBoolean(live) &&
-                        !keeperStartupHeld.getBoolean(live) && view.roomUpdate !in setOf("updating", "letin") &&
+                        !keeperStartupHeld.getBoolean(live) && view.roomUpdate !in setOf("updating", "letin", "letin-waited") &&
                         view.tiles.any { it.participant == view.selfParticipant } &&
                         view.tiles.none { it.participant == persona }
                 }
@@ -1204,7 +1204,7 @@ class MixedInvitationAppTest {
                     val entryError = model.start.value.error
                     put("status", if (model.guestAdmission.value != null) "awaiting-guest-action" else "entry-error")
                     put("refusal", when {
-                        entryError?.startsWith("This invitation was retired.") == true -> "RevokedInvitation"
+                        entryError?.startsWith("This invite link is no longer valid.") == true -> "RevokedInvitation"
                         entryError == dev.forgesworn.kithmoot.account.NOSTR_MODE_REQUIRED -> "NostrModeRequired"
                         entryError == dev.forgesworn.kithmoot.session.INVITATION_NOT_FOUND -> "InvitationNotFound"
                         entryError == "The room could not be opened. Try again." -> "RoomOpenFailed"

@@ -39,10 +39,16 @@
          see a KithMoot call as a call. A normal, install-time permission; it
          reaches neither the dialer nor the call log. See telecom/CallTelecom.kt. -->
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
-    <!-- In-app updates for a copy installed from the downloads page, only
-         after the person presses Install, and only an APK the signed release
-         manifest pins. See update/AppUpdates.kt. -->
+    <!-- In-app updates for a copy installed from the downloads page: only an
+         APK the signed release manifest pins, installed when the person
+         presses Install or, for a release the manifest allows, when KithMoot
+         is idle. A copy Zapstore installed never downloads one. See
+         update/AppUpdates.kt. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Lets an update to this app skip Android's confirmation, but only when this
+         app is its own installer of record and nobody else owns its updates (see
+         update/AppUpdates.kt). Without it Android always asks. -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <!-- Neither is required: the application is useful on a device with no
          camera at all, as a screen and a voice. -->
@@ -226,6 +232,17 @@
         <receiver
             android:name=".service.BackgroundRingActionReceiver"
             android:exported="false" />
+
+        <!-- MY_PACKAGE_REPLACED is a protected broadcast: only the system can send
+             it. After an update that installed on its own, posts one notification
+             and never starts an activity. See update/UpdatedNotice.kt. -->
+        <receiver
+            android:name=".update.UpdatedReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- BOOT_COMPLETED, MY_PACKAGE_REPLACED and APP_BLOCK_STATE_CHANGED are
              protected broadcasts: only the system can send them, so this is
