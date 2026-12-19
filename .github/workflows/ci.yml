@@ -75,6 +75,10 @@ jobs:
       - name: Prepare the pinned native BLE engine
         run: |
           python3 scripts/prepare-mesh-radio.py
+          bash scripts/ci-fleetwing.sh
+
+      - name: Check native Fleetwing frames against the browser vectors
+        run: cargo test --manifest-path fleetwing/Cargo.toml --locked
 
       - name: Prepare the reviewed Android WebRTC SDK
         run: python3 scripts/prepare-webrtc-android.py
@@ -224,6 +228,7 @@ jobs:
       - name: Prepare the pinned native BLE engine
         run: |
           python3 scripts/prepare-mesh-radio.py
+          bash scripts/ci-fleetwing.sh
 
       - name: Prepare the reviewed Android WebRTC SDK
         run: python3 scripts/prepare-webrtc-android.py
@@ -269,7 +274,7 @@ jobs:
           ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --max-workers=2 --no-daemon --stacktrace
           ./gradlew :app:assembleRelease --max-workers=2 --no-daemon --stacktrace
 
-      - name: Verify Link and the VMLS engine are in both APKs
+      - name: Verify native engines and Fleetwing notices in both APKs
         run: |
           for variant in debug release; do
             apk="$(find "app/build/outputs/apk/$variant" -maxdepth 1 -name 'app-*.apk' -print -quit)"
@@ -292,7 +297,9 @@ jobs:
               unzip -Z1 "$apk" | grep -Fx "lib/$abi/libvmls_ffi.so"
               # The built-in call relay's library (A3), in every build.
               unzip -Z1 "$apk" | grep -Fx "lib/$abi/libspry_relay.so"
+              unzip -Z1 "$apk" | grep -Fx "lib/$abi/libkithmoot_fleetwing.so"
             done
+            unzip -Z1 "$apk" | grep -Fx "assets/fleetwing-licences.txt"
             # The engine's Kotlin bindings too, not only its library (D1 R4).
             found=no
             for dex in $(unzip -Z1 "$apk" | grep '^classes[0-9]*\.dex$'); do

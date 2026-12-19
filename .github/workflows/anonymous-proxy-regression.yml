@@ -53,6 +53,8 @@ jobs:
           scripts/fetch-spry-relay.sh build/spry-relay-android.tar.gz
           python3 scripts/prepare-spry-relay.py build/spry-relay-android.tar.gz
           python3 scripts/prepare-mesh-radio.py
+          bash scripts/ci-fleetwing.sh
+          python3 scripts/prepare-webrtc-android.py
       - name: Exercise actual WSS adapter and pool through refusal, watchdog and recovery
         run: |
           ./gradlew :app:testDebugUnitTest --tests 'dev.forgesworn.kithmoot.relay.OrbotPoolRecoveryTest' --max-workers=2 --no-daemon --stacktrace

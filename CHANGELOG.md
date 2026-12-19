@@ -1,4 +1,4 @@
-## 0.6.258 (19 December 2026)
+## 0.6.259 (19 December 2026)
 
 - Stop sharing your Spry call relay in a room, leave the room or forget it, and KithMoot now keeps asking Spry to end access until Spry confirms, for up to 30 days. Before, it asked once, and if Spry was offline, people in the room could keep using your relay.
 - Until Spry confirms, the room says so and stops renewing access there. Your own calls still use the relay.

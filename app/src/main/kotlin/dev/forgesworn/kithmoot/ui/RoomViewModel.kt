@@ -595,6 +595,7 @@ data class StartState(
     val mirrorSelf: Boolean = true,
     /** Settings › Privacy › Hide my IP address on calls: calls go through the relay only. Device-wide, off by default. */
     val hideIpOnCalls: Boolean = false,
+    val requireFleetwing: Boolean = false,
     val prioritiseSpeech: Boolean = true,
     /** Settings › Privacy › Confirm when messages reach this device: delivery receipts. Device-wide, on by default. */
     val sendDeliveryReceipts: Boolean = true,
@@ -605,6 +606,8 @@ data class StartState(
 /** How often ForgeSworn's default relay login is renewed: well inside its hour, as the web's ICE_REFRESH_MS. */
 internal const val DEFAULT_TURN_REFRESH_MS = 40 * 60 * 1000L
 
+private const val REQUIRE_FLEETWING = "requireFleetwingV1"
+private const val FLEETWING_REOPEN = "Leave and reopen the room to use the new Fleetwing setting. An open call keeps its current setting."
 /** The display preference behind [StartState.hideIpOnCalls]. */
 internal const val HIDE_IP_ON_CALLS = "hideIpOnCalls"
 private const val PRIORITISE_SPEECH = "prioritiseSpeech"
@@ -1019,6 +1022,7 @@ data class RoomState(
 
     /** Set when the media stack could not be brought up. The room still works without it. */
     val mediaFault: String? = null,
+    val fleetwingNotice: String? = null,
     val callRelayConfigUnreadable: Boolean = false,
     val notice: String? = null,
     /** The contact book, as the cards sheet shows it. See storage/ContactBook.kt. */
@@ -1577,6 +1581,7 @@ class RoomViewModel @JvmOverloads constructor(
                 accountNetworkError = networkPolicy.state.value.persistenceError,
                 publicProfiles = networkPolicy.allowsNostr && preferences.getBoolean("publicProfiles", true),
                 mirrorSelf = preferences.getBoolean(MIRROR_SELF, true),
+                requireFleetwing = preferences.getBoolean(REQUIRE_FLEETWING, false),
                 hideIpOnCalls = preferences.getBoolean(HIDE_IP_ON_CALLS, false),
                 prioritiseSpeech = preferences.getBoolean(PRIORITISE_SPEECH, true),
                 sendDeliveryReceipts = preferences.getBoolean(SEND_DELIVERY_RECEIPTS, true),
@@ -8345,6 +8350,7 @@ class RoomViewModel @JvmOverloads constructor(
             who,
             cadenceTransport ?: quiet ?: transport,
             scope,
+            requireFleetwing = display.getBoolean(REQUIRE_FLEETWING, false),
             policy = policy,
             // The root inviter, and the only key whose rekey this client
             // believes. A legacy link carries none, and a room opened from
@@ -9439,6 +9445,10 @@ class RoomViewModel @JvmOverloads constructor(
                         // A Join pressed while there was nothing to join with.
                         // It was remembered rather than refused, and this is
                         // where it happens - no second tap, no timer.
+                        if (_room.value.callJoinPending && live.requireFleetwing != display.getBoolean(REQUIRE_FLEETWING, false)) {
+                            _room.update { it.copy(pendingCallAudio = null) }
+                            note(FLEETWING_REOPEN)
+                        }
                         val state = _room.value
                         val installedState = state.withCallMedia()
                         media.setCallActive(installedState.mediaRunning, installedState.callSoundOff)
@@ -9482,6 +9492,7 @@ class RoomViewModel @JvmOverloads constructor(
                     }
                 }
             }
+            launch { media.fleetwingNotice.collect { note -> _room.update { if (session === live) it.copy(fleetwingNotice = note) else it } } }
             launch { media.connections.collect { connections -> _room.update { if (session === live) it.copy(mediaConnections = connections) else it } } }
             launch {
                 media.speechPause.collect { pause ->
@@ -11642,6 +11653,8 @@ class RoomViewModel @JvmOverloads constructor(
         if (_room.value.route.nearby) return@act note("Choose Internet only for audio and video calls while nearby chat is being qualified.")
         if (_room.value.joinBusy || memberRelayAsk != null || _room.value.recordingConsent != null) return@act
         if (expectedRevision != null && expectedRevision != joinRevision.get()) return@act
+        val live = session ?: return@act
+        if (live.requireFleetwing != display.getBoolean(REQUIRE_FLEETWING, false)) return@act note(FLEETWING_REOPEN)
         val revision = joinRevision.incrementAndGet()
         if (audio == CallJoinAudio.WITHOUT_AUDIO) {
             // Silence an already open room before any consent or relay question.
@@ -11649,7 +11662,6 @@ class RoomViewModel @JvmOverloads constructor(
             _room.update { it.copy(callSoundOff = true, listeningHere = false) }
         }
         if (askRecordingConsent(audio.consent)) return@act
-        val live = session ?: return@act
         // A node call that ended itself while nobody was looking, or could not
         // be built: build a fresh one and carry this Join out when it is ready.
         if (!_room.value.onCall && (rebuildEndedNodeCall(live, audio) || retryNodeCall(live, audio))) {
@@ -12190,6 +12202,11 @@ class RoomViewModel @JvmOverloads constructor(
     fun setSendDeliveryReceipts(on: Boolean) {
         display.edit().putBoolean(SEND_DELIVERY_RECEIPTS, on).apply()
         _start.update { it.copy(sendDeliveryReceipts = on) }
+    }
+
+    fun setRequireFleetwing(on: Boolean) {
+        display.edit().putBoolean(REQUIRE_FLEETWING, on).apply()
+        _start.update { it.copy(requireFleetwing = on) }
     }
 
     /** Settings › Privacy › Hide my IP address on calls. Kept on this phone; applies from the next room opened. */

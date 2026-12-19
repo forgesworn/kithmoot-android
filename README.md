@@ -72,7 +72,8 @@ What is *not* here:
   history; a phone-owned message waits up to five minutes for its slot.
 - No peer assist. An assist offer on somebody's roster entry is read and
   dropped, which `RosterEventVectorsTest` declares rather than hides.
-- No forwarder support and no end-to-end encrypted media.
+- No media forwarder support. [Fleetwing signed media](docs/fleetwing-calls.md)
+  is experimental, off by default and available in fixed-slot mesh calls.
 - ForgeSworn's own TURN relay is the default again (1 November 2026): a call
   with no relay of its own (no saved relay, Spry node or chosen public relay)
   asks `https://kithmoot.forgesworn.dev/turn` for a short-lived login within
@@ -388,6 +389,10 @@ scripts/fetch-spry-relay.sh build/spry-relay-android.tar.gz
 python3 scripts/prepare-spry-relay.py build/spry-relay-android.tar.gz
 python3 scripts/prepare-mesh-radio.py
 python3 scripts/prepare-webrtc-android.py
+# Fleetwing also needs CMake, Rust and the Android NDK.
+sdkmanager 'ndk;27.1.12297006'
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo test --manifest-path fleetwing/Cargo.toml --locked
 ./gradlew :protocol:test :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleDebug :app:assembleRelease
 ```
 

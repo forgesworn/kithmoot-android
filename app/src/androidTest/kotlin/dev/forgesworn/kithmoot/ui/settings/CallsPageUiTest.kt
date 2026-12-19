@@ -52,6 +52,21 @@ class CallsPageUiTest {
 
     private val view = CallPathWords.view(CallPathFacts(builtInRow = "Off", nowMs = 0))
 
+    @Test fun fleetwingCanBeEnabledAndDisabled() {
+        val enabled = mutableStateOf(false)
+        compose.setContent {
+            MaterialTheme {
+                CallsPage(view, hideIpOnCalls = false, onHideIpOnCalls = {}, publicShown = true,
+                    requireFleetwing = enabled.value, onRequireFleetwing = { enabled.value = it }, onOpen = {})
+            }
+        }
+        for (expected in listOf(true, false)) {
+            compose.onNodeWithText("Require Fleetwing for calls (experimental)")
+                .assertHasClickAction().performSemanticsAction(SemanticsActions.OnClick)
+            compose.runOnIdle { assertEquals(expected, enabled.value) }
+        }
+    }
+
     @Test fun speechPriorityDefaultsOnAndCanBeTurnedOff() {
         var selected: Boolean? = null
         compose.setContent {

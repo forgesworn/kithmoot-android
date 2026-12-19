@@ -65,3 +65,6 @@
 }
 -keep class dev.forgesworn.spry.SpryRelayNative
 -dontwarn com.sun.jna.**
+
+# fleetwing/bridge.cpp resolves this Kotlin object by its full JNI name.
+-keep class dev.forgesworn.kithmoot.media.FleetwingNative { native <methods>; }

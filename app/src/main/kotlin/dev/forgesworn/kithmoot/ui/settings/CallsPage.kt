@@ -113,6 +113,8 @@ internal fun CallsPage(
     onHideIpOnCalls: (Boolean) -> Unit,
     /** Whether the public call relays row is offered (it is not before the panel exists). */
     publicShown: Boolean,
+    requireFleetwing: Boolean = false,
+    onRequireFleetwing: (Boolean) -> Unit = {},
     nodeSummary: String? = null,
     prioritiseSpeech: Boolean = true,
     onPrioritiseSpeech: (Boolean) -> Unit = {},
@@ -122,6 +124,9 @@ internal fun CallsPage(
         SettingsNavRow("My microphone", "Test your input and set the noise gate") { onOpen(SettingsPage.MICROPHONE) }
         SettingsSwitchRow("Prioritise speech", "Pause outgoing camera video if your voice starts breaking up. Screen sharing continues.",
             checked = prioritiseSpeech, onCheckedChange = onPrioritiseSpeech)
+        SettingsSwitchRow("Require Fleetwing for calls (experimental)",
+            "Sign and encrypt voice, video and screen sharing. Match this setting on every device and reopen the room. Incompatible devices can still chat. Relay settings stay the same.",
+            checked = requireFleetwing, onCheckedChange = onRequireFleetwing)
     }
     Column(Modifier.fillMaxWidth().padding(start = RowHorizontal, end = RowHorizontal, top = 12.dp, bottom = 4.dp)) {
         Text(view.head, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface,

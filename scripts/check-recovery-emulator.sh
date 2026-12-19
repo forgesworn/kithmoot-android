@@ -110,7 +110,7 @@ run_tests native-member-commands 5 -e class dev.forgesworn.kithmoot.epoch.Native
 run_tests native-retirement-store-refusal 6 -e class dev.forgesworn.kithmoot.ui.NativeRetirementStoreRefusalTest
 run_tests composer-repeat-taps 1 -e class dev.forgesworn.kithmoot.ui.ComposerRepeatTapUiTest
 run_tests relay-server-page 1 -e class dev.forgesworn.kithmoot.ui.settings.RelayServerPageUiTest
-run_tests calls-page 7 -e class dev.forgesworn.kithmoot.ui.settings.CallsPageUiTest
+run_tests calls-page 8 -e class dev.forgesworn.kithmoot.ui.settings.CallsPageUiTest
 run_tests call-status-notices 2 -e class dev.forgesworn.kithmoot.ui.room.CallDiagnosticsEntryTest
 run_tests nostr-inbox-setup 6 -e class dev.forgesworn.kithmoot.ui.NostrInboxSetupUiTest
 run_tests people-thread-ui 5 -e class dev.forgesworn.kithmoot.ui.PeopleThreadUiTest

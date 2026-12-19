@@ -203,6 +203,7 @@ data class RosterEntry(
     val callJoin: String? = null,
     val callAway: Boolean = false,
     val callDeclined: String? = null,
+    val fleetwing: Int? = null,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("participant", participant)
@@ -233,6 +234,7 @@ data class RosterEntry(
         if (agent) put("agent", true)
         if (left) put("left", true)
         if (callProfile != null) put("callProfile", callProfile)
+        if (callProfile == 2 && call != null && !left && sanitiseCallJoin(callJoin) != null && fleetwing == 1) put("fleetwing", 1)
         SpryKey.sanitise(spryKey)?.let { put("spryKey", it) }
         if (recordingProfile in listOf(2, 3, 4)) put("recordingProfile", recordingProfile)
         if (recordingProfile in listOf(3, 4)) liveRecording?.let { put("liveRecording", it.toJson()) }
@@ -295,6 +297,10 @@ data class RosterEntry(
                 // Sanitised on the way in, as the web client does: only a
                 // well-formed membership counts, and a malformed one is dropped
                 // rather than carried around as a value nothing can read.
+                fleetwing = 1.takeIf {
+                    !left && call != null && json["callProfile"] == JsonPrimitive(2) && json["fleetwing"] == JsonPrimitive(1) &&
+                        sanitiseCallJoin((json["callJoin"] as? JsonPrimitive)?.takeIf { it.isString }?.content) != null
+                },
                 call = call,
                 callAway = call != null && !left && json["callAway"].isHonestTrue(),
                 callDeclined = if (!left) sanitiseCallJoin(

@@ -12,9 +12,17 @@ internal class PeerHandover<L : Any>(private val scope: CoroutineScope, private 
     private val lock = Any()
     private val held = mutableMapOf<String, Held<L>>()
 
-    fun replace(device: String, old: L, replacement: L, connected: Boolean, graceMillis: Long) {
+    // Recheck after signalling has retired, under the same lock as remove and
+    // clear. The predicate must only read lock-free state. Closing can block
+    // the signalling thread, so always do that after releasing this lock.
+    fun replace(device: String, old: L, replacement: L, connected: Boolean, graceMillis: Long,
+                stillCurrent: (L, L) -> Boolean = { _, _ -> true }) {
         var discard = false
         synchronized(lock) {
+            if (!stillCurrent(old, replacement)) {
+                discard = true
+                return@synchronized
+            }
             val existing = held[device]
             if (existing != null) {
                 existing.replacement = replacement

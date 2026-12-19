@@ -1247,7 +1247,7 @@ fun KithMootApp(
                         accountButton = if (wide && shellChrome) null else accountButton,
                     )
                     HomePage.SETTINGS -> SettingsScreen(
-                        state = startState,
+                        state = startState.forCallSettings(workspaceAccountState),
                         signIn = homeAccountActions,
                         accountSettings = homeAccountSettingsActions,
                         accountRooms = dev.forgesworn.kithmoot.ui.start.AccountRoomActions(
@@ -1296,6 +1296,7 @@ fun KithMootApp(
                         onPublicProfiles = model::setProfilesEnabled,
                         onAccountNetworkMode = model::setAccountNetworkMode,
                         onHideIpOnCalls = model::setHideIpOnCalls,
+                        onRequireFleetwing = accountModel::setRequireFleetwing,
                         onPrioritiseSpeech = model::setPrioritiseSpeech,
                         onSendDeliveryReceipts = model::setSendDeliveryReceipts,
                         onUnblock = { peer -> model.setBlocked(peer, false) },
@@ -1856,3 +1857,9 @@ private fun ShareOption(label: String, checked: Boolean, onCheckedChange: (Boole
         androidx.compose.material3.Switch(checked = checked, onCheckedChange = null)
     }
 }
+
+// Docking a call creates a visitor model. Only the account model owns the
+// installation-wide preference. The running session has its own snapshot.
+internal fun StartState.forCallSettings(accountState: StartState): StartState =
+    if (requireFleetwing == accountState.requireFleetwing) this
+    else copy(requireFleetwing = accountState.requireFleetwing)
