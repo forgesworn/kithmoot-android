@@ -931,7 +931,7 @@ class WebRtcEngine(
             if (!callActive || current == null || expected != null && current !== expected) return
             if (!current.currentBinding()) return
             current.legacyRecovery.replaced()
-            val next = openLink(device, gen, open, profileTwo = current.profileTwo, legacyRecovery = current.legacyRecovery)
+            val next = openLink(device, gen, open, profileTwo = current.profileTwo, legacyRecovery = current.legacyRecovery, binding = current.cipher?.binding)
             links.put(device, next)
             current to next
         }
@@ -980,7 +980,7 @@ class WebRtcEngine(
             if (!callActive || !links.isCurrent(device, stale)) return
             if (!stale.currentBinding()) return
             stale.legacyRecovery.replaced()
-            openLink(device, profileTwo = stale.profileTwo, legacyRecovery = stale.legacyRecovery).also { links.put(device, it) }
+            openLink(device, profileTwo = stale.profileTwo, legacyRecovery = stale.legacyRecovery, binding = stale.cipher?.binding).also { links.put(device, it) }
         }
         Log.i("KithMootMedia", "peer=${device.take(8)} replaced: the far end started a new session")
         retireLink(device, stale, fresh, connected, 20_000)
@@ -1014,7 +1014,7 @@ class WebRtcEngine(
             if (!callActive || current == null) return
             if (current.cipher != null || !current.currentBinding()) return
             current.legacyRecovery.replaced()
-            links.put(device, openLink(device, profileTwo = false, legacyRecovery = current.legacyRecovery))
+            links.put(device, openLink(device, profileTwo = false, legacyRecovery = current.legacyRecovery, binding = current.cipher?.binding))
             current
         }
         runCatching { old.close() }
@@ -1044,8 +1044,10 @@ class WebRtcEngine(
         openGeneration: Boolean = true,
         profileTwo: Boolean = CALL_PROFILE_2_ENABLED && device in session.profileTwoDevices.value,
         legacyRecovery: LegacyTransportRecovery = LegacyTransportRecovery(),
+        // Only reconciliation may adopt a new join. A repair keeps the
+        // checked binding even if a roster update races this construction.
+        binding: String? = bindings().getValue(device),
     ): ManagedLink {
-        val binding = bindings().getValue(device)
         check(!session.requireFleetwing || binding != null && profileTwo)
         val servers = nodeLease?.servers() ?: iceServers
         val configuration = rtcConfiguration(servers)
