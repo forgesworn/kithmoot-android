@@ -33,7 +33,7 @@ for tuple in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
   vtables=-fno-experimental-relative-c++-abi-vtables
   if [[ "$triple" = aarch64-linux-android ]]; then vtables=-fexperimental-relative-c++-abi-vtables; fi
   "$compiler++" -std=c++20 "$vtables" -O3 -fvisibility=hidden -fno-exceptions -fno-rtti -shared -static-libstdc++ \
-    -Wl,-z,max-page-size=16384,--exclude-libs,ALL,--no-undefined,-s -Ithird-party/webrtc/include \
+    -Wl,-z,max-page-size=16384,-z,common-page-size=16384,--exclude-libs,ALL,--no-undefined,-s -Ithird-party/webrtc/include \
     fleetwing/bridge.cpp "fleetwing/target/$triple/release/libkithmoot_fleetwing.a" \
     -ldl -llog -lm -o "$out/libkithmoot_fleetwing.so"
 done

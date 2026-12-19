@@ -220,7 +220,9 @@ data class SignalBody(
 }
 
 /** Both halves of a wrap: the signed inner event, and the wrap that carries it. */
-data class WrappedSignal(val inner: NostrEvent, val wrap: NostrEvent)
+data class WrappedSignal(val inner: NostrEvent, val wrap: NostrEvent) {
+    override fun toString() = "WrappedSignal(redacted)"
+}
 
 /** A signal that came back out of a wrap, with the sender it was signed by
  *  and the sender's own signed time (the inner event's `created_at`). */

@@ -926,22 +926,32 @@ class WebRtcEngine(
      */
     private fun rebuildLink(device: String, gen: Long, open: Boolean, graceMillis: Long = 20_000, expected: ManagedLink? = null) {
         val connected = _connections.value[device] == "connected"
-        val old = synchronized(lock) {
+        val (old, replacement) = synchronized(lock) {
             val current = links[device]
             if (!callActive || current == null || expected != null && current !== expected) return
             if (!current.currentBinding()) return
             current.legacyRecovery.replaced()
-            links.put(device, openLink(device, gen, open, profileTwo = current.profileTwo, legacyRecovery = current.legacyRecovery))
-            current
+            val next = openLink(device, gen, open, profileTwo = current.profileTwo, legacyRecovery = current.legacyRecovery)
+            links.put(device, next)
+            current to next
         }
-        // Outside the lock: see `reconcile`. The old link's callbacks are
-        // already ignored, because it is no longer the device's current link.
-        val replacement = links[device]
-        if (nodeLease != null && replacement != null) {
+        retireLink(device, old, replacement, connected, graceMillis)
+    }
+
+    private fun retireLink(device: String, old: ManagedLink, replacement: ManagedLink, connected: Boolean, graceMillis: Long) {
+        // A rejoin, another rebuild or stop can overtake signalling retirement.
+        // Only the exact pair we swapped may share a media grace period.
+        if (nodeLease != null) {
             old.link.retire()
-            retiring.replace(device, old, replacement, connected, minOf(graceMillis, old.remainingNodeMillis()))
-        } else runCatching { old.close() }
-        if (!retiring.owns(device, old)) _remoteTracks.update { current -> current.filterNot { it.device == device } }
+            retiring.replace(device, old, replacement, connected, minOf(graceMillis, old.remainingNodeMillis())) { previous, next ->
+                callActive && links.isCurrent(device, next) &&
+                    previous.cipher?.binding == next.cipher?.binding && next.currentBinding()
+            }
+        } else {
+            val received = old.receivedTracks()
+            runCatching { old.close() }
+            _remoteTracks.update { tracks -> tracks.filterNot { track -> received.any { it === track.track } } }
+        }
     }
 
     /**
@@ -973,15 +983,7 @@ class WebRtcEngine(
             openLink(device, profileTwo = stale.profileTwo, legacyRecovery = stale.legacyRecovery).also { links.put(device, it) }
         }
         Log.i("KithMootMedia", "peer=${device.take(8)} replaced: the far end started a new session")
-        // Outside the lock: see `reconcile`.
-        if (nodeLease != null) {
-            // A node renewal can arrive over profile 1 too. Retire its
-            // signalling immediately, but keep authenticated media while the
-            // new SDP/ICE session connects, within the old login's deadline.
-            stale.link.retire()
-            retiring.replace(device, stale, fresh, connected, stale.remainingNodeMillis())
-        } else runCatching { stale.close() }
-        if (!retiring.owns(device, stale)) _remoteTracks.update { current -> current.filterNot { it.device == device } }
+        retireLink(device, stale, fresh, connected, 20_000)
         try {
             fresh.onRemoteSignal(offer)
             for (candidate in candidates) {

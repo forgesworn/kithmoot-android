@@ -1,3 +1,12 @@
+## 0.6.258 (281) — Choose signed media for calls
+
+Turn on **Require Fleetwing for calls (experimental)** in **Settings → Calls**
+on each device, then leave and reopen the room. This adds signed encryption
+to audio, video and screen sharing. It starts off. Devices with different
+settings can still chat, but cannot exchange call media with each other.
+To switch back, turn it off on each device and reopen the room. Your relay
+and IP privacy settings stay the same.
+
 ## 0.6.257 (280) — Updates install themselves when you are not using KithMoot
 
 KithMoot now looks for a new version when it opens, whenever you come

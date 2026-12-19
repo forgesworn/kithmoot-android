@@ -19,6 +19,7 @@ class FleetwingSignalTest {
         val wrapped = wrapSignal(signal, me, Schnorr.publicKeyHex(other), createdAt = 10)
         assertFalse(wrapped.wrap.toCompactJson().contains(grant))
         assertFalse(signal.toString().contains(grant))
+        assertFalse(wrapped.toString().contains(grant))
         assertEquals(signal, unwrapSignal(wrapped.wrap, other, signal.roomId, now = 10)?.body)
         assertNull(unwrapSignal(wrapped.wrap, me, signal.roomId, now = 10))
         assertEquals(signal.copy(type = "answer"), SignalBody.fromJson(signal.copy(type = "answer").toJson()))
