@@ -18,6 +18,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -35,6 +37,33 @@ import dev.forgesworn.kithmoot.BuildConfig
 import dev.forgesworn.kithmoot.ui.settings.SettingsNote
 import dev.forgesworn.kithmoot.ui.settings.SettingsSwitchRow
 import dev.forgesworn.kithmoot.update.AppUpdates.State
+
+/** The Updates switch's title: a Zapstore copy only checks, a direct install also installs. */
+internal fun updateSwitchTitle(from: InstalledFrom): String =
+    if (from == InstalledFrom.ZAPSTORE) "Check for updates automatically" else "Update automatically"
+
+/**
+ * What the Updates switch tells the person it does: how often it asks, what
+ * it fetches and when it installs. A copy Zapstore installed only checks;
+ * Zapstore does the rest.
+ */
+internal fun updateSwitchWords(from: InstalledFrom): String {
+    val origin = UpdateFlow.ORIGIN.removePrefix("https://")
+    val checks = "Asks $origin for the signed list of releases when KithMoot opens, whenever you come back to it, and about every 30 minutes while it is open. "
+    val trust = "An update installs only if its signature and checksum match the keys built into the app."
+    if (from == InstalledFrom.ZAPSTORE) return checks + "Zapstore installed this copy, so KithMoot never downloads an update itself. " + trust
+    return checks +
+        "On Wi-Fi or another unmetered connection, with battery saver off and installing apps allowed for KithMoot, it downloads a new version quietly, without asking. " +
+        "It installs only when KithMoot is idle (no call, ringing, unsent message or file, voice note, board, recording, sign-in or running call relay), after a 10 second countdown. Cancel pauses it for an hour. " +
+        "Where Android needs it, you are asked to confirm the install. " + trust
+}
+
+/** The countdown's line: "Updating in 10 s", beside its Cancel and Update now buttons. */
+internal fun countdownCaption(seconds: Int): String = "Updating in $seconds s"
+
+/** Said once, when the countdown starts, to a screen reader: the number changing every second is not announced. */
+internal fun countdownAnnouncement(versionName: String): String =
+    "KithMoot $versionName will update in ${AutomaticApply.COUNTDOWN_MS / 1000} seconds. Cancel to stop it."
 
 /**
  * The update notice above the rooms list: only once there is something to
@@ -61,6 +90,68 @@ internal fun updateNoticeShown(state: State, dismissed: String?): Boolean = when
     is State.Downloading, is State.Ready, is State.Installing -> true
     is State.Failed -> state.versionName != null && state.versionName != dismissed
     else -> false
+}
+
+/** Where the countdown is shown: inside a notice that carries it, or in the overlay when none is on screen. */
+internal enum class CountdownSurface { NONE, INLINE, OVERLAY }
+
+internal fun countdownSurface(state: State, counting: Int?, inlineOnScreen: Boolean): CountdownSurface = when {
+    state !is State.Ready || counting == null -> CountdownSurface.NONE
+    inlineOnScreen -> CountdownSurface.INLINE
+    else -> CountdownSurface.OVERLAY
+}
+
+/** "Updating in 10 s", its explanation, and Cancel and Update now: the same wherever it is shown. */
+@Composable
+internal fun CountdownNotice(updates: AppUpdates, versionName: String, counting: Int) {
+    // One announcement when the countdown starts: the description stays the same as the number
+    // changes, so a screen reader is not read a new line every second.
+    Column(
+        Modifier.clearAndSetSemantics {
+            liveRegion = LiveRegionMode.Polite
+            contentDescription = countdownAnnouncement(versionName)
+        },
+    ) {
+        Text(countdownCaption(counting), style = MaterialTheme.typography.titleSmall)
+        Text("KithMoot $versionName installs when you are not using it. Touch the screen to wait.", style = MaterialTheme.typography.bodyMedium)
+    }
+    Actions(null) {
+        TextButton({ updates.cancelCountdown() }, Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
+        Button({ updates.updateNow() }, Modifier.heightIn(min = 48.dp)) { Text("Update now") }
+    }
+}
+
+/**
+ * The countdown over whatever screen the person is on, rooms included: idle
+ * means no call and no unfinished work wherever they are, so the countdown
+ * is not kept to the Chats list. Composed once, at the root of the app. It is
+ * what lets a countdown start at all (see [AppUpdates.setCountdownSurface]),
+ * and it steps aside while a notice that carries the countdown is on screen.
+ */
+@Composable
+fun UpdateCountdownOverlay(updates: AppUpdates, modifier: Modifier = Modifier) {
+    DisposableEffect(updates) {
+        updates.setCountdownSurface(true)
+        onDispose { updates.setCountdownSurface(false) }
+    }
+    val state by updates.state.collectAsState()
+    val seconds by updates.countdown.collectAsState()
+    val inline by updates.inlineCountdown.collectAsState()
+    val counting = seconds ?: return
+    val ready = state as? State.Ready ?: return
+    if (countdownSurface(state, counting, inline) != CountdownSurface.OVERLAY) return
+    Surface(
+        modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        tonalElevation = 6.dp,
+        shadowElevation = 6.dp,
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            CountdownNotice(updates, ready.versionName, counting)
+        }
+    }
 }
 
 @Composable
@@ -95,10 +186,8 @@ fun UpdateSettings(updates: AppUpdates) {
         SettingsNote("Zapstore installed this copy, so updates come through Zapstore.")
     }
     SettingsSwitchRow(
-        "Check for updates automatically",
-        (if (updates.automaticByDefault) "" else "Off by default in this build. ") +
-            "At most every six hours while KithMoot is open, asks ${UpdateFlow.ORIGIN.removePrefix("https://")} for the signed list of releases. " +
-            "An update installs only if its signature and checksum match the keys built into the app.",
+        updateSwitchTitle(updates.installedFrom),
+        (if (updates.automaticByDefault) "" else "Off by default in this build. ") + updateSwitchWords(updates.installedFrom),
         checked = automatic,
     ) { updates.setAutomatic(it) }
     val live = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
@@ -144,9 +233,21 @@ private fun UpdateProgress(updates: AppUpdates, state: State, later: (() -> Unit
             LinearProgressIndicator({ state.fraction }, Modifier.fillMaxWidth())
         }
         is State.Ready -> {
-            Text("KithMoot ${state.versionName} is ready to install.", style = MaterialTheme.typography.titleSmall, modifier = live)
-            if (callActive) Text("Finish the call to install.", style = MaterialTheme.typography.bodyMedium)
-            Actions(null) { Button({ updates.install() }, Modifier.heightIn(min = 48.dp), enabled = !callActive) { Text("Install") } }
+            val seconds by updates.countdown.collectAsState()
+            val counting = seconds
+            if (counting != null) {
+                // The overlay over the whole app shows the countdown wherever this is not on screen.
+                val token = remember { Any() }
+                DisposableEffect(updates, token) {
+                    updates.setInlineCountdown(token, true)
+                    onDispose { updates.setInlineCountdown(token, false) }
+                }
+                CountdownNotice(updates, state.versionName, counting)
+            } else {
+                Text("KithMoot ${state.versionName} is ready to install.", style = MaterialTheme.typography.titleSmall, modifier = live)
+                if (callActive) Text("Finish the call to install.", style = MaterialTheme.typography.bodyMedium)
+                Actions(null) { Button({ updates.install() }, Modifier.heightIn(min = 48.dp), enabled = !callActive) { Text("Install") } }
+            }
         }
         is State.Installing -> Text("Installing KithMoot ${state.versionName}…", style = MaterialTheme.typography.titleSmall, modifier = live)
         is State.Failed -> {

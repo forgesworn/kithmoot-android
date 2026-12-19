@@ -642,6 +642,20 @@ private fun RoomScreenContent(
     }
     val chatState = rememberSaveableStateHolder()
     val chatVisit = remember(state.roomId, state.selfParticipant, state.selfDevice) { ChatVisitState() }
+    // Anything waiting in this room's composer is lost if an update replaces the app:
+    // text of this visit or a saved draft, staged files, artwork, recordings, a send in flight.
+    val updateIdle = dev.forgesworn.kithmoot.update.LocalUpdateIdle.current
+    val composerToken = remember { Any() }
+    val typed by remember(chatVisit, state.composerDraft) {
+        androidx.compose.runtime.derivedStateOf {
+            chatVisit.draft.value.text.isNotBlank() || state.composerDraft?.value?.text?.isNotBlank() == true
+        }
+    }
+    val composing = dev.forgesworn.kithmoot.update.roomHasUnfinishedWork(state, typed)
+    DisposableEffect(updateIdle, composing) {
+        updateIdle?.report(composerToken, if (composing) setOf(dev.forgesworn.kithmoot.update.Busy.COMPOSER) else emptySet())
+        onDispose { updateIdle?.report(composerToken, emptySet()) }
+    }
     // Every member can share the room's link; a two-person conversation's
     // went to the other person sealed, and an ended room's no longer works.
     val canInvite = state.canShareInvitation

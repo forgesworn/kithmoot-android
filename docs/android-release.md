@@ -1,3 +1,14 @@
+## 0.6.257 (280) — Updates install themselves when you are not using KithMoot
+
+KithMoot now looks for a new version when it opens, whenever you come
+back to it and about every 30 minutes. On Wi-Fi or another unmetered
+connection it downloads the new version quietly once you have allowed it
+to install apps. When you are not on a call and have nothing unsent, it
+shows "Updating in 10 s" with Cancel, then installs. Android asks you to
+confirm only until KithMoot has installed an update itself. A copy
+installed from Zapstore is still updated through Zapstore. Turn off
+Update automatically in Settings to choose when to update.
+
 ## 0.6.256 (279) — Stay connected through long calls
 
 Node rooms renew their call access every four minutes. KithMoot now

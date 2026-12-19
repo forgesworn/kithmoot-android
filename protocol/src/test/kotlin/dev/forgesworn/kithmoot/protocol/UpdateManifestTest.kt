@@ -1,7 +1,9 @@
 package dev.forgesworn.kithmoot.protocol
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -66,6 +68,72 @@ class UpdateManifestTest {
     @Test
     fun unrelatedUnknownFieldsRemainCompatible() {
         assertEquals(80L, UpdateManifest.androidUpdate(manifest("futureField" to """{"new":true}"""), id, 76)!!.versionCode)
+    }
+
+    private val published = java.time.Instant.parse("2026-12-18T10:00:00.000Z").toEpochMilli()
+
+    private fun offered(vararg overrides: Pair<String, String?>) = UpdateManifest.androidUpdate(manifest(*overrides), id, 76)!!
+
+    @Test
+    fun withoutTheNewFieldsThereIsOnlyTheNotice() {
+        val update = offered()
+        assertNull(update.published)
+        assertFalse(update.applyWhenIdle)
+        assertFalse(update.mayApplyAutomatically())
+    }
+
+    @Test
+    fun aTrueFlagAloneAllowsAnAutomaticInstallWhateverTheAge() {
+        val update = offered("published" to "\"2026-12-18T10:00:00.000Z\"", "applyWhenIdle" to "true")
+        assertEquals(published, update.published)
+        assertTrue(update.applyWhenIdle)
+        assertTrue(update.mayApplyAutomatically())
+        // The release time is read but never gates: a future or missing one makes no difference.
+        assertTrue(offered("published" to "\"2099-01-01T00:00:00Z\"", "applyWhenIdle" to "true").mayApplyAutomatically())
+        assertTrue(offered("applyWhenIdle" to "true").mayApplyAutomatically())
+    }
+
+    @Test
+    fun aPublishedTimeWithoutTheFlagOrWithItFalseIsTheNoticeOnly() {
+        assertFalse(offered("published" to "\"2026-12-18T10:00:00.000Z\"").mayApplyAutomatically())
+        assertFalse(offered("published" to "\"2026-12-18T10:00:00.000Z\"", "applyWhenIdle" to "false").mayApplyAutomatically())
+    }
+
+    @Test
+    fun onlyAJsonTrueSetsTheFlag() {
+        for (wrong in listOf("\"true\"", "1", "null", "\"yes\"", "[true]", "{}", "\"TRUE\"")) {
+            val update = offered("published" to "\"2026-12-18T10:00:00.000Z\"", "applyWhenIdle" to wrong)
+            assertFalse(wrong, update.applyWhenIdle)
+            assertFalse(wrong, update.mayApplyAutomatically())
+        }
+    }
+
+    @Test
+    fun anUnreadablePublishedTimeIsIgnoredAndTheReleaseStaysInstallable() {
+        for (wrong in listOf("\"yesterday\"", "\"2026-12-18\"", "\"2026-12-18T10:00:00+00:00\"", "\"2026-12-18T10:00:00\"",
+            "\"2026-13-18T10:00:00Z\"", "\"2026-02-30T10:00:00Z\"", "1766052000", "null", "\" 2026-12-18T10:00:00Z\"", "\"2026-12-18t10:00:00z\"")) {
+            val update = offered("published" to wrong, "applyWhenIdle" to "true")
+            assertNull(wrong, update.published)
+            assertTrue(wrong, update.mayApplyAutomatically())
+            assertEquals(80L, update.versionCode)
+        }
+    }
+
+    @Test
+    fun theSignatureCoversTheNewFields() {
+        // The signed message is the served bytes whole, so a changed `applyWhenIdle` or `published` fails verification.
+        val key = org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters(ByteArray(32) { 7 }, 0)
+        val keys = listOf(key.generatePublicKey().encoded.joinToString("") { "%02x".format(it) })
+        val signed = manifest("published" to "\"2026-12-18T10:00:00.000Z\"", "applyWhenIdle" to "false")
+        val message = UpdateManifest.signedMessage(UpdateManifest.ANDROID, signed)
+        val sig = org.bouncycastle.crypto.signers.Ed25519Signer().run { init(true, key); update(message, 0, message.size); generateSignature() }
+        val signature = java.util.Base64.getEncoder().encodeToString(sig).encodeToByteArray()
+        assertTrue(UpdateManifest.verify(UpdateManifest.ANDROID, signed, signature, keys))
+        val flipped = String(signed).replace("\"applyWhenIdle\": false", "\"applyWhenIdle\": true").encodeToByteArray()
+        assertFalse(String(flipped) == String(signed))
+        assertFalse(UpdateManifest.verify(UpdateManifest.ANDROID, flipped, signature, keys))
+        val older = String(signed).replace("2026-12-18", "2026-12-01").encodeToByteArray()
+        assertFalse(UpdateManifest.verify(UpdateManifest.ANDROID, older, signature, keys))
     }
 
     @Test

@@ -1,16 +1,19 @@
 package dev.forgesworn.kithmoot.update
 
+import android.net.Network
 import dev.forgesworn.kithmoot.lab.MetadataHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 /**
@@ -19,10 +22,25 @@ import java.util.concurrent.TimeUnit
  * be the server choosing somewhere else to send us.
  */
 class OkHttpUpdateNetwork(
-    private val client: OkHttpClient = MetadataHttp.builder()
-        .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(false).followSslRedirects(false).build(),
+    private val client: OkHttpClient = builder().build(),
 ) : UpdateNetwork {
+
+    companion object {
+        private fun builder(): OkHttpClient.Builder = MetadataHttp.builder()
+            .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(false).followSslRedirects(false)
+
+        /**
+         * Everything, name lookups included, goes out over [network] and nothing
+         * else: the quiet download is allowed only on an unmetered network, so
+         * it must not follow the default network onto a metered one.
+         */
+        fun boundTo(network: Network): OkHttpUpdateNetwork = OkHttpUpdateNetwork(
+            builder().socketFactory(network.socketFactory)
+                .dns(object : Dns { override fun lookup(hostname: String): List<InetAddress> = network.getAllByName(hostname).toList() })
+                .build(),
+        )
+    }
 
     override suspend fun fetch(url: String, limit: Int): ByteArray = withContext(Dispatchers.IO) {
         open(url) { response ->

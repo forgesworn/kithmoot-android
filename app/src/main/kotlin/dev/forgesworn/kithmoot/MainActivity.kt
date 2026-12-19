@@ -27,6 +27,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
@@ -176,7 +177,8 @@ class MainActivity : ComponentActivity() {
                     { chosen -> Palette.save(this, chosen); palette = chosen })
             }
             KithMootTheme(textScale = textSize.scale, appearance = appearance, palette = palette) {
-              CompositionLocalProvider(LocalTextSizeSetting provides textSetting, LocalAppearanceSetting provides appearanceSetting) {
+              CompositionLocalProvider(LocalTextSizeSetting provides textSetting, LocalAppearanceSetting provides appearanceSetting,
+                  dev.forgesworn.kithmoot.update.LocalUpdateIdle provides (application as KithMootApplication).updates.idle) {
                 val model = roomModel
                 val spryPairing by model.spryPairingRequest.collectAsState()
                 val spryBusy by model.spryPairingBusy.collectAsState()
@@ -407,6 +409,21 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(onScreen) { updates.onForeground(onScreen) }
                 val callActive = answeringNow || callStage == Stage.ROOM && (callRoom.onCall || callRoom.callJoinPending || callRoom.callChanging)
                 LaunchedEffect(callActive) { updates.setCallActive(callActive) }
+                // Everything else an update would lose when it replaces the app: see update/UpdateIdle.kt.
+                val ringingCall by dev.forgesworn.kithmoot.notifications.IncomingCallRinger.active.collectAsState()
+                val boardSaveWaiting by model.boardSave.collectAsState()
+                val boardOpen by model.roomBoard.collectAsState()
+                val exportKept by model.recordingExport.collectAsState()
+                val exportBusy by model.recordingExportBusy.collectAsState()
+                val appActivity = dev.forgesworn.kithmoot.update.Activity(
+                    call = callActive,
+                    ringing = ringingCall != null,
+                    board = boardSaveWaiting != null || boardOpen != null,
+                    recording = callRoom.nativeRecording || callRoom.nativeRecordingBusy || callRoom.nativeRecordingPreparing ||
+                        exportBusy || exportKept != null,
+                    signIn = spryAccountState.signingIn || spryAccountState.busy,
+                )
+                LaunchedEffect(appActivity) { updates.idle.report(appActivity.javaClass, appActivity.busy()) }
                 // Ring when KithMoot is closed is on by default (see
                 // `service/BackgroundRingSettings.kt`), so most installs
                 // reach the service through here rather than the Settings
@@ -510,6 +527,12 @@ class MainActivity : ComponentActivity() {
                         onOpen = { id -> notificationRoom.value = id },
                         modifier = androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.TopCenter)
                             .statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp))
+                    // The countdown to an automatic install, over whichever screen this is (rooms too): idle means
+                    // no call and no unfinished work, wherever the person is. Below the knocks' strip when they show.
+                    dev.forgesworn.kithmoot.update.UpdateCountdownOverlay(updates,
+                        modifier = (if (away.isEmpty()) androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.TopCenter).statusBarsPadding()
+                            else androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.BottomCenter).navigationBarsPadding())
+                            .padding(horizontal = 12.dp, vertical = 8.dp))
                 }
                 }
               }
@@ -545,6 +568,12 @@ class MainActivity : ComponentActivity() {
         setShowWhenLocked(false)
         setTurnScreenOn(false)
         answeredOverLock.value = false
+    }
+
+    /** Any touch or key press: an update's countdown starts again, so it never finishes under a hand. */
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        (application as KithMootApplication).updates.onUserTouch()
     }
 
     override fun onStart() {
