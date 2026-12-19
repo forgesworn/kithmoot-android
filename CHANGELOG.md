@@ -1,3 +1,9 @@
+## 0.6.260 (19 December 2026)
+
+- Turn on Private groups (MLS) in Settings → Relays to create and join private groups over your paired Bothy home. It starts off and remembers this device's choice without changing ordinary rooms.
+- Exchange private invitation codes by QR or private text and confirm three spoken safety words before membership completes.
+- Keep up to 512 recent messages or 1 MiB of encrypted local history per private group, oldest first; turning MLS off preserves local history. Group calls in private groups follow later.
+
 ## 0.6.259 (19 December 2026)
 
 - Stop sharing your Spry call relay in a room, leave the room or forget it, and KithMoot now keeps asking Spry to end access until Spry confirms, for up to 30 days. Before, it asked once, and if Spry was offline, people in the room could keep using your relay.
