@@ -160,6 +160,8 @@ data class VmlsRoom(
     val keeperIdentity: String? = null,
     /** Own devices observed in the roster, retained for a request after this phone is removed. */
     val knownOwnDevices: Map<String, String> = emptyMap(),
+    /** Local checks on the exact Admin2 invitation. Only hashes and decisions persist. */
+    val wordChecks: Map<String, InvitationDecision> = emptyMap(),
     // ---- rebuilt, never stored ----
     val members: Map<String, VmlsRoomMember> = emptyMap(),
     val epoch: Long? = null,
@@ -168,6 +170,8 @@ data class VmlsRoom(
     val checking: Boolean = false,
     /** The box refused this phone's commit as rate-limited in the last round: it waits, and goes out by itself. */
     val limited: Boolean = false,
+    /** Rebuilt from the opened engine session. A stored room alone cannot select disk history. */
+    internal val admin2: Boolean = false,
 ) {
     init {
         require(ROOM_HEX64.matches(persona) && ROOM_HEX64.matches(session) && ROOM_HEX64.matches(box))
@@ -176,6 +180,8 @@ data class VmlsRoom(
             "Only a keeper invites and removes members."
         }
         require(keeperIdentity == null || ROOM_HEX64.matches(keeperIdentity))
+        require(wordChecks.size <= 64 && wordChecks.keys.all(ROOM_HEX64::matches))
+        require(wordChecks.values.count { it.joining } <= 1)
         require(knownOwnDevices.size <= 64 && knownOwnDevices.all { ROOM_HEX64.matches(it.key) && ROOM_HEX64.matches(it.value) })
         require(invite == null || ROOM_HEX64.matches(invite))
         require(invite != null || asked.isEmpty())

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Schedule
+import dev.forgesworn.kithmoot.mls.PrivateGroupTransfer
 import dev.forgesworn.kithmoot.ui.DeliveryWords
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -215,7 +216,10 @@ fun ChatPane(
     var creatingPoll by remember(visit) { mutableStateOf(false) }
     var visitDraft by visit.draft
     fun currentDraft() = composerDraft?.value ?: visitDraft
+    var privateCodeWarning by remember(visit) { mutableStateOf(false) }
     fun replaceDraft(next: TextFieldValue) {
+        privateCodeWarning = PrivateGroupTransfer.inRoomText(next.text)
+        if (privateCodeWarning) return
         if (composerDraft == null) visitDraft = next else composerDraft.edit(next)
     }
     val draft = currentDraft()
@@ -456,6 +460,10 @@ fun ChatPane(
     fun send() {
         if (canSend && !sending && !mediaBusy && (draft.text.isNotBlank() || attachments.isNotEmpty() || artwork.isNotEmpty())) {
             val submitted = currentDraft().text
+            if (privateCodeWarning || PrivateGroupTransfer.inRoomText(submitted)) {
+                privateCodeWarning = true
+                return
+            }
             val answering = replyTarget
             val answeringKey = replyKey
             val clear = {
@@ -841,7 +849,11 @@ fun ChatPane(
         if (!compactArtworkSearch) {
             val canAddFile = canSend && !torOnly && internetAllowed
             if (replyKey != null && replyTarget == null) ReplyingBar("Reply target unavailable", "Wait for history or cancel this reply.", onCancel = { answer(null) })
-            val canPost = canSend && (replyKey == null || replyTarget != null) && (draft.text.isNotBlank() || attachments.isNotEmpty() || artwork.isNotEmpty()) && !sending && !mediaBusy
+            if (privateCodeWarning) {
+                Text("Private group codes cannot be posted here. Open Private invitations or edit your message.",
+                    color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 12.dp))
+            }
+            val canPost = canSend && !privateCodeWarning && (replyKey == null || replyTarget != null) && (draft.text.isNotBlank() || attachments.isNotEmpty() || artwork.isNotEmpty()) && !sending && !mediaBusy
             replyTarget?.let { target ->
                 val mineToo = target.original.participant.equals(selfParticipant, ignoreCase = true)
                 val who = if (mineToo) "yourself" else target.original.name?.takeIf { it.isNotBlank() } ?: nameIn(target.original.participant) ?: NAMELESS

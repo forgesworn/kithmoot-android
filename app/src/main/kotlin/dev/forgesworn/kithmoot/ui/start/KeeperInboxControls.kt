@@ -13,6 +13,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.forgesworn.kithmoot.account.*
 import dev.forgesworn.kithmoot.mls.*
+import dev.forgesworn.kithmoot.ui.settings.admin2ProductSelected
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
@@ -81,7 +82,7 @@ fun KeeperInboxControls(boxes: VmlsBoxes, persona: String, transmitter: String?,
         room.members.filter { !it.invited && it.identity == persona && it.device != transmitter }.map { room to it }
     }
     var keeper by remember(persona, selectedBox) { mutableStateOf("") }
-    val adminStorage = dev.forgesworn.kithmoot.BuildConfig.INVITATION_PROFILE == "admin2" &&
+    val adminStorage = admin2ProductSelected &&
         route != null && transmitter != null && candidates.isNotEmpty()
     if (adminStorage) {
         Text("Withdraw storage access for another device", style = MaterialTheme.typography.titleSmall)
@@ -131,8 +132,8 @@ fun KeeperInboxControls(boxes: VmlsBoxes, persona: String, transmitter: String?,
         selected.second.sent -> "Private deposit confirmed"
         else -> "Retry same private request"
     }) }
-    TextButton({ confirmPublic = true }, enabled = !working && selected != null && selected.second.adminStorageLeaf == null) { Text("Separate public relay action…") }
-    if (confirmPublic) AlertDialog(onDismissRequest = { confirmPublic = false }, title = { Text("Use public directory and DM relays?") },
+    if (!admin2ProductSelected) TextButton({ confirmPublic = true }, enabled = !working && selected != null && selected.second.adminStorageLeaf == null) { Text("Separate public relay action…") }
+    if (!admin2ProductSelected && confirmPublic) AlertDialog(onDismissRequest = { confirmPublic = false }, title = { Text("Use public directory and DM relays?") },
         text = { Text("This separate action reveals public relay connection metadata and delivery timing. It may switch a retained private attempt to Public. No public fallback is automatic.") },
         confirmButton = { TextButton({ confirmPublic = false; val request = selected ?: return@TextButton
             run { actor, live -> boxes.sendPublicRequest(persona, actor, request.first, request.second.revision, live) }

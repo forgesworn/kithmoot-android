@@ -562,7 +562,11 @@ class MixedInvitationAppTest {
             { app.vmlsBoxes?.consent?.value }, { System.currentTimeMillis() / 1000 },
             { app.vmlsBoxes?.adminInvitationConsent?.value }, { input }, adminRoom, { app.vmlsBoxes?.keeperConsent?.value })
         val kind = when (name) { "keeper-deposit", "keeper-request" -> name; "guest-home-pair" -> "device"; "provision" -> "provision"; "admin-issue" -> "admin-invitation"; else -> "none" }
-        val result = if (name == "offline-drive") {
+        val result = if ("checkQrRefusals" in input) {
+            require(name == "admin-review" && input.getValue("checkQrRefusals").jsonPrimitive.boolean)
+            live()
+            withTimeout(60_000) { runStep(name, input) }
+        } else if (name == "offline-drive") {
             runStep(name, input).also { check(app.vmlsBoxes?.consent?.value == null) { "Offline route operation requested an approval." } }
         } else driver.run(kind) { live(); runStep(name, input) }
         live()
@@ -796,7 +800,14 @@ class MixedInvitationAppTest {
         val boxes = requireNotNull(app.vmlsBoxes)
         val core = EngineCore.of(app)
         val witness = requireNotNull(app.restoreWitness)
-        boxes.open(persona)
+        if (name == "admin-review" && "checkQrRefusals" in input) return invitationRefusals(boxes, persona, input)
+        if (name == "snapshot" && input["rounds"]?.jsonPrimitive?.int == 0) {
+            // No foreground round follows to refresh the room. Await the
+            // same open the UI requests, without driving or resending.
+            val opened = (boxes as VmlsRuntime).startOpen(persona)
+            opened.join()
+            check(!opened.isCancelled && boxes.state.value.persona == persona && boxes.state.value.error == null)
+        } else boxes.open(persona)
         when (name) {
             "witness-prepare" -> { witness.prepare(persona); awaitWitness { it.enrolment is WitnessEnrolment.Prepared } }
             "witness-pair" -> { witness.pair(persona, input.text("code")); awaitWitness { it.enrolment is WitnessEnrolment.Paired } }
@@ -860,11 +871,20 @@ class MixedInvitationAppTest {
                     listOf(session), listOf(home), now, now + 3600)
                 val revision = input.long("revision")
                 val key = RevocationBook.key(request)
-                if (revision == 0L && fromRoster) {
+                // Declining either signer sheet must keep the original roster
+                // request available across independent instrumentation runs.
+                val decline = input["declineSigner"]?.jsonPrimitive?.content
+                val resume = input["resumeIntentSha256"]?.jsonPrimitive?.content
+                if (decline != null || resume != null) {
+                    check(dev.forgesworn.kithmoot.BuildConfig.DEBUG && dev.forgesworn.kithmoot.BuildConfig.LAB_METADATA_OBSERVER)
+                    check(fromRoster && revision == 0L && !input.getValue("approve").jsonPrimitive.boolean)
+                    check(if (resume == null) decline == "encrypt" else decline == "seal" || decline == null)
+                }
+                if (revision == 0L && fromRoster && resume == null) {
                     check(boxes.requestOutbox(persona).isEmpty())
                     check(boxes.prepareAdminStorageRequest(signer, session, requireNotNull(other).leaf, lostDevice,
                         home, route, keeper, permission, live) == key)
-                } else if (revision == 0L) {
+                } else if (revision == 0L && !fromRoster) {
                     // The disposable lab supplies previous-device history, never
                     // signing authority. Retain through the normal journal before
                     // selecting a transport. No mutation of the room or roster.
@@ -879,8 +899,32 @@ class MixedInvitationAppTest {
                     before.privateDestination?.permissionId == input.text("permissionId"))
                 check(!before.earlierPublicAttempt && before.revision == revision && !before.sent &&
                     before.request.sessions == request.sessions && before.request.boxes == request.boxes)
+                fun intentDigest(entry: RevocationEntry) = Digests.sha256(entry.request.rumor().toString().toByteArray()).toHex()
+                val intent = intentDigest(before)
+                if (resume != null) check(intent == resume)
+                if (decline != null) {
+                    val destination = requireNotNull(before.privateDestination)
+                    check(destination.routeId == route && destination.keeper == keeper && destination.node == home &&
+                        destination.transmittingDevice == device && !before.attempted && before.privateWrap == null && before.privateEventId == null)
+                    val refusal = try {
+                        boxes.sendPrivateRequest(persona, signer, key, home, permission, revision, live)
+                        error("Expected the selected signer to decline")
+                    } catch (e: SignerException) { e }
+                    check(refusal.message?.endsWith(" declined to sign.") == true && live())
+                    val retained = boxes.requestOutbox(persona).single()
+                    check(retained.first == key && retained.second == before && boxes.keeperConsent.value == null)
+                    return buildJsonObject {
+                        put("declinedSigner", decline); put("unchangedIntent", true)
+                        put("acknowledged", false); put("attempted", retained.second.attempted)
+                        put("revision", retained.second.revision); put("intentSha256", intent)
+                        put("sourceLeafSha256", Digests.sha256(input.text("lostLeaf").toByteArray()).toHex())
+                        put("ownLeafSha256", Digests.sha256(roles.ownLeaf.toByteArray()).toHex())
+                        put("operationSha256", Digests.sha256(key.toByteArray()).toHex())
+                    }
+                }
                 boxes.sendPrivateRequest(persona, signer, key, home, permission, revision, live)
                 val after = boxes.requestOutbox(persona).single { it.first == key }.second
+                if (fromRoster) check(intentDigest(after) == intent)
                 val destination = requireNotNull(after.privateDestination)
                 check(destination.permissionId == input.text("permissionId") && destination.routeId == route &&
                     destination.keeper == keeper && destination.transmittingDevice == device && destination.node == home)
@@ -890,6 +934,7 @@ class MixedInvitationAppTest {
                 check(if (after.sent) after.privateEventId == event.id else after.privateEventId == null)
                 return buildJsonObject {
                     put("acknowledged", after.sent); put("revision", after.revision)
+                    if (fromRoster) put("intentSha256", intent)
                     put("ownLeafSha256", Digests.sha256(roles.ownLeaf.toByteArray()).toHex())
                     after.adminStorageLeaf?.let { put("sourceLeafSha256", Digests.sha256(it.toByteArray()).toHex()) }
                     put("operationSha256", Digests.sha256(key.toByteArray()).toHex())
@@ -1030,14 +1075,39 @@ class MixedInvitationAppTest {
             }
             else -> error("Unknown bounded app step")
         }
+        // Capture both sides of the stopped route before the test itself asks the
+        // witness to refresh. That request can move the room to CHECKING and hide
+        // history, which is neither a failed local send nor proof of non-delivery.
+        val offlineRooms = if (offlineRound != null) boxes.rooms.value else null
+        if (offlineRooms != null) {
+            val session = input.text("session")
+            val room = offlineRooms.single { it.session == session }
+            val onDevice = VmlsRoomHistory(persona, session) { localRoomHistory(app, persona, session) }.snapshot
+            check(room.historyMode == VmlsHistoryMode.LOCAL && onDevice.mode == VmlsHistoryMode.LOCAL)
+            check(room.messages == onDevice.messages)
+            input["body"]?.jsonPrimitive?.content?.let { body ->
+                check(room.messages.single { it.body == body }.mine)
+            }
+        }
         val device = (core.vault.device(core.vault.context("dev.forgesworn.kithmoot", persona)) as? VaultResult.Ok)?.value
         val rz = saved.clientSecretKey?.let { app.rendezvous.active(persona, Schnorr.publicKeyHex(it)) }?.let { child ->
             try { child.receipt.rendezvousPubkey } finally { child.wipe() }
         }
         return buildJsonObject {
             put("persona", persona); put("device", device?.device); put("rendezvous", rz)
-            put("witnessActive", core.vault.coordinationStatus(persona, check = true) == CoordinationStatus.Active)
-            if (offlineRound != null) put("offlineRound", offlineRound)
+            val witnessActive = core.vault.coordinationStatus(persona, check = true) == CoordinationStatus.Active
+            put("witnessActive", witnessActive)
+            if (offlineRound != null) {
+                put("offlineRound", offlineRound)
+                // An unavailable witness must still hide the history on screen.
+                check(!witnessActive)
+                // The vault check is not itself a refresh of the room list.
+                // Drive the same foreground round on both phones before reading it.
+                boxes.foregroundRounds(persona)
+                val room = boxes.rooms.value.single { it.session == input.text("session") }
+                check(room.state == VmlsRoomState.CHECKING && !room.canSend && room.messages.isEmpty())
+                put("offlineHistoryChecked", true)
+            }
             receiveProbe?.let { put("receiveProbe", it) }
             updateObservation?.let { put("updateObservation", it) }
             roundEventNames?.let { names -> put("roundEventNames", buildJsonArray { names.forEach { add(it) } }) }
@@ -1049,7 +1119,7 @@ class MixedInvitationAppTest {
             }
             put("boxErrorPresent", boxes.state.value.error != null)
             put("boxes", buildJsonArray { boxes.state.value.boxes.forEach { add(buildJsonObject { put("box", it.box); put("vmls", it.vmls) }) } })
-            put("rooms", buildJsonArray { boxes.rooms.value.forEach { room -> add(buildJsonObject {
+            put("rooms", buildJsonArray { (offlineRooms ?: boxes.rooms.value).forEach { room -> add(buildJsonObject {
                 put("session", room.session); put("state", room.state.name); put("canSend", room.canSend)
                 put("members", buildJsonArray { room.members.forEach { add(buildJsonObject { put("leaf", it.leaf); put("device", it.device); put("invited", it.invited) }) } })
                 put("messages", buildJsonArray { room.messages.forEach { add(buildJsonObject { put("mine", it.mine); put("sha256", Digests.sha256(it.body.toByteArray()).toHex()) }) } })
@@ -1172,12 +1242,31 @@ class MixedInvitationAppTest {
             val live = RoomViewModel::class.java.getDeclaredField("session").apply { isAccessible = true }.get(model) as RoomSession
             val publicationAllowed = RoomSession::class.java.getDeclaredField("publicationAllowed").apply { isAccessible = true }
             val keeperStartupHeld = RoomSession::class.java.getDeclaredField("keeperStartupHeld").apply { isAccessible = true }
+            var retried = false
             replacementStep("confirm", model, live) {
                 await {
-                    val active = live.epochState.value as? RoomEpochState.Active
+                    val state = live.epochState.value
+                    check(state !is RoomEpochState.Removed && state !is RoomEpochState.Closed)
+                    val active = state as? RoomEpochState.Active
                     val view = model.room.value
                     check(model.start.value.account == null && view.roomId == room &&
                         digest(view.selfParticipant) == participant && view.selfParticipant != persona)
+                    // The host has explicitly approved this request. A member answers
+                    // the next ask. Use the visible Retry action once if the earlier
+                    // ask timed out. Never grant admission or enable sending here.
+                    if (!retried && state is RoomEpochState.RecoveryNeeded && !state.waitingToBeLetIn &&
+                        state.reason == "The room authority must restore this device" &&
+                        view.roomUpdate == "recovery" && !publicationAllowed.getBoolean(live)) {
+                        activityScenario.onActivity {
+                            check(model.start.value.account == null && model.room.value.roomId == room &&
+                                digest(model.room.value.selfParticipant) == participant)
+                            if (live.epochState.value == state && model.room.value.roomUpdate == "recovery" &&
+                                !publicationAllowed.getBoolean(live)) {
+                                retried = true
+                                model.retryRoomUpdate()
+                            }
+                        }
+                    }
                     // The roster is collected separately from the epoch. Both
                     // must show the replacement before the controller proceeds.
                     active != null && active.epoch > 0 && publicationAllowed.getBoolean(live) &&
@@ -1188,7 +1277,9 @@ class MixedInvitationAppTest {
             }
             check(model.start.value.account == null && model.room.value.roomId == room &&
                 digest(model.room.value.selfParticipant) == participant && model.room.value.selfParticipant != persona)
-            return buildJsonObject { put("status", "active"); put("snapshot", snapshot()) }
+            return buildJsonObject {
+                put("status", "active"); put("snapshot", snapshot()); put("retriedAfterApproval", retried)
+            }
         }
         when (name) {
             "ordinary-join" -> {
@@ -1528,57 +1619,46 @@ class MixedInvitationAppTest {
             return checkNotNull(result)
         } finally { if (previous != null) quiet?.set(previous) }
     }
-    private class EventAuditList(private val backing: MutableList<Any>) : MutableList<Any> by backing {
-        val names = mutableListOf<String>()
-        override fun addAll(elements: Collection<Any>): Boolean {
-            synchronized(names) { elements.forEach { names += it.javaClass.simpleName } }
-            return backing.addAll(elements)
-        }
-    }
-    private data class DriverAudit(
-        val driven: Any,
-        val driverField: java.lang.reflect.Field,
-        val eventsField: java.lang.reflect.Field,
-        val originalDriver: SessionDriver<EngineSession>,
-        val originalEvents: MutableList<Any>,
-        val events: EventAuditList,
-        val host: SessionHost<EngineSession>,
-        val client: VmlsBoxClient,
-        val homeBox: ByteArray,
-    )
     private data class WatchAudit(val phase: String, val epoch: String?, val watched: List<Watched>)
     private suspend fun adminRoundAudit(
         boxes: VmlsBoxes, persona: String, signer: ParticipantSigner?, rounds: Int, session: String, homeBox: String,
     ): List<String> {
         val runtime = boxes as VmlsRuntime
-        val drivers = VmlsRuntime::class.java.getDeclaredField("drivers").apply { isAccessible = true }.get(runtime) as Map<*, *>
-        val audits = drivers.values.map { nullableDriven ->
-            val driven = requireNotNull(nullableDriven)
-            val driverField = driven.javaClass.getDeclaredField("driver").apply { isAccessible = true }
-            val eventsField = driven.javaClass.getDeclaredField("events").apply { isAccessible = true }
-            val originalDriver = driverField.get(driven) as SessionDriver<EngineSession>
-            val originalEvents = eventsField.get(driven) as MutableList<Any>
-            val audit = EventAuditList(originalEvents)
-            fun <T> driverField(name: String): T = SessionDriver::class.java.getDeclaredField(name)
-                .apply { isAccessible = true }.get(originalDriver) as T
-            val host = driverField<SessionHost<EngineSession>>("host")
-            val client = driverField<VmlsBoxClient>("client")
-            val driverHomeBox = driverField<ByteArray>("homeBox")
-            val replacement = SessionDriver<EngineSession>(
-                host, client, driverHomeBox, driverField<CapabilitiesParser>("capabilities"),
-                events = { audit.addAll(it) }, maxPages = driverField<Int>("maxPages"),
-            )
-            SessionDriver::class.java.getDeclaredField("pendingQueries").apply { isAccessible = true }
-                .set(replacement, driverField<Any>("pendingQueries"))
-            driverField.set(driven, replacement); eventsField.set(driven, audit)
-            DriverAudit(driven, driverField, eventsField, originalDriver, originalEvents, audit, host, client, driverHomeBox)
+        // Test APK only. Keep the live driver, pending queries and the runtime's
+        // round-scoped collector intact. Forward the original callback before
+        // recording class names. A refused callback must stay refused.
+        val rounding = VmlsRuntime::class.java.getDeclaredField("rounding").apply { isAccessible = true }.get(runtime) as Mutex
+        val eventsField = SessionDriver::class.java.getDeclaredField("events").apply { isAccessible = true }
+        val names = mutableListOf<String>()
+        val expectedHome = homeBox.hexToBytes()
+        val driversField = VmlsRuntime::class.java.getDeclaredField("drivers").apply { isAccessible = true }
+        fun currentDriver(): SessionDriver<*> {
+            val drivers = driversField.get(runtime) as Map<*, *>
+            val driven = requireNotNull(drivers["$persona:$homeBox"])
+            return driven.javaClass.getDeclaredField("driver").apply { isAccessible = true }.get(driven) as SessionDriver<*>
+        }
+        val driver = rounding.withLock { currentDriver() }
+        fun <T> field(name: String): T = SessionDriver::class.java.getDeclaredField(name)
+            .apply { isAccessible = true }.get(driver) as T
+        val host = field<SessionHost<EngineSession>>("host")
+        val client = field<VmlsBoxClient>("client")
+        check(field<ByteArray>("homeBox").contentEquals(expectedHome))
+        val original = field<(List<Any>) -> Unit>("events")
+        val capture: (List<Any>) -> Unit = { batch ->
+            original(batch)
+            synchronized(names) { batch.forEach { names += it.javaClass.simpleName } }
         }
         val observations = mutableListOf<String>()
+        rounding.withLock {
+            check(currentDriver() === driver && eventsField.get(driver) === original)
+            eventsField.set(driver, capture)
+        }
         try {
             repeat(rounds) { index ->
                 boxes.foregroundRounds(persona, signer); delay(100)
-                audits.filter { it.homeBox.contentEquals(homeBox.hexToBytes()) }.forEach { audit ->
-                    val watched = (audit.host.step(persona, session.hexToBytes()) { opened ->
+                rounding.withLock {
+                    check(currentDriver() === driver && eventsField.get(driver) === capture)
+                    val watched = (host.step(persona, session.hexToBytes()) { opened ->
                         EngineStep(null, WatchAudit(opened.phase().javaClass.simpleName, opened.epoch()?.toString(), opened.watchList()))
                     } as? Hosted.Released)?.value ?: error("The protected vault held or refused the watch observation.")
                     val slots = watched.watched.mapNotNull { watch ->
@@ -1586,7 +1666,7 @@ class MixedInvitationAppTest {
                     }
                     observations += "round=${index + 1}:phase=${watched.phase}:epoch=${watched.epoch}:slots=${slots.size}"
                     slots.forEach { (mailbox, attempt) ->
-                        val state = when (val answer = audit.client.slotStatus(mailbox, attempt)) {
+                        val state = when (val answer = client.slotStatus(mailbox, attempt)) {
                             is BoxAnswer.Ok -> "${answer.value.state.name}@${answer.value.attempt}"
                             is BoxAnswer.Refused -> "Refused(${answer.status}:${answer.code})"
                             else -> answer.javaClass.simpleName
@@ -1596,12 +1676,14 @@ class MixedInvitationAppTest {
                 }
             }
         } finally {
-            audits.forEach {
-                it.driverField.set(it.driven, it.originalDriver)
-                it.eventsField.set(it.driven, it.originalEvents)
+            withContext(NonCancellable) {
+                rounding.withLock {
+                    eventsField.set(driver, original)
+                    check(eventsField.get(driver) === original)
+                }
             }
         }
-        return audits.flatMap { synchronized(it.events.names) { it.events.names.toList() } } + observations
+        return synchronized(names) { names.toList() } + observations
     }
     private fun adminEngineHost(boxes: VmlsBoxes, persona: String): SessionHost<EngineSession> {
         val runtime = boxes as VmlsRuntime

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Generate actual BuildConfig sources for the Gradle profile matrix; no Kotlin/APK compilation.
+Prepare the standard, Admin2 and development bundles before running the full matrix.
 Run after other Gradle qualification has finished. Local release refusal uses a dry-run task graph.
 All refusal cases require the specific expected policy error, never merely a failed command.
 """
@@ -37,9 +38,10 @@ class BuildProfileMatrix(unittest.TestCase):
     def test_default_and_selected_release_fields(self):
         default = self.fields()
         self.run_case(expected_fields={"debug": default, "release": default})
-        selected = self.fields(profile="admin2", network="private-invitations")
-        self.run_case(("kithmoot.invitationProfile=admin2", "kithmoot.accountNetworkDefault=private-invitations"),
-            expected_fields={"debug": selected, "release": selected})
+        for network in ("private-invitations", "nostr"):
+            selected = self.fields(profile="admin2", network=network)
+            self.run_case(("kithmoot.invitationProfile=admin2", f"kithmoot.accountNetworkDefault={network}"),
+                expected_fields={"debug": selected, "release": selected})
 
     def test_development_paths_and_release_guard(self):
         self.run_case(("kithmoot.experimentalInvitationMls=true",),
@@ -48,14 +50,29 @@ class BuildProfileMatrix(unittest.TestCase):
         self.run_case(local, expected_fields={"debug": self.fields(legacy="true", admin="true")})
         self.run_case(local, release_graph=True, refusal="Local Admin2 development bundle cannot build release tasks.")
 
+    def test_trial_libraries_cannot_produce_a_release(self):
+        selected = ("kithmoot.invitationProfile=admin2", "kithmoot.accountNetworkDefault=private-invitations",
+                    "kithmoot.trialOpenMls=true")
+        self.run_case(selected, release_graph=True,
+            refusal="OpenMLS trial requires the Admin2 lab or tester debug profile.")
+        self.run_case(selected + ("kithmoot.mlsTestBuild=true",), release_graph=True,
+            refusal="MLS tester cannot build release tasks.")
+        self.run_case(selected + ("kithmoot.labMetadataObserver=true",), release_graph=True,
+            refusal="Lab metadata observer cannot build release tasks.")
+
     def test_invalid_and_mixed_properties_refuse(self):
         selected = ("kithmoot.invitationProfile=admin2", "kithmoot.accountNetworkDefault=private-invitations")
         profile_error = "kithmoot.invitationProfile must be disabled or admin2"
-        product_error = "Admin2 product profile requires private-invitations and excludes both local development switches."
+        product_error = "Admin2 product profile excludes both local development switches."
+        ordinary = ("kithmoot.invitationProfile=admin2", "kithmoot.accountNetworkDefault=nostr")
+        trial_error = "Admin2 lab and trial builds require private-invitations."
         cases = [
             (("kithmoot.invitationProfile=Admin2",), profile_error),
-            (("kithmoot.invitationProfile=admin2",), product_error),
-            (("kithmoot.invitationProfile=admin2", "kithmoot.accountNetworkDefault=nostr"), product_error),
+            (("kithmoot.invitationProfile=admin2",), "Admin2 requires an explicit kithmoot.accountNetworkDefault."),
+            (ordinary + ("kithmoot.experimentalInvitationMls=true",), product_error),
+            (ordinary + ("kithmoot.adminInvitationBundle=true",), product_error),
+            (ordinary + ("kithmoot.labMetadataObserver=true",), trial_error),
+            (ordinary + ("kithmoot.trialOpenMls=true", "kithmoot.mlsTestBuild=true"), trial_error),
             (("kithmoot.accountNetworkDefault=unknown",), "kithmoot.accountNetworkDefault must be nostr or private-invitations"),
             (("kithmoot.adminInvitationBundle=true",), "Admin2 bundle requires explicit experimental invitation development opt-in."),
             (("kithmoot.experimentalInvitationMls=yes",), "kithmoot.experimentalInvitationMls must be true or false"),

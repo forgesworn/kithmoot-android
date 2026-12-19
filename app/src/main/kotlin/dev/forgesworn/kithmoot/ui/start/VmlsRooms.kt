@@ -28,8 +28,10 @@ import dev.forgesworn.kithmoot.mls.VmlsRemovalPlan
 import dev.forgesworn.kithmoot.mls.VmlsRemovalView
 import dev.forgesworn.kithmoot.mls.VmlsRoomExit
 import dev.forgesworn.kithmoot.mls.VmlsRoomState
+import dev.forgesworn.kithmoot.mls.VmlsHistoryMode
 import dev.forgesworn.kithmoot.mls.exit
 import dev.forgesworn.kithmoot.mls.VmlsRoomView
+import dev.forgesworn.kithmoot.ui.settings.admin2ProductSelected
 
 /**
  * VMLS rooms on the home rooms list (P3-03b-3 decision 21),
@@ -49,13 +51,13 @@ fun VmlsRoomsSection(
     var creating by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("VMLS rooms", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).semantics { heading() })
-            if (hosts.isNotEmpty()) TextButton({ creating = true }, enabled = !busy) { Text("New") }
+            Text(if (admin2ProductSelected) "Bothy rooms" else "VMLS rooms", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).semantics { heading() })
+            if (hosts.isNotEmpty()) TextButton({ creating = true }, enabled = !busy) { Text(if (admin2ProductSelected) "New private group" else "New") }
         }
         rooms.forEach { room ->
             ListItem(
                 headlineContent = { Text(room.name) },
-                supportingContent = { Text("${if (room.keeper) "Keeper" else "Guest"} · ${stateLabel(room.state)} · ${room.boxName}") },
+                supportingContent = { Text("${if (room.privateGroup) "Private group" else if (room.keeper) "Keeper" else "Guest"} · ${stateLabel(room.state)} · ${room.boxName}") },
                 modifier = Modifier.clickable { onOpen(room.session) },
             )
         }
@@ -69,7 +71,7 @@ private fun NewVmlsRoomDialog(hosts: List<VmlsBoxView>, onDismiss: () -> Unit, o
     var box by remember { mutableStateOf(hosts.first().box) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New VMLS room") },
+        title = { Text(if (admin2ProductSelected) "New private group" else "New VMLS room") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it.take(80) }, Modifier.fillMaxWidth(), label = { Text("Room name") }, singleLine = true)
@@ -88,7 +90,7 @@ private fun NewVmlsRoomDialog(hosts: List<VmlsBoxView>, onDismiss: () -> Unit, o
 
 /**
  * One VMLS room (decisions 20, 22, 23 and 24): its state in words, its
- * members, its messages while the app ran, and what can be done: send,
+ * members, its recent messages, and what can be done: send,
  * invite and retire the link, remove a member (the keeper), leave (a guest),
  * close (the keeper), or forget a room that ended.
  */
@@ -128,7 +130,7 @@ fun VmlsRoomScreen(
                 } else if (room != null && room.state != VmlsRoomState.CLOSING) Box {
                     IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                     DropdownMenu(menu, { menu = false }) {
-                        if (room.keeper && room.canSend) DropdownMenuItem(text = { Text(if (room.invite) "New invite link" else "Invite link") }, onClick = { menu = false; onInvite() })
+                        if (!admin2ProductSelected && room.keeper && room.canSend) DropdownMenuItem(text = { Text(if (room.invite) "New invite link" else "Invite link") }, onClick = { menu = false; onInvite() })
                         if (room.keeper && room.invite) DropdownMenuItem(text = { Text("Retire invite link") }, onClick = { menu = false; onRetire() })
                         when (room.exit) {
                             VmlsRoomExit.CLOSE -> DropdownMenuItem(text = { Text("Close room") }, onClick = { menu = false; confirming = Confirm.Close })
@@ -146,9 +148,13 @@ fun VmlsRoomScreen(
         }
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                "${if (room.keeper) "You keep this room" else "Guest"} on ${room.boxName} · ${stateLabel(room.state)}",
+                "${if (room.privateGroup) "Private group" else if (room.keeper) "You keep this room" else "Guest"} on ${room.boxName} · ${stateLabel(room.state)}",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            if (admin2ProductSelected && room.keeper && room.invite) Text(
+                "This older invitation link is paused while you use the private groups build. You can retire it from the room menu.",
+                style = MaterialTheme.typography.bodySmall,
             )
             room.reason?.let { reason ->
                 // The box's hourly limit is a wait, not a fault.
@@ -158,6 +164,8 @@ fun VmlsRoomScreen(
                     // A stopped room takes no Remove; its close revokes the grants (D1 R1).
                     if (room.keeper) "Close the room to end it: that also revokes at the box the grants of guests in none of your other rooms there. " +
                         "If one may be compromised and is in another of your rooms on this box, remove it there as compromised."
+                    else if (room.privateGroup) "Ask a group admin for a fresh private invitation."
+                    else if (admin2ProductSelected) "Contact this room’s keeper. Public invitation links are paused in this build."
                     else "Leave the room, then ask its keeper for a new link.",
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -175,10 +183,17 @@ fun VmlsRoomScreen(
             room.requests.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
             if (room.removals.isNotEmpty()) Removals(room.removals, onRetryRemoval)
             HorizontalDivider()
+            when (room.historyMode) {
+                VmlsHistoryMode.LOCAL -> Text("This phone keeps up to 512 messages or 1 MiB per room, encrypted and excluded from backups. Older messages drop off first.",
+                    style = MaterialTheme.typography.bodySmall)
+                VmlsHistoryMode.UNAVAILABLE -> Text("This phone couldn’t read or save some messages. Recent history may be incomplete.",
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                VmlsHistoryMode.MEMORY -> Unit
+            }
             val list = rememberLazyListState()
-            LaunchedEffect(room.messages.size) { if (room.messages.isNotEmpty()) list.animateScrollToItem(room.messages.size - 1) }
+            LaunchedEffect(room.messages) { if (room.messages.isNotEmpty()) list.animateScrollToItem(room.messages.size - 1) }
             LazyColumn(Modifier.weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (room.messages.isEmpty()) item {
+                if (room.messages.isEmpty() && room.historyMode == VmlsHistoryMode.MEMORY) item {
                     Text("Messages show here while the app is open. They are not kept yet.", style = MaterialTheme.typography.bodySmall)
                 }
                 items(room.messages) { message ->
@@ -207,7 +222,8 @@ fun VmlsRoomScreen(
     requesting?.let { device ->
         ConfirmDialog("Report your device as compromised?",
             "Device ${short(device)}: this phone removes it where the room can change and holds new sends until that Remove is witnessed. " +
-                "It retains a request for the keeper. Next choose private Bothy delivery or an explicit public relay action on VMLS boxes. No keeper request is sent by this button. " +
+                (if (admin2ProductSelected) "It keeps a request for the keeper. Choose private delivery in Private groups and home to send it. "
+                 else "It retains a request for the keeper. Next choose private Bothy delivery or an explicit public relay action on VMLS boxes. No keeper request is sent by this button. ") +
                 "If this room cannot change now, its Remove remains separate. The keeper must confirm any requested action.",
             "Remove and prepare request", { requesting = null }) { requesting = null; onRequestDevice(device) }
     }

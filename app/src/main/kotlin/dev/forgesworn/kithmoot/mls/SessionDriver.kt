@@ -125,7 +125,7 @@ sealed class Round {
     data class Stopped(val phase: Phase) : Round()
     /** The box gave no capabilities reply: nothing was sent or fetched (no reply holds, P2-R-02). */
     data class Offline(val answer: BoxAnswer<Nothing>?) : Round()
-    /** The witness has not confirmed a step: the round stopped; nothing unwitnessed was released. */
+    /** Waiting for a witness step or private invitation confirmation. */
     data object Held : Round()
     data class Fenced(val reason: String) : Round()
     data object Unknown : Round()
@@ -160,6 +160,7 @@ class SessionDriver<S : DriverSession>(
     private val capabilities: CapabilitiesParser,
     private val events: (List<Any>) -> Unit = {},
     private val maxPages: Int = 8,
+    private val allowPendingJoin: (S, String, ByteArray) -> Boolean = { _, _, _ -> true },
 ) {
     init { require(homeBox.size == 32 && maxPages > 0) }
 
@@ -188,7 +189,14 @@ class SessionDriver<S : DriverSession>(
         }
         // 2. Time-driven rules (a pending join's expiry among them).
         stepped(persona, session) { it.tick(now) }.let { r -> r.stop?.let { return it }; take(r.value!!) }
-        phase = read(persona, session) { it.phase() }.let { r -> r.stop?.let { return it }; r.value!! }
+        // Let the engine expire a pending join, but hold its whole mailbox round
+        // until the person has compared the words. Check the live profile here.
+        val checked = read(persona, session) {
+            val current = it.phase()
+            current to (current != Phase.PendingJoin || allowPendingJoin(it, persona, session))
+        }.let { r -> r.stop?.let { return it }; r.value!! }
+        if (!checked.second) return Round.Held
+        phase = checked.first
         // A gap still watches its evidence mailbox (P2-R-05); any other recovery, removal or expiry drives nothing.
         when (phase) {
             Phase.Active, Phase.PendingJoin, Phase.NeedsRecovery("Gap") -> Unit

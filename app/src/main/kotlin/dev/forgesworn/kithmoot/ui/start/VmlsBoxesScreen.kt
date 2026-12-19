@@ -38,6 +38,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import dev.forgesworn.kithmoot.ui.qr.QrScanner
+import dev.forgesworn.kithmoot.ui.settings.admin2ProductSelected
 
 /**
  * The "VMLS boxes" page (P3-03b-3 decisions 15 and 16): the
@@ -51,7 +52,7 @@ fun VmlsBoxesScreen(boxes: VmlsBoxes, persona: String?, signer: () -> Participan
     LaunchedEffect(persona) { boxes.open(persona) }
     Scaffold(topBar = {
         TopAppBar(
-            title = { Text(if (dev.forgesworn.kithmoot.BuildConfig.INVITATION_PROFILE == "admin2") "Private groups and home" else "VMLS boxes", style = cappedTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = { Text(if (admin2ProductSelected) "Private groups and home" else "VMLS boxes", style = cappedTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
         )
     }) { padding ->
@@ -93,7 +94,7 @@ fun VmlsBoxesScreen(boxes: VmlsBoxes, persona: String?, signer: () -> Participan
                     Text(short(device), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            if (dev.forgesworn.kithmoot.BuildConfig.INVITATION_PROFILE == "admin2") {
+            if (admin2ProductSelected) {
                 PublicInvitationDetails(boxes, persona, state, signer)
             }
             if (state.boxes.isNotEmpty()) {
@@ -105,16 +106,16 @@ fun VmlsBoxesScreen(boxes: VmlsBoxes, persona: String?, signer: () -> Participan
                     })
                     PrivateKeeperInbox(boxes, persona, box, signer)
                 }
-                PublicKeeperInbox(boxes, persona, signer)
+                if (!admin2ProductSelected) PublicKeeperInbox(boxes, persona, signer)
             }
-            if (dev.forgesworn.kithmoot.BuildConfig.INVITATION_PROFILE == "admin2") {
+            if (admin2ProductSelected) {
                 AdminInvitationControls(boxes, persona, signer)
             } else if (dev.forgesworn.kithmoot.BuildConfig.DEBUG && dev.forgesworn.kithmoot.BuildConfig.EXPERIMENTAL_INVITATION_MLS) {
                 if (dev.forgesworn.kithmoot.BuildConfig.EXPERIMENTAL_ADMIN_INVITATION_MLS) AdminInvitationControls(boxes, persona, signer)
                 else ExperimentalInvitationControls(boxes, persona, signer)
             }
             PairBox(busy) { code -> signer()?.let { boxes.pair(it, code) } }
-            JoinRoom(busy) { link, code -> signer()?.let { boxes.join(it, link, code) } }
+            if (!admin2ProductSelected) JoinRoom(busy) { link, code -> signer()?.let { boxes.join(it, link, code) } }
         }
     }
 }
@@ -145,7 +146,7 @@ private fun PublicInvitationDetails(
         onDispose { details = null; lifecycle.removeObserver(observer) }
     }
     Heading("Details to share with an inviter")
-    Text("Choose this phone's paired home, then share its public details privately with the person inviting you. This does not grant MLS membership or storage rights.")
+    Text("Use these public details to check this device. To join a private group, make a join code under Private invitations.")
     val pairedHomes = state.boxes.filter { it.routeId.isNotBlank() }
     if (pairedHomes.isEmpty()) Text("Pair a home before sharing invitation details.")
     pairedHomes.forEach { home ->

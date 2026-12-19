@@ -18,8 +18,13 @@ internal fun DeveloperPage(onRestoreWitness: (() -> Unit)?, onVmlsBoxes: (() -> 
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        onRestoreWitness?.let { SettingsNavRow("Restore witness", "Enrol this account's vault at your Bothy box", onClick = it) }
-        onVmlsBoxes?.let { SettingsNavRow(if (admin2ProductSelected) "Private invitations and paired home" else "VMLS boxes", "Pair a home and manage this account's MLS rooms", onClick = it) }
+        PrivateGroupRows(onRestoreWitness, onVmlsBoxes)
     }
     if (dev.forgesworn.kithmoot.BuildConfig.DEBUG) callRelay?.let { CallRelayDeveloper(it) }
+}
+
+@Composable
+internal fun PrivateGroupRows(onRestoreWitness: (() -> Unit)?, onVmlsBoxes: (() -> Unit)?) {
+    onRestoreWitness?.let { SettingsNavRow("Restore witness", "Enrol this account's vault at your Bothy box", onClick = it) }
+    onVmlsBoxes?.let { SettingsNavRow(if (admin2ProductSelected) "Private invitations and paired home" else "VMLS boxes", "Pair a home and manage this account's MLS rooms", onClick = it) }
 }

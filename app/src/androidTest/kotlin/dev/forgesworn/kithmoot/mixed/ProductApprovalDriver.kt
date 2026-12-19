@@ -168,13 +168,16 @@ internal class ProductApprovalDriver(
                 provision = first
             }
         }
-        reveal("approveButton")
+        val decline = type in setOf("encrypt", "seal") && adminInput()["declineSigner"]?.jsonPrimitive?.content == type
+        val button = if (decline) "declineButton" else "approveButton"
+        reveal(button)
         check(sheet(method)); checkRoot()
         if (type != "provision") check(hasText(id("approvalLifetimePicker"), "This request only"))
         if (type == "permissions") check(id("permissionsValue")?.text?.toString() == ProductApprovalReview.PERMISSIONS)
         if (type == "provision") check(ProductApprovalReview.provision(id("requestSummary")?.text?.toString().orEmpty(), root, requireNotNull(target), adminInput().long("index"), clock()) == provision)
-        click(requireNotNull(id("approveButton"))); approved += type
-        until { id("approveButton")?.isVisibleToUser != true || id("approveButton")?.isEnabled == false || id("methodValue")?.text?.toString() != method }
+        click(requireNotNull(id(button)))
+        approved += if (decline) "$type-declined" else type
+        until { id(button)?.isVisibleToUser != true || id(button)?.isEnabled == false || id("methodValue")?.text?.toString() != method }
     }
     private suspend fun allowVault(scope: ConsentScope) {
         val device = credential?.device ?: existingDevice

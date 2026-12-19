@@ -25,6 +25,8 @@ internal fun ConnectionsPage(
     /** VMLS rooms and the restore witness: null hides the switch. */
     vmlsPreview: Boolean? = null,
     onVmlsPreview: (Boolean) -> Unit = {},
+    onRestoreWitness: (() -> Unit)? = null,
+    onVmlsBoxes: (() -> Unit)? = null,
 ) {
     var siteOpen by rememberSaveable { mutableStateOf(false) }
     SettingsSection(null) {
@@ -36,8 +38,11 @@ internal fun ConnectionsPage(
     // Off by default: it needs a Bothy box that offers VMLS, and most people have none.
     vmlsPreview?.let { on ->
         SettingsSection(bothySettingsTitle) {
-            SettingsSwitchRow(if (admin2ProductSelected) "Enable private groups and restore witness" else "VMLS rooms and restore witness",
-                if (admin2ProductSelected) "Manual private invitations with designated device admins on your Bothy home. Off until you turn it on." else VMLS_PREVIEW_SUMMARY, checked = on, onCheckedChange = onVmlsPreview)
+            SettingsSwitchRow(if (admin2ProductSelected) "Private groups (MLS)" else "VMLS rooms and restore witness",
+                if (admin2ProductSelected) "Use your Bothy home for private invitations and device recovery. Turning this off keeps your local history." else VMLS_PREVIEW_SUMMARY, checked = on, onCheckedChange = onVmlsPreview)
+            if (on && admin2ProductSelected) {
+                PrivateGroupRows(onRestoreWitness, onVmlsBoxes)
+            }
         }
     }
     SettingsSection(null) {

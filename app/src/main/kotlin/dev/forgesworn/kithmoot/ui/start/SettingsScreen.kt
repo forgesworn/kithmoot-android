@@ -287,7 +287,8 @@ fun SettingsScreen(
             SettingsPage.PUBLIC_RELAYS -> publicCallRelays?.let { PublicCallRelaysPage(it) }
             SettingsPage.CALL_ADVANCED -> CallAdvancedPage()
             SettingsPage.CONNECTIONS -> ConnectionsPage(issues, signedIn, state.webAppAddress, onWebAppAddressChanged,
-                onRelays = { go(SettingsPage.RELAYS) }, onDmRelays = { go(SettingsPage.DM_RELAYS) }, vmlsPreview, onVmlsPreview)
+                onRelays = { go(SettingsPage.RELAYS) }, onDmRelays = { go(SettingsPage.DM_RELAYS) },
+                vmlsPreview, onVmlsPreview, onRestoreWitness, onVmlsBoxes)
             SettingsPage.RELAYS -> RelaysPage(state, editor, inRoom = false, accountSettings)
             SettingsPage.DM_RELAYS -> DmRelaysPage(state, accountSettings)
             SettingsPage.CALL_RELAY -> callRelay?.let { dev.forgesworn.kithmoot.ui.settings.CallRelayPage(it, state.account?.pubkey, state.hideIpOnCalls) }

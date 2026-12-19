@@ -63,6 +63,7 @@ class SessionDriverTest {
     private lateinit var fake: FakeBox
     private lateinit var host: SessionHost<ModelDriverSession>
     private lateinit var driver: SessionDriver<ModelDriverSession>
+    private var allowJoin: (String, ByteArray) -> Boolean = { _, _ -> true }
     private val events = mutableListOf<Any>()
 
     @BeforeTest fun setup() = runBlocking<Unit> {
@@ -79,7 +80,8 @@ class SessionDriverTest {
         fake = FakeBox(box.toHex(), installation)
         host = SessionHost(vault) { _, plain, mark -> ModelDriverSession.open(world, plain, mark) }
         val client = VmlsBoxClient(fake, "route", box.toHex(), { vault.signBoxRequestV1(ctx, it, ConsentPrompt { ConsentDecision.Approve }) })
-        driver = SessionDriver(host, client, box, { body -> String(body).takeIf { it.startsWith("{\"v\":1") }?.let { installation.copyOf() } }, { events.addAll(it) })
+        driver = SessionDriver(host, client, box, { body -> String(body).takeIf { it.startsWith("{\"v\":1") }?.let { installation.copyOf() } }, { events.addAll(it) },
+            allowPendingJoin = { _, persona, id -> allowJoin(persona, id) })
         assertIs<Hosted.Released<Unit>>(host.create(alice.pubkey) { ModelDriverSession(world, session, 0, 0).let { s -> s to EngineStep(s.next(), Unit) } })
     }
 
@@ -329,6 +331,33 @@ class SessionDriverTest {
 
     // ---- phases and refusals (review of #165) ----
 
+    @Test fun `a pending private join checks the device decision before fetching a Welcome`() = runBlocking<Unit> {
+        world.phase = Phase.PendingJoin
+        world.epoch = null
+        val welcome = bytes(32)
+        world.watch += Watched(welcome, Watched.Kind.Welcome, box)
+        fake.put(welcome, bytes(50))
+        var confirmed = false
+        allowJoin = { p, id -> p == alice.pubkey && session.contentEquals(id) && confirmed }
+        assertIs<Round.Held>(round())
+        assertTrue(world.calls.any { it.startsWith("tick ") })
+        assertEquals(listOf("GET /vmls/v1/capabilities"), fake.requests)
+        assertTrue(world.calls.none { it.startsWith("process ") })
+        confirmed = true
+        assertIs<Round.Done>(round())
+        assertEquals(1, world.calls.count { it.startsWith("process ${welcome.toHex()}") })
+    }
+
+    @Test fun `a pending join can expire even while confirmation is withheld`() = runBlocking<Unit> {
+        world.phase = Phase.PendingJoin
+        world.epoch = null
+        allowJoin = { _, _ -> false }
+        assertIs<Round.Held>(round())
+        world.expireOnTick = true
+        assertEquals(Round.Stopped(Phase.Expired), round())
+        assertTrue(world.calls.none { it.startsWith("process ") })
+    }
+
     @Test fun `a pending join is never given the installation, and still fetches its Welcome`() = runBlocking<Unit> {
         world.phase = Phase.PendingJoin
         world.epoch = null
@@ -418,6 +447,7 @@ class SessionDriverTest {
 
 /** The model engine's state, shared by every session opened over it, as the engine's snapshot would carry. */
 internal class World {
+    var expireOnTick = false
     val outbox = mutableListOf<Outgoing>()
     val watch = mutableListOf<Watched>()
     val calls = mutableListOf<String>()
@@ -457,6 +487,7 @@ internal class ModelDriverSession(private val world: World, val id: ByteArray, p
     override fun watchList() = world.watch.toList()
     override fun tick(now: Long): EngineStep<Effects> {
         world.calls += "tick $now"
+        if (world.expireOnTick) world.phase = Phase.Expired
         val unconfirmed = world.unconfirmOnTick?.let { listOf(it) }.orEmpty()
         world.unconfirmOnTick = null
         return EngineStep(next(), Effects(events = unconfirmed.map { "OrderingUnconfirmed" }, unconfirmed = unconfirmed))

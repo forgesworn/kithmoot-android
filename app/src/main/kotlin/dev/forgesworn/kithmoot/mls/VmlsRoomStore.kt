@@ -74,7 +74,7 @@ class VmlsRoomStore(private val storage: RoomStorage) {
      * forgotten meanwhile stays forgotten.
      */
     fun saveDriven(room: VmlsRoom): VmlsRoom? = update(room.persona, room.session) { stored ->
-        room.copy(knownOwnDevices = (stored.knownOwnDevices + room.members.values.filter { it.identity == room.persona }.associate { it.device to it.leaf }).entries.toList().takeLast(64).associate { it.toPair() }, invite = stored.invite, asked = stored.asked, prompted = stored.prompted, closing = laterClosing(stored.closing, room.closing))
+        room.copy(wordChecks = stored.wordChecks, knownOwnDevices = (stored.knownOwnDevices + room.members.values.filter { it.identity == room.persona }.associate { it.device to it.leaf }).entries.toList().takeLast(64).associate { it.toPair() }, invite = stored.invite, asked = stored.asked, prompted = stored.prompted, closing = laterClosing(stored.closing, room.closing))
     }
 
     /** A page action's closing is never undone by the driver's older copy. */
@@ -141,6 +141,17 @@ class VmlsRoomStore(private val storage: RoomStorage) {
     private fun jsonOf(room: VmlsRoom) = buildJsonObject {
         put("persona", room.persona); put("session", room.session); put("name", room.name); put("box", room.box)
         put("role", room.role.name); put("joined", room.joined)
+        if (room.wordChecks.isNotEmpty()) put("wordChecks", buildJsonObject {
+            room.wordChecks.forEach { (invitation, saved) ->
+                put(invitation, buildJsonObject {
+                    put("joining", saved.joining)
+                    put("joinHash", saved.joinHash)
+                    put("commitment", saved.commitment)
+                    put("expiresAt", saved.expiresAt)
+                    put("result", saved.result)
+                })
+            }
+        })
         room.keeperIdentity?.let { put("keeper", it) }
         if (room.knownOwnDevices.isNotEmpty()) put("knownOwnDevices", buildJsonObject { room.knownOwnDevices.forEach { (device, leaf) -> put(device, leaf) } })
         room.stop?.let { put("stop", it.code) }
@@ -159,6 +170,12 @@ class VmlsRoomStore(private val storage: RoomStorage) {
         keeperIdentity = o["keeper"]?.jsonPrimitive?.content,
         knownOwnDevices = o["knownOwnDevices"]?.jsonObject?.mapValues { it.value.jsonPrimitive.content }.orEmpty(),
         joined = o.getValue("joined").jsonPrimitive.content.toBooleanStrict(),
+        wordChecks = o["wordChecks"]?.jsonObject?.mapValues { (_, value) ->
+            val record = value.jsonObject
+            InvitationDecision(record.getValue("joining").jsonPrimitive.content.toBooleanStrict(),
+                record.text("joinHash"), record.text("commitment"), record.getValue("expiresAt").jsonPrimitive.long,
+                record.text("result"))
+        }.orEmpty(),
         stop = o["stop"]?.jsonPrimitive?.content?.let(RoomStop::parse),
         invite = o["invite"]?.jsonPrimitive?.content,
         asked = o.getValue("asked").jsonArray.map { it.jsonPrimitive.content }.toSet(),

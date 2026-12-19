@@ -71,6 +71,7 @@ import dev.forgesworn.kithmoot.relay.RelayAuthenticator
 import dev.forgesworn.kithmoot.relay.RelayAuthenticatorProvider
 import dev.forgesworn.kithmoot.relay.RelayPool
 import dev.forgesworn.kithmoot.storage.RoomStorageException
+import dev.forgesworn.kithmoot.storage.RoomStorage
 import dev.forgesworn.kithmoot.vmls.LeafBinding
 import dev.forgesworn.vmls.ffi.VmlsBindingRequest
 import dev.forgesworn.vmls.ffi.VmlsCredential
@@ -111,6 +112,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -162,7 +164,9 @@ class VmlsRuntime(
     private val random: SecureRandom = SecureRandom(),
     private val requestCarriers: ((List<String>, ParticipantSigner?) -> VmlsCarrier)? = null,
     private val invitationAccess: InvitationAccessPolicy = InvitationAccessPolicy.current(),
+    private val historyStorage: ((String, String) -> RoomStorage)? = null,
 ) : VmlsBoxes {
+    private val words = InvitationWordGate(store, now)
     @Volatile private var requestRelays: List<String> = emptyList()
     private val requests = VmlsRevocationChannel(vault,
         { relays, signer -> requestCarriers?.invoke(relays, signer) ?: carriers(relays) },
@@ -170,7 +174,9 @@ class VmlsRuntime(
     private val _revocationAsks = MutableStateFlow<List<VmlsRevocationAsk>>(emptyList())
     override val revocationAsks = _revocationAsks.asStateFlow()
     private val requestBooks = HashMap<String, RevocationBook>()
-    override fun requestDirectory(relays: List<String>) { requestRelays = relays.distinct().take(12) }
+    override fun requestDirectory(relays: List<String>) {
+        if (!invitationAccess.privateGroups) requestRelays = relays.distinct().take(12)
+    }
 
     private val _state = MutableStateFlow(VmlsBoxesState())
     override val state: StateFlow<VmlsBoxesState> = _state.asStateFlow()
@@ -232,7 +238,7 @@ class VmlsRuntime(
     private val engines = HashMap<String, Engine>()
 
     /** One driver per persona and box, its events gathered for the round that raised them. */
-    private class Driven(val routeId: String, val driver: SessionDriver<EngineSession>, val events: MutableList<Any>)
+    private class Driven(val routeId: String, val driver: SessionDriver<EngineSession>, val events: ReleasedRoomEvents)
     private val drivers = HashMap<String, Driven>()
 
     /** Each room as driven, seeded from its engine at first: members, epoch and commit flags are never stored. */
@@ -250,7 +256,7 @@ class VmlsRuntime(
     /** What each box last answered, by persona and box. */
     private val answered = HashMap<String, Boolean>()
 
-    /** Messages received while the app ran, by persona and session: not stored (P3-05 decides history). */
+    /** Live engine events used by the lab. Only display messages may enter local history. */
     private val received = HashMap<String, ArrayDeque<RoomSignal.Message>>()
 
     private fun cooling(scope: ConsentScope): Boolean = synchronized(this) { (denied[scope] ?: 0) > now() }
@@ -264,12 +270,32 @@ class VmlsRuntime(
 
     /** The account changed (§6.2): an ask still showing is withdrawn, not answered, so it is never shown to the next account. */
     override fun sessionEnded() {
+        words.clear()
         _revocationAsks.value = emptyList()
-        synchronized(this) { requestBooks.clear() }
+        synchronized(this) {
+            requestBooks.clear()
+            viewer = null
+            _rooms.value = emptyList()
+            chat.clear()
+            received.clear()
+            live.clear()
+        }
         synchronized(this) { waiting?.cancel(); keeperWaiting?.cancel(); invitationWaiting?.cancel(); adminInvitationWaiting?.cancel() }
     }
 
-    override fun open(persona: String?) = act(persona) { viewer = it; publishRooms(); refresh(it) }
+    override fun open(persona: String?) { startOpen(persona) }
+
+    /** Let a caller taking an immediate snapshot await this particular open. */
+    internal fun startOpen(persona: String?): Job = launchAction(persona) { current ->
+        synchronized(this) {
+            if (viewer != current) _rooms.value = emptyList()
+            viewer = current
+        }
+        // Refresh reads the vault's current witness status. Publishing first
+        // left the room and its transcript one open behind a hold or recovery.
+        refresh(current)
+        publishRooms()
+    }
 
     override suspend fun publicInvitationDetails(
         persona: String, home: String, routeId: String, current: () -> Boolean,
@@ -614,7 +640,18 @@ class VmlsRuntime(
             retain(persona)
             viewer = persona
             publishRooms()
-            if (persona == null || quiet.get()) return
+            if (persona == null) return
+            // A durable closing marker is also a local erasure request. Retry it
+            // even if network traffic is paused or the account has no engine.
+            val mine = store.rooms().filter { it.persona == persona }
+            val erased = mutableSetOf<String>()
+            for (room in mine.filter { it.closing != null }) {
+                try {
+                    eraseHistory(persona, room.session)
+                    erased += room.session
+                } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+            }
+            if (quiet.get()) return
             var engine = engine(persona)
             // A keeper that was confirmed and whose witness did not answer a check reads again, at most once a minute,
             // so its rooms resume on the next round once the witness answers (M1). Here, never inside a step.
@@ -622,9 +659,8 @@ class VmlsRuntime(
             // What the vault's gate said just now decides what the rooms may show (D1 R3).
             publishRooms()
             if (engine == null) return
-            val mine = store.rooms().filter { it.persona == persona }
-            // Left or closed: the session is dropped, then the room forgotten. A keeper's still revoking waits for its close.
-            for (room in mine.filter { it.closing == Closing.DROPPING }) {
+            // Do not drop the retry marker while local erasure is incomplete.
+            for (room in mine.filter { it.closing == Closing.DROPPING && it.session in erased }) {
                 try { dropped(engine, room) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
             }
             try { sweep(engine, persona) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
@@ -670,9 +706,7 @@ class VmlsRuntime(
      * store). The box must answer with VMLS for this phone's device.
      */
     suspend fun create(persona: String, box: String, name: String, invitationProfile: Boolean = false, adminProfile: Boolean = false): VmlsRoom = rounding.withLock {
-        require(!invitationProfile || !adminProfile) { "Select exactly one invitation profile." }
-        if (adminProfile) requireAdminInvitationPreview()
-        else if (invitationProfile) requireInvitationPreview()
+        val profile = invitationAccess.creationProfile(invitationProfile, adminProfile)
         check(!quiet.get()) { "Close the Tor-only room first: box traffic is paused while it is open." }
         val engine = engine(persona) ?: throw IllegalStateException("This account cannot hold a VMLS room yet.")
         val route = store.route(persona, box) ?: throw IllegalStateException("Pair with this box first.")
@@ -682,9 +716,11 @@ class VmlsRuntime(
         val request = binding(engine.device, box, at)
         var session: String? = null
         val pending = sessionCall {
-            if (adminProfile) prepareCreateAdminInvitationProfile(engine.sessions.platform, at.toULong(), request, installation)
-            else if (invitationProfile) prepareCreateInvitationProfile(engine.sessions.platform, at.toULong(), request, installation)
-            else prepareCreate(engine.sessions.platform, at.toULong(), request, installation)
+            when (profile) {
+                VmlsGroupProfile.INVITATION_ADMINS2 -> prepareCreateAdminInvitationProfile(engine.sessions.platform, at.toULong(), request, installation)
+                VmlsGroupProfile.INVITATION1 -> prepareCreateInvitationProfile(engine.sessions.platform, at.toULong(), request, installation)
+                VmlsGroupProfile.FULL_VMLS1 -> prepareCreate(engine.sessions.platform, at.toULong(), request, installation)
+            }
         }
         val created = pending.use {
             val sign = pending.request()
@@ -703,7 +739,7 @@ class VmlsRuntime(
             if (created is Hosted.Held) "Your box has not confirmed this account's vault yet. Try again shortly." else "This account's vault refused the new room.",
         )
         val id = session ?: throw IllegalStateException("The engine made no session.")
-        VmlsRoom(persona, id, name, box, if (invitationProfile || adminProfile) VmlsRole.GUEST else VmlsRole.KEEPER, joined = true, keeperIdentity = if (invitationProfile || adminProfile) null else persona).also { store.put(it) }
+        profile.createdRoom(persona, id, name, box).also { store.put(it) }
     }
 
     private val _invitationConsent = MutableStateFlow<InvitationConsent?>(null)
@@ -889,8 +925,37 @@ class VmlsRuntime(
     }
     override suspend fun createAdminInvitationRoom(persona: String, box: String, name: String): String = create(persona, box, name.trim(), adminProfile = true).also { publishRooms() }.session
 
+    override suspend fun beginAdminJoin(persona: String, home: String, routeId: String, current: () -> Boolean): String {
+        check(invitationAccess.privateGroups)
+        val details = publicInvitationDetails(persona, home, routeId, current)
+        check(current())
+        return words.begin(details, random)
+    }
+
+    override fun adminWordPrompt(persona: String, session: String) = words.prompt(persona, session)
+    override fun clearAdminWords() = words.clear()
+
+    override suspend fun answerAdminWords(persona: String, session: String, prompt: InvitationWordPrompt, heard: String?) = rounding.withLock {
+        check(invitationAccess.privateGroups && !quiet.get())
+        check(words.prompt(persona, session) === prompt)
+        val engine = engine(persona) ?: error("Vault unavailable.")
+        engine.host.step(persona, session.hexToBytes()) { s ->
+            check(s.inner.profile() == VmlsGroupProfile.INVITATION_ADMINS2)
+            if (prompt.snapshot.joining) check(s.phase() == Phase.PendingJoin)
+            else check(s.phase() == Phase.Active && s.inner.getCurrentAdminRolesV1().ownIsAdmin)
+            EngineStep(null, Unit)
+        }.released()
+        words.decide(persona, session, prompt, heard)
+    }
+
     override suspend fun issuePrivateAdminInvitation(persona: String, session: String, target: ExperimentalInvitationTarget): String = rounding.withLock {
         requireAdminInvitationPreview()
+        val code = if (invitationAccess.privateGroups) {
+            ManualJoinCode.parse(requireNotNull(target.joinCode) { "Ask the other device for its join code first." }).also {
+                require(it.target(target.expiresAt) == target) { "The device details changed." }
+                words.checkCapacity(persona, session)
+            }
+        } else null
         val engine = engine(persona) ?: error("Vault unavailable.")
         val pending = engine.host.step(persona, session.hexToBytes()) { s ->
             check(s.inner.profile() == VmlsGroupProfile.INVITATION_ADMINS2)
@@ -903,6 +968,7 @@ class VmlsRuntime(
             val signature = engine.join.signAdminInvitation(persona, request, adminInvitationPrompt)
             engine.host.step(persona, session.hexToBytes()) { s -> hostedStep(s.inner.completeAdminInvitation(now().toULong(), pending, request.operation, signature)) }.released()
             val auth = engine.host.step(persona, session.hexToBytes()) { s -> EngineStep(null, s.inner.issuedInvitation(request.context.invitationId, now().toULong())) }.released()
+            if (code != null) words.remember(persona, session, InvitationWords.hash(auth), code, false, target.expiresAt)
             Base64.getEncoder().encodeToString(auth)
         }
     }
@@ -933,28 +999,62 @@ class VmlsRuntime(
         InvitationDevelopmentPolicy.requireSingleHome(c.groupHome, c.joinerHome)
         require(c.joinerPersona.contentEquals(persona.hexToBytes()) && c.joinerDevice.contentEquals(engine.device.device.hexToBytes()) && c.joinerRz.contentEquals(engine.rz.hexToBytes()))
         check(store.route(persona, c.joinerHome.toHex()) != null) { "Pair and authorize this device at its leaf home first." }
+        val invitation = InvitationWords.hash(bytes)
+        val code = if (invitationAccess.privateGroups) words.bind(invitation, persona, c.joinerDevice.toHex(),
+            c.joinerRz.toHex(), c.joinerHome.toHex()) else null
         val id = engine.join.acceptAdminInvitation(engine.host, persona, binding(engine.device, c.joinerHome.toHex(), now()), bytes, trustedInviter.hexToBytes(), now()).released().toHex()
-        if (store.room(persona, id) == null) store.put(VmlsRoom(persona, id, name.trim(), c.groupHome.toHex(), VmlsRole.GUEST, joined = false, keeperIdentity = null))
+        val pending = VmlsRoom(persona, id, name.trim(), c.groupHome.toHex(), VmlsRole.GUEST, joined = false, keeperIdentity = null)
+        if (code != null) words.rememberJoin(pending, invitation, code, c.expiresAt.toLong())
+        else if (store.room(persona, id) == null) store.put(pending)
         publishRooms(); id
     }
-    override suspend fun exportPrivateAdminInvitationResponse(persona: String, session: String): String = rounding.withLock {
+    override suspend fun exportPrivateAdminInvitationResponse(persona: String, session: String, authorization: String?): String = rounding.withLock {
         requireAdminInvitationPreview()
         val engine = engine(persona) ?: error("Vault unavailable.")
         val out = engine.host.step(persona, session.hexToBytes()) { s ->
             check(s.inner.profile() == VmlsGroupProfile.INVITATION_ADMINS2)
             EngineStep(null, s.inner.invitationResponse(now().toULong())) }.released()
         InvitationDevelopmentPolicy.requirePrivateExport(out.destination)
+        if (words.requiresComparison(invitationAccess.privateGroups, persona, session)) {
+            val raw = decodePrivate(requireNotNull(authorization))
+            val c = inspectAdminInvitation(now().toULong(), raw, revokedCredentials(persona)).also(::checkAdminInvitationInspection).context
+            check(c.joinerPersona.toHex() == persona)
+            val invitation = InvitationWords.hash(raw)
+            val reply = InvitationWords.hash(out.envelope)
+            if (!words.confirmedRetry(persona, session, invitation, reply, joining = true)) {
+                words.afterReply(persona, session, invitation, c.inviterPersona.toHex(), reply, joining = true, reveal = null)
+            }
+        }
         Base64.getEncoder().encodeToString(out.envelope)
     }
-    override suspend fun importPrivateAdminInvitationResponse(persona: String, session: String, authorization: String, response: String): String = rounding.withLock {
+    override suspend fun importPrivateAdminInvitationResponse(persona: String, session: String, authorization: String, response: String, reveal: String?): String = rounding.withLock {
         adminInvitationCapability(persona, authorization, response) { engine, cap ->
             engine.host.step(persona, session.hexToBytes()) { s ->
                 check(s.inner.profile() == VmlsGroupProfile.INVITATION_ADMINS2)
                 hostedStep(s.inner.recordInvitationResponse(now().toULong(), cap)) }.released()
-            "Response accepted durably. Separately authorize package registration before member Add."
+            if (words.requiresComparison(invitationAccess.privateGroups, persona, session)) {
+                val raw = decodePrivate(authorization)
+                val c = inspectAdminInvitation(now().toULong(), raw, revokedCredentials(persona)).also(::checkAdminInvitationInspection).context
+                check(c.inviterPersona.toHex() == persona)
+                val invitation = InvitationWords.hash(raw)
+                val reply = InvitationWords.hash(decodePrivate(response))
+                if (words.confirmedRetry(persona, session, invitation, reply, joining = false)) {
+                    "These words were already confirmed. You can request registration."
+                } else {
+                    words.afterReply(persona, session, invitation, c.joinerPersona.toHex(),
+                        reply, joining = false, reveal = reveal)
+                    "Reply recorded. Compare safety words before requesting registration."
+                }
+            } else "Response accepted durably. Separately authorize package registration before member Add."
         }
     }
+    private fun requireAdminWords(persona: String, session: String, authorization: String, response: String) {
+        requireAdminInvitationPreview()
+        if (words.requiresComparison(invitationAccess.privateGroups, persona, session)) words.requireConfirmed(persona, session,
+            InvitationWords.hash(decodePrivate(authorization)), InvitationWords.hash(decodePrivate(response)))
+    }
     override suspend fun exportAdminInvitationRegistrationRequest(persona: String, session: String, authorization: String, response: String): String = rounding.withLock {
+        requireAdminWords(persona, session, authorization, response)
         adminInvitationCapability(persona, authorization, response) { engine, cap ->
             engine.host.step(persona, session.hexToBytes()) { s ->
                 check(s.inner.profile() == VmlsGroupProfile.INVITATION_ADMINS2)
@@ -966,6 +1066,7 @@ class VmlsRuntime(
         }
     }
     override suspend fun addPrivateAdminInvitationMember(persona: String, session: String, authorization: String, response: String, registrationReceipt: String): String = rounding.withLock {
+        requireAdminWords(persona, session, authorization, response)
         adminInvitationCapability(persona, authorization, response) { engine, cap ->
             val c = inspectAdminInvitation(now().toULong(), decodePrivate(authorization), revokedCredentials(persona)).also(::checkAdminInvitationInspection).context
             val info = cap.info()
@@ -1062,11 +1163,10 @@ class VmlsRuntime(
         }
         // Held after the engine took it: staged, and released with a later step once the witness confirms it,
         // so sending again would send it twice. Held before that: nothing was sent.
-        if (sent is Hosted.Held && ran) { synchronized(this) { said(persona, session, VmlsMessageView(true, persona, text, now())) }; publishRooms(); return@withLock }
-        if (sent is Hosted.Held) throw IllegalStateException("This room waits for your box to confirm this account's vault. Send it again shortly.")
-        if (sent !is Hosted.Released) throw IllegalStateException("This account's vault refused the message.")
-        synchronized(this) { said(persona, session, VmlsMessageView(true, persona, text, now())) }
-        apply(room, sent.value)
+        if (sent is Hosted.Held && !ran) throw IllegalStateException("This room waits for your box to confirm this account's vault. Send it again shortly.")
+        if (sent !is Hosted.Released && sent !is Hosted.Held) throw IllegalStateException("This account's vault refused the message.")
+        history(room, listOf(VmlsMessageView(true, persona, text, now())))
+        if (sent is Hosted.Released) apply(room, sent.value)
         publishRooms()
     }
 
@@ -1079,7 +1179,9 @@ class VmlsRuntime(
         val book = requests.entries(ctx)
         synchronized(this) { requestBooks[p] = book }
         publishRooms()
-        _state.update { it.copy(notice = "Request retained. Choose private Bothy delivery or a separate public relay action on VMLS boxes.") }
+        val notice = if (invitationAccess.privateGroups) "Request retained. Choose private delivery on Private groups and home."
+            else "Request retained. Choose private Bothy delivery or a separate public relay action on VMLS boxes."
+        _state.update { it.copy(notice = notice) }
     }
 
     private suspend fun prepareDeviceRequest(signer: ParticipantSigner, session: String, device: String): Pair<VaultContext, VmlsRevocationRequest> {
@@ -1110,6 +1212,7 @@ class VmlsRuntime(
     }
 
     internal suspend fun requestDevice(signer: ParticipantSigner, session: String, device: String) {
+        invitationAccess.requirePublicRelay()
         val (ctx, request) = prepareDeviceRequest(signer, session, device)
         val persona = signer.pubkey
         val sent = requests.send(ctx, signer, request, resend = true)
@@ -1248,6 +1351,7 @@ class VmlsRuntime(
         else "Private attempt is unconfirmed. Retry with the same encrypted request and permission. No public fallback was used."
     }
     override suspend fun sendPublicRequest(persona: String, signer: ParticipantSigner, key: String, revision: Long, current: () -> Boolean): String = withContext(begun(persona)) {
+        invitationAccess.requirePublicRelay()
         require(signer.pubkey == persona)
         val ctx = requestContext(persona); val live = workflowCurrent(ctx, current, currentCoroutineContext())
         check(live()); val entry = requests.entries(ctx).outbox[key] ?: error("Request no longer retained.")
@@ -1350,6 +1454,7 @@ class VmlsRuntime(
 
     override suspend fun checkPublicInbox(persona: String, signer: ParticipantSigner, mode: VmlsInboxMode, current: () -> Boolean): String =
         withContext(begun(persona)) {
+            invitationAccess.requirePublicRelay()
             acting.withLock {
                 check(signer.pubkey == persona && !quiet.get())
                 val ctx = vault.sessionContext(PRINCIPAL, persona)
@@ -1455,23 +1560,30 @@ class VmlsRuntime(
     /** Whose rooms [rooms] shows: the signed-in persona. */
     @Volatile private var viewer: String? = null
 
-    /** Each room's messages while the app ran, both ways, oldest first: not stored (P3-05 decides history). */
-    private val chat = HashMap<String, ArrayDeque<VmlsMessageView>>()
+    private val chat = HashMap<String, VmlsRoomHistory>()
 
-    /** Under the instance's lock. */
-    private fun said(persona: String, session: String, message: VmlsMessageView) {
-        val kept = chat.getOrPut(key(persona, session)) { ArrayDeque() }
-        kept.addLast(message)
-        if (kept.size > MAX_MESSAGES) kept.removeFirst()
+    /** Under rounding, after a released session read or an accepted message. */
+    private fun history(room: VmlsRoom, messages: List<VmlsMessageView> = emptyList()) {
+        val k = key(room.persona, room.session)
+        val current = synchronized(this) { chat[k] }
+        if (messages.isEmpty() && (current != null || historyStorage == null || !room.admin2)) return
+        val transcript = current ?: VmlsRoomHistory.forRoom(room, historyStorage)
+        transcript.append(messages)
+        synchronized(this) { if (viewer == room.persona || historyStorage == null || !room.admin2) chat[k] = transcript }
     }
 
     private fun publishRooms() {
         val persona = viewer ?: run { _rooms.value = emptyList(); return }
         val stored = try { store.rooms().filter { it.persona == persona } } catch (_: RoomStorageException) { return }
         val routes = try { store.routes().filter { it.persona == persona }.associateBy { it.box } } catch (_: RoomStorageException) { emptyMap() }
-        _rooms.value = synchronized(this) {
-            stored.map { kept ->
+        synchronized(this) {
+            if (viewer != persona) return
+            _rooms.value = stored.map { kept ->
                 val room = live[key(persona, kept.session)]?.copy(closing = kept.closing) ?: kept
+                val history = chat[key(persona, kept.session)]?.snapshot?.takeIf {
+                    kept.closing == null && (historyStorage == null ||
+                        (coordination[persona] == CoordinationStatus.Active && live.containsKey(key(persona, kept.session))))
+                }
                 val under = roomUnder(coordination[persona], stateOf(room))
                 val thisDevice = engines[persona]?.device?.device ?: ownDevices[persona]
                 VmlsRoomView(
@@ -1479,7 +1591,9 @@ class VmlsRuntime(
                     keeper = room.role == VmlsRole.KEEPER, state = under?.state ?: stateOf(room), reason = under?.reason ?: reasonOf(room),
                     members = room.members.values.sortedBy { it.leaf }.map { VmlsMemberView(it.leaf, it.identity, it.device, it.pending) },
                     invite = room.invite != null, canSend = room.canSend && under == null,
-                    messages = chat[key(persona, room.session)]?.toList().orEmpty(),
+                    messages = history?.messages.orEmpty(),
+                    historyMode = history?.mode ?: if (historyStorage != null && room.admin2) VmlsHistoryMode.LOCAL else VmlsHistoryMode.MEMORY,
+                    privateGroup = room.admin2,
                     removals = removalViews(persona, room),
                     held = heldNow(persona, room.session),
                     ownIdentity = persona, ownDevice = thisDevice,
@@ -1714,7 +1828,7 @@ class VmlsRuntime(
         val stored = store.room(persona, session) ?: return@withLock
         check(stored.role == VmlsRole.GUEST) { "The keeper closes the room instead." }
         store.update(persona, session) { it.copy(closing = Closing.DROPPING) }
-        synchronized(this) { live.remove(key(persona, session)) }
+        eraseHistory(persona, session)
         engine(persona)?.let { dropped(it, store.room(persona, session) ?: return@withLock) }
         publishRooms()
     }
@@ -1726,6 +1840,7 @@ class VmlsRuntime(
             // Forgetting revokes nothing: a keeper's guests would keep their grants at the box (D1 R1).
             check(stored.role != VmlsRole.KEEPER) { "A keeper closes its room, which revokes its guests' grants." }
             store.update(p, session) { it.copy(closing = Closing.DROPPING) }
+            eraseHistory(p, session)
             engine(p)?.let { dropped(it, store.room(p, session) ?: return@withLock) }
             publishRooms()
         }
@@ -1763,6 +1878,10 @@ class VmlsRuntime(
                 linksChanged.update { it + 1 }
                 publishRooms()
             }
+            // A failed local reset must not postpone the remote revocations.
+            // The dropping marker survives until a reset succeeds.
+            try { eraseHistory(persona, session) }
+            catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
             // Every guest grant this keeper issued at the box that has not lapsed by both the box's clock and the phone's: its members', its
             // pending joins' and any it removed earlier (a removed member's grant outlives its leaf).
             val boxNow = boxClock(route) ?: now()
@@ -1787,6 +1906,7 @@ class VmlsRuntime(
             )
             store.update(persona, session) { it.copy(closing = Closing.DROPPING) }
         }
+        eraseHistory(persona, session)
         dropped(engine, store.room(persona, session) ?: return@withLock)
         publishRooms()
     }
@@ -1810,14 +1930,20 @@ class VmlsRuntime(
         }
     }
 
-    private fun forgotten(persona: String, session: String) {
-        store.forget(persona, session)
-        invites.link(persona, session)?.let { invites.forget(persona, session) }
+    /** Called under rounding, after the closing marker is durable. */
+    private fun eraseHistory(persona: String, session: String) {
         synchronized(this) {
             live.remove(key(persona, session))
             received.remove(key(persona, session))
             chat.remove(key(persona, session))
         }
+        publishRooms()
+        historyStorage?.invoke(persona, session)?.reset()
+    }
+
+    private fun forgotten(persona: String, session: String) {
+        store.forget(persona, session)
+        invites.link(persona, session)?.let { invites.forget(persona, session) }
         publishRooms()
     }
 
@@ -1887,6 +2013,7 @@ class VmlsRuntime(
      * (a new link asks every device afresh).
      */
     suspend fun invite(persona: String, session: String, base: String, relays: List<String>): String = rounding.withLock {
+        invitationAccess.requirePublicRelay()
         // A held or fenced keeper offers no link: its guest would wait for a Welcome that cannot come (D1 R3).
         need(persona)?.let { throw IllegalStateException(it) }
         val room = room(persona, session) ?: throw IllegalStateException("This room is no longer kept on this phone.")
@@ -1917,7 +2044,7 @@ class VmlsRuntime(
     }
 
     override suspend fun serveInvites(persona: String?) {
-        if (persona == null) return
+        if (persona == null || invitationAccess.privateGroups) return
         // No relay is kept open while a Tor-only room is (C7): the subscriptions close and reopen after it.
         val quietNow = flow { while (true) { emit(quiet.get()); delay(QUIET_CHECK_MILLIS) } }.distinctUntilChanged()
         combine(linksChanged, quietNow) { _, isQuiet -> isQuiet }.collectLatest { isQuiet ->
@@ -2018,6 +2145,7 @@ class VmlsRuntime(
      * the rounds, which add it.
      */
     internal suspend fun admitting(signer: ParticipantSigner, ask: VmlsJoinAsk, approve: Boolean) {
+        invitationAccess.requirePublicRelay()
         val asked = synchronized(this) { asks.remove(ask.requestId).also { _joinAsk.value = asks.values.firstOrNull()?.ask } }
             ?: throw IllegalStateException("This request has lapsed.")
         try {
@@ -2195,6 +2323,7 @@ class VmlsRuntime(
      * as joining.
      */
     internal suspend fun joining(signer: ParticipantSigner, url: String, code: String): VmlsRoom {
+        invitationAccess.requirePublicRelay()
         val persona = signer.pubkey
         check(!quiet.get()) { "Close the Tor-only room first: box traffic is paused while it is open." }
         need(persona)?.let { throw IllegalStateException(it) }
@@ -2283,22 +2412,23 @@ class VmlsRuntime(
         val session = stored.session.hexToBytes()
         val driven = driver(engine, route)
         var room = synchronized(this) { live[key(persona, stored.session)] } ?: seed(engine, stored) ?: return
-        synchronized(driven.events) { driven.events.clear() }
         val round = try {
-            driven.driver.round(persona, session, now())
-        } catch (cancelled: CancellationException) {
-            synchronized(this) { live.remove(key(persona, stored.session)) }
-            throw cancelled
+            var due = false
+            val result = driven.events.collectRound(
+                run = { driven.driver.round(persona, session, now()) },
+                persist = { events ->
+                    val (saved, updateDue) = persistEvents(room, events)
+                    room = saved
+                    due = updateDue
+                },
+            )
+            if (due) room = update(room)
+            result
         } catch (fault: Exception) {
-            // Steps released before the fault raised events the room must still take (a message, a commit's
-            // outcome); the engine is then asked again, since what it holds is no longer known here.
-            val events = synchronized(driven.events) { driven.events.toList().also { driven.events.clear() } }
-            runCatching { apply(room, events) }
+            // Reread the authoritative phase on the next pass.
             synchronized(this) { live.remove(key(persona, stored.session)) }
             throw fault
         }
-        val events = synchronized(driven.events) { driven.events.toList().also { driven.events.clear() } }
-        room = apply(room, events)
         when (round) {
             is Round.Done -> {
                 // Welcome reports Joined and UpdateDue, but not MemberAdded for
@@ -2327,19 +2457,27 @@ class VmlsRuntime(
 
     /** Applies a step's events to [room], keeps its messages and runs its actions; saves it. */
     private suspend fun apply(room: VmlsRoom, events: List<Any>): VmlsRoom {
-        if (events.isEmpty()) return room
+        val (saved, due) = persistEvents(room, events)
+        return if (due) update(saved) else saved
+    }
+
+    private fun persistEvents(room: VmlsRoom, events: List<Any>): Pair<VmlsRoom, Boolean> {
+        if (events.isEmpty()) return room to false
         val applied = room.apply(events.map(::roomSignal), now())
-        if (applied.messages.isNotEmpty()) synchronized(this) {
-            val kept = received.getOrPut(key(room.persona, room.session)) { ArrayDeque() }
-            applied.messages.forEach { kept.addLast(it); if (kept.size > MAX_MESSAGES) kept.removeFirst() }
-            applied.messages.forEach { said(room.persona, room.session, VmlsMessageView(false, it.senderIdentity, String(it.body, Charsets.UTF_8), now())) }
+        if (applied.messages.isNotEmpty()) {
+            synchronized(this) {
+                val kept = received.getOrPut(key(room.persona, room.session)) { ArrayDeque() }
+                applied.messages.forEach { kept.addLast(it); if (kept.size > MAX_MESSAGES) kept.removeFirst() }
+            }
+            history(room, applied.messages.map {
+                VmlsMessageView(false, it.senderIdentity, String(it.body, Charsets.UTF_8), now())
+            })
         }
-        var next = save(applied.room)
+        val next = save(applied.room)
         // A keeper's members removed (by its Remove or another member's): their grants are revoked after the grace
         // (D1 R2). Noted once the room is saved; a mark that cannot be written is left to the room's close.
         if (room.role == VmlsRole.KEEPER) room.devicesGone(applied.room).forEach { runCatching { ledger.removed(room.box, it, now()) } }
-        if (RoomAction.StartUpdate in applied.actions) next = update(next)
-        return next
+        return next to (RoomAction.StartUpdate in applied.actions)
     }
 
     /** The engine's own Update, its binding renewed (decision 22: `UpdateDue`). */
@@ -2680,10 +2818,12 @@ class VmlsRuntime(
         val read = engine.host.step(room.persona, room.session.hexToBytes()) { s ->
             val phase = s.phase()
             val members = if (phase == Phase.PendingJoin) emptyList() else try { roomMembers(s.inner.members()) } catch (_: VmlsException) { emptyList() }
-            EngineStep(null, Triple(phase, s.epoch(), members))
+            val admin2 = invitationAccess.privateGroups && s.inner.profile() == VmlsGroupProfile.INVITATION_ADMINS2
+            EngineStep(null, room.seed(phase, s.epoch(), members).copy(admin2 = admin2))
         }
-        val (phase, epoch, members) = (read as? Hosted.Released)?.value ?: return null
-        return save(room.seed(phase, epoch, members))
+        val opened = (read as? Hosted.Released)?.value ?: return null
+        if (opened.joined && opened.closing == null) history(opened)
+        return save(opened)
     }
 
     /** Stores the driven [room], keeping what the consent gate wrote meanwhile; a room forgotten stays forgotten. */
@@ -2725,8 +2865,13 @@ class VmlsRuntime(
 
     private fun driver(engine: Engine, route: VmlsBoxRoute): Driven = synchronized(this) {
         drivers[key(route.persona, route.box)]?.takeIf { it.routeId == route.routeId } ?: run {
-            val events = mutableListOf<Any>()
-            val driver = SessionDriver(engine.host, client(engine, route), route.box.hexToBytes(), EngineCapabilities, events = { synchronized(events) { events.addAll(it) } })
+            val events = ReleasedRoomEvents()
+            val driver = SessionDriver(engine.host, client(engine, route), route.box.hexToBytes(), EngineCapabilities,
+                events = events::add, allowPendingJoin = { session, persona, id ->
+                    val localId = id.toHex()
+                    !words.requiresComparison(invitationAccess.privateGroups, persona, localId) ||
+                        session.inner.profile() != VmlsGroupProfile.INVITATION_ADMINS2 || words.allowsWelcome(persona, localId)
+                })
             Driven(route.routeId, driver, events).also { drivers[key(route.persona, route.box)] = it }
         }
     }
@@ -2912,8 +3057,12 @@ class VmlsRuntime(
     }
 
     private fun act(persona: String?, work: suspend (String) -> Unit) {
+        launchAction(persona, work)
+    }
+
+    private fun launchAction(persona: String?, work: suspend (String) -> Unit): Job {
         val begun = persona?.let(::begun) ?: EmptyCoroutineContext
-        scope.launch(begun) {
+        return scope.launch(begun) {
             acting.withLock {
                 // Asked in a session since ended: dropped before it asks for anything.
                 if (begun[VaultSession]?.context?.let(vault::isCurrent) == false) return@withLock

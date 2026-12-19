@@ -6,6 +6,10 @@ import dev.forgesworn.kithmoot.account.LocalSigner
 import dev.forgesworn.kithmoot.account.ParticipantSigner
 import dev.forgesworn.kithmoot.protocol.NostrEvent
 import dev.forgesworn.kithmoot.relay.Filter
+import dev.forgesworn.kithmoot.relay.RelayPool
+import dev.forgesworn.kithmoot.session.Fixtures
+import dev.forgesworn.kithmoot.session.decodeChatEvent
+import dev.forgesworn.kithmoot.session.encodeChatEvent
 import dev.forgesworn.kithmoot.support.FakeSocketFactory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -20,12 +24,14 @@ import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /** Runs the app's actual public invitation/request factories and RelayPool, replacing only OS sockets. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PublicVmlsCarriersTest {
     private val relay = "wss://keeper.example"
+    private val preview = InvitationAccessPolicy(false, "disabled", "nostr", false, false)
     private val identity = LocalSigner(ByteArray(32) { 7 })
     private fun policy(default: String) = AccountNetworkPolicy(default, { null }, {})
     private val directory = listOf(Filter(kinds = listOf(10050), authors = listOf(identity.pubkey), limit = 8))
@@ -40,11 +46,64 @@ class PublicVmlsCarriersTest {
         }
     }
 
+    @Test fun privateGroupsCannotUseTheOrdinaryRoomsRelay() = runTest {
+        val room = Fixtures.room()
+        val owner = Fixtures.primary(room, 1, 2)
+        for (default in listOf("nostr", "private-invitations")) {
+            for (saved in listOf(null, "nostr", "private-invitations")) {
+                var persisted = saved
+                val network = AccountNetworkPolicy(default, { persisted }, { persisted = it })
+                val selected = InvitationAccessPolicy(false, "admin2", default, false, false)
+                val sockets = FakeSocketFactory()
+                val signer = Signer(identity)
+                val factory = PublicVmlsCarriers(network, backgroundScope, selected, sockets)
+                fun blocked() {
+                    val count = sockets.opened.size
+                    assertFailsWith<IllegalStateException> { factory.invitations(listOf(relay)) }
+                    assertFailsWith<IllegalStateException> { factory.requests(listOf(relay), null) }
+                    assertFailsWith<IllegalStateException> { factory.requests(listOf(relay), signer) }
+                    assertEquals(count, sockets.opened.size)
+                    assertEquals(0, signer.authCalls)
+                }
+                blocked()
+                assertEquals(saved ?: default, persisted)
+                assertEquals((saved ?: default) == "nostr", network.allowsNostr)
+                if (!network.allowsNostr) {
+                    val held = RelayPool(listOf(relay), network.ordinarySockets(sockets), backgroundScope)
+                    try { held.start(); runCurrent(); assertTrue(sockets.opened.isEmpty()) } finally { held.stop() }
+                    network.set(AccountNetworkMode.NOSTR)
+                }
+                val pool = RelayPool(listOf(relay), network.ordinarySockets(sockets), backgroundScope)
+                try {
+                    pool.start(); runCurrent()
+                    val socket = sockets.opened.single()
+                    socket.open(); runCurrent()
+                    blocked()
+                    val event = encodeChatEvent("ordinary room", owner.participant, owner.credential,
+                        room.roomId, room.roomKey, owner.deviceSecretKey, 0)
+                    val sent = async { pool.publishConfirmed(event) }
+                    runCurrent()
+                    val wire = socket.publishedFrames().single().substringAfter("[\"EVENT\",").dropLast(1)
+                    val received = NostrEvent.fromJson(Json.parseToJsonElement(wire).jsonObject)
+                    assertEquals("ordinary room", decodeChatEvent(received, room.roomId, room.roomKey, 0)?.body)
+                    socket.deliverOk(received.id, true); runCurrent()
+                    assertTrue(sent.await())
+                    network.set(AccountNetworkMode.PRIVATE_INVITATIONS)
+                    assertTrue(socket.closedByPool)
+                    blocked()
+                    network.set(AccountNetworkMode.NOSTR)
+                    blocked()
+                    assertEquals(1, sockets.opened.size)
+                } finally { pool.stop() }
+            }
+        }
+    }
+
     @Test fun privateRequestCannotOpenAuthenticateSubscribeOrPublish() = runTest {
         val policy = policy("private-invitations")
         val sockets = FakeSocketFactory()
         val signer = Signer(identity)
-        val factory = PublicVmlsCarriers(policy, backgroundScope, sockets)
+        val factory = PublicVmlsCarriers(policy, backgroundScope, preview, sockets)
         for (create in listOf<() -> VmlsCarrier>({ factory.invitations(listOf(relay)) },
             { factory.requests(listOf(relay), null) }, { factory.requests(listOf(relay), signer) })) {
             val carrier = create()
@@ -64,7 +123,7 @@ class PublicVmlsCarriersTest {
         val policy = policy("private-invitations")
         val sockets = FakeSocketFactory()
         val signer = Signer(identity)
-        val factory = PublicVmlsCarriers(policy, backgroundScope, sockets)
+        val factory = PublicVmlsCarriers(policy, backgroundScope, preview, sockets)
         policy.set(AccountNetworkMode.NOSTR)
         val carrier = factory.requests(listOf(relay), signer)
         try {
@@ -88,7 +147,7 @@ class PublicVmlsCarriersTest {
     @Test fun invitationCarrierPublishesOnlyUnderItsOriginalNostrGeneration() = runTest {
         val policy = policy("nostr")
         val sockets = FakeSocketFactory()
-        val factory = PublicVmlsCarriers(policy, backgroundScope, sockets)
+        val factory = PublicVmlsCarriers(policy, backgroundScope, preview, sockets)
         val carrier = factory.invitations(listOf(relay))
         try {
             runCurrent(); val socket = sockets.opened.single(); socket.open(); runCurrent()
@@ -117,7 +176,7 @@ class PublicVmlsCarriersTest {
         val sockets = FakeSocketFactory()
         val releaseSigner = CompletableDeferred<Unit>()
         val signer = Signer(identity, releaseSigner)
-        val factory = PublicVmlsCarriers(policy, backgroundScope, sockets)
+        val factory = PublicVmlsCarriers(policy, backgroundScope, preview, sockets)
         val carrier = factory.requests(listOf(relay), signer)
         try {
             val reader = backgroundScope.launch { carrier.subscribe(directory).collect {} }

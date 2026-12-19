@@ -13,7 +13,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import dev.forgesworn.kithmoot.mls.InvitationQrScan
+import dev.forgesworn.kithmoot.mls.PrivateGroupTransfer
 import dev.forgesworn.kithmoot.mls.invitationQrFrames
 import dev.forgesworn.kithmoot.ui.qr.QrCode
 import dev.forgesworn.kithmoot.ui.qr.QrScanner
@@ -21,10 +21,10 @@ import kotlinx.coroutines.delay
 
 /** The caller still obtains consent and validates every scanned value. */
 @Composable
-internal fun AdminTransferCodes(value: String, invitation: String?, enabled: Boolean, canScan: Boolean, receive: (String) -> Unit) {
-    val label = if (invitation == null) "invitation" else "response"
-    var showing by remember(value, invitation, enabled) { mutableStateOf<Boolean?>(null) }
-    var problem by remember(value, invitation, enabled, canScan) { mutableStateOf<String?>(null) }
+internal fun AdminTransferCodes(value: String, invitation: String?, enabled: Boolean, canScan: Boolean, kind: PrivateGroupTransfer.Kind? = null, receive: (String) -> Unit) {
+    val label = if (kind == PrivateGroupTransfer.Kind.JOIN) "join" else if (invitation == null) "invitation" else "response"
+    var showing by remember(kind, value, invitation, enabled) { mutableStateOf<Boolean?>(null) }
+    var problem by remember(kind, value, invitation, enabled, canScan) { mutableStateOf<String?>(null) }
     Row {
         TextButton({
             problem = null
@@ -49,8 +49,11 @@ internal fun AdminTransferCodes(value: String, invitation: String?, enabled: Boo
                 Text("Private $label", style = MaterialTheme.typography.titleLarge)
                 Text("Check the other person and device in person. Keep both screens private. A scan alone cannot confirm identity.")
                 if (display) {
-                    val frames = remember(value, invitation) {
-                        runCatching { invitationQrFrames(value, invitation) }.getOrNull()
+                    val frames = remember(kind, value, invitation) {
+                        runCatching {
+                            if (kind == null) invitationQrFrames(value, invitation)
+                            else PrivateGroupTransfer.frames(kind, value, invitation)
+                        }.getOrNull()
                     }
                     if (frames == null) Text("Check the private bytes. This transfer may be too large for codes.")
                     else {
@@ -70,13 +73,13 @@ internal fun AdminTransferCodes(value: String, invitation: String?, enabled: Boo
                         }
                     }
                 } else {
-                    val scan = remember(invitation) { runCatching { InvitationQrScan(invitation) }.getOrNull() }
+                    val scan = remember(kind, invitation) { runCatching { PrivateGroupTransfer.Scan(kind, invitation) }.getOrNull() }
                     if (scan == null) Text("Check the original invitation before scanning.")
                     else {
                         DisposableEffect(scan) { onDispose { scan.close() } }
                         var progress by remember { mutableStateOf("Point the camera at the other screen.") }
                         Text(progress)
-                        QrScanner(accept = { it.startsWith("VMI2:") }, continuous = true,
+                        QrScanner(accept = { it.startsWith("VMI2:") || (kind != null && it.startsWith("PG1:")) }, continuous = true,
                             prompt = "Use your camera to read this private $label on this device.",
                             onDecoded = { text ->
                                 if (showing == false && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {

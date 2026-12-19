@@ -19,11 +19,16 @@ import dev.forgesworn.kithmoot.storage.EncryptedRoomStorage
 fun vmlsBoxes(context: Context): VmlsBoxes? {
     val app = context.applicationContext as KithMootApplication
     val core = EngineCore.of(app)
-    val publicCarriers = PublicVmlsCarriers(app.accountNetwork, core.scope)
+    val access = InvitationAccessPolicy.current()
+    val publicCarriers = PublicVmlsCarriers(app.accountNetwork, core.scope, access)
     return VmlsRuntime(
         vault = core.vault,
         link = app.linkEngine,
         store = VmlsRoomStore(EncryptedRoomStorage(app, "kithmoot.vmls-rooms.v1", 1024 * 1024)),
+        invitationAccess = access,
+        historyStorage = if (access.privateGroups) {
+            { persona, session -> localRoomHistory(app, persona, session) }
+        } else null,
         ledger = VmlsGrantLedger(EncryptedRoomStorage(app, "kithmoot.vmls-grants.v1", 1024 * 1024)),
         invites = VmlsInviteStore(EncryptedRoomStorage(app, "kithmoot.vmls-links.v1", 256 * 1024)),
         carriers = publicCarriers::invitations,
@@ -38,12 +43,20 @@ fun vmlsBoxes(context: Context): VmlsBoxes? {
     )
 }
 
+/** Dedicated Android Keystore key, authenticated context and no-backup file per account and room. */
+internal fun localRoomHistory(context: Context, persona: String, session: String): EncryptedRoomStorage {
+    val alias = VmlsRoomHistory.alias(persona, session)
+    return EncryptedRoomStorage(context, alias, VmlsRoomHistory.MAX_ENCODING, alias.encodeToByteArray())
+}
+
 /** Both public invitation and directory/DM carriers obey the installation network choice.
  * Capture permission per new carrier, so retained pools cannot survive a mode round trip.
  * Private Link transports and the account's NIP-46 signer are composed elsewhere. */
 internal class PublicVmlsCarriers(private val policy: AccountNetworkPolicy, private val scope: CoroutineScope,
-    private val sockets: RelaySocketFactory = OkHttpRelaySockets()) {
+    private val access: InvitationAccessPolicy, private val sockets: RelaySocketFactory = OkHttpRelaySockets()) {
     fun invitations(relays: List<String>): VmlsCarrier = requests(relays, null)
-    fun requests(relays: List<String>, signer: ParticipantSigner?): VmlsCarrier =
-        RelayCarrier(relays, scope, signer, policy.ordinarySockets(sockets))
+    fun requests(relays: List<String>, signer: ParticipantSigner?): VmlsCarrier {
+        access.requirePublicRelay()
+        return RelayCarrier(relays, scope, signer, policy.ordinarySockets(sockets))
+    }
 }

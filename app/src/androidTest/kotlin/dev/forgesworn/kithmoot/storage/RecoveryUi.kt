@@ -43,6 +43,30 @@ internal class RecoveryUi(
         }
     }
 
+    // The previous debug test APK raises the same alignment warning on each
+    // launch. A second UiAutomation client would interrupt the active test.
+    // Acknowledge only this old test package's warning for this one launch.
+    private var pendingOldWarning = InstrumentationRegistry.getArguments()
+        .getString("previousTesterWarning") == "true"
+
+    private fun acknowledgeOldWarning() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        check(app.packageName == "dev.forgesworn.kithmoot.mlstest")
+        check(app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode == 279L)
+        val dialog = nodes()
+        if (dialog.any { it.packageName?.toString() != "android" }) return
+        val text = dialog.joinToString(" ") { it.text?.toString().orEmpty() }
+        if (!listOf("16 KB", "debuggable", "lib/arm64-v8a/libjnidispatch.so: RELRO segment not aligned",
+                "libvmls_ffi.so", "Don't show again").all { it in text }) return
+        val ok = dialog.singleOrNull { it.text?.toString() == "OK" && it.isClickable &&
+            it.isVisibleToUser && it.isEnabled && it.className?.toString() == "android.widget.Button" } ?: return
+        if (ok.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            pendingOldWarning = false
+            InstrumentationRegistry.getInstrumentation().sendStatus(0,
+                Bundle().apply { putString("stream", "Previous tester 16 KB notice acknowledged once\n") })
+        }
+    }
+
     /**
      * The first room opened asks about notifications (see KithMootApp), and
      * on a fresh install or after a restart it can be up whatever the test is
@@ -50,6 +74,7 @@ internal class RecoveryUi(
      * Declined as a person would. Always false, so the wait goes on.
      */
     private fun declineNotificationAsk(): Boolean {
+        if (pendingOldWarning) acknowledgeOldWarning()
         // A hosted emulator can show an unrelated Pixel Launcher ANR over
         // our resumed Activity. Close only that exact framework-owned dialog
         // on an emulator. A KithMoot ANR/crash remains visible and fails.

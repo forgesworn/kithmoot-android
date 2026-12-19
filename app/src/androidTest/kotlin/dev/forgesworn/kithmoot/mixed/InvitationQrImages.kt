@@ -36,9 +36,15 @@ internal fun JsonObject.invitationFromScreen(): String {
     }
 }
 
-internal fun responseScreens(invitation: String, response: String): JsonObject = buildJsonObject {
-    put("responseScreens", buildJsonArray {
-        for (text in invitationQrFrames(response, invitation)) {
+internal fun responseScreens(invitation: String, response: String) =
+    renderScreens("responseScreens", invitationQrFrames(response, invitation))
+
+internal fun invitationScreens(invitation: String) =
+    renderScreens("invitationScreens", invitationQrFrames(invitation))
+
+private fun renderScreens(key: String, frames: List<String>): JsonObject = buildJsonObject {
+    put(key, buildJsonArray {
+        for (text in frames) {
             val image = requireNotNull(encodeQrBitmap(text, 512))
             try {
                 val out = ByteArrayOutputStream()
