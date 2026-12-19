@@ -48,6 +48,9 @@ class WebRtcPeerConnection(
 ) : PeerConnectionHandle {
 
     private val lifetime = NativePeerLifetime(connection)
+    internal var fleetwing: Fleetwing? = null
+    private var installedSlots = 0
+    private var boundMids: List<String?>? = null
 
     private fun <T> readNative(fallback: T, action: () -> T): T =
         runCatching { lifetime.use(action) }.getOrDefault(fallback)
@@ -78,8 +81,25 @@ class WebRtcPeerConnection(
     }
 
     override suspend fun setRemoteDescription(sdp: SdpData) {
+        val mids = if (fleetwing == null) emptyList() else sdpMids(sdp.sdp).also {
+            require(boundMids == null || boundMids == it) { "Fleetwing slot identifiers changed" }
+        }
         val description = SessionDescription(SessionDescription.Type.fromCanonicalForm(sdp.type), sdp.sdp)
         awaitSet { observer -> lifetime.use { connection.setRemoteDescription(observer, description) } }
+        fleetwing?.let { cipher ->
+            lifetime.use {
+                val slots = connection.transceivers
+                check(slots.size == SLOT_ORDER.size && slots.map { it.mid } == mids)
+                boundMids = mids
+                if (installedSlots == 0) {
+                    for ((index, mid) in mids.withIndex()) {
+                        cipher.install(index, slots.single { it.mid == mid })
+                        installedSlots++
+                    }
+                }
+                check(installedSlots == SLOT_ORDER.size)
+            }
+        }
         onDescriptionApplied()
     }
 
@@ -105,13 +125,17 @@ class WebRtcPeerConnection(
         // A single stream id for everything this device sends, exactly as the
         // add-a-track path uses, so a receiver can still tell one device's
         // media from another's.
-        connection.addTransceiver(
+        val slot = connection.addTransceiver(
             type,
             RtpTransceiver.RtpTransceiverInit(
                 RtpTransceiver.RtpTransceiverDirection.SEND_RECV,
                 listOf(STREAM_ID),
             ),
         )
+        fleetwing?.let { cipher ->
+            cipher.install(installedSlots, checkNotNull(slot))
+            installedSlots++
+        }
         Unit
     }
 

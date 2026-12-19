@@ -154,7 +154,11 @@ data class SignalBody(
      * closed-shape check in [unwrapSignal] sees every key the sender wrote.
      */
     val relayTest: JsonObject? = null,
+    val fleetwing: String? = null,
+    val fleetwingGrant: String? = null,
 ) {
+    override fun toString() = "SignalBody(type=$type, encryptedMedia=" + (fleetwing != null) + ")"
+
     fun toJson(): JsonObject = buildJsonObject {
         put("type", type)
         put("roomId", roomId)
@@ -173,9 +177,16 @@ data class SignalBody(
         if (slots != null) put("slots", buildJsonObject { for ((mid, role) in slots) put(mid, role) })
         if (rx != null) put("rx", buildJsonObject { for ((role, state) in rx) put(role, state) })
         if (relayTest != null) put("relayTest", relayTest)
+        if (fleetwing != null) put("fleetwing", fleetwing)
+        if (fleetwingGrant != null) put("fleetwingGrant", fleetwingGrant)
     }
 
     companion object {
+        private val binding = Regex("fleetwing-signed-v1/[0-9a-f]{32}/[0-9]{1,16}/[0-9a-f]{32}/[0-9a-f]{32}")
+        private val grant = Regex("[0-9a-f]{704}")
+        private val connection = Regex("[0-9a-f]{16}")
+        private fun JsonObject.string(key: String) = get(key)?.jsonPrimitive?.also { require(it.isString) }?.content
+
         fun fromJson(json: JsonObject): SignalBody = SignalBody(
             type = json.getValue("type").jsonPrimitive.content,
             roomId = json.getValue("roomId").jsonPrimitive.content,
@@ -194,12 +205,24 @@ data class SignalBody(
             slots = (json["slots"] as? JsonObject)?.mapValues { it.value.jsonPrimitive.content },
             rx = (json["rx"] as? JsonObject)?.mapValues { it.value.jsonPrimitive.content },
             relayTest = json["relayTest"] as? JsonObject,
-        )
+            fleetwing = json.string("fleetwing"),
+            fleetwingGrant = json.string("fleetwingGrant"),
+        ).also { body ->
+            if (body.fleetwing == null) require(body.fleetwingGrant == null)
+            else {
+                require(binding.matches(body.fleetwing) && connection.matches(json.string("conn").orEmpty()))
+                require(json.getValue("gen").jsonPrimitive.let { !it.isString && it.long > 0 })
+                if (body.type == "offer" || body.type == "answer") require(grant.matches(body.fleetwingGrant.orEmpty()))
+                else require(body.fleetwingGrant == null)
+            }
+        }
     }
 }
 
 /** Both halves of a wrap: the signed inner event, and the wrap that carries it. */
-data class WrappedSignal(val inner: NostrEvent, val wrap: NostrEvent)
+data class WrappedSignal(val inner: NostrEvent, val wrap: NostrEvent) {
+    override fun toString() = "WrappedSignal(redacted)"
+}
 
 /** A signal that came back out of a wrap, with the sender it was signed by
  *  and the sender's own signed time (the inner event's `created_at`). */

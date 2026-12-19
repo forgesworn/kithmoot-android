@@ -149,6 +149,7 @@ fun SettingsScreen(
     onPublicProfiles: (Boolean) -> Unit = {},
     onAccountNetworkMode: (dev.forgesworn.kithmoot.account.AccountNetworkMode) -> Unit = {},
     onHideIpOnCalls: (Boolean) -> Unit = {},
+    onRequireFleetwing: (Boolean) -> Unit = {},
     onPrioritiseSpeech: (Boolean) -> Unit = {},
     onSendDeliveryReceipts: (Boolean) -> Unit = {},
     /** Unblocks somebody blocked on this phone (Settings › Privacy). */
@@ -269,6 +270,7 @@ fun SettingsScreen(
                 dev.forgesworn.kithmoot.ui.room.WhereFilesGo(state.files, fileChoiceActions, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
             SettingsPage.CALLS -> CallsPage(callPath, state.hideIpOnCalls, onHideIpOnCalls,
+                requireFleetwing = state.requireFleetwing, onRequireFleetwing = onRequireFleetwing,
                 prioritiseSpeech = state.prioritiseSpeech, onPrioritiseSpeech = onPrioritiseSpeech,
                 publicShown = publicCallRelays != null, nodeSummary = nodeSummary, onOpen = { go(it) })
             SettingsPage.MICROPHONE, SettingsPage.BACKGROUND_NOISE -> MicrophonePage(shown == target, callUsesMicrophone)

@@ -38,6 +38,8 @@ jobs:
           scripts/fetch-spry-relay.sh build/spry-relay-android.tar.gz
           python3 scripts/prepare-spry-relay.py build/spry-relay-android.tar.gz
           python3 scripts/prepare-mesh-radio.py
+          bash scripts/ci-fleetwing.sh
+          python3 scripts/prepare-webrtc-android.py
       - name: Compile and run the fatal BUSY caller completion regression in both variants
         run: >-
           ./gradlew :app:testDebugUnitTest

@@ -29,3 +29,4 @@ node_modules/
 captures/
 
 .local/
+/fleetwing/target/

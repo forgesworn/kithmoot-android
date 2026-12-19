@@ -8,6 +8,15 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
+val buildFleetwing by tasks.registering(Exec::class) {
+    inputs.files(rootProject.fileTree("fleetwing") { exclude("target/**") },
+        rootProject.fileTree("third-party/webrtc/include"), rootProject.file("third-party/webrtc/android.json"),
+        rootProject.file("scripts/build-fleetwing.sh"), rootProject.file("scripts/fleetwing-licences.py"))
+    outputs.dir(layout.buildDirectory.dir("fleetwing/assets"))
+    outputs.dir(layout.buildDirectory.dir("fleetwing/jniLibs"))
+    commandLine("bash", rootProject.file("scripts/build-fleetwing.sh"))
+}
+
 val webrtcArchive = layout.buildDirectory.file("webrtc/kithmoot-webrtc.aar")
 val verifyWebrtcPrepared by tasks.registering(Exec::class) {
     inputs.files(webrtcArchive, rootProject.file("third-party/webrtc/android.json"),
@@ -139,8 +148,8 @@ android {
         minSdk = 33
         targetSdk = 35
         // Remain newer than the 0.6.3 rendezvous candidate (code 26).
-        versionCode = 280
-        versionName = "0.6.257"
+        versionCode = 281
+        versionName = "0.6.258"
 
         buildConfigField("String", "ACCOUNT_NETWORK_DEFAULT", "\"$accountNetworkDefault\"")
         buildConfigField("String", "INVITATION_PROFILE", "\"$invitationProfile\"")
@@ -235,6 +244,8 @@ android {
     // CI checks that the release APK has the library, for arm64 only.
     sourceSets.getByName("main").java.srcDir(vmlsFfiDirectory.map { it.dir("kotlin") })
     sourceSets.getByName("main").jniLibs.srcDir(vmlsFfiDirectory.map { it.dir("jniLibs") })
+    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("fleetwing/assets"))
+    sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("fleetwing/jniLibs"))
     sourceSets.getByName("main").jniLibs.srcDir(spryRelayDirectory.map { it.dir("jniLibs") })
 
     packaging {
@@ -283,7 +294,7 @@ tasks.named("preBuild") {
     dependsOn(verifyRoomBoard)
     dependsOn(verifyLinkBridgePrepared)
     dependsOn(verifySpryRelayPrepared)
-    dependsOn(verifyWebrtcPrepared)
+    dependsOn(verifyWebrtcPrepared, buildFleetwing)
 }
 
 // Every build needs the VMLS engine bundle, release as well as debug.

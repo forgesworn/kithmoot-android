@@ -7,6 +7,7 @@ import dev.forgesworn.kithmoot.protocol.TrackRef
 import dev.forgesworn.kithmoot.session.CALL_PROFILE_2
 import dev.forgesworn.kithmoot.session.CALL_PROFILE_2_ENABLED
 import dev.forgesworn.kithmoot.session.Roles
+import dev.forgesworn.kithmoot.session.RoomEpochState
 import dev.forgesworn.kithmoot.session.RoomSession
 import dev.forgesworn.kithmoot.media.broadcast.ProgrammeEncoder
 import dev.forgesworn.kithmoot.media.recording.CallAudioCapture
@@ -25,6 +26,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
@@ -137,6 +139,9 @@ class WebRtcEngine(
 ) {
 
     init {
+        if (session.requireFleetwing) {
+            try { FleetwingNative } catch (_: LinkageError) { error("Fleetwing is unavailable on this device") }
+        }
         session.nodeRoom?.let { record -> requireNotNull(nodeLease) { "Node calls require a managed login" }.assertConfiguration(record, session.identity.devicePubkey, iceServers, relayOnly) }
         require(nodeLease == null || session.nodeRoom != null)
     }
@@ -240,6 +245,10 @@ class WebRtcEngine(
     val eglBase: EglBase = EglBase.create()
 
     private val factory: PeerConnectionFactory
+    private val fleetwingCodecs: FleetwingCodecs?
+    private val _fleetwingNotice = MutableStateFlow<String?>(null)
+    internal val fleetwingNotice = _fleetwingNotice.asStateFlow()
+    internal fun fleetwingCounts(send: Boolean) = links.values().mapNotNull { it.cipher?.counters(send) }
 
     /**
      * The audio stack's own native object.
@@ -405,6 +414,14 @@ class WebRtcEngine(
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
             .createPeerConnectionFactory()
+        fleetwingCodecs = if (session.requireFleetwing) try {
+            FleetwingCodecs(factory)
+        } catch (failure: Exception) {
+            factory.dispose()
+            audioDevice.release()
+            eglBase.release()
+            throw failure
+        } else null
         localMedia = LocalMedia(context.applicationContext, factory, eglBase, playbackAudio)
     }
 
@@ -457,7 +474,7 @@ class WebRtcEngine(
 
     fun setCallActive(active: Boolean, soundOff: Boolean = false) {
         synchronized(lock) { setOutput(active, soundOff) }
-        if (active) engineScope.launch(MediaDispatcher) { reconcileRoster(session.remoteDevices.value) } else stop()
+        if (active) engineScope.launch(MediaDispatcher) { reconcileRoster() } else stop()
     }
 
     internal fun listenHere() = synchronized(lock) {
@@ -624,7 +641,8 @@ class WebRtcEngine(
         // device that joins, leaves or lapses is reconciled here rather than
         // being handled as an event.
         engineScope.launch(MediaDispatcher) {
-            session.remoteDevices.collect { reconcileRoster(it) }
+            session.mediaRoster.combine(session.epochState) { roster, epoch -> roster to epoch }
+                .collect { reconcileRoster() }
         }
         engineScope.launch(MediaDispatcher) {
             session.signals.collect { signal ->
@@ -669,6 +687,7 @@ class WebRtcEngine(
                 }
                 val sampling = synchronized(lock) { if (callActive) links.values() else emptyList() }
                 for (link in sampling) runCatching { link.sampleHealth() }
+                updateFleetwingNotice()
             }
         }
     }
@@ -828,6 +847,7 @@ class WebRtcEngine(
     }
 
     private fun closeLinks() {
+        _fleetwingNotice.value = null
         val closing = synchronized(lock) { links.clear() }
         retiring.clear()
         for (link in closing) runCatching { link.close() }
@@ -837,9 +857,22 @@ class WebRtcEngine(
 
     // Activation and the roster watcher both open links. A lease can
     // expire during either. Keep the watcher alive for the next roster.
-    private fun reconcileRoster(devices: Set<String>) {
+    private fun updateFleetwingNotice() {
+        _fleetwingNotice.value = when {
+            !callActive -> null
+            session.mediaRoster.value.mismatch -> "Some devices cannot exchange media. Match Fleetwing settings and reopen the room."
+            !session.requireFleetwing -> null
+            fleetwingCounts(false).any { counters -> counters.any { it > 0 } } -> "Fleetwing · Received signed media"
+            else -> "Fleetwing · Waiting for signed media"
+        }
+    }
+
+    private fun bindings() = session.mediaRoster.value.bindings((session.epochState.value as? RoomEpochState.Active)?.epoch)
+
+    private fun reconcileRoster() {
         try {
-            reconcile(devices)
+            reconcile()
+            updateFleetwingNotice()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -852,10 +885,15 @@ class WebRtcEngine(
      * closed after it, because a close waits for the signalling thread, and
      * the signalling thread must never find this lock held while it waits.
      */
-    private fun reconcile(devices: Set<String>) {
+    private fun reconcile() {
+        // Retire mismatches before opening anything. A failed replacement must
+        // never leave the old attendance or epoch sending in the background.
         val closing = synchronized(lock) {
             if (!callActive) return
-            links.reconcile(lock, devices) { openLink(it) }
+            val wanted = bindings()
+            links.snapshot().filter { (device, peer) ->
+                device !in wanted || peer.cipher?.binding != wanted[device]
+            }.onEach { (device, _) -> links.remove(device) }
         }
         for ((device, link) in closing) {
             // The one thing a dropped call's log has to say: the device left
@@ -865,6 +903,12 @@ class WebRtcEngine(
             retiring.remove(device)
             _connections.update { it - device }
             _remoteTracks.update { current -> current.filterNot { it.device == device } }
+        }
+        synchronized(lock) {
+            if (!callActive) return
+            for (device in bindings().keys - links.devices) {
+                links.put(device, openLink(device))
+            }
         }
         applyRung()
     }
@@ -882,22 +926,32 @@ class WebRtcEngine(
      */
     private fun rebuildLink(device: String, gen: Long, open: Boolean, graceMillis: Long = 20_000, expected: ManagedLink? = null) {
         val connected = _connections.value[device] == "connected"
-        val old = synchronized(lock) {
+        val (old, replacement) = synchronized(lock) {
             val current = links[device]
             if (!callActive || current == null || expected != null && current !== expected) return
-            links.remove(device)
+            if (!current.currentBinding()) return
             current.legacyRecovery.replaced()
-            links.put(device, openLink(device, gen, open, profileTwo = current.profileTwo, legacyRecovery = current.legacyRecovery))
-            current
+            val next = openLink(device, gen, open, profileTwo = current.profileTwo, legacyRecovery = current.legacyRecovery, binding = current.cipher?.binding)
+            links.put(device, next)
+            current to next
         }
-        // Outside the lock: see `reconcile`. The old link's callbacks are
-        // already ignored, because it is no longer the device's current link.
-        val replacement = links[device]
-        if (nodeLease != null && replacement != null) {
+        retireLink(device, old, replacement, connected, graceMillis)
+    }
+
+    private fun retireLink(device: String, old: ManagedLink, replacement: ManagedLink, connected: Boolean, graceMillis: Long) {
+        // A rejoin, another rebuild or stop can overtake signalling retirement.
+        // Only the exact pair we swapped may share a media grace period.
+        if (nodeLease != null) {
             old.link.retire()
-            retiring.replace(device, old, replacement, connected, minOf(graceMillis, old.remainingNodeMillis()))
-        } else runCatching { old.close() }
-        if (!retiring.owns(device, old)) _remoteTracks.update { current -> current.filterNot { it.device == device } }
+            retiring.replace(device, old, replacement, connected, minOf(graceMillis, old.remainingNodeMillis())) { previous, next ->
+                callActive && links.isCurrent(device, next) &&
+                    previous.cipher?.binding == next.cipher?.binding && next.currentBinding()
+            }
+        } else {
+            val received = old.receivedTracks()
+            runCatching { old.close() }
+            _remoteTracks.update { tracks -> tracks.filterNot { track -> received.any { it === track.track } } }
+        }
     }
 
     /**
@@ -924,20 +978,12 @@ class WebRtcEngine(
             // Only the device's current link may be replaced this way: an old
             // one finishing a signal after a rebuild has nothing to replace.
             if (!callActive || !links.isCurrent(device, stale)) return
-            links.remove(device)
+            if (!stale.currentBinding()) return
             stale.legacyRecovery.replaced()
-            openLink(device, profileTwo = stale.profileTwo, legacyRecovery = stale.legacyRecovery).also { links.put(device, it) }
+            openLink(device, profileTwo = stale.profileTwo, legacyRecovery = stale.legacyRecovery, binding = stale.cipher?.binding).also { links.put(device, it) }
         }
         Log.i("KithMootMedia", "peer=${device.take(8)} replaced: the far end started a new session")
-        // Outside the lock: see `reconcile`.
-        if (nodeLease != null) {
-            // A node renewal can arrive over profile 1 too. Retire its
-            // signalling immediately, but keep authenticated media while the
-            // new SDP/ICE session connects, within the old login's deadline.
-            stale.link.retire()
-            retiring.replace(device, stale, fresh, connected, stale.remainingNodeMillis())
-        } else runCatching { stale.close() }
-        if (!retiring.owns(device, stale)) _remoteTracks.update { current -> current.filterNot { it.device == device } }
+        retireLink(device, stale, fresh, connected, 20_000)
         try {
             fresh.onRemoteSignal(offer)
             for (candidate in candidates) {
@@ -966,9 +1012,9 @@ class WebRtcEngine(
         val old = synchronized(lock) {
             val current = links[device]
             if (!callActive || current == null) return
-            links.remove(device)
+            if (current.cipher != null || !current.currentBinding()) return
             current.legacyRecovery.replaced()
-            links.put(device, openLink(device, profileTwo = false, legacyRecovery = current.legacyRecovery))
+            links.put(device, openLink(device, profileTwo = false, legacyRecovery = current.legacyRecovery, binding = current.cipher?.binding))
             current
         }
         runCatching { old.close() }
@@ -977,6 +1023,8 @@ class WebRtcEngine(
     }
 
     private fun rtcConfiguration(servers: List<PeerConnection.IceServer>) = PeerConnection.RTCConfiguration(servers.also(::assertNodeConfiguration)).apply {
+            if (session.requireFleetwing) cryptoOptions = org.webrtc.CryptoOptions.builder()
+                .setRequireFrameEncryption(true).createCryptoOptions()
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             // Max-bundle with required rtcp-mux means one transport for the
             // whole connection, which is what lets a trickled candidate travel
@@ -996,7 +1044,11 @@ class WebRtcEngine(
         openGeneration: Boolean = true,
         profileTwo: Boolean = CALL_PROFILE_2_ENABLED && device in session.profileTwoDevices.value,
         legacyRecovery: LegacyTransportRecovery = LegacyTransportRecovery(),
+        // Only reconciliation may adopt a new join. A repair keeps the
+        // checked binding even if a roster update races this construction.
+        binding: String? = bindings().getValue(device),
     ): ManagedLink {
+        check(!session.requireFleetwing || binding != null && profileTwo)
         val servers = nodeLease?.servers() ?: iceServers
         val configuration = rtcConfiguration(servers)
 
@@ -1006,7 +1058,8 @@ class WebRtcEngine(
         // Either side silent and the pair keeps the add-and-remove path it has
         // always had, which is what every client before this one speaks.
         val managed = ManagedLink(device, profileTwo, gen.coerceAtLeast(1), openGeneration, legacyRecovery,
-            nodeRoute = if (nodeLease != null) servers.single().urls.single() else null)
+            nodeRoute = if (nodeLease != null) servers.single().urls.single() else null,
+            cipher = binding?.let { Fleetwing(it, session.identity.devicePubkey, device, checkNotNull(fleetwingCodecs)) })
         synchronized(microphoneCaptureLock) {
             // Never retain a client recording request while native senders
             // exist: this SDK can call into a released native buffer on stop.
@@ -1052,6 +1105,8 @@ class WebRtcEngine(
         restart = body.restart,
         slots = body.slots,
         rx = body.rx,
+        fleetwing = body.fleetwing,
+        fleetwingGrant = body.fleetwingGrant,
     )
 
     /**
@@ -1124,6 +1179,8 @@ class WebRtcEngine(
                 restart = envelope.restart,
                 slots = envelope.slots,
                 rx = envelope.rx,
+                fleetwing = envelope.fleetwing,
+                fleetwingGrant = envelope.fleetwingGrant,
             ),
         )
     }
@@ -1195,6 +1252,7 @@ class WebRtcEngine(
         private val openGeneration: Boolean = true,
         val legacyRecovery: LegacyTransportRecovery = LegacyTransportRecovery(),
         private val nodeRoute: String? = null,
+        val cipher: Fleetwing? = null,
     ) {
 
         /** This pair's ladder. Fed one sample every two seconds; owns no timer
@@ -1526,23 +1584,32 @@ class WebRtcEngine(
                 cameraBitrate = { rung.maxBitrateBps },
                 cameraActive = { !cameraPaused },
             )
+            handle.fleetwing = cipher
             this.handle = handle
             link = PeerLink(
                 localDevice = session.identity.devicePubkey,
                 remoteDevice = device,
                 connection = handle,
                 roomId = session.room.roomId,
-                send = ::sendEnvelope,
+                send = { envelope ->
+                    if (!closed && currentBinding()) {
+                        sendEnvelope(if (cipher == null) envelope else envelope.copy(
+                            fleetwing = cipher.binding,
+                            fleetwingGrant = if (envelope.type in listOf("offer", "answer")) cipher.grant() else null,
+                        ))
+                    }
+                },
+                acceptFleetwingGrant = cipher?.let { it::accept },
                 callProfile = if (profileTwo) CALL_PROFILE_2 else 1,
                 scope = engineScope,
-                onRebuild = { generation, open -> rebuildLink(device, generation, open) },
+                onRebuild = { generation, open -> rebuildLink(device, generation, open, expected = this@ManagedLink) },
                 onDowngrade = {
                     // The far end reloaded into a build that does not speak
                     // this profile. Everything from here would be addressed to
                     // a connection it no longer has, so the pair starts again
                     // as profile 1 - which its roster entry will now say, and
                     // which is the path every client before this work speaks.
-                    reopenAsProfileOne(device)
+                    if (cipher == null) reopenAsProfileOne(device)
                 },
                 onHealthSignal = { rx -> carry(health.onHealth(rx, System.currentTimeMillis())) },
                 onRemoteRestart = { offer, candidates -> replaceForRemoteSession(device, this@ManagedLink, offer, candidates) },
@@ -1918,12 +1985,18 @@ class WebRtcEngine(
             }
         }
 
+        fun currentBinding(): Boolean {
+            val current = bindings()
+            return device in current && current[device] == cipher?.binding
+        }
+
         suspend fun onRemoteSignal(body: SignalEnvelope) {
-            if (!closed) link.onRemoteSignal(body)
+            if (!closed && currentBinding() && body.fleetwing == cipher?.binding) link.onRemoteSignal(body)
         }
 
         fun close() {
             synchronized(statsLock) { if (closed) return; closed = true }
+            cipher?.close()
             rotation?.cancel()
             activity.close()
             gathering?.close()
