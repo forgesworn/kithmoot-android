@@ -51,6 +51,17 @@ internal class SpryRegistrar(
     fun unsupported(): Boolean = clock() < unsupportedUntil
     fun markUnsupported() { unsupportedUntil = clock() + SPRY_UNSUPPORTED_MS }
     fun registered(key: String): Boolean = key in registered
+    /** Every key registered on the current grant, for a stop to seal out. */
+    fun registered(): Set<String> = registered.keys.toSet()
+
+    /** The revision the next request on this pairing takes: a withdrawal's seal-out shares it while the room is open. */
+    @Synchronized fun nextRevision(): Long {
+        revision = maxOf(clock(), revision + 1)
+        return revision
+    }
+
+    /** The last revision sent, for a record that outlives this room. */
+    @Synchronized fun lastRevision(): Long = revision
 
     /** Forget the grant: sharing stopped or the pairing changed. */
     fun reset(pairingChanged: Boolean = false) {
@@ -132,7 +143,7 @@ internal class SpryRegistrar(
     private suspend fun request(change: SpryDevicesChange, send: suspend (SpryDevicesChange, Long) -> SpryDevicesAnswer) {
         var attempt = 0
         while (true) {
-            revision = maxOf(clock(), revision + 1)
+            val revision = nextRevision()
             try {
                 val answer = send(change, revision)
                 sealed = answer.sealed
@@ -174,11 +185,12 @@ internal class SpryVoucher(
 
     /** The vouches due now, each to be sent alone after its delay. [candidates]
      *  in order of preference: the offer another member shared, then the one
-     *  this device holds; never its own grant ([ownToken]). */
-    @Synchronized fun due(candidates: List<SpryOffer?>, ownToken: String?, roster: List<SpryRosterRow>): List<Vouch> {
+     *  this device holds; never its own grant ([ownToken]), nor one [blocked]
+     *  names (a token this device is withdrawing). */
+    @Synchronized fun due(candidates: List<SpryOffer?>, ownToken: String?, roster: List<SpryRosterRow>, blocked: (SpryOffer) -> Boolean = { false }): List<Vouch> {
         val now = clock()
         val offer = candidates.firstOrNull { candidate ->
-            candidate != null && candidate.token != ownToken &&
+            candidate != null && candidate.token != ownToken && !blocked(candidate) &&
                 now - (redeemedAt[candidate.endpoint + ":" + candidate.token] ?: 0L) < SPRY_VOUCH_FRESH_MS
         } ?: return emptyList()
         val present = base ?: run { base = roster.map { it.device }.toSet(); return emptyList() }

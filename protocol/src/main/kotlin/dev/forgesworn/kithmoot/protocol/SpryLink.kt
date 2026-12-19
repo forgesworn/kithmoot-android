@@ -34,7 +34,9 @@ data class SpryControlEndpoint(val publicKey: String, val relays: List<String>) 
     }
 }
 
-/** A verified reply on the control channel: the node's status, and its body when 200. */
+/** A verified reply on the control channel: the node's status and its body,
+ *  a refusal's included, since a signed refusal's `code` and text say what
+ *  the node decided. Callers keep only what they classify, never the text. */
 data class SpryReply(val status: Int, val body: JsonObject?)
 
 object SpryLink {
@@ -92,8 +94,8 @@ object SpryLink {
     fun response(target: SpryControlEndpoint, request: NostrEvent, event: NostrEvent, key: ByteArray, now: Long): JsonObject? =
         reply(target, request, event, key, now)?.takeIf { it.status == 200 }?.body
 
-    /** A pinned, encrypted reply with its status, so a refusal ends the wait at
-     *  once and its status reaches the caller; a non-200 body is never kept. */
+    /** A pinned, encrypted reply with its status and body, so a refusal ends
+     *  the wait at once and the caller can classify it. */
     fun reply(target: SpryControlEndpoint, request: NostrEvent, event: NostrEvent, key: ByteArray, now: Long): SpryReply? = runCatching {
         require(event.toCompactJson().length <= 24576 && event.pubkey == target.publicKey && event.kind == 24182 && event.createdAt <= now + 60 && event.tags.size <= 8 &&
             unique(event, "p") == Schnorr.publicKeyHex(key) && unique(event, "e") == request.id)
@@ -103,7 +105,6 @@ object SpryLink {
         val body = raw.getValue("body").jsonObject
         val status = raw.getValue("status").jsonPrimitive.int
         require(raw["v"]?.jsonPrimitive?.int == 1 && status in 200..599 && body.toString().toByteArray(Charsets.UTF_8).size <= 8192)
-        // Keep issuer failure text and capabilities out of exceptions/logs.
-        SpryReply(status, body.takeIf { status == 200 })
+        SpryReply(status, body)
     }.getOrNull()
 }

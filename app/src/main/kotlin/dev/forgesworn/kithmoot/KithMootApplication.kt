@@ -36,7 +36,13 @@ class KithMootApplication : Application() {
         super.onCreate()
         accountNetwork // Read before any Activity, receiver or background service can restore an account.
         dev.forgesworn.kithmoot.notifications.KnockNoticeWatcher.start(this)
+        // Requests to stop Spry sharing left from an earlier run are asked again, off the main thread.
+        // Only the app's own process runs the worker: the relay, decoder and playback processes never do.
+        if (getProcessName() == packageName) spryWithdrawals.start()
     }
+
+    /** Settles requests to stop sharing a Spry call relay, for every room, while the app runs. */
+    internal val spryWithdrawals by lazy { dev.forgesworn.kithmoot.media.SpryWithdrawals.android(this) { accountNetwork.allowsNostr } }
 
     /** App-private recordings are excluded from Android cloud/device backup. */
     val recordings by lazy {

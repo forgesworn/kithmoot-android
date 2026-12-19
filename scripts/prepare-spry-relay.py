@@ -4,8 +4,8 @@
 The built-in call relay (kithmoot docs/design/2026-10-28-built-in-relay.md,
 stage A3) runs spry-turn's supervised node inside the app through
 libspry_relay.so and the JNI class dev.forgesworn.spry.SpryRelayNative. Only
-the two libraries and the release's provenance record are unpacked, into
-app/build/spry-relay, after the archive digest, its exact file list, the
+the two libraries, Spry's three notices and the release's provenance record
+are unpacked, into app/build/spry-relay, after the archive digest, its exact file list, the
 source commit, the ABI version and every file hash have been checked.
 """
 
@@ -18,14 +18,14 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-EXPECTED_ARCHIVE_SHA256 = "632eb598adcc7306cf83ea9a07fa628cf2dea70242eff01af89ea80e1d0e5bd7"
-EXPECTED_COMMIT = "8db0f6e1da2748949df0b7e31f7cecb8a46b13a3"
-EXPECTED_RELEASE = "v0.4.1"
+EXPECTED_ARCHIVE_SHA256 = "61c2a929e1681d4d072dda5f50221f74dfbe3d315c2e3fc15a7d84636f1be986"
+EXPECTED_COMMIT = "e1ef2a3f38dbbb4a50185c3f6dcf727b44e6a4a7"
+EXPECTED_RELEASE = "v0.5.3"
 EXPECTED_ABI = 1
 # Exact provenance bytes from the archive pinned above bind the library hashes
 # to the reviewed release even when the original archive is no longer kept.
-EXPECTED_PROVENANCE_SHA256 = "2073436d28c5f90fdf1b8fb45d62c8142dad1a3a399fb1c75a01ea7a972043f2"
-PREFIX = "spry-relay-v0.4.1-android/"
+EXPECTED_PROVENANCE_SHA256 = "50f8ad601e51c995f542625fcf3025943f0c51f94c5be6d88d48072e06b7ffb5"
+PREFIX = "spry-relay-v0.5.3-android/"
 ARCHIVE_FILES = {
     "Cargo.lock",
     "LICENSE",
@@ -42,7 +42,11 @@ ARCHIVE_FILES = {
     "provenance.json",
 }
 LIBRARIES = {"jniLibs/arm64-v8a/libspry_relay.so", "jniLibs/x86_64/libspry_relay.so"}
-PREPARED_FILES = LIBRARIES | {"provenance.json"}
+# Spry's licence, notice and third-party licences ship in the APK as assets
+# under spry/, beside the library they cover.
+NOTICES = {"LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt"}
+NOTICE_DIRECTORY = "notices/spry/"
+PREPARED_FILES = LIBRARIES | {"provenance.json"} | {NOTICE_DIRECTORY + name for name in NOTICES}
 # The keep rules the app copies into proguard-rules.pro; a change upstream
 # must be reviewed here, not picked up silently.
 EXPECTED_CONSUMER_RULES_SHA256 = "8ab4f9de201c4543e15cc45ba6ecfad7167f126095c5833e5f333232469576f8"
@@ -121,6 +125,12 @@ def main() -> None:
                 destination = temporary / name
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(contents[name])
+            for name in NOTICES:
+                if not contents[name]:
+                    fail(f"spry relay archive has an empty {name}")
+                destination = temporary / (NOTICE_DIRECTORY + name)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(contents[name])
             (temporary / "provenance.json").write_bytes(provenance_bytes)
             if output.exists():
                 shutil.rmtree(output)
@@ -145,6 +155,9 @@ def verify_prepared(output: Path) -> None:
         fail("prepared spry relay directory has an unexpected file set")
     for name in LIBRARIES:
         if sha256_file(output / name) != files[name]:
+            fail(f"prepared spry relay checksum failed for {name}")
+    for name in NOTICES:
+        if sha256_file(output / (NOTICE_DIRECTORY + name)) != files[name]:
             fail(f"prepared spry relay checksum failed for {name}")
 
 

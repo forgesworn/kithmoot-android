@@ -1260,6 +1260,8 @@ fun KithMootApp(
                         onWebAppAddressChanged = model::onWebAppAddressChanged,
                         onSyncSpry = model::syncSpryAccount,
                         onUnpairSpry = model::unpairSpryAccount,
+                        onForgetSpry = model::forgetSpry,
+                        onUnpairSpryHere = model::unpairSpryHere,
                         nodeSummary = if (startState.account == null) "Sign in to pair" else if (nodeSettings.pair == null) "Not paired" else "Paired on this device",
                         nodePage = {
                             LaunchedEffect(model) { model.refreshNodeSettings() }
@@ -1622,6 +1624,7 @@ fun KithMootApp(
                     lockedCallOnly = lockedCallOnly,
                     onUnlock = onUnlock,
                     onLeave = model::leave,
+                    onLeaveRoom = model::leaveRoom,
                     onBack = roomBack,
                     showBack = !twoPane,
                     pinned = startState.savedRooms.firstOrNull { it.id == roomState.roomId }?.pinned,

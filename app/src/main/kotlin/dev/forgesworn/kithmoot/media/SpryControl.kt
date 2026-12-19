@@ -112,10 +112,11 @@ internal object SpryControl {
                                     val reply = SpryLink.reply(target, request, NostrEvent.fromJson(value[2]), key, System.currentTimeMillis() / 1000)
                                     if (reply != null && done.compareAndSet(false, true)) {
                                         close()
-                                        // A refusal ends the wait with its status, as over HTTPS; its text stays on the node.
+                                        // A refusal ends the wait with its status, as over HTTPS. The reply is
+                                        // signed, so its body is trusted; only its code and old-text match are kept.
                                         val body = reply.body
                                         if (reply.status == 200 && body != null) waiting.complete(body)
-                                        else waiting.completeExceptionally(SpryRequestException(reply.status))
+                                        else waiting.completeExceptionally(SpryRequestException(reply.status, refusal = SpryRefusal.of(reply.status, body)))
                                     }
                                 }
                             }

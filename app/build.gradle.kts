@@ -118,6 +118,9 @@ val requiredSpryRelayFiles = listOf(
     "jniLibs/arm64-v8a/libspry_relay.so",
     "jniLibs/x86_64/libspry_relay.so",
     "provenance.json",
+    "notices/spry/LICENSE",
+    "notices/spry/NOTICE",
+    "notices/spry/THIRD_PARTY_LICENSES.txt",
 )
 val verifySpryRelayPrepared by tasks.registering {
     inputs.file(rootProject.file("scripts/prepare-spry-relay.py"))
@@ -148,8 +151,8 @@ android {
         minSdk = 33
         targetSdk = 35
         // Remain newer than the 0.6.3 rendezvous candidate (code 26).
-        versionCode = 281
-        versionName = "0.6.258"
+        versionCode = 282
+        versionName = "0.6.259"
 
         buildConfigField("String", "ACCOUNT_NETWORK_DEFAULT", "\"$accountNetworkDefault\"")
         buildConfigField("String", "INVITATION_PROFILE", "\"$invitationProfile\"")
@@ -247,6 +250,8 @@ android {
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("fleetwing/assets"))
     sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("fleetwing/jniLibs"))
     sourceSets.getByName("main").jniLibs.srcDir(spryRelayDirectory.map { it.dir("jniLibs") })
+    // Spry's licence, notice and third-party licences, as assets/spry/.
+    sourceSets.getByName("main").assets.srcDir(spryRelayDirectory.map { it.dir("notices") })
 
     packaging {
         // Compress dex and native libraries inside the APK. With minSdk 33 AGP

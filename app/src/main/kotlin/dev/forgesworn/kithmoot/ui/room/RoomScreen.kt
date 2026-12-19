@@ -189,6 +189,8 @@ fun RoomScreen(
     onAddDevice: () -> Unit,
     onRotateInvitation: () -> Unit,
     onLeave: () -> Unit,
+    /** The Leave dialog's confirmation: as [onLeave], and it may queue a request to stop sharing a Spry relay here. Back never does. */
+    onLeaveRoom: () -> Unit = onLeave,
     /** The header's back arrow. Leaves, unless a call should be kept. */
     onBack: () -> Unit = onLeave,
     /** The back arrow; off where the list is already beside the room (a tablet's two panes). */
@@ -336,6 +338,7 @@ fun RoomScreen(
         onMintOwnInvitation = onMintOwnInvitation,
         onSendDeliveryReceipts = onSendDeliveryReceipts,
         onLeave = onLeave,
+        onLeaveRoom = onLeaveRoom,
         onBack = onBack,
         showBack = showBack,
         onExpandScreen = onExpandScreen,
@@ -443,6 +446,7 @@ private class RoomScreenActions(
     val onRotateInvitation: () -> Unit,
     val onRecoverExposedLink: () -> Unit,
     val onLeave: () -> Unit,
+    val onLeaveRoom: () -> Unit,
     val onBack: () -> Unit,
     val showBack: Boolean,
     val onExpandScreen: (SharedScreen) -> Unit,
@@ -823,7 +827,7 @@ private fun RoomScreenContent(
         onDismissRequest = { leaveAsked = false },
         title = { Text(if (state.privateConversation) "Leave this private chat?" else "Leave ${roomTitle(state)}?") },
         text = { Text("You stop getting its messages. You can come back with the link.") },
-        confirmButton = { TextButton(onClick = { leaveAsked = false; actions.onLeave() }) { Text("Leave", color = MaterialTheme.colorScheme.error) } },
+        confirmButton = { TextButton(onClick = { leaveAsked = false; actions.onLeaveRoom() }) { Text("Leave", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { leaveAsked = false }) { Text("Cancel") } },
     )
     // Nobody else here and nobody else has said anything: the log's one block
@@ -911,6 +915,8 @@ private fun RoomScreenContent(
                         if (on) "Everyone in this room can make calls through your call relay."
                         else "Rooms you make use your call relay automatically. Turn this on to let everyone here use it too.",
                         checked = on, onCheckedChange = actions.onSpryShare)
+                    // A request to stop sharing here that Spry has not confirmed (S5), or withheld (S6).
+                    state.spryShareNote?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 }
                 state.sharing?.let { sharing ->
                     Text(if (sharing.enabled) "Connection sharing is on" else "Connection sharing is off")

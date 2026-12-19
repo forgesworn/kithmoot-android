@@ -69,6 +69,13 @@ internal class SpryPairingStore(context: Context) {
             return SpryPairing(spryEndpoint(raw.getValue("endpoint").jsonPrimitive.content), id, key, savedAccount)
         } catch (_: Exception) { throw IllegalArgumentException("The Spry pairing is unavailable. Pair it again from your node.") }
     }
+    /** The saved pairing's id whatever account it is for; null when none. Throws when unreadable. */
+    fun readId(): String? {
+        val value = storage.read() ?: return null
+        val id = Json.parseToJsonElement(value.toString(Charsets.UTF_8)).jsonObject.getValue("id").jsonPrimitive.content
+        require(Regex("^[A-Za-z0-9_-]{43}$").matches(id))
+        return id
+    }
     fun save(pair: SpryPairing) = storage.write(buildJsonObject {
         put("v", 1); put("endpoint", pair.endpoint); put("id", pair.id); put("secretKey", pair.secretKey)
         put("account", pair.account?.let(::JsonPrimitive) ?: JsonNull)
@@ -76,20 +83,48 @@ internal class SpryPairingStore(context: Context) {
     fun remove() = storage.reset()
 }
 
+/** A room's saved offer and, when it came from this device's own `/v1/grants` answer, that pairing's id. */
+internal data class SpryOfferEntry(val offer: SpryOffer, val pairing: String?)
+
+/**
+ * Each room's last offer. An entry is `{"v":2,"offer":…,"pairing":id|null}`:
+ * the pairing id says the token is this pairing's own, the only kind a stop
+ * may record. A v1 entry, a bare offer, reads with no pairing.
+ */
 internal class SpryOfferStore(context: Context) {
-    companion object { private val lock = Any() }
+    companion object {
+        private val lock = Any()
+        private val PAIRING = Regex("^[A-Za-z0-9_-]{43}$")
+
+        internal fun entry(value: JsonElement?, now: Long): SpryOfferEntry? = runCatching {
+            val raw = value?.jsonObject ?: return null
+            if (raw["v"]?.jsonPrimitive?.intOrNull != 2) return SpryOffer.parse(raw, now)?.let { SpryOfferEntry(it, null) }
+            val offer = SpryOffer.parse(raw["offer"], now) ?: return null
+            val pairing = (raw["pairing"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(PAIRING::matches)
+            SpryOfferEntry(offer, pairing)
+        }.getOrNull()
+
+        internal fun encode(offer: SpryOffer, pairing: String?): JsonObject = buildJsonObject {
+            put("v", 2); put("offer", offer.toJson()); put("pairing", pairing?.let(::JsonPrimitive) ?: JsonNull)
+        }
+    }
     private val storage = EncryptedRoomStorage(context, "kithmoot.spry-rooms.v1", 262_144)
     private fun entries(): MutableMap<String, JsonElement> = runCatching {
         storage.read()?.let { Json.parseToJsonElement(it.toString(Charsets.UTF_8)).jsonObject.toMutableMap() } ?: mutableMapOf()
     }.getOrDefault(mutableMapOf())
-    fun read(participant: String, room: String): SpryOffer? = synchronized(lock) {
-        SpryOffer.parse(entries()["$participant:$room"], System.currentTimeMillis() / 1000)
+    fun read(participant: String, room: String): SpryOffer? = readEntry(participant, room)?.offer
+    fun readEntry(participant: String, room: String): SpryOfferEntry? = synchronized(lock) {
+        entry(entries()["$participant:$room"], System.currentTimeMillis() / 1000)
     }
-    fun save(participant: String, room: String, offer: SpryOffer) = synchronized(lock) {
+    /** [pairing] only for a token from that pairing's own `/v1/grants` answer. */
+    fun save(participant: String, room: String, offer: SpryOffer, pairing: String? = null) = synchronized(lock) {
         val now = System.currentTimeMillis() / 1000
-        val values = entries().filterValues { SpryOffer.parse(it, now) != null }.toMutableMap()
-        values["$participant:$room"] = offer.toJson()
-        val bounded = values.entries.sortedByDescending { it.value.jsonObject["expiresAt"]?.jsonPrimitive?.long ?: 0 }.take(64).associate { it.toPair() }
+        val values = entries().mapNotNull { (name, value) -> entry(value, now)?.let { name to it } }.toMap().toMutableMap()
+        // A renewal or the room's own descriptor of the same token keeps the pairing it was granted to.
+        val previous = values["$participant:$room"]
+        val kept = pairing ?: previous?.pairing?.takeIf { previous.offer.token == offer.token && previous.offer.endpoint == offer.endpoint }
+        values["$participant:$room"] = SpryOfferEntry(offer, kept)
+        val bounded = values.entries.sortedByDescending { it.value.offer.expiresAt }.take(64).associate { it.key to encode(it.value.offer, it.value.pairing) }
         storage.write(JsonObject(bounded).toString().toByteArray(Charsets.UTF_8))
     }
 }
@@ -100,11 +135,24 @@ internal const val SPRY_PAIRING_HINT = "Spry could not connect. Check the pairin
 internal const val SHARED_RELAY_UNAVAILABLE = "The call relay shared in this room is not available right now."
 
 /** A Spry request that failed. [status] is the node's HTTP status (403 a
- *  refusal, 404 a path it does not know, 409 out of date, 429 busy), or 0 when
- *  the node could not be reached or its answer could not be read. The message
- *  is the pairing hint; a redemption of another member's relay replaces it.
- *  Nothing the node said is ever carried. */
-internal class SpryRequestException(val status: Int = 0, message: String = SPRY_PAIRING_HINT) : IOException(message)
+ *  refusal, 404 a path it does not know, 409 out of date, 429 busy), 200 for
+ *  an answer that is not what the path promises, or 0 when the node could not
+ *  be reached or its answer could not be read. The message is the pairing
+ *  hint; a redemption of another member's relay replaces it. Of what the node
+ *  said only [refusal] is carried: a trusted body's `code` and which old text
+ *  it matched, never the text. */
+internal class SpryRequestException(val status: Int = 0, message: String = SPRY_PAIRING_HINT, val refusal: SpryRefusal = SpryRefusal.NONE) : IOException(message) {
+    val code: String? get() = refusal.code
+    val legacy: SpryLegacyRefusal? get() = refusal.legacy
+}
+
+/** What `/v1/pairings/remove-self` confirmed. */
+internal enum class SpryRevoke {
+    /** The node removed the pairing and its grants. */
+    REMOVED,
+    /** The node held no such pairing. */
+    NONE_HELD,
+}
 
 /** One `/v1/grants/devices` change. Removals and a seal always travel on
  *  their own, apart from adds: the node applies a request all or nothing. */
@@ -156,8 +204,10 @@ internal object SpryClient {
                     override fun onResponse(call: Call, response: Response) {
                         val status = response.code
                         if (!response.isSuccessful) {
-                            response.close()
-                            waiting.resumeWithException(SpryRequestException(if (status in 400..599) status else 0))
+                            val known = status in 400..599
+                            val refusal = if (known) runCatching { response.use { refusal(status, it) } }.getOrDefault(SpryRefusal.NONE)
+                                else { response.close(); SpryRefusal.NONE }
+                            waiting.resumeWithException(SpryRequestException(if (known) status else 0, refusal = refusal))
                             return
                         }
                         val result = runCatching { response.use {
@@ -182,6 +232,21 @@ internal object SpryClient {
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { throw SpryRequestException() }
     }
+    /** An HTTPS refusal's body, trusted only as exactly `application/json` and at most 512 bytes. */
+    internal fun refusal(status: Int, response: Response): SpryRefusal {
+        val type = response.header("Content-Type")
+        if (type != "application/json") return SpryRefusal.NONE
+        val input = response.body?.byteStream() ?: return SpryRefusal.NONE
+        val bytes = ByteArray(SpryRefusal.HTTPS_BODY_LIMIT + 1)
+        var length = 0
+        while (length < bytes.size) {
+            val count = input.read(bytes, length, bytes.size - length)
+            if (count < 0) break
+            length += count
+        }
+        return SpryRefusal.https(status, type, bytes.copyOf(length))
+    }
+
     suspend fun pair(link: SpryPairLink, account: String?): SpryPairing {
         val key = Entropy.bytes(32)
         val answer = request(link.endpoint, "/v1/pairings/claim", buildJsonObject { put("code", link.code) }, key)
@@ -296,7 +361,7 @@ internal object SpryClient {
         val sealed = answer.flag("sealed")
         val enforced = answer.flag("enforced")
         val devices = answer.count("devices")
-        if (answer.count("v") != 1 || sealed == null || enforced == null || devices == null) throw SpryRequestException(0, "Invalid Spry answer.")
+        if (answer.count("v") != 1 || sealed == null || enforced == null || devices == null) throw SpryRequestException(200, "Invalid Spry answer.")
         return SpryDevicesAnswer(sealed, enforced, devices)
     }
 
@@ -310,7 +375,7 @@ internal object SpryClient {
             put("v", 1); put("grant", offer.token); put("add", JsonArray(keys.map { JsonPrimitive(it) }))
         }, key)
         val added = answer.count("added")
-        if (answer.count("v") != 1 || added == null) throw SpryRequestException(0, "Invalid Spry answer.")
+        if (answer.count("v") != 1 || added == null) throw SpryRequestException(200, "Invalid Spry answer.")
         return added
     }
 
@@ -319,8 +384,14 @@ internal object SpryClient {
     suspend fun removeGrant(pair: SpryPairing, offer: SpryOffer) {
         require(offer.endpoint == pair.endpoint) { "Invalid Spry request." }
         val answer = request(pair.endpoint, "/v1/grants/remove", buildJsonObject { put("pairing", pair.id); put("grant", offer.token) }, pair.secretKey.hexToBytes())
-        if (answer.flag("removed") != true) throw SpryRequestException(0, "Invalid Spry answer.")
+        if (answer.flag("removed") != true) throw SpryRequestException(200, "Invalid Spry answer.")
     }
 
-    suspend fun revoke(pair: SpryPairing) { request(pair.endpoint, "/v1/pairings/remove-self", buildJsonObject { put("id", pair.id) }, pair.secretKey.hexToBytes()) }
+    /** Remove this pairing on the node. Its 403 means "none held" only
+     *  here, as L1 or `pairing-unknown`: a keeper's or a proxy's refusal, or
+     *  a 401, throws. */
+    suspend fun revoke(pair: SpryPairing): SpryRevoke = try {
+        request(pair.endpoint, "/v1/pairings/remove-self", buildJsonObject { put("id", pair.id) }, pair.secretKey.hexToBytes())
+        SpryRevoke.REMOVED
+    } catch (refused: SpryRequestException) { if (refused.noPairingHeld()) SpryRevoke.NONE_HELD else throw refused }
 }
