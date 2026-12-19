@@ -1,0 +1,17 @@
+[package]
+name = "kithmoot-fleetwing"
+authors = ["TheCryptoDonkey"]
+edition = "2024"
+version = "0.1.0"
+publish = false
+license = "MIT"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+forgesworn-sframe = { git = "https://github.com/forgesworn/fleetwing", rev = "a9f7ff4ff3852ffae92b8ff02aa0acf64954df5a", features = ["signed"] }
+zeroize = "=1.9.2"
+
+[profile.release]
+panic = "abort"

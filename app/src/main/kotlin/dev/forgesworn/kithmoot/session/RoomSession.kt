@@ -475,6 +475,7 @@ class RoomSession(
     private val blockedParticipant: (String) -> Boolean = { false },
     /** Signed node profile; requires its sole scoped transport as one unit. */
     val nodeRoom: NodeRoomRecord? = null,
+    val requireFleetwing: Boolean = false,
 ) {
 
     init {
@@ -767,6 +768,8 @@ class RoomSession(
     /** The room as people, not as devices. */
     val participants: StateFlow<List<Participant>> = _participants.asStateFlow()
 
+    private val _mediaRoster = MutableStateFlow(MediaRoster())
+    internal val mediaRoster = _mediaRoster.asStateFlow()
     private val _remoteDevices = MutableStateFlow<Set<String>>(emptySet())
 
     /**
@@ -1291,6 +1294,7 @@ class RoomSession(
             if (leaving != null && !othersOnCallLocked(leaving.id)) offCall = leaving
             call = null
             callJoin = null
+            _mediaRoster.value = MediaRoster()
             refreshRecordingCaptureStateLocked()
             cancelling = jobs.toList()
             jobs.clear()
@@ -1514,6 +1518,7 @@ class RoomSession(
                 // it publishes should not say it is.
                 call = if (left) null else call,
                 callJoin = if (left) null else callJoin,
+                fleetwing = if (requireFleetwing && !left && callJoin != null) 1 else null,
                 callAway = !left && call != null && callAway,
                 callDeclined = callDeclined?.takeIf { !left && now() - it.since < 60 }?.id,
             )
@@ -1700,7 +1705,7 @@ class RoomSession(
             refreshRecordingCaptureStateLocked()
             bellsFor(previous, next).filter { announceStart || it.first == CallBellState.END }
         }
-        if (nodeRoom != null) recompute()
+        recompute()
         announce(reply = true)
         for ((state, on) in bells) ringBell(state, on)
     }
@@ -2889,8 +2894,12 @@ class RoomSession(
         }
     }
 
-    private fun recompute() {
-        val (snapshot, localCall) = lock.withStateLock { roster.values.toList() to call?.id }
+    // Publish capabilities and media attendance from one ordered snapshot.
+    // A slower recompute must never restore the previous call or peer.
+    private fun recompute() = lock.withStateLock {
+        val snapshot = roster.values.toList()
+        val localCall = call?.id
+        val join = callJoin
         val grouped = groupByParticipant(snapshot)
         _participants.value = grouped
         val remote = snapshot.filter { it.device != identity.devicePubkey }
@@ -2903,6 +2912,9 @@ class RoomSession(
         _remoteDevices.value = remote
             .filter { nodeRoom == null || localCall != null && it.call?.id == localCall }
             .map { it.device }.toSet()
+        _mediaRoster.value = if (joined) {
+            mediaRosterFor(remote, identity.devicePubkey, localCall, join, requireFleetwing, nodeRoom != null)
+        } else MediaRoster()
         val me = grouped.firstOrNull { it.participant == identity.participant }
         _localRoles.value = LocalRoles(
             holdsMic = me?.micDevice == identity.devicePubkey,

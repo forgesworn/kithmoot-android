@@ -10,6 +10,8 @@
 - [forgesworn-link](https://github.com/forgesworn/forgesworn-link): Source for the Android Link transport dependency.
 - [kithmoot](https://github.com/forgesworn/kithmoot): Web counterpart and project documentation.
 
+- [Native Fleetwing calls](https://github.com/forgesworn/kithmoot-android/blob/main/docs/fleetwing-calls.md) covers the opt-in signed media profile, Android JNI bridge, verification and network limits.
+
 ## Modules
 
 - `:protocol`: pure JVM, no Android dependencies. Package `dev.forgesworn.kithmoot`: `crypto` (BIP-340, NIP-44 v2), `protocol` (events, rooms, credentials, roster, signalling, access, TURN) and `vmls` (the VMLS/1 leaf-binding reader). Not published to any repository; consume it as `project(":protocol")`.

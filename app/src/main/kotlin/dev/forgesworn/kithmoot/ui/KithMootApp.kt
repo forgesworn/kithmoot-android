@@ -1294,6 +1294,7 @@ fun KithMootApp(
                         onPublicProfiles = model::setProfilesEnabled,
                         onAccountNetworkMode = model::setAccountNetworkMode,
                         onHideIpOnCalls = model::setHideIpOnCalls,
+                        onRequireFleetwing = model::setRequireFleetwing,
                         onPrioritiseSpeech = model::setPrioritiseSpeech,
                         onSendDeliveryReceipts = model::setSendDeliveryReceipts,
                         onUnblock = { peer -> model.setBlocked(peer, false) },

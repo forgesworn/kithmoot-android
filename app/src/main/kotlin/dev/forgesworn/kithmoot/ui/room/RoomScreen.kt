@@ -1518,6 +1518,9 @@ private fun relayLine(state: RoomState): String = when {
 @Composable
 internal fun CallStatusNotices(state: RoomState, onUseHere: (CallRoleChoice) -> Unit, onDiagnostics: (() -> Unit)?,
     onShowCameraAnyway: () -> Unit = {}) {
+    if (state.mediaRunning && state.onCall) state.fleetwingNotice?.let {
+        Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    }
     if (state.mediaRunning && state.onCall && state.cameraOn && state.micOn && !state.micMuted) state.speechPause?.let { reason ->
         Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
             FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp),

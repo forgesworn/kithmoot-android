@@ -31,6 +31,21 @@ class RosterCallMembershipTest {
     private fun entry(call: CallMembership? = null) =
         RosterEntry("aa".repeat(32), "bb".repeat(32), credential, updatedAt = 1_800_000_000, call = call)
 
+    @Test fun fleetwingRequiresCurrentProfileTwoAttendance() {
+        val json = entry(CallMembership("aa".repeat(16), 1_800_000_000)).copy(
+            callProfile = 2, callJoin = "de".repeat(16), fleetwing = 1,
+        ).toJson()
+        assertEquals(1, RosterEntry.fromJson(json).fleetwing)
+        for (field in listOf("call", "callJoin", "callProfile", "fleetwing")) {
+            assertNull(RosterEntry.fromJson(JsonObject(json - field)).fleetwing)
+        }
+        for ((field, value) in listOf(
+            "callProfile" to JsonPrimitive(1), "left" to JsonPrimitive(true),
+            "fleetwing" to JsonPrimitive("1"), "fleetwing" to JsonPrimitive(2),
+            "callJoin" to JsonPrimitive("wrong"),
+        )) assertNull(RosterEntry.fromJson(JsonObject(json + (field to value))).fleetwing)
+    }
+
     @Test
     fun `a well-formed membership is read`() {
         val call = CallMembership.sanitise(parse("""{"id":"c0ffeec0ffeec0ffeec0ffeec0ffeec0","since":1799999940}"""))

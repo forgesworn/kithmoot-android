@@ -24,6 +24,10 @@ Use JDK 21 and an Android SDK with platform 35 and build tools 35.0.0. Set
 `local.properties`.
 
 Prepare the pinned native dependencies before running `:app` tasks.
+Gradle builds [Fleetwing](docs/fleetwing-calls.md) with CMake, Rust 1.94.1,
+the Rust targets `aarch64-linux-android` and `x86_64-linux-android` and
+Android NDK 27.1.12297006 (or `ANDROID_NDK_HOME`).
+Run `cargo test --manifest-path fleetwing/Cargo.toml --locked` for native vectors.
 `:protocol:test` runs independently.
 
 | Command | Purpose |

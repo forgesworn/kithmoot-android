@@ -337,6 +337,7 @@ class PeerLink(
     /** Engine-owned on profile 1, so an answer from a retired connection can
      * never match the first offer of its replacement. */
     private val nextOfferSequence: (() -> Long)? = null,
+    private val acceptFleetwingGrant: ((String) -> Unit)? = null,
 ) {
 
     /**
@@ -1007,6 +1008,7 @@ class PeerLink(
         // refused, and that refusal used to escape into the engine's catch and
         // mark a pair that had simply hung up as failed.
         if (closed) return
+        if (acceptFleetwingGrant != null && (body.gen == null || body.conn == null || callProfile != CALL_PROFILE_2)) return
         if (callProfile != CALL_PROFILE_2) {
             operations.withLock { applySignal(body) }
             return
@@ -1243,6 +1245,10 @@ class PeerLink(
         val previousAnswerShape = sentAnswerShape
 
         try {
+            acceptFleetwingGrant?.let { accept ->
+                validateFleetwingSlots(description.sdp, body.slots)
+                accept(checkNotNull(body.fleetwingGrant))
+            }
             connection.setRemoteDescription(description)
         } catch (failure: Exception) {
             // The fallback for a new far-end session the comparison above
@@ -1588,7 +1594,11 @@ data class SignalEnvelope(
     val slots: Map<String, String>? = null,
     /** On a `health` signal: what the sender is receiving, per role. */
     val rx: Map<String, String>? = null,
-)
+    val fleetwing: String? = null,
+    val fleetwingGrant: String? = null,
+) {
+    override fun toString() = "SignalEnvelope(type=$type, gen=$gen, seq=$seq)"
+}
 
 /**
  * A connection instance id: 16 lower-case hex, fresh per peer connection and
