@@ -9,7 +9,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.mls.ExperimentalInvitationTarget
+import dev.forgesworn.kithmoot.mls.InvitationWordPrompt
+import dev.forgesworn.kithmoot.mls.ManualJoinCode
+import dev.forgesworn.kithmoot.mls.PrivateGroupTransfer
+import dev.forgesworn.kithmoot.mls.PrivateGroupTransfer.Kind
 import dev.forgesworn.kithmoot.mls.VmlsBoxes
+import dev.forgesworn.kithmoot.ui.settings.admin2ProductSelected
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -32,8 +37,32 @@ internal fun AdminInvitationControls(boxes: VmlsBoxes, persona: String, signer: 
     var trustedInviter by remember { mutableStateOf("") }
     val inviterKeyValid = remember(trustedInviter) { trustedInviter.matches(Regex("[0-9a-f]{64}")) }
     var authenticated by remember(persona, trustedInviter) { mutableStateOf(false) }
-    var authorization by remember(persona) { mutableStateOf("") }
-    var response by remember(persona) { mutableStateOf("") }
+    val compareWords = admin2ProductSelected
+    var joinCode by remember(persona) { mutableStateOf("") }
+    var invitationText by remember(persona) { mutableStateOf("") }
+    var replyText by remember(persona) { mutableStateOf("") }
+    val authorization = remember(invitationText, compareWords) {
+        if (compareWords) runCatching { PrivateGroupTransfer.readInvitation(invitationText) }.getOrNull().orEmpty()
+        else invitationText
+    }
+    val protectedReply = remember(authorization, replyText, compareWords) {
+        if (compareWords) runCatching { PrivateGroupTransfer.readReply(authorization, replyText) }.getOrNull() else null
+    }
+    val response = if (compareWords) protectedReply?.raw.orEmpty() else replyText
+    var prompt by remember(persona, session, authorization) { mutableStateOf<InvitationWordPrompt?>(null) }
+    var sentReply by remember(persona, session, authorization) { mutableStateOf<PrivateGroupTransfer.Reply?>(null) }
+    DisposableEffect(boxes, persona) { onDispose { boxes.clearAdminWords() } }
+    // Keep the exact witnessed exchange visible until the user answers.
+    // In particular, tapping or selecting the reply to share it must not require a second import.
+    val comparing = prompt != null && prompt === boxes.adminWordPrompt(persona, session)
+    fun clearComparison() { prompt = null }
+    fun setInvitation(value: String) {
+        invitationText = value
+        replyText = ""
+        clearComparison()
+    }
+    fun pasted(value: String): String = if (compareWords)
+        runCatching { PrivateGroupTransfer.pasted(value) }.getOrDefault("") else value.trim()
     var registrationRequest by remember(persona) { mutableStateOf("") }
     var registrationReview by remember { mutableStateOf("") }
     var registrationReceipt by remember(persona) { mutableStateOf("") }
@@ -65,8 +94,8 @@ internal fun AdminInvitationControls(boxes: VmlsBoxes, persona: String, signer: 
             OutlinedTextField(name, { name = it }, label = { Text("Local room name") })
             OutlinedTextField(box, { box = it.trim() }, label = { Text("Paired group home node (hex)") })
             Text("Paired homes: ${state.boxes.joinToString { it.box }}")
-            Button({ run { boxes.createAdminInvitationRoom(persona, box, name).also { session = it } } }, enabled = !busy) { Text("Create private group") }
-            OutlinedTextField(session, { session = it.trim() }, label = { Text("Local session id (hex)") })
+            Button({ run { boxes.createAdminInvitationRoom(persona, box, name).also { session = it } } }, enabled = !busy && !comparing) { Text("Create private group") }
+            OutlinedTextField(session, { clearComparison(); session = it.trim() }, enabled = !busy, readOnly = comparing, label = { Text("Local session id (hex)") })
             Button({ run { roles = boxes.currentAdminRoles(persona, session); "Applied native MLS roles loaded." } }, enabled = !busy) { Text("Refresh current device admin roles") }
             roles?.let { current ->
                 Text("MLS epoch: ${current.epoch}\nAdmin set: ${current.commitment}\nThis device is ${if (current.ownIsAdmin) "a group admin" else "a member"}. Node keeper rights are separate.")
@@ -78,36 +107,109 @@ internal fun AdminInvitationControls(boxes: VmlsBoxes, persona: String, signer: 
                 }
             }
             Text("Issue to the exact device agreed privately. The invitation lasts six hours. Joining needs more than one hour of validity remaining. Expiry must fit the inviter’s current room binding.")
-            OutlinedTextField(targetPersona, { targetPersona = it.trim() }, label = { Text("Intended persona") })
-            OutlinedTextField(targetDevice, { targetDevice = it.trim() }, label = { Text("Intended MLS device") })
-            OutlinedTextField(targetRendezvous, { targetRendezvous = it.trim() }, label = { Text("Intended rendezvous key") })
-            OutlinedTextField(targetHome, { targetHome = it.trim() }, label = { Text("Intended leaf home") })
+            if (compareWords) {
+                Text("Joining a group", style = MaterialTheme.typography.titleSmall)
+                Text("Show the join code to your inviter or send it privately. Keep this screen open until you have compared words. Leaving it requires a new code.")
+                state.boxes.filter { it.routeId.isNotBlank() }.forEach { home ->
+                    TextButton({ run {
+                        clearComparison()
+                        joinCode = boxes.beginAdminJoin(persona, home.box, home.routeId) {
+                            signer()?.pubkey == persona && boxes.state.value.boxes.any { it.box == home.box && it.routeId == home.routeId }
+                        }
+                        "Share this join code with your inviter."
+                    } }, enabled = !busy && !comparing) { Text("Make join code for ${home.name}") }
+                }
+                Text("Inviting someone", style = MaterialTheme.typography.titleSmall)
+                Text("Paste the code they sent you and check their account and device before issuing the invitation.")
+                OutlinedTextField(joinCode, { clearComparison(); joinCode = pasted(it) }, enabled = !busy, readOnly = comparing,
+                    label = { Text("Join code") }, maxLines = 4)
+                AdminTransferCodes(joinCode, null, !busy, !comparing, Kind.JOIN) { clearComparison(); joinCode = it }
+                val destination = remember(joinCode) { runCatching { ManualJoinCode.parse(joinCode) }.getOrNull() }
+                if (joinCode.isNotBlank() && destination == null) Text("Enter one complete join code.")
+                destination?.let {
+                    SelectionContainer { Text("Account\n" + it.persona + "\nDevice\n" + it.device +
+                        "\nRendezvous key\n" + it.rendezvous + "\nPaired home\n" + it.home) }
+                }
+            } else {
+                OutlinedTextField(targetPersona, { targetPersona = it.trim() }, label = { Text("Intended persona") })
+                OutlinedTextField(targetDevice, { targetDevice = it.trim() }, label = { Text("Intended MLS device") })
+                OutlinedTextField(targetRendezvous, { targetRendezvous = it.trim() }, label = { Text("Intended rendezvous key") })
+                OutlinedTextField(targetHome, { targetHome = it.trim() }, label = { Text("Intended leaf home") })
+            }
             Button({ run {
-                boxes.issuePrivateAdminInvitation(persona, session, ExperimentalInvitationTarget(targetPersona, targetDevice, targetRendezvous, targetHome, System.currentTimeMillis() / 1000 + 6 * 3600)).also { authorization = it; response = "" }
+                clearComparison()
+                val expiry = System.currentTimeMillis() / 1000 + 6 * 3600
+                val target = if (compareWords) ManualJoinCode.parse(joinCode).target(expiry)
+                    else ExperimentalInvitationTarget(targetPersona, targetDevice, targetRendezvous, targetHome, expiry)
+                val raw = boxes.issuePrivateAdminInvitation(persona, session, target)
+                setInvitation(if (compareWords) PrivateGroupTransfer.invitation(raw) else raw)
                 "Invitation protected. Share it only with the intended person in private."
-            } }, enabled = !busy) { Text("Issue private invitation") }
-            OutlinedTextField(authorization, { authorization = it.trim(); review = ""; response = "" }, enabled = !busy, label = { Text("Private invitation bytes (base64)") }, maxLines = 6)
+            } }, enabled = !busy && !comparing) { Text("Issue private invitation") }
+            OutlinedTextField(invitationText, { setInvitation(pasted(it)); review = "" }, enabled = !busy, readOnly = comparing,
+                label = { Text(if (compareWords) "Private invitation" else "Private invitation bytes (base64)") }, maxLines = 6)
+            if (compareWords && invitationText.isNotBlank() && authorization.isEmpty()) Text("Enter one complete invitation.")
             OutlinedTextField(trustedInviter, { trustedInviter = it.trim() }, enabled = !busy, label = { Text("Inviter persona from independent trusted source") })
             Row {
                 Checkbox(authenticated, { authenticated = it }, enabled = !busy)
                 Text("I selected this persona through an authenticated contact or private ceremony, independently of the invitation.")
             }
             key(persona, session, trustedInviter, authenticated) {
-                AdminTransferCodes(authorization, null, !busy, authenticated && inviterKeyValid) {
-                    authorization = it; review = ""; response = ""
+                AdminTransferCodes(invitationText, null, !busy, !comparing && authenticated && inviterKeyValid,
+                    if (compareWords) Kind.INVITATION else null) {
+                    setInvitation(it); review = ""
                 }
             }
-            Button({ run { boxes.reviewPrivateAdminInvitation(persona, trustedInviter, authorization).also { review = it } } }, enabled = !busy && authenticated && inviterKeyValid) { Text("Review intended context") }
+            Button({ run { boxes.reviewPrivateAdminInvitation(persona, trustedInviter, authorization).also { review = it } } }, enabled = !busy && !comparing && authenticated && inviterKeyValid && authorization.isNotEmpty()) { Text("Review intended context") }
             if (review.isNotEmpty()) {
                 SelectionContainer { Text(review) }
-                Button({ run { boxes.acceptPrivateAdminInvitation(persona, trustedInviter, authorization, name).also { session = it } } }, enabled = !busy && authenticated && inviterKeyValid) { Text("Confirm context and accept invitation") }
+                Button({ run { boxes.acceptPrivateAdminInvitation(persona, trustedInviter, authorization, name).also { session = it } } }, enabled = !busy && !comparing && authenticated && inviterKeyValid) { Text("Confirm context and accept invitation") }
             }
-            Button({ run { boxes.exportPrivateAdminInvitationResponse(persona, session).also { response = it }; "Original protected response ready for private return." } }, enabled = !busy) { Text("Export original response / retry") }
-            OutlinedTextField(response, { response = it.trim() }, label = { Text("Private response bytes (base64)") }, maxLines = 6)
+            Button({ run {
+                clearComparison()
+                val raw = boxes.exportPrivateAdminInvitationResponse(persona, session, authorization)
+                if (compareWords) {
+                    prompt = boxes.adminWordPrompt(persona, session)
+                    val nonce = prompt?.reveal ?: sentReply?.takeIf { it.raw == raw }?.nonce
+                    if (nonce == null) {
+                        replyText = ""
+                        return@run "Already confirmed. If they lost your reply, start a new invitation."
+                    }
+                    replyText = PrivateGroupTransfer.reply(authorization, raw, nonce)
+                    sentReply = PrivateGroupTransfer.Reply(raw, nonce)
+                } else replyText = raw
+                "Show your reply or send it privately. Keep this screen open while comparing words."
+            } }, enabled = !busy && !comparing && (!compareWords || authorization.isNotBlank())) { Text("Export original response / retry") }
+            OutlinedTextField(replyText, { clearComparison(); replyText = pasted(it) }, enabled = !busy, readOnly = comparing,
+                label = { Text(if (compareWords) "Private reply" else "Private response bytes (base64)") }, maxLines = 6)
+            if (compareWords && replyText.isNotBlank() && protectedReply == null) Text("Check the reply and its original invitation.")
             key(persona, session) {
-                AdminTransferCodes(response, authorization, !busy, authorization.isNotEmpty()) { response = it }
+                AdminTransferCodes(replyText, authorization, !busy, !comparing && authorization.isNotEmpty(),
+                    if (compareWords) Kind.REPLY else null) { clearComparison(); replyText = it }
             }
-            Button({ run { boxes.importPrivateAdminInvitationResponse(persona, session, authorization, response) } }, enabled = !busy) { Text("Durably accept response") }
+            if (!comparing) Button({ run {
+                val status = boxes.importPrivateAdminInvitationResponse(persona, session, authorization, response, protectedReply?.nonce)
+                if (compareWords) prompt = boxes.adminWordPrompt(persona, session)
+                status
+            } }, enabled = !busy && (!compareWords || protectedReply != null)) { Text(if (compareWords) "Check their reply" else "Durably accept response") }
+            prompt?.takeIf { it === boxes.adminWordPrompt(persona, session) }?.let { view ->
+                var heard by remember(view) { mutableStateOf("") }
+                Text("Compare safety words", style = MaterialTheme.typography.titleMedium)
+                Text("Speak in person or on a call where you recognise their voice. Read these three words to them.")
+                Text(view.say, style = MaterialTheme.typography.titleLarge)
+                OutlinedTextField(heard, { heard = it }, enabled = !busy, label = { Text("Three words you hear from them") })
+                Button({ run {
+                    boxes.answerAdminWords(persona, session, view, heard)
+                    clearComparison()
+                    if (view.reveal == null) "Words confirmed. You can request registration." else "Words confirmed. Waiting for the group."
+                } }, enabled = !busy && heard.isNotBlank()) { Text("Check and confirm") }
+                TextButton({ run {
+                    boxes.answerAdminWords(persona, session, view, null)
+                    clearComparison()
+                    sentReply = null
+                    replyText = ""
+                    "Invitation stopped. Make a new join code to try again."
+                } }, enabled = !busy) { Text("Words do not match. Stop invitation") }
+            }
             Button({ run { boxes.exportAdminInvitationRegistrationRequest(persona, session, authorization, response).also { registrationRequest = it }; "Copy this minimal request privately to an independently authorized node keeper." } }, enabled = !busy) { Text("Export keeper registration request") }
             OutlinedTextField(registrationRequest, { registrationRequest = it.trim(); registrationReview = "" }, label = { Text("Private keeper request (base64)") }, maxLines = 4)
             Text("Independent keeper: import only this request. Group membership and the private invitation are unnecessary for registration.")

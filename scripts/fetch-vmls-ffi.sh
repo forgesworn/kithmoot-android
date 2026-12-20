@@ -5,12 +5,17 @@
 # the already verified archive directly with scripts/prepare-vmls-ffi.py.
 set -euo pipefail
 
-if (( $# != 1 )); then
-    echo "usage: scripts/fetch-vmls-ffi.sh OUTPUT_ARCHIVE" >&2
+if (( $# == 2 )) && [[ "$1" == "--admin2" ]]; then
+    url='https://github.com/forgesworn/kithmoot-android/releases/download/vmls-ffi-android-8b247ec/vmls-ffi-android.zip'
+    output="$2"
+elif (( $# == 1 )); then
+    url='https://github.com/forgesworn/kithmoot-android/releases/download/vmls-ffi-android-feea45f/vmls-ffi-android.zip'
+    output="$1"
+else
+    echo "usage: scripts/fetch-vmls-ffi.sh [--admin2] OUTPUT_ARCHIVE" >&2
     exit 2
 fi
 
-output="$1"
 mkdir -p "$(dirname "$output")"
 temporary="$(mktemp "${output}.XXXXXX")"
 trap 'rm -f "${temporary}"' EXIT
@@ -19,7 +24,7 @@ trap 'rm -f "${temporary}"' EXIT
 # contained file, so this URL is a transport rather than a trust root.
 curl --fail --location --silent --show-error \
     --proto '=https' --tlsv1.2 \
-    'https://github.com/forgesworn/kithmoot-android/releases/download/vmls-ffi-android-feea45f/vmls-ffi-android.zip' \
+    "${url}" \
     --output "${temporary}"
 mv "${temporary}" "$output"
 trap - EXIT

@@ -7,11 +7,11 @@ import java.util.Base64
 // Transfer only. A matching digest cannot replace a trusted contact or the
 // native engine's checks of the invitation and its encrypted response.
 private const val CHUNK = 384
-private const val AUTH_LIMIT = 16384
-private const val RESPONSE_LIMIT = 65536
+internal const val AUTH_LIMIT = 16384
+internal const val RESPONSE_LIMIT = 65536
 private val FRAME = Regex("VMI2:([AR]):([a-f0-9]{64}):([a-f0-9]{64}):([1-9][0-9]{0,2}):([1-9][0-9]{0,2}):([a-zA-Z0-9+/]+={0,2})")
 
-private fun digest(text: String, limit: Int): String {
+internal fun invitationDigest(text: String, limit: Int): String {
     require(text.length in 1..limit)
     val bytes = Base64.getDecoder().decode(text)
     try {
@@ -23,14 +23,14 @@ private fun digest(text: String, limit: Int): String {
 /** Supply the original invitation when returning its response. */
 internal fun invitationQrFrames(value: String, invitation: String? = null): List<String> {
     val kind = if (invitation == null) "A" else "R"
-    val hash = digest(value, if (invitation == null) AUTH_LIMIT else RESPONSE_LIMIT)
-    val original = invitation?.let { digest(it, AUTH_LIMIT) } ?: hash
+    val hash = invitationDigest(value, if (invitation == null) AUTH_LIMIT else RESPONSE_LIMIT)
+    val original = invitation?.let { invitationDigest(it, AUTH_LIMIT) } ?: hash
     val count = (value.length + CHUNK - 1) / CHUNK
     return value.chunked(CHUNK).mapIndexed { i, data -> "VMI2:$kind:$original:$hash:${i + 1}:$count:$data" }
 }
 
 internal class InvitationQrScan(invitation: String? = null) : AutoCloseable {
-    private val original = invitation?.let { digest(it, AUTH_LIMIT) }
+    private val original = invitation?.let { invitationDigest(it, AUTH_LIMIT) }
     private val limit = if (original == null) AUTH_LIMIT else RESPONSE_LIMIT
     private var hash: String? = null
     private val parts = mutableMapOf<Int, String>()
@@ -57,7 +57,7 @@ internal class InvitationQrScan(invitation: String? = null) : AutoCloseable {
             parts[i] = data
             if (received != count) return null
             val value = (1..count).joinToString("") { parts.getValue(it) }
-            require(digest(value, limit) == id)
+            require(invitationDigest(value, limit) == id)
             close()
             return value
         } catch (_: IllegalArgumentException) {

@@ -81,6 +81,35 @@ class KeeperInboxWorkflowTest {
         fun close() { scope.cancel(); manager.close() }
     }
 
+    @Test fun `one open reflects the current witness hold and its recovery without a delivery round`() = runBlocking<Unit> {
+        val f = Fixture()
+        try {
+            f.initialise()
+            val persona = f.account.pubkey
+            f.roomStore.put(VmlsRoom(persona, "56".repeat(32), "Kitchen", f.route.box, VmlsRole.GUEST, joined = true))
+            suspend fun reopen(): VmlsRoomView {
+                val opened = f.runtime.startOpen(persona)
+                withTimeout(5_000) { opened.join() }
+                assertFalse(opened.isCancelled)
+                assertNull(f.runtime.state.value.error)
+                return f.runtime.rooms.value.single()
+            }
+            assertEquals(VmlsRoomState.READY, reopen().state)
+            f.witness.mode = FakeWitnessServer.Mode.Down
+            assertEquals(CoordinationStatus.Pending(refused = false), f.vault.coordinationStatus(persona, check = true))
+            val held = reopen()
+            assertEquals(VmlsRoomState.CHECKING, held.state)
+            assertFalse(held.canSend)
+            assertTrue(held.messages.isEmpty())
+            f.witness.mode = FakeWitnessServer.Mode.Up
+            assertEquals(CoordinationStatus.Active, f.vault.coordinationStatus(persona, check = true))
+            val recovered = reopen()
+            assertEquals(VmlsRoomState.READY, recovered.state)
+            assertTrue(recovered.canSend)
+            assertEquals(0, f.publicIo)
+        } finally { f.close() }
+    }
+
     @Test fun `runtime invitation preview default gate holds every operation before vault or carriers`() = runBlocking<Unit> {
         val f = Fixture(InvitationAccessPolicy(false, "disabled", "nostr", false, false))
         try {
@@ -117,6 +146,54 @@ class KeeperInboxWorkflowTest {
             assertEquals(0, f.witness.requests)
             assertTrue(f.roomStore.rooms().isEmpty())
             assertNull(f.runtime.invitationConsent.value)
+        } finally { f.close() }
+    }
+
+    @Test fun `Admin2 declines public workflows before directory access signing or pairing`() = runBlocking<Unit> {
+        for (default in listOf("nostr", "private-invitations")) {
+            val f = Fixture(InvitationAccessPolicy(false, "admin2", default, false, false))
+            try {
+                val p = f.account.pubkey
+                val id = "11".repeat(32)
+                val relays = listOf("wss://relay.example")
+                val ask = VmlsJoinAsk(p, id, "Existing", f.route.box, "Home", f.otherKeeper.pubkey, id, id)
+                f.runtime.requestDirectory(relays)
+                withTimeout(1_000) { f.runtime.serveInvites(p) }
+                val operations = listOf<suspend () -> Any?>(
+                    { f.runtime.invite(p, id, "https://example.org", relays) },
+                    { f.runtime.joining(f.signer, "https://example.org", "") },
+                    { f.runtime.admitting(f.signer, ask, true) },
+                    { f.runtime.requestDevice(f.signer, id, id) },
+                    { f.runtime.sendPublicRequest(p, f.signer, id, 0) { true } },
+                    { f.runtime.checkPublicInbox(p, f.signer, VmlsInboxMode.LATEST) { true } },
+                )
+                for (operation in operations) {
+                    val refused = assertFailsWith<IllegalStateException> { operation() }
+                    assertTrue(refused.message.orEmpty().contains("Public relay actions are unavailable"))
+                }
+                assertEquals(0, f.opens)
+                assertEquals(0, f.publicIo)
+                assertEquals(0, f.signCalls)
+                assertEquals(0, f.witness.requests)
+            } finally { f.close() }
+        }
+    }
+
+    @Test fun `Admin2 registration and Add need the exact local comparison before any external operation`() = runBlocking<Unit> {
+        val f = Fixture(InvitationAccessPolicy(false, "admin2", "nostr", false, false))
+        try {
+            val p = f.account.pubkey
+            val id = "11".repeat(32)
+            f.runtime.store.put(VmlsRoom(p, id, "Home", f.route.box, VmlsRole.GUEST, joined = true))
+            assertFailsWith<IllegalStateException> { f.runtime.exportAdminInvitationRegistrationRequest(p, id, "AA==", "AQ==") }
+            assertFailsWith<IllegalStateException> { f.runtime.addPrivateAdminInvitationMember(p, id, "AA==", "AQ==", "Ag==") }
+            assertFailsWith<IllegalArgumentException> {
+                f.runtime.issuePrivateAdminInvitation(p, id, ExperimentalInvitationTarget(p, id, id, f.route.box, 2_000_000_000))
+            }
+            assertEquals(0, f.opens)
+            assertEquals(0, f.publicIo)
+            assertEquals(0, f.signCalls)
+            assertEquals(0, f.witness.requests)
         } finally { f.close() }
     }
 

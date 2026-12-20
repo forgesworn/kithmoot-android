@@ -1,3 +1,14 @@
+## 0.6.260 (283) — Private groups with MLS
+
+Turn on **Private groups (MLS)** in **Settings → Relays** to create and
+join private groups over your paired Bothy home. The switch starts off and
+remembers this device's choice. Ordinary rooms keep their existing format.
+Exchange invitation codes by QR or private text, then compare three spoken
+words before confirming membership. Each private group keeps up to 512
+recent messages or 1 MiB of encrypted message text on this device, oldest
+first, and turning MLS off keeps that local history. Group calls in private
+groups follow in a later release.
+
 ## 0.6.259 (282) — Ending call relay sharing
 
 When you stop sharing your Spry call relay in a room, leave the room or

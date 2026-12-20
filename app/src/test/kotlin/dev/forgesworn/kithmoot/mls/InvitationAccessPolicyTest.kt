@@ -2,12 +2,32 @@ package dev.forgesworn.kithmoot.mls
 
 import dev.forgesworn.kithmoot.BuildConfig
 import dev.forgesworn.kithmoot.account.EngineSnapshotFormat
+import dev.forgesworn.kithmoot.storage.MemoryStorage
+import dev.forgesworn.vmls.ffi.VmlsGroupProfile
 import kotlin.test.*
 
 class InvitationAccessPolicyTest {
     private fun policy(debug: Boolean = false, profile: String = "disabled", network: String = "nostr",
         legacy: Boolean = false, localAdmin: Boolean = false) = InvitationAccessPolicy(debug, profile, network, legacy, localAdmin)
     private val magic = "VMLS/1 snapshot".toByteArray(Charsets.US_ASCII)
+
+    @Test fun `preview choice never opts a device into private groups on upgrade`() {
+        val preferences = mutableMapOf("preview" to true)
+        val old = policy()
+        val product = policy(profile = "admin2", network = "private-invitations")
+        fun enabled(p: InvitationAccessPolicy) = preferences[p.devicePreferenceKey] ?: false
+        assertTrue(enabled(old))
+        assertFalse(old.privateGroups)
+        assertTrue(product.privateGroups)
+        assertFalse(enabled(product))
+        preferences[product.devicePreferenceKey] = true
+        val restarted = policy(profile = "admin2", network = "private-invitations")
+        assertTrue(enabled(restarted))
+        preferences[restarted.devicePreferenceKey] = false
+        assertFalse(enabled(product))
+        assertTrue(enabled(old))
+        assertFalse(policy(debug = true, legacy = true, localAdmin = true).privateGroups)
+    }
 
     @Test fun `default builds refuse both profiles and shared private ceremony`() {
         for (debug in listOf(false, true)) {
@@ -33,9 +53,48 @@ class InvitationAccessPolicyTest {
         assertFailsWith<IllegalStateException> { release.requireAdmin2() }
         assertFailsWith<IllegalStateException> { release.requirePrivateCeremony() }
     }
+    @Test fun `private groups always select Admin2 even from the general rooms list`() {
+        for (network in listOf("nostr", "private-invitations")) {
+            val selected = policy(profile = "admin2", network = network)
+            assertEquals(VmlsGroupProfile.INVITATION_ADMINS2, selected.creationProfile(legacy = false, admin = false))
+            assertEquals(VmlsGroupProfile.INVITATION_ADMINS2, selected.creationProfile(legacy = false, admin = true))
+            assertFailsWith<IllegalStateException> { selected.creationProfile(legacy = true, admin = false) }
+            assertFailsWith<IllegalArgumentException> { selected.creationProfile(legacy = true, admin = true) }
+            assertFailsWith<IllegalStateException> { selected.requirePublicRelay() }
+            val standard = policy(network = network)
+            assertEquals(VmlsGroupProfile.FULL_VMLS1, standard.creationProfile(legacy = false, admin = false))
+            assertFailsWith<IllegalStateException> { standard.creationProfile(legacy = false, admin = true) }
+        }
+    }
+    @Test fun `the private group founder gains no implicit keeper grant after reopen`() {
+        val persona = "11".repeat(32)
+        val session = "22".repeat(32)
+        val home = "33".repeat(32)
+        fun reopened(p: InvitationAccessPolicy, legacy: Boolean = false, admin: Boolean = false): VmlsRoom {
+            val storage = MemoryStorage()
+            val record = p.creationProfile(legacy, admin).createdRoom(persona, session, "Sample", home)
+            VmlsRoomStore(storage).put(record)
+            return checkNotNull(VmlsRoomStore(storage).room(persona, session))
+        }
+        val old = reopened(policy())
+        assertEquals(VmlsRole.KEEPER, old.role)
+        assertEquals(persona, old.keeperIdentity)
+        val selected = policy(profile = "admin2", network = "nostr")
+        val created = reopened(selected)
+        assertEquals(created, reopened(selected, admin = true))
+        assertTrue(created.joined)
+        assertEquals(VmlsRole.GUEST, created.role)
+        assertNull(created.keeperIdentity)
+        assertNull(created.invite)
+        assertFalse(created.admin2)
+        val development = policy(debug = true, legacy = true, localAdmin = true)
+        assertEquals(VmlsGroupProfile.INVITATION_ADMINS2, development.creationProfile(false, true))
+        assertEquals(VmlsGroupProfile.INVITATION1, development.creationProfile(true, false))
+    }
     @Test fun `invalid and mixed profile configurations refuse`() {
         assertFailsWith<IllegalArgumentException> { policy(profile = "Admin2") }
-        assertFailsWith<IllegalArgumentException> { policy(profile = "admin2") }
+        assertFailsWith<IllegalArgumentException> { policy(profile = "admin2", network = "unknown") }
+        assertFailsWith<IllegalArgumentException> { policy(profile = "admin2", network = "nostr", legacy = true) }
         assertFailsWith<IllegalArgumentException> { policy(profile = "admin2", network = "private-invitations", legacy = true) }
         assertFailsWith<IllegalArgumentException> { policy(profile = "admin2", network = "private-invitations", localAdmin = true) }
         assertFailsWith<IllegalArgumentException> { policy(localAdmin = true) }
@@ -60,6 +119,8 @@ class InvitationAccessPolicyTest {
     }
     @Test fun `generated BuildConfig selects the real default policy`() {
         val p = InvitationAccessPolicy.current()
+        assertEquals(BuildConfig.INVITATION_PROFILE == "admin2", p.privateGroups)
+        assertEquals(p.privateGroups, dev.forgesworn.kithmoot.ui.settings.admin2ProductSelected)
         // This test runs in both default and selected product Gradle matrices.
         if (BuildConfig.INVITATION_PROFILE == "admin2") {
             p.requireAdmin2(); p.requirePrivateCeremony()

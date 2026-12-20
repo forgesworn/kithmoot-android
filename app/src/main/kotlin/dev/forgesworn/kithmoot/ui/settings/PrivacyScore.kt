@@ -53,10 +53,12 @@ internal data class PrivacyCheck(
 
 internal val roomEncryptionCredit = PrivacyCheck(null, "Encrypted messages", 30, 30,
     "Room content is encrypted on participants’ devices.")
-internal val sharedKeyCredit = PrivacyCheck(null, "Rotating message keys", 0, 10,
-    "The standard room protocol uses a shared key. Protected MLS rooms are still in preview.")
+internal val sharedKeyCredit: PrivacyCheck
+    get() = PrivacyCheck(null, "Rotating message keys", 0, 10,
+        if (admin2ProductSelected) "The standard room protocol uses a shared key. Private groups (MLS) use rotating keys when enabled in Settings → Relays."
+        else "The standard room protocol uses a shared key. Protected MLS rooms are still in preview.")
 
-private val privacyBaseline = listOf(
+private fun privacyBaseline() = listOf(
     roomEncryptionCredit,
     PrivacyCheck(null, "Encrypted calls", 10, 10, "Call relays forward encrypted media without access to its keys."),
     PrivacyCheck(null, "Phone-free setup", 15, 15, "KithMoot works without registering a phone number."),
@@ -166,7 +168,7 @@ internal fun privacyChecks(state: StartState, call: CallPrivacy): List<PrivacyCh
     val account = state.accountNetworkMode == AccountNetworkMode.NOSTR
     val publicProfiles = account && state.publicProfiles
     val relays = privacyAccountRelays(state)
-    return privacyBaseline + callPrivacyChecks(call, peers = 5, stun = 4, turn = 5) + listOf(
+    return privacyBaseline() + callPrivacyChecks(call, peers = 5, stun = 4, turn = 5) + listOf(
         routePrivacyCheck(PrivacyCheckId.RELAYS, "Default message relays", relays, 7, RELAY_METADATA, "Open relay settings"),
         routePrivacyCheck(PrivacyCheckId.FILES, "File uploads", privacyFiles(state.files.destination), 6, FILE_METADATA, "Choose where files go"),
         PrivacyCheck(PrivacyCheckId.NETWORK, "Public account networking", if (account) 0 else 5, 5,

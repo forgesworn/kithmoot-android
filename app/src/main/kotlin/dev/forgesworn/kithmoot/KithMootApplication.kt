@@ -23,8 +23,6 @@ import dev.forgesworn.kithmoot.epoch.RoomMembers
  * Owns one serialised repository for saved room access across activities.
  * Live connections belong to the view model that opened the room.
  */
-private const val VMLS_PREVIEW = "preview"
-
 class KithMootApplication : Application() {
     val accountNetwork by lazy {
         val preferences by lazy { getSharedPreferences("kithmoot.account-network.v1", MODE_PRIVATE) }
@@ -178,7 +176,8 @@ class KithMootApplication : Application() {
     val linkEngine: LinkTransportManager by lazy { LinkTransportManager(linkTransport, ReflectiveLinkTransportRuntime()) }
 
     private val vmlsPreferences by lazy { getSharedPreferences("kithmoot.vmls", MODE_PRIVATE) }
-    private val vmlsPreviewState by lazy { kotlinx.coroutines.flow.MutableStateFlow(vmlsPreferences.getBoolean(VMLS_PREVIEW, false)) }
+    private val vmlsPreferenceKey by lazy { dev.forgesworn.kithmoot.mls.InvitationAccessPolicy.current().devicePreferenceKey }
+    private val vmlsPreviewState by lazy { kotlinx.coroutines.flow.MutableStateFlow(vmlsPreferences.getBoolean(vmlsPreferenceKey, false)) }
 
     /**
      * VMLS rooms and the restore witness, off until the person turns them on in
@@ -188,7 +187,7 @@ class KithMootApplication : Application() {
     val vmlsPreview: kotlinx.coroutines.flow.StateFlow<Boolean> get() = vmlsPreviewState
 
     fun setVmlsPreview(on: Boolean) {
-        vmlsPreferences.edit().putBoolean(VMLS_PREVIEW, on).apply()
+        vmlsPreferences.edit().putBoolean(vmlsPreferenceKey, on).apply()
         vmlsPreviewState.value = on
     }
 

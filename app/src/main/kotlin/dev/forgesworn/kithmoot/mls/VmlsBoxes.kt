@@ -99,7 +99,9 @@ data class VmlsPlannedDevice(val device: String, val grant: String)
 data class VmlsRevocationAsk(val persona: String, val key: String, val sender: String, val device: String,
     val effects: List<String>, val conflict: Boolean, val pending: Boolean, val conflictDevices: List<String> = emptyList())
 
-/** One message while the app ran: not kept (P3-05 decides history). */
+enum class VmlsHistoryMode { MEMORY, LOCAL, UNAVAILABLE }
+
+/** A message for local display. It carries no membership or delivery authority. */
 data class VmlsMessageView(val mine: Boolean, val sender: String, val body: String, val at: Long)
 
 /** A VMLS room as the room list and its screen show it. */
@@ -126,6 +128,9 @@ data class VmlsRoomView(
     val requestDevices: List<String> = emptyList(),
     val requestUnavailable: String? = null,
     val requests: List<String> = emptyList(),
+    val historyMode: VmlsHistoryMode = VmlsHistoryMode.MEMORY,
+    /** The opened session is Admin2. This conveys no admin or keeper authority. */
+    val privateGroup: Boolean = false,
 )
 
 /** How a room is left from its menu. */
@@ -168,7 +173,8 @@ data class VmlsInvitationDetails(
  * VMLS rooms' runtime as the app's screens reach it (P3-03b-3), with no
  * engine type in sight: every build has one.
  */
-data class ExperimentalInvitationTarget(val persona: String, val device: String, val rendezvous: String, val leafHome: String, val expiresAt: Long)
+data class ExperimentalInvitationTarget(val persona: String, val device: String, val rendezvous: String, val leafHome: String,
+    val expiresAt: Long, val joinCode: String? = null)
 
 interface VmlsBoxes {
     /** Read afresh for one selected paired home; never exports a device or rendezvous secret. */
@@ -196,8 +202,12 @@ interface VmlsBoxes {
     suspend fun issuePrivateAdminInvitation(persona: String, session: String, target: ExperimentalInvitationTarget): String = error("Unavailable.")
     suspend fun reviewPrivateAdminInvitation(persona: String, trustedInviter: String, authorization: String): String = error("Unavailable.")
     suspend fun acceptPrivateAdminInvitation(persona: String, trustedInviter: String, authorization: String, name: String): String = error("Unavailable.")
-    suspend fun exportPrivateAdminInvitationResponse(persona: String, session: String): String = error("Unavailable.")
-    suspend fun importPrivateAdminInvitationResponse(persona: String, session: String, authorization: String, response: String): String = error("Unavailable.")
+    suspend fun beginAdminJoin(persona: String, home: String, routeId: String, current: () -> Boolean): String = error("Unavailable.")
+    suspend fun exportPrivateAdminInvitationResponse(persona: String, session: String, authorization: String? = null): String = error("Unavailable.")
+    suspend fun importPrivateAdminInvitationResponse(persona: String, session: String, authorization: String, response: String, reveal: String? = null): String = error("Unavailable.")
+    fun adminWordPrompt(persona: String, session: String): InvitationWordPrompt? = null
+    suspend fun answerAdminWords(persona: String, session: String, prompt: InvitationWordPrompt, heard: String?): Unit = error("Unavailable.")
+    fun clearAdminWords() {}
     suspend fun exportAdminInvitationRegistrationRequest(persona: String, session: String, authorization: String, response: String): String = error("Unavailable.")
     suspend fun removeAdminInvitationMember(persona: String, session: String, leaf: String): String = error("Unavailable.")
     suspend fun addPrivateAdminInvitationMember(persona: String, session: String, authorization: String, response: String, registrationReceipt: String): String = error("Unavailable.")

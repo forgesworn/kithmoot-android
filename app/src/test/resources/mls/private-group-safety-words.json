@@ -1,0 +1,247 @@
+{
+  "description": "KithMoot Private group safety words (E4). Public test inputs only; never use them as credentials. Each suite has the spoken-token conformance shape (version 2) plus a kithmoot block with the transcript.",
+  "commitment": "sha256(compact JSON [commitDomain, inviteePersona, nonce]) as lowercase hex",
+  "material": "sha256(compact JSON materialFields) as lowercase hex; materialFields = [materialDomain, inviterPersona, inviteePersona, joinCodeHash, invitationHash, commitment, nonce]",
+  "commitDomain": "kithmoot:private-group-invite:commit:v1",
+  "materialDomain": "kithmoot:private-group-invite:words-material:v1",
+  "namespace": "kithmoot:private-group-invite:v1",
+  "roles": [
+    "inviter",
+    "invitee"
+  ],
+  "wordCount": 3,
+  "counter": 0,
+  "tolerance": 0,
+  "suites": [
+    {
+      "id": "two-people",
+      "kithmoot": {
+        "transcript": {
+          "inviterPersona": "1111111111111111111111111111111111111111111111111111111111111111",
+          "inviteePersona": "2222222222222222222222222222222222222222222222222222222222222222",
+          "joinCodeHash": "4a7b0145b25c454b815a6e4323fa0457bfa98d53100ba542682f9b24eaa76cf9",
+          "invitationHash": "159608246af47a79a8666504cc124554e1f45e9f410c09a0470b52ae72020465",
+          "commitment": "3c42b8b82274e0fe61920f6a6a82925f9dce61bc62f9fcba2ec1b74d5902f304",
+          "nonce": "16072ef5344e45bd60a7d7cd4a04c4b881bd2bb80fb96633748b72086e6242c8"
+        },
+        "materialFields": [
+          "kithmoot:private-group-invite:words-material:v1",
+          "1111111111111111111111111111111111111111111111111111111111111111",
+          "2222222222222222222222222222222222222222222222222222222222222222",
+          "4a7b0145b25c454b815a6e4323fa0457bfa98d53100ba542682f9b24eaa76cf9",
+          "159608246af47a79a8666504cc124554e1f45e9f410c09a0470b52ae72020465",
+          "3c42b8b82274e0fe61920f6a6a82925f9dce61bc62f9fcba2ec1b74d5902f304",
+          "16072ef5344e45bd60a7d7cd4a04c4b881bd2bb80fb96633748b72086e6242c8"
+        ]
+      },
+      "version": 2,
+      "secret": "342054bdfcfa4f180e189e26e3065e174299651301151bce4b8a7ad581ccaa69",
+      "sha256": "0334930ebdfbc76e81ec914515d7567ca85738a6bf3069249d97df951d44661c",
+      "cases": [
+        {
+          "id": "two-people-inviter",
+          "context": "kithmoot:private-group-invite:v1",
+          "counter": 0,
+          "encoding": {
+            "format": "words",
+            "count": 3
+          },
+          "roles": [
+            "inviter",
+            "invitee"
+          ],
+          "speaker": "inviter",
+          "expected": {
+            "inviter": "end just whip",
+            "invitee": "stereo dial perfect"
+          },
+          "checks": [
+            {
+              "counter": 0,
+              "input": "end just whip",
+              "tolerance": 0,
+              "status": "valid"
+            },
+            {
+              "counter": 0,
+              "input": "stereo dial perfect",
+              "tolerance": 0,
+              "status": "invalid"
+            },
+            {
+              "counter": 0,
+              "input": "whip just end",
+              "tolerance": 0,
+              "status": "invalid"
+            },
+            {
+              "counter": 1,
+              "input": "end just whip",
+              "tolerance": 0,
+              "status": "invalid"
+            }
+          ]
+        },
+        {
+          "id": "two-people-invitee",
+          "context": "kithmoot:private-group-invite:v1",
+          "counter": 0,
+          "encoding": {
+            "format": "words",
+            "count": 3
+          },
+          "roles": [
+            "invitee",
+            "inviter"
+          ],
+          "speaker": "invitee",
+          "expected": {
+            "inviter": "end just whip",
+            "invitee": "stereo dial perfect"
+          },
+          "checks": [
+            {
+              "counter": 0,
+              "input": "stereo dial perfect",
+              "tolerance": 0,
+              "status": "valid"
+            },
+            {
+              "counter": 0,
+              "input": "end just whip",
+              "tolerance": 0,
+              "status": "invalid"
+            },
+            {
+              "counter": 0,
+              "input": "perfect dial stereo",
+              "tolerance": 0,
+              "status": "invalid"
+            },
+            {
+              "counter": 1,
+              "input": "stereo dial perfect",
+              "tolerance": 0,
+              "status": "invalid"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "own-second-device",
+      "kithmoot": {
+        "transcript": {
+          "inviterPersona": "4444444444444444444444444444444444444444444444444444444444444444",
+          "inviteePersona": "4444444444444444444444444444444444444444444444444444444444444444",
+          "joinCodeHash": "115941eca7685d614206f79fd76d4bf287a910bb29f7ab1226bebaad6c4f1df3",
+          "invitationHash": "bd225574d709c64eb5ba769d06c2533800bf0121c8ed5b967e27616ac5dd5e81",
+          "commitment": "9fd5ebc889a4ecc4806484e59efabc42a6f5c3f845f9d0944eb6dae8f21bb251",
+          "nonce": "8b1ae0bc440b8974cf47cf21b7932135a3f5db1f49c7049bb22b4bc5dc2f75cd"
+        },
+        "materialFields": [
+          "kithmoot:private-group-invite:words-material:v1",
+          "4444444444444444444444444444444444444444444444444444444444444444",
+          "4444444444444444444444444444444444444444444444444444444444444444",
+          "115941eca7685d614206f79fd76d4bf287a910bb29f7ab1226bebaad6c4f1df3",
+          "bd225574d709c64eb5ba769d06c2533800bf0121c8ed5b967e27616ac5dd5e81",
+          "9fd5ebc889a4ecc4806484e59efabc42a6f5c3f845f9d0944eb6dae8f21bb251",
+          "8b1ae0bc440b8974cf47cf21b7932135a3f5db1f49c7049bb22b4bc5dc2f75cd"
+        ]
+      },
+      "version": 2,
+      "secret": "bbcb4b76936986907ba51e73ae7eb215ccd133fe8a505ae55e0cf044ad8298cc",
+      "sha256": "0334930ebdfbc76e81ec914515d7567ca85738a6bf3069249d97df951d44661c",
+      "cases": [
+        {
+          "id": "own-second-device-inviter",
+          "context": "kithmoot:private-group-invite:v1",
+          "counter": 0,
+          "encoding": {
+            "format": "words",
+            "count": 3
+          },
+          "roles": [
+            "inviter",
+            "invitee"
+          ],
+          "speaker": "inviter",
+          "expected": {
+            "inviter": "front finch cradle",
+            "invitee": "drastic decorate breeze"
+          },
+          "checks": [
+            {
+              "counter": 0,
+              "input": "front finch cradle",
+              "tolerance": 0,
+              "status": "valid"
+            },
+            {
+              "counter": 0,
+              "input": "drastic decorate breeze",
+              "tolerance": 0,
+              "status": "invalid"
+            },
+            {
+              "counter": 0,
+              "input": "cradle finch front",
+              "tolerance": 0,
+              "status": "invalid"
+            },
+            {
+              "counter": 1,
+              "input": "front finch cradle",
+              "tolerance": 0,
+              "status": "invalid"
+            }
+          ]
+        },
+        {
+          "id": "own-second-device-invitee",
+          "context": "kithmoot:private-group-invite:v1",
+          "counter": 0,
+          "encoding": {
+            "format": "words",
+            "count": 3
+          },
+          "roles": [
+            "invitee",
+            "inviter"
+          ],
+          "speaker": "invitee",
+          "expected": {
+            "inviter": "front finch cradle",
+            "invitee": "drastic decorate breeze"
+          },
+          "checks": [
+            {
+              "counter": 0,
+              "input": "drastic decorate breeze",
+              "tolerance": 0,
+              "status": "valid"
+            },
+            {
+              "counter": 0,
+              "input": "front finch cradle",
+              "tolerance": 0,
+              "status": "invalid"
+            },
+            {
+              "counter": 0,
+              "input": "breeze decorate drastic",
+              "tolerance": 0,
+              "status": "invalid"
+            },
+            {
+              "counter": 1,
+              "input": "drastic decorate breeze",
+              "tolerance": 0,
+              "status": "invalid"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

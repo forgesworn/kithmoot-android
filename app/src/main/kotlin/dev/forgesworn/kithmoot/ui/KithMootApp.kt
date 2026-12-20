@@ -472,6 +472,7 @@ fun KithMootApp(
         // Public invitation serving belongs to this network generation. Re-enabling Nostr
         // replaces the stale carrier; private Link and witness rounds remain independent.
         LaunchedEffect(vmlsBoxes, witnessPersona, lifecycle, invitationNetwork) {
+            if (dev.forgesworn.kithmoot.ui.settings.admin2ProductSelected) return@LaunchedEffect
             if (invitationNetwork?.mode != dev.forgesworn.kithmoot.account.AccountNetworkMode.NOSTR) return@LaunchedEffect
             lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
                 // A failure (an unreadable store, a relay) is tried again, never brought down on the app.
@@ -486,8 +487,10 @@ fun KithMootApp(
         val asking = vmlsBoxes.consent.collectAsState().value
         val joinAsk = vmlsBoxes.joinAsk.collectAsState().value
         val revocationAsk = vmlsBoxes.revocationAsks.collectAsState().value.firstOrNull { it.persona == witnessPersona }
-        val requestDirectories = accountModel.accountRelayChoices().filter { it.read }.map { it.url } + PROFILE_RELAYS
-        LaunchedEffect(vmlsBoxes, requestDirectories) { vmlsBoxes.requestDirectory(requestDirectories) }
+        if (!dev.forgesworn.kithmoot.ui.settings.admin2ProductSelected) {
+            val requestDirectories = accountModel.accountRelayChoices().filter { it.read }.map { it.url } + PROFILE_RELAYS
+            LaunchedEffect(vmlsBoxes, requestDirectories) { vmlsBoxes.requestDirectory(requestDirectories) }
+        }
         // Only the signed-in account's ask is shown: another account's is never put to this one.
         if (keeperAsking != null && keeperAsking.persona == witnessPersona && !lockedCallOnly && !callAnswering) {
             dev.forgesworn.kithmoot.ui.start.KeeperDeviceAuthDialog(keeperAsking) { vmlsBoxes.answerKeeperConsent(keeperAsking, it) }

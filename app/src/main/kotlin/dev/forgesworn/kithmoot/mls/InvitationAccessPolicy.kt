@@ -2,6 +2,7 @@ package dev.forgesworn.kithmoot.mls
 
 import dev.forgesworn.kithmoot.BuildConfig
 import dev.forgesworn.kithmoot.account.EngineSnapshotFormat
+import dev.forgesworn.vmls.ffi.VmlsGroupProfile
 import java.util.Base64
 
 /** APK selection authorizes a wire profile; the person's persisted VMLS switch still starts the runtime. */
@@ -15,10 +16,29 @@ class InvitationAccessPolicy internal constructor(
     init {
         require(profile in setOf("disabled", "admin2")) { "Unknown invitation product profile." }
         require(accountNetworkDefault in setOf("nostr", "private-invitations"))
-        require(profile != "admin2" || (accountNetworkDefault == "private-invitations" && !legacyDevelopment && !localAdminDevelopment)) {
-            "Admin2 product selection requires private invitations and excludes development switches."
+        require(profile != "admin2" || (!legacyDevelopment && !localAdminDevelopment)) {
+            "Admin2 product selection excludes development switches."
         }
         require(!localAdminDevelopment || legacyDevelopment) { "Local Admin2 development requires legacy development opt-in." }
+    }
+
+    // An earlier opt-in for the preview must not silently enable private groups on upgrade.
+    internal val privateGroups: Boolean get() = profile == "admin2"
+    internal val devicePreferenceKey: String get() = if (privateGroups) "private-groups.admin2" else "preview"
+
+    /** The rooms list and the dedicated invitation screen must select the same group type. */
+    internal fun creationProfile(legacy: Boolean, admin: Boolean): VmlsGroupProfile {
+        require(!legacy || !admin) { "Select exactly one invitation profile." }
+        return when {
+            legacy -> { requireLegacy(); VmlsGroupProfile.INVITATION1 }
+            privateGroups || admin -> { requireAdmin2(); VmlsGroupProfile.INVITATION_ADMINS2 }
+            else -> VmlsGroupProfile.FULL_VMLS1
+        }
+    }
+
+    /** Nostr may serve ordinary rooms without granting private groups a public transport. */
+    internal fun requirePublicRelay() {
+        check(!privateGroups) { "Private groups use your paired Bothy home. Public relay actions are unavailable." }
     }
 
     fun requireLegacy() = InvitationDevelopmentPolicy.requireEnabled(debug, legacyDevelopment)
@@ -45,6 +65,14 @@ class InvitationAccessPolicy internal constructor(
         internal fun current() = InvitationAccessPolicy(BuildConfig.DEBUG, BuildConfig.INVITATION_PROFILE,
             BuildConfig.ACCOUNT_NETWORK_DEFAULT, BuildConfig.EXPERIMENTAL_INVITATION_MLS, BuildConfig.EXPERIMENTAL_ADMIN_INVITATION_MLS)
     }
+}
+
+/** Only a FullVmls1 founder is a box keeper by virtue of creating the room.
+ * Admin2 roles come from the engine's current roster, never the local room record. */
+internal fun VmlsGroupProfile.createdRoom(persona: String, id: String, name: String, box: String): VmlsRoom {
+    val keeper = this == VmlsGroupProfile.FULL_VMLS1
+    return VmlsRoom(persona, id, name, box, if (keeper) VmlsRole.KEEPER else VmlsRole.GUEST,
+        joined = true, keeperIdentity = if (keeper) persona else null)
 }
 
 /** Bounded, canonical byte parsing has no authorization side effects. Public callers must select their policy first. */

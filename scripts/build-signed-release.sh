@@ -34,7 +34,14 @@ for tool in apksigner aapt; do
   [[ -x "$build_tools/$tool" ]] || { echo "Set ANDROID_HOME or ANDROID_BUILD_TOOLS; $tool is missing" >&2; exit 2; }
 done
 
-./gradlew :protocol:test :app:testDebugUnitTest :app:lintRelease :app:assembleRelease --no-daemon
+gradle_profile_args=()
+if [[ -n "${KITHMOOT_INVITATION_PROFILE:-}" ]]; then
+  gradle_profile_args+=("-Pkithmoot.invitationProfile=${KITHMOOT_INVITATION_PROFILE}")
+fi
+if [[ -n "${KITHMOOT_ACCOUNT_NETWORK_DEFAULT:-}" ]]; then
+  gradle_profile_args+=("-Pkithmoot.accountNetworkDefault=${KITHMOOT_ACCOUNT_NETWORK_DEFAULT}")
+fi
+./gradlew "${gradle_profile_args[@]}" :protocol:test :app:testDebugUnitTest :app:lintRelease :app:assembleRelease --no-daemon
 unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
 [[ -s "$unsigned" ]] || { echo "Unsigned release APK was not produced" >&2; exit 1; }
 unsigned_badging="$("$build_tools/aapt" dump badging "$unsigned")"

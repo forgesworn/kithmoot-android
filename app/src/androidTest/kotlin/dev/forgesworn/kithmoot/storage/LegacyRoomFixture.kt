@@ -11,7 +11,8 @@ import dev.forgesworn.kithmoot.session.PrimaryIdentity
 internal fun seedLegacyRoom(app: KithMootApplication, name: String) {
     val secret = Entropy.bytes(32)
     val now = System.currentTimeMillis() / 1000
-    val relays = listOf("ws://10.0.2.2:59999")
+    // Keep the offline fixture on this device, including on physical phones.
+    val relays = listOf("ws://127.0.0.1:59999")
     val identity = PrimaryIdentity.create(deriveRoom(secret).roomId, now + 86400, now)
     val host = createRoomInvitation(false)
     val url = encodeInvitationUrl("https://kithmoot.forgesworn.dev/j/", host.invitation, relays)

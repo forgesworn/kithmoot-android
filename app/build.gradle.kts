@@ -55,7 +55,8 @@ val invitationProfile = providers.gradleProperty("kithmoot.invitationProfile").o
 require(invitationProfile in setOf("disabled", "admin2")) {
     "kithmoot.invitationProfile must be disabled or admin2"
 }
-val accountNetworkDefault = providers.gradleProperty("kithmoot.accountNetworkDefault").orNull ?: "nostr"
+val selectedAccountNetwork = providers.gradleProperty("kithmoot.accountNetworkDefault").orNull
+val accountNetworkDefault = selectedAccountNetwork ?: "nostr"
 require(accountNetworkDefault in setOf("nostr", "private-invitations")) {
     "kithmoot.accountNetworkDefault must be nostr or private-invitations"
 }
@@ -73,9 +74,11 @@ if (labMetadataObserver) gradle.taskGraph.whenReady {
         "Lab metadata observer cannot build release tasks."
     }
 }
-require(invitationProfile != "admin2" ||
-    (accountNetworkDefault == "private-invitations" && !adminInvitationBundle && !invitationPreview)) {
-    "Admin2 product profile requires private-invitations and excludes both local development switches."
+require(invitationProfile != "admin2" || selectedAccountNetwork != null) {
+    "Admin2 requires an explicit kithmoot.accountNetworkDefault."
+}
+require(invitationProfile != "admin2" || (!adminInvitationBundle && !invitationPreview)) {
+    "Admin2 product profile excludes both local development switches."
 }
 if (adminInvitationBundle) {
     require(invitationPreview) { "Admin2 bundle requires explicit experimental invitation development opt-in." }
@@ -83,7 +86,41 @@ if (adminInvitationBundle) {
         require(allTasks.none { it.project == project && it.name.contains("Release", ignoreCase = true) }) { "Local Admin2 development bundle cannot build release tasks." }
     }
 }
-val vmlsFfiDirectory = layout.buildDirectory.dir(if (adminInvitationBundle) "vmls-admin-ffi" else "vmls-ffi")
+// This trial keeps the reviewed bundle and its Kotlin binding mandatory.
+// The only replacements are two pinned debug libraries, only for the lab or
+// a separately installed test app. Neither can produce a release.
+val trialOpenMls = explicitBoolean("kithmoot.trialOpenMls")
+val mlsTestBuild = explicitBoolean("kithmoot.mlsTestBuild")
+require(!mlsTestBuild || (trialOpenMls && !labMetadataObserver && !callProbe)) {
+    "MLS tester requires the trial libraries and excludes lab observation and call probes."
+}
+if (mlsTestBuild) gradle.taskGraph.whenReady {
+    require(allTasks.none { it.project == project && it.name.contains("Release", ignoreCase = true) }) {
+        "MLS tester cannot build release tasks."
+    }
+}
+require(!trialOpenMls || ((labMetadataObserver || mlsTestBuild) && invitationProfile == "admin2")) {
+    "OpenMLS trial requires the Admin2 lab or tester debug profile."
+}
+require(!(trialOpenMls || labMetadataObserver) || invitationProfile != "admin2" || accountNetworkDefault == "private-invitations") {
+    "Admin2 lab and trial builds require private-invitations."
+}
+val trialLibraries = layout.buildDirectory.dir("openmls-trial/jniLibs")
+val verifyTrialLibraries by tasks.registering(Exec::class) {
+    inputs.dir(trialLibraries)
+    inputs.file(rootProject.file("scripts/verify-openmls-trial.py"))
+    inputs.file(layout.buildDirectory.file("vmls-ffi/kotlin/dev/forgesworn/vmls/ffi/vmls_ffi.kt"))
+    commandLine("python3", rootProject.file("scripts/verify-openmls-trial.py"))
+}
+
+// Only an explicit product selection consumes the hosted Admin2 bundle.
+// Debug trials still use the original binding and their own debug-only JNI.
+val admin2ProductBundle = invitationProfile == "admin2" && !trialOpenMls
+val vmlsFfiDirectory = layout.buildDirectory.dir(when {
+    admin2ProductBundle -> "vmls-admin2-ffi"
+    adminInvitationBundle -> "vmls-admin-ffi"
+    else -> "vmls-ffi"
+})
 val requiredVmlsFfiFiles = listOf(
     "jniLibs/arm64-v8a/libvmls_ffi.so",
     "jniLibs/x86_64/libvmls_ffi.so",
@@ -93,6 +130,7 @@ val requiredVmlsFfiFiles = listOf(
 )
 val verifyVmlsFfiPrepared by tasks.registering {
     inputs.property("adminInvitationBundle", adminInvitationBundle)
+    inputs.property("admin2ProductBundle", admin2ProductBundle)
     inputs.file(rootProject.file("scripts/prepare-vmls-ffi.py"))
     inputs.file(rootProject.file("scripts/prepare-admin-vmls-dev.py"))
     inputs.files(requiredVmlsFfiFiles.map { relative -> vmlsFfiDirectory.map { it.file(relative) } })
@@ -100,11 +138,18 @@ val verifyVmlsFfiPrepared by tasks.registering {
         val root = vmlsFfiDirectory.get().asFile
         val missing = requiredVmlsFfiFiles.filter { !root.resolve(it).isFile || root.resolve(it).length() == 0L }
         require(missing.isEmpty()) {
-            "The VMLS engine bundle is not prepared; missing: ${missing.joinToString()}. " +
-                "Run scripts/fetch-vmls-ffi.sh and scripts/prepare-vmls-ffi.py first."
+            val prepare = when {
+                admin2ProductBundle -> "python3 scripts/prepare-vmls-ffi.py --admin2 ARCHIVE"
+                adminInvitationBundle -> "python3 scripts/prepare-admin-vmls-dev.py"
+                else -> "scripts/fetch-vmls-ffi.sh and scripts/prepare-vmls-ffi.py"
+            }
+            "The VMLS engine bundle is not prepared; missing: ${missing.joinToString()}. Run $prepare first."
         }
         val verification = providers.exec {
-            commandLine("python3", rootProject.file(if (adminInvitationBundle) "scripts/prepare-admin-vmls-dev.py" else "scripts/prepare-vmls-ffi.py"), "--verify-prepared")
+            val script = if (adminInvitationBundle) "scripts/prepare-admin-vmls-dev.py" else "scripts/prepare-vmls-ffi.py"
+            commandLine("python3", rootProject.file(script))
+            if (admin2ProductBundle) args("--admin2")
+            args("--verify-prepared")
         }
         check(verification.result.get().exitValue == 0) { verification.standardError.asText.get().trim() }
     }
@@ -145,14 +190,15 @@ android {
 
     defaultConfig {
         applicationId = "dev.forgesworn.kithmoot"
+        manifestPlaceholders["appLabel"] = "@string/app_name"
         // The first production APK rotates away from the published preview
         // certificate. Android 13 is the floor on which the selected v3
         // lineage semantics are consistent and testable.
         minSdk = 33
         targetSdk = 35
         // Remain newer than the 0.6.3 rendezvous candidate (code 26).
-        versionCode = 282
-        versionName = "0.6.259"
+        versionCode = 283
+        versionName = "0.6.260"
 
         buildConfigField("String", "ACCOUNT_NETWORK_DEFAULT", "\"$accountNetworkDefault\"")
         buildConfigField("String", "INVITATION_PROFILE", "\"$invitationProfile\"")
@@ -194,6 +240,10 @@ android {
 
     buildTypes {
         debug {
+            if (mlsTestBuild) {
+                applicationIdSuffix = ".mlstest"
+                manifestPlaceholders["appLabel"] = "KithMoot MLS"
+            }
             if (callProbe) applicationIdSuffix = ".callprobe"
             // Explicit local opt-in; release always retains default false.
             buildConfigField("boolean", "EXPERIMENTAL_INVITATION_MLS", invitationPreview.toString())
@@ -246,7 +296,11 @@ android {
     // verified. Every build carries it (shipped after vennel's D1 review), and
     // CI checks that the release APK has the library, for arm64 only.
     sourceSets.getByName("main").java.srcDir(vmlsFfiDirectory.map { it.dir("kotlin") })
-    sourceSets.getByName("main").jniLibs.srcDir(vmlsFfiDirectory.map { it.dir("jniLibs") })
+    if (trialOpenMls) {
+        sourceSets.getByName("debug").jniLibs.srcDir(trialLibraries)
+    } else {
+        sourceSets.getByName("main").jniLibs.srcDir(vmlsFfiDirectory.map { it.dir("jniLibs") })
+    }
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("fleetwing/assets"))
     sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("fleetwing/jniLibs"))
     sourceSets.getByName("main").jniLibs.srcDir(spryRelayDirectory.map { it.dir("jniLibs") })
@@ -305,6 +359,7 @@ tasks.named("preBuild") {
 // Every build needs the VMLS engine bundle, release as well as debug.
 tasks.matching { it.name == "preDebugBuild" || it.name == "preReleaseBuild" }.configureEach {
     dependsOn(verifyVmlsFfiPrepared)
+    if (trialOpenMls) dependsOn(verifyTrialLibraries)
 }
 
 // Bundled MediaPipe camera inference uses local no-op datatransport classes. Reject the real telemetry runtime and unreviewed
@@ -482,8 +537,9 @@ dependencies {
     }
 
     // UniFFI's generated Link and VMLS Kotlin bindings load their libraries
-    // through JNA.
-    implementation("net.java.dev.jna:jna:5.14.0@aar")
+    // through JNA. Use the handset tester's aligned dispatcher for Admin2.
+    val jnaVersion = if (admin2ProductBundle || mlsTestBuild) "5.19.1" else "5.14.0"
+    implementation("net.java.dev.jna:jna:$jnaVersion@aar")
 
     // libsecp256k1: the JNI natives for the device, and the desktop natives so
     // the unit tests can sign and verify on a plain JVM.
