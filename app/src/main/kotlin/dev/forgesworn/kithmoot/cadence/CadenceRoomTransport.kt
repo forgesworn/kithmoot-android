@@ -34,7 +34,7 @@ class CadenceRoomTransport(
     private val onFailure: (String) -> Unit = {},
     /** Absent until the original node's guarded recording handoff is qualified. */
     private val guardedHandoff: GuardedCadenceHandoff? = null,
-) : BoundedRoomTransport {
+) : BoundedRoomTransport, dev.forgesworn.kithmoot.relay.MonitoredCatchUpTransport {
     override fun receivedEventConfirmsPublication(eventId: String): Boolean =
         inner.receivedEventConfirmsPublication(eventId)
     override fun receivedViaRelays(eventId: String): List<String> = inner.receivedViaRelays(eventId)
@@ -132,6 +132,17 @@ class CadenceRoomTransport(
     override fun subscribe(filters: List<Filter>): Flow<NostrEvent> = inner.subscribe(filters)
     override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long, onComplete: () -> Unit): Flow<NostrEvent> =
         inner.subscribeCatchingUp(filters, skewSeconds, onComplete)
+    override fun subscribeCatchingUpMonitored(
+        filters: () -> List<Filter>,
+        skewSeconds: Long,
+        onRelay: (dev.forgesworn.kithmoot.relay.RelayCatchUpUpdate) -> Unit,
+        onControl: (dev.forgesworn.kithmoot.relay.CatchUpSubscriptionControl) -> Unit,
+        onComplete: () -> Unit,
+    ): Flow<NostrEvent> {
+        val monitored = inner as? dev.forgesworn.kithmoot.relay.MonitoredCatchUpTransport
+        return monitored?.subscribeCatchingUpMonitored(filters, skewSeconds, onRelay, onControl, onComplete)
+            ?: inner.subscribeCatchingUp(filters, skewSeconds, onComplete)
+    }
     override fun subscribeReplayed(filters: List<Filter>, onReplayComplete: () -> Unit): Flow<NostrEvent> =
         inner.subscribeReplayed(filters, onReplayComplete)
     override fun describe(): List<String> = inner.describe()

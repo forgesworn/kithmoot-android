@@ -738,6 +738,7 @@ data class RoomState(
     val nativeHostingBusy: Boolean = false,
     val relaysUp: Int = 0,
     val relaysTotal: Int = 0,
+    val historyCatchUp: dev.forgesworn.kithmoot.relay.HistoryCatchUpView? = null,
     val roomRelayUrls: List<String> = emptyList(),
     val callRelayOnly: Boolean? = null,
     /** The lane the next message will take, from the room's relays. */
@@ -2559,6 +2560,7 @@ class RoomViewModel @JvmOverloads constructor(
     }
     private var spryAccountSync: dev.forgesworn.kithmoot.account.SpryAccountSync? = null
     private var spryAccountAction: Job? = null
+    private var readPositionSync: dev.forgesworn.kithmoot.account.ReadPositionSync? = null
 
     fun syncSpryAccount() {
         if (!nostrActionAllowed()) return
@@ -4318,6 +4320,7 @@ class RoomViewModel @JvmOverloads constructor(
         roomBookmarks?.close()
         roomBookmarks = null; roomBookmarkScope = null; roomBookmarkLifecycle = null
         spryAccountSync?.close(); spryAccountSync = null
+        readPositionSync?.close(); readPositionSync = null
         reportRelayHealth("rooms", emptyMap())
         _start.update { it.copy(roomBookmarks = RoomBookmarkSnapshot(), roomSyncBusy = false, roomSyncError = null, relayHealth = emptyMap(), sprySyncStatus = "", sprySyncAvailable = false) }
     }
@@ -4358,6 +4361,27 @@ class RoomViewModel @JvmOverloads constructor(
             }, status = { message -> if (networkPolicy.current(networkToken) && accountSession === account) _start.update { it.copy(sprySyncStatus = message) } },
             beforePublish = ::beforeAccountNetwork)
         spryAccountSync = spry
+        val readSync = dev.forgesworn.kithmoot.account.ReadPositionSync(
+            signer = account.signer,
+            transport = pool,
+            scope = scope,
+            onRemoteAhead = { roomId, positions ->
+                if (networkPolicy.current(networkToken) && accountSession === account) {
+                    val pos = positions[""] ?: return@ReadPositionSync
+                    val saved = savedRooms.get(roomId)?.takeIf { !it.anonymous && it.participant == account.signer.pubkey } ?: return@ReadPositionSync
+                    runCatching {
+                        val inbox = dev.forgesworn.kithmoot.storage.BackgroundInboxVault(getApplication(), saved.id, saved.participant, saved.devicePubkey).inbox
+                        inbox.applyRemoteRead(pos)
+                        if (inbox.state().unread.isEmpty()) {
+                            dev.forgesworn.kithmoot.notifications.MessageNotices.cancel(getApplication(), saved.id)
+                        }
+                    }
+                }
+            },
+            beforePublish = ::beforeAccountNetwork,
+            now = ::epochSeconds,
+        )
+        readPositionSync = readSync
         _start.update { it.copy(sprySyncAvailable = true) }
         roomBookmarks = bookmarks; roomBookmarkScope = scope
         openChatGroups(account, pool, scope) { networkPolicy.current(networkToken) }
@@ -4384,10 +4408,37 @@ class RoomViewModel @JvmOverloads constructor(
                 catch (error: CancellationException) { throw error }
                 catch (_: Exception) { if (networkPolicy.current(networkToken) && accountSession === account) _start.update { it.copy(sprySyncStatus = "Spry sync could not open. Your local pairing is kept.") } }
             }
+            val readSyncFollower = launch {
+                val followedIds = mutableSetOf<String>()
+                start.map { state ->
+                    state.savedRooms.filter { !it.anonymous && it.account == account.signer.pubkey }.map { it.id }.toSet()
+                }.distinctUntilChanged().collect { wanted ->
+                    if (!networkPolicy.current(networkToken) || accountSession !== account) return@collect
+                    for (removed in followedIds - wanted) {
+                        readSync.forget(removed)
+                        followedIds.remove(removed)
+                    }
+                    for (added in wanted - followedIds) {
+                        val saved = savedRooms.get(added)?.takeIf { !it.anonymous && it.participant == account.signer.pubkey } ?: continue
+                        val derived = deriveRoom(saved.secret)
+                        try {
+                            val localPos = runCatching {
+                                dev.forgesworn.kithmoot.storage.BackgroundInboxVault(getApplication(), saved.id, saved.participant, saved.devicePubkey)
+                                    .inbox.state().readPosition
+                            }.getOrNull()
+                            val localMap = if (localPos != null) mapOf("" to localPos) else emptyMap()
+                            readSync.follow(saved.id, derived.roomKey, localMap, saved.ends)
+                            followedIds.add(saved.id)
+                        } finally {
+                            derived.roomKey.fill(0)
+                        }
+                    }
+                }
+            }
             try { bookmarks.open(); kotlinx.coroutines.awaitCancellation() }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { if (roomBookmarks === bookmarks) _start.update { it.copy(roomBookmarks = bookmarks.state.value) } }
-            finally { withContext(NonCancellable) { spryLookup.cancelAndJoin(); spry.close(); bookmarks.close(); pool.stop(); observer.cancel(); healthObserver.cancel(); sharing.cancel() } }
+            finally { withContext(NonCancellable) { readSyncFollower.cancelAndJoin(); readSync.close(); spryLookup.cancelAndJoin(); spry.close(); bookmarks.close(); pool.stop(); observer.cancel(); healthObserver.cancel(); sharing.cancel() } }
         }
     }
 
@@ -5783,6 +5834,7 @@ class RoomViewModel @JvmOverloads constructor(
             }
         }
         // Forgotten after the room itself, so a save of the grants racing the forget finds no room and keeps nothing.
+        readPositionSync?.let { sync -> roomBookmarkScope?.launch { sync.forget(id) } }
         val grantVault = savedRooms.get(id)?.let { dev.forgesworn.kithmoot.storage.StorageGrantVault(getApplication(), it.id, it.devicePubkey) }
         savedRooms.get(id)?.let {
             closingKeeper?.join()
@@ -6225,7 +6277,20 @@ class RoomViewModel @JvmOverloads constructor(
     fun markConversationRead(room: String, message: MessageRef) {
         val current = reader?.takeIf { it.room == room } ?: return
         if (_room.value.roomId != room && _start.value.offlineRoom?.room != room) return
-        viewModelScope.launch(Dispatchers.IO) { runCatching { current.archive.mark(current.epoch, message) } }
+        val sentAt = _room.value.chat.firstOrNull { dev.forgesworn.kithmoot.session.refOf(it) == message }?.sentAt
+            ?: _room.value.savedConversation?.messages?.firstOrNull { dev.forgesworn.kithmoot.session.refOf(it) == message }?.sentAt
+        val record = savedRoom?.takeIf { it.id == room && !it.anonymous }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { current.archive.mark(current.epoch, message) }
+            if (sentAt != null && record != null) {
+                val pos = dev.forgesworn.kithmoot.session.ReadPosition(sentAt, message.messageId)
+                runCatching {
+                    dev.forgesworn.kithmoot.storage.BackgroundInboxVault(getApplication(), record.id, record.participant, record.devicePubkey)
+                        .inbox.applyRemoteRead(pos)
+                }
+                noteReadPosition(record, pos)
+            }
+        }
     }
 
     fun closeOfflineReader() {
@@ -8934,7 +8999,7 @@ class RoomViewModel @JvmOverloads constructor(
                         val inbox = dev.forgesworn.kithmoot.storage.BackgroundInboxVault(getApplication(), record.id, record.participant, record.devicePubkey).inbox
                         inbox.rememberActivity(shown)
                         alerted.forEach(inbox::recordAlerted)
-                        if (read) inbox.markRead(epochSeconds(), shown)
+                        if (read) inbox.markRead(epochSeconds(), shown)?.let { pos -> noteReadPosition(record, pos) }
                     }
                 }
             }
@@ -9791,6 +9856,11 @@ class RoomViewModel @JvmOverloads constructor(
     private fun observeRoomEpoch(live: RoomSession, scope: CoroutineScope) {
         val closedRoom = savedRoom?.id
         epochTroubleDismissed = 0
+        scope.launch {
+            live.historyCatchUp.collect { view ->
+                if (session === live) _room.update { it.copy(historyCatchUp = view) }
+            }
+        }
         scope.launch {
             kotlinx.coroutines.flow.combine(live.epochGaps, live.epochConflicts, ::epochTroubleLines).collect { lines ->
                 if (session !== live) return@collect
@@ -13827,18 +13897,36 @@ class RoomViewModel @JvmOverloads constructor(
     fun sendReply(body: String, to: ChatMessage, onRetained: () -> Unit) =
         sendChat(body, null, onRetained, replyTo = to, fromComposer = true)
 
+    /** Publishes an edit replacing this person's own [target] message with [body]. */
+    fun editChat(target: ChatMessage, body: String, onRetained: () -> Unit) =
+        sendChat(body, null, onRetained, replaces = target.id,
+            explicitAttachments = target.attachments, explicitArtwork = target.artwork)
+
+    /** Publishes a cooperative retraction for this person's own [target] message. */
+    fun retractChat(target: ChatMessage) =
+        sendChat(dev.forgesworn.kithmoot.session.retractionText(), null, retracts = target.id,
+            explicitAttachments = emptyList(), explicitArtwork = emptyList())
+
+    /** Retries only unfinished relays for the active conversation without disturbing working relays. */
+    fun retryUnfinishedRelays() {
+        session?.retryUnfinishedChatRelays()
+    }
+
     fun sendPoll(poll: ChatPoll, onRetained: () -> Unit) =
         sendChat(dev.forgesworn.kithmoot.session.chatPollFallback(poll), null, onRetained, poll = poll)
 
     private fun sendChat(body: String, reaction: ChatReaction?, onRetained: () -> Unit = {},
-        replyTo: ChatMessage? = null, fromComposer: Boolean = false, poll: ChatPoll? = null) {
+        replyTo: ChatMessage? = null, fromComposer: Boolean = false, poll: ChatPoll? = null,
+        replaces: String? = null, retracts: String? = null,
+        explicitAttachments: List<ChatAttachment>? = null, explicitArtwork: List<ChatArtwork>? = null) {
         val live = session ?: return
         val scope = sessionScope ?: return
-        val attachments = if (reaction == null && poll == null) _room.value.chatAttachments else emptyList()
-        val artwork = if (reaction == null && poll == null) _room.value.chatArtwork else emptyList()
+        val isStatement = reaction != null || poll != null || replaces != null || retracts != null
+        val attachments = explicitAttachments ?: if (!isStatement) _room.value.chatAttachments else emptyList()
+        val artwork = explicitArtwork ?: if (!isStatement) _room.value.chatArtwork else emptyList()
         // A paste over the chat limit goes as an encrypted text document with a
         // short preview, as the web client sends it, never cut and never dropped.
-        val asDocument = reaction == null && poll == null && body.isNotBlank() && chatTextNeedsDocument(body)
+        val asDocument = !isStatement && body.isNotBlank() && chatTextNeedsDocument(body)
         if (live.nodeRoom?.let {it.existing==null}==true && (asDocument || attachments.isNotEmpty() || artwork.isNotEmpty())) {
             _room.update { it.copy(chatSendError = if (asDocument) "Shorten this message. Files are off in this node room." else "Files are off in this node room.") }
             return
@@ -13855,7 +13943,7 @@ class RoomViewModel @JvmOverloads constructor(
         // it once kept locally, so the next draft need not wait for a relay.
         if (_room.value.chatSending) return
         // A file still waiting for the group's storage is never left behind: the message waits for it.
-        if (reaction == null && poll == null && _room.value.waitingFiles.isNotEmpty()) {
+        if (!isStatement && _room.value.waitingFiles.isNotEmpty()) {
             _room.update { it.copy(chatSendError = dev.forgesworn.kithmoot.session.GROUP_FILE_STILL_WAITING) }
             return
         }
@@ -13913,10 +14001,14 @@ class RoomViewModel @JvmOverloads constructor(
                 val outgoing = attachments + listOfNotNull(document)
                 val retainedOnMain: suspend () -> Unit = {
                     kept = true
-                    withContext(Dispatchers.Main.immediate) { if (session === live) { _room.update {
-                        it.copy(chatAttachments = it.chatAttachments.filterNot { file -> file in attachments },
-                            chatArtwork = it.chatArtwork.filterNot { staged -> artwork.any { submitted -> staged === submitted } })
-                    }; onRetained()
+                    withContext(Dispatchers.Main.immediate) { if (session === live) {
+                        if (explicitAttachments == null && explicitArtwork == null) {
+                            _room.update {
+                                it.copy(chatAttachments = it.chatAttachments.filterNot { file -> file in attachments },
+                                    chatArtwork = it.chatArtwork.filterNot { staged -> artwork.any { submitted -> staged === submitted } })
+                            }
+                        }
+                        onRetained()
                         if (durable) {
                             composerReleased = true
                             _room.update { it.copy(chatSending = false) }
@@ -13925,8 +14017,10 @@ class RoomViewModel @JvmOverloads constructor(
                 }
                 if (durable) composer?.flush()
                 val confirmed = if (durable) live.sendChatDurable(outgoingText, reaction, outgoing, artwork,
-                    replyTo = replyTo, submittedDraft = body.takeIf { composer != null }, poll = poll, onRetained = retainedOnMain)
-                    else live.sendChatConfirmed(outgoingText, reaction, outgoing, artwork, replyTo = replyTo, poll = poll).also { if (it) retainedOnMain() }
+                    replyTo = replyTo, submittedDraft = body.takeIf { composer != null }, poll = poll,
+                    replaces = replaces, retracts = retracts, onRetained = retainedOnMain)
+                    else live.sendChatConfirmed(outgoingText, reaction, outgoing, artwork, replyTo = replyTo,
+                        poll = poll, replaces = replaces, retracts = retracts).also { if (it) retainedOnMain() }
                 // A durable message that did not go is on the chat as pending, saying why.
                 if (!confirmed && !durable) _room.update { if (session === live) it.copy(chatSendError = "No relay confirmed this message.") else it }
             } catch (_: TimeoutCancellationException) {
@@ -13993,14 +14087,24 @@ class RoomViewModel @JvmOverloads constructor(
 
     /** [shown] is what the room showed, so a sender's slow clock cannot have it counted again. */
     private fun markBackgroundRead(record: SavedRoom, shown: List<dev.forgesworn.kithmoot.session.ChatMessage> = emptyList()) {
-        try {
+        val pos = try {
             dev.forgesworn.kithmoot.storage.BackgroundInboxVault(getApplication(), record.id, record.participant, record.devicePubkey)
                 .inbox.markRead(epochSeconds(), shown)
         } catch (_: Exception) {
             // Unreadable storage only costs a repeated unread count, never a message.
+            null
         }
+        if (pos != null) noteReadPosition(record, pos)
         // What the background service showed while the room was closed is read now.
         dev.forgesworn.kithmoot.notifications.MessageNotices.cancel(getApplication(), record.id)
+    }
+
+    private fun noteReadPosition(record: SavedRoom, position: dev.forgesworn.kithmoot.session.ReadPosition) {
+        if (record.anonymous || !networkPolicy.allowsNostr) return
+        val sync = readPositionSync ?: return
+        val scope = roomBookmarkScope ?: return
+        if (record.participant != accountSigner?.pubkey) return
+        scope.launch { sync.note(record.id, mapOf("" to position)) }
     }
 
     private fun backgroundSeen(record: SavedRoom): List<String> = runCatching {
