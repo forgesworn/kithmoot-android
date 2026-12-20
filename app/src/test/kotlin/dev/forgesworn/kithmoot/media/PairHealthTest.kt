@@ -273,6 +273,41 @@ class PairHealthTest {
     }
 
     @Test
+    fun `replacing an unanswered node link cannot reset the pair's one minute budget`() {
+        var pair = health()
+        val attempts = mutableListOf<Long>()
+        for (now in 0L..120_000L step 2_000L) {
+            val actions = pair.sample(now, mapOf("1" to Roles.CAMERA), setOf(Roles.CAMERA),
+                emptyList(), openingNodeConnection = true)
+            if (HealthAction.Rebuild in actions) {
+                attempts += now
+                pair = pair.replacement()
+            }
+        }
+        assertTrue(attempts.size >= 4)
+        assertTrue(attempts.windowed(4).all { it.last() - it.first() >= 60_000 }, attempts.toString())
+    }
+
+    @Test
+    fun `a delayed connection during rest cancels the pending retry`() {
+        val pair = health(HealthTiming(maxRebuilds = 1))
+        run(pair, 0, 30_000, setOf(Roles.CAMERA)) { emptyList() }
+        assertEquals(LadderStep.RESTING, pair.step)
+        pair.onConnectionState("connected", 31_000)
+        assertTrue(run(pair, 32_000, 100_000, setOf(Roles.CAMERA)) { inbound("1" to it) }.isEmpty())
+    }
+
+    @Test
+    fun `media resuming during rest without another state event re-enables track repair`() {
+        val pair = health(HealthTiming(maxRebuilds = 1))
+        run(pair, 0, 30_000, setOf(Roles.CAMERA)) { emptyList() }
+        assertEquals(LadderStep.RESTING, pair.step)
+        assertTrue(run(pair, 32_000, 100_000, setOf(Roles.CAMERA)) { inbound("1" to it) }.isEmpty())
+        assertEquals(LadderStep.HEALTHY, pair.step)
+        assertEquals(listOf(HealthAction.RefreshSlot(Roles.CAMERA)), pair.onHealth(mapOf(Roles.CAMERA to "dead"), 102_000))
+    }
+
+    @Test
     fun `three rebuilds in a minute and the pair rests, with jitter, and then tries again`() {
         // Rebuild storms on a bad network are the risk section 9 names.
         val timing = HealthTiming()

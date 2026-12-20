@@ -1,3 +1,15 @@
+## 0.6.262 (285) — Call recovery and support reports
+
+Repairing a silent track no longer blocks answers from other devices.
+Repeated repairs have a limit. Managed relay calls use the Android
+network watcher when it is available.
+
+In Diagnostics, choose the call problem to preview and copy call
+diagnostics. **Report a problem** shows a separate short report.
+**Send encrypted report** sends only the preview to support in an
+encrypted Nostr message from a temporary key. Keep the reference
+if you want to follow up. Public Nostr access must be enabled.
+
 ## 0.6.261 (284) — Edits, retractions, read sync and per-relay recovery
 
 Edit or cooperatively retract your own published messages directly from chat,

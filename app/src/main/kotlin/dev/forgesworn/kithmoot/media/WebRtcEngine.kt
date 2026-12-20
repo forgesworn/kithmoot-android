@@ -87,6 +87,9 @@ data class RemoteTrack(
     val role: String? = null,
 )
 
+internal fun useNodeRouteWatcher(managed: Boolean, relayOnly: Boolean, watching: Boolean) =
+    managed && relayOnly && watching
+
 /** One RTCStats entry, reduced to what [summariseMediaProgress] reads. */
 internal data class StatsEntry(val type: String, val members: Map<String, Any?>)
 
@@ -136,6 +139,7 @@ class WebRtcEngine(
     /** "Hide my IP address on calls": gather relay candidates only, so no peer learns this phone's address. */
     val relayOnly: Boolean = false,
     private val nodeLease: NodeCallLease? = null,
+    nodeRouteWatched: Boolean = false,
 ) {
 
     init {
@@ -179,6 +183,11 @@ class WebRtcEngine(
         }
         result
     }
+
+    // Use the existing periodic samples. An export must still work when
+    // a native callback or the inbound signalling collector is stuck.
+    internal fun callDiagnostics(): List<CallPeerSnapshot> =
+        links.snapshot().map { (_, link) -> link.diagnosticSnapshot() }
 
     internal fun incomingAudioWindows(): Map<String, IncomingAudioWindow> {
         val now = android.os.SystemClock.elapsedRealtime()
@@ -410,6 +419,11 @@ class WebRtcEngine(
             .setUseHardwareNoiseSuppressor(false)
             .createAudioDeviceModule()
         factory = PeerConnectionFactory.builder()
+            .setOptions(PeerConnectionFactory.Options().apply {
+                // The managed call owns handover and reopens signalling
+                // before replacing relay connections on the new route.
+                disableNetworkMonitor = useNodeRouteWatcher(nodeLease != null, relayOnly, nodeRouteWatched)
+            })
             .setAudioDeviceModule(audioDevice)
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
@@ -666,7 +680,9 @@ class WebRtcEngine(
         engineScope.launch(MediaDispatcher) {
             while (isActive) {
                 callActivity.awaitCallSample(10_000)
-                synchronized(lock) { links.values().forEach { it.reportMediaProgress() } }
+                // Each link guards its native lifetime. Do not take the
+                // engine lock into the frame or stats callbacks.
+                links.values().forEach { it.reportMediaProgress() }
             }
         }
         engineScope.launch(MediaDispatcher) { pollSpeaking() }
@@ -931,7 +947,8 @@ class WebRtcEngine(
             if (!callActive || current == null || expected != null && current !== expected) return
             if (!current.currentBinding()) return
             current.legacyRecovery.replaced()
-            val next = openLink(device, gen, open, profileTwo = current.profileTwo, legacyRecovery = current.legacyRecovery, binding = current.cipher?.binding)
+            val next = openLink(device, gen, open, profileTwo = current.profileTwo, legacyRecovery = current.legacyRecovery,
+                binding = current.cipher?.binding, health = current.health.replacement())
             links.put(device, next)
             current to next
         }
@@ -1047,6 +1064,7 @@ class WebRtcEngine(
         // Only reconciliation may adopt a new join. A repair keeps the
         // checked binding even if a roster update races this construction.
         binding: String? = bindings().getValue(device),
+        health: PairHealth = PairHealth(),
     ): ManagedLink {
         check(!session.requireFleetwing || binding != null && profileTwo)
         val servers = nodeLease?.servers() ?: iceServers
@@ -1057,7 +1075,7 @@ class WebRtcEngine(
         // own switch, the far end in its roster entry (the default above).
         // Either side silent and the pair keeps the add-and-remove path it has
         // always had, which is what every client before this one speaks.
-        val managed = ManagedLink(device, profileTwo, gen.coerceAtLeast(1), openGeneration, legacyRecovery,
+        val managed = ManagedLink(device, profileTwo, gen.coerceAtLeast(1), openGeneration, legacyRecovery, health = health,
             nodeRoute = if (nodeLease != null) servers.single().urls.single() else null,
             cipher = binding?.let { Fleetwing(it, session.identity.devicePubkey, device, checkNotNull(fleetwingCodecs)) })
         synchronized(microphoneCaptureLock) {
@@ -1251,14 +1269,21 @@ class WebRtcEngine(
          */
         private val openGeneration: Boolean = true,
         val legacyRecovery: LegacyTransportRecovery = LegacyTransportRecovery(),
+        val health: PairHealth,
         private val nodeRoute: String? = null,
         val cipher: Fleetwing? = null,
     ) {
 
-        /** This pair's ladder. Fed one sample every two seconds; owns no timer
-         *  and no connection of its own. */
-        private val health = PairHealth()
         private val incomingAudio = IncomingAudioHealth()
+        @Volatile private var samples = emptyList<CallSample>()
+        @Volatile private var signalsStarted = 0
+        @Volatile private var signalsCompleted = 0
+        @Volatile private var healthReports = 0
+        @Volatile private var tracksRestored = 0
+
+        fun diagnosticSnapshot() = CallPeerSnapshot(device, _connections.value[device],
+            if (::link.isInitialized) link.generation else generation, signalsStarted, signalsCompleted,
+            healthReports, tracksRestored, nodeRecoveryAsked, samples)
 
         fun incomingAudioWindow(now: Long) = if (closed) null else incomingAudio.window(now)
 
@@ -1611,7 +1636,10 @@ class WebRtcEngine(
                     // which is the path every client before this work speaks.
                     if (cipher == null) reopenAsProfileOne(device)
                 },
-                onHealthSignal = { rx -> carry(health.onHealth(rx, System.currentTimeMillis())) },
+                onHealthSignal = { rx ->
+                    healthReports++
+                    carry(health.onHealth(rx, System.currentTimeMillis()))
+                },
                 onRemoteRestart = { offer, candidates -> replaceForRemoteSession(device, this@ManagedLink, offer, candidates) },
                 nextOfferSequence = { legacyOffers.computeIfAbsent(device) { java.util.concurrent.atomic.AtomicLong() }.incrementAndGet() },
             )
@@ -1677,6 +1705,7 @@ class WebRtcEngine(
                 .map { it.role }
                 .toSet()
             val progress = runCatching { link.stats() }.getOrDefault(emptyList())
+            if (closed || !links.isCurrent(device, this)) return
             val actions = health.sample(
                 System.currentTimeMillis(), slots, live, progress,
                 openingNodeConnection = nodeLease != null && !everConnected,
@@ -1710,13 +1739,13 @@ class WebRtcEngine(
         /** Carry out what the ladder decided. */
         private suspend fun carry(actions: List<HealthAction>) {
             for (action in actions) {
-                if (closed) return
+                if (closed || !links.isCurrent(device, this)) return
                 when (action) {
                     // One dead slot on a transport that is plainly fine. The
                     // far end puts the track back; every other slot on this
                     // connection carries on undisturbed.
                     is HealthAction.ReportDead -> link.reportHealth(action.roles.associateWith { "dead" })
-                    is HealthAction.RefreshSlot -> link.refreshSlot(action.role)
+                    is HealthAction.RefreshSlot -> if (link.refreshSlot(action.role)) tracksRestored++
                     HealthAction.RestartIce -> {
                         if (nodeLease != null) askNodeHealthRecovery("health restart")
                         else {
@@ -1725,7 +1754,7 @@ class WebRtcEngine(
                         }
                     }
                     HealthAction.Rebuild -> if (nodeLease != null) askNodeHealthRecovery("health rebuild")
-                        else rebuildLink(device, nextGeneration(link.generation, link.lastRemoteGeneration), open = true)
+                        else rebuildLink(device, nextGeneration(link.generation, link.lastRemoteGeneration), open = true, expected = this)
                 }
             }
         }
@@ -1843,6 +1872,7 @@ class WebRtcEngine(
         }
 
         fun reportMediaProgress() {
+            val acceptedFrames = cipher?.counters(false)
             synchronized(statsLock) {
                 if (closed) return
                 connection?.getStats { report ->
@@ -1850,6 +1880,7 @@ class WebRtcEngine(
                     val relevant = report.statsMap.values
                         .filter { it.type == "inbound-rtp" || it.type == "outbound-rtp" }
                         .map { StatsEntry(it.type, it.members) }
+                    samples = samples.takeLast(1) + callSample(System.currentTimeMillis(), relevant, acceptedFrames)
                     val summary = summariseMediaProgress(relevant)
                     // No SDP, network addresses, credentials or message contents.
                     val videos = _remoteTracks.value.count { it.device == device && it.track is VideoTrack }
@@ -1991,7 +2022,10 @@ class WebRtcEngine(
         }
 
         suspend fun onRemoteSignal(body: SignalEnvelope) {
-            if (!closed && currentBinding() && body.fleetwing == cipher?.binding) link.onRemoteSignal(body)
+            if (closed || !currentBinding() || body.fleetwing != cipher?.binding) return
+            signalsStarted++
+            link.onRemoteSignal(body)
+            signalsCompleted++
         }
 
         fun close() {

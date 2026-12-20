@@ -1,3 +1,8 @@
+## 0.6.262 (20 December 2026)
+
+- Keep receiving call signals while repairing a silent track. Limit repeated repairs of the same connection and avoid duplicate network monitoring in managed relay calls.
+- Preview and copy detailed call diagnostics. Choose Report a problem to review a shorter report and send it to support in an encrypted Nostr message.
+
 ## 0.6.261 (20 December 2026)
 
 - Edit or cooperatively retract your own published messages directly from chat, matching the web and desktop wire contract and cooperative-retraction wording.

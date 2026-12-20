@@ -39,9 +39,23 @@ internal class NodeManagedCall private constructor(val engine: WebRtcEngine, pri
             val login = retryNodeRead { client.turn(node, active, device) }
             val lease = NodeCallLease(node, device.pubkey, access::permitted, now)
             lease.install(login)
-            val engine = try { WebRtcEngine(context, session, scope, lease.servers(), relayOnly = true, nodeLease = lease) }
-                catch (error: Throwable) { lease.close(); throw error }
+            // Register before building WebRTC. Only a managed relay-only
+            // call with a working Android watcher can forgo the second,
+            // native observer. A change during construction waits for the
+            // recovery owner instead of being lost.
+            val ready = CompletableDeferred<() -> Unit>()
+            val unwatch = watchNodeRoute(context) { scope.launch { ready.await().invoke() } }
+            val engine = try {
+                WebRtcEngine(context, session, scope, lease.servers(), relayOnly = true, nodeLease = lease,
+                    nodeRouteWatched = unwatch != null)
+            } catch (error: Throwable) {
+                ready.cancel()
+                unwatch?.invoke()
+                lease.close()
+                throw error
+            }
             val result = NodeManagedCall(engine, lease)
+            result.unregisterNetwork = unwatch
             val recovery = NodeCallRecovery(lease::permitted, lease::remainingMillis,
                 refresh = {
                     val permission = readNodeForRoute(lease) { access.refresh() as? NodeAccess.Active ?: throw NodeRequestException(403) }
@@ -60,22 +74,7 @@ internal class NodeManagedCall private constructor(val engine: WebRtcEngine, pri
             }
             engine.onNodeRecovery = { request(it) }
             result.requestRecovery = { request(it) }
-            val connectivity = context.getSystemService(ConnectivityManager::class.java)
-            if (connectivity != null) {
-                val callback = object : ConnectivityManager.NetworkCallback() {
-                    private var route: Network? = connectivity.activeNetwork
-                    override fun onAvailable(network: Network) {
-                        val previous = route; route = network
-                        if (previous != network) request()
-                    }
-                    // Wait for a usable default before reopening the relay.
-                    override fun onLost(network: Network) { if (route == network) route = null }
-                }
-                try {
-                    connectivity.registerDefaultNetworkCallback(callback)
-                    result.unregisterNetwork = { runCatching { connectivity.unregisterNetworkCallback(callback) }; Unit }
-                } catch (_: Exception) { /* Media failures still request recovery if the platform watcher is unavailable. */ }
-            }
+            ready.complete { request() }
             // Independent of a slow HTTP/signing operation: no request can keep
             // media running beyond the wall/monotonic credential deadline.
             result.deadline = scope.launch {
@@ -95,5 +94,25 @@ internal class NodeManagedCall private constructor(val engine: WebRtcEngine, pri
             }
             return result
         }
+    }
+}
+
+private fun watchNodeRoute(context: Context, changed: () -> Unit): (() -> Unit)? {
+    val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return null
+    try {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private var route: Network? = connectivity.activeNetwork
+            override fun onAvailable(network: Network) {
+                val previous = route
+                route = network
+                if (previous != network) changed()
+            }
+            // Wait for a usable default before reopening the room relay.
+            override fun onLost(network: Network) { if (route == network) route = null }
+        }
+        connectivity.registerDefaultNetworkCallback(callback)
+        return { runCatching { connectivity.unregisterNetworkCallback(callback) }; Unit }
+    } catch (_: Exception) {
+        return null
     }
 }

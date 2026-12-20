@@ -411,6 +411,45 @@ class PeerLinkGenerationTest {
     }
 
     @Test
+    fun `repairing one camera does not block the next peer's answer on the shared collector`() = runTest {
+        val first = FakePeerConnection()
+        val second = FakePeerConnection()
+        val health = PairHealth()
+        lateinit var camera: PeerLink
+        camera = PeerLink(
+            high, low, first, room, {}, callProfile = CALL_PROFILE_2, scope = backgroundScope,
+            newConnectionId = { "1111111111111111" },
+            onHealthSignal = { rx ->
+                for (action in health.onHealth(rx, 10_000L)) {
+                    if (action is HealthAction.RefreshSlot) camera.refreshSlot(action.role)
+                }
+            },
+        )
+        val other = link(high, "bb".repeat(32), second, Recorder())
+        camera.openSlots(listOf(SlotTrack(Roles.CAMERA, "camera-track")), gen = 1)
+        other.openSlots(emptyList(), gen = 1)
+        val answer = SignalEnvelope(high, SignalType.ANSWER, room, sdp = "their-answer", gen = 1,
+            conn = theirConn, seq = 1, re = 1, ack = 1)
+        camera.onRemoteSignal(answer)
+        val before = first.trackSwaps.size
+        val report = SignalEnvelope(high, SignalType.HEALTH, room, gen = 1, conn = theirConn,
+            peerConn = "1111111111111111", rx = mapOf(Roles.CAMERA to "dead"))
+        val collector = backgroundScope.launch {
+            camera.onRemoteSignal(report.copy(peerConn = "3333333333333333"))
+            assertEquals(before, first.trackSwaps.size)
+            camera.onRemoteSignal(report)
+            camera.onRemoteSignal(report) // The rate limit still applies.
+            other.onRemoteSignal(answer)
+        }
+        runCurrent()
+        assertTrue(collector.isCompleted, "The health callback must be able to take the negotiation lock")
+        assertEquals(listOf<Any?>(null, "camera-track"), first.trackSwaps.drop(before).map { it.second })
+        assertEquals(SignalingState.STABLE, second.signalingState())
+        camera.close()
+        other.close()
+    }
+
+    @Test
     fun `refreshing a slot takes the track out and puts it back`() = runTest {
         // The repair for the one case RTCP cannot express: one slot the far end
         // says it is receiving nothing on, while the transport is plainly fine.

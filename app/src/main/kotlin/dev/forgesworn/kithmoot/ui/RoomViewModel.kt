@@ -255,6 +255,7 @@ import dev.forgesworn.kithmoot.media.ScreenShareRedaction
 import dev.forgesworn.kithmoot.media.LocalTrack
 import dev.forgesworn.kithmoot.media.SharedPreferencesVolumeStore
 import dev.forgesworn.kithmoot.media.WebRtcEngine
+import dev.forgesworn.kithmoot.media.diagnosticId
 import dev.forgesworn.kithmoot.media.resolveRemoteByRole
 import dev.forgesworn.kithmoot.media.roleKey
 import dev.forgesworn.kithmoot.media.remoteAudioPlayback
@@ -1335,6 +1336,50 @@ class RoomViewModel @JvmOverloads constructor(
         target: DiagnosticTarget = diagnosticTarget(symptom == DiagnosticSymptom.ROOM, message,
             draftFailed = symptom == DiagnosticSymptom.MESSAGES && message == null)) {
         _diagnosticJourney.value = DiagnosticJourney(target, symptom)
+    }
+
+    internal fun callDiagnostics(target: DiagnosticTarget): String {
+        val live = session ?: return "Room unavailable"
+        val state = _room.value
+        if (state.roomId.isEmpty() || target.room != state.roomId || live.room.roomId != state.roomId) return "Room changed"
+        val media = engine
+        return buildString {
+            appendLine("Call diagnostics · ${java.time.Instant.now()}")
+            appendLine("Room ${diagnosticId(state.roomId)} · call ${diagnosticId(live.currentCall()?.id)} · device ${diagnosticId(live.identity.devicePubkey)}")
+            appendLine("onCall=${state.onCall} node=${live.nodeRoom != null} signallingReachable=${live.relaysReachable()}")
+            appendLine("micOn=${state.micOn} muted=${state.micMuted} micElsewhere=${state.micElsewhere} listeningHere=${state.listeningHere} soundOff=${state.callSoundOff} cameraOn=${state.cameraOn}")
+            media?.nodeRotationCounts()?.let { (kept, replaced) ->
+                appendLine("Relay rotations in place=$kept replacements=$replaced")
+            }
+            val peers = media?.callDiagnostics().orEmpty()
+            append("Connections=${peers.size}")
+            for (peer in peers) append("\n${peer.describe()}")
+        }
+    }
+
+    internal fun supportPreview(journey: DiagnosticJourney): SupportReport {
+        val symptom = requireNotNull(journey.symptom)
+        val state = _room.value
+        val live = session
+        if (symptom != DiagnosticSymptom.CALL || live == null || state.roomId.isEmpty() ||
+            journey.target.room != state.roomId || live.room.roomId != state.roomId) {
+            return SupportReport.create(symptom, journey.findings)
+        }
+        return SupportReport.create(symptom, journey.findings, live.relaysReachable(),
+            state.micElsewhere, state.listeningHere, engine?.callDiagnostics().orEmpty())
+    }
+
+    internal fun canSendSupportReport() = networkPolicy.allowsNostr && !AccountWriteHold.process.isHeld
+
+    internal suspend fun sendSupportReport(journey: DiagnosticJourney, report: SupportReport) = withContext(Dispatchers.IO) {
+        val token = networkPolicy.token()
+        fun current() = networkPolicy.current(token) && canSendSupportReport() && _diagnosticJourney.value === journey
+        check(current())
+        val event = report.envelope(epochSeconds(), ::current)
+        check(current())
+        val accepted = dev.forgesworn.kithmoot.account.deliverToInboxRelays(event, supportRelays,
+            ordinaryRelaySockets(), ::epochSeconds, ::current)
+        check(accepted.isNotEmpty())
     }
 
     internal fun closeDiagnostics() { _diagnosticJourney.value = null }

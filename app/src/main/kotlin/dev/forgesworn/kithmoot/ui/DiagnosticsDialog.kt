@@ -87,11 +87,17 @@ internal fun DiagnosticsDialog(
 ) {
     var checking by remember { mutableStateOf(false) }
     var showDetails by remember(journey.step) { mutableStateOf(false) }
-    var summary by remember { mutableStateOf(false) }
+    var summaryText by remember(journey) { mutableStateOf<String?>(null) }
+    var report by remember(journey) { mutableStateOf<SupportReport?>(null) }
+    var sending by remember(journey) { mutableStateOf(false) }
+    var receipt by remember(journey) { mutableStateOf(false) }
+    var failed by remember(journey) { mutableStateOf(false) }
+    val summary = summaryText != null
     var copied by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val symptom = journey.symptom
+    val forCall = symptom == DiagnosticSymptom.CALL
     val soundOutput = when {
         !room.onCall -> DiagnosticSoundOutput.MEDIA
         room.loudspeakerOn -> DiagnosticSoundOutput.CALL_SPEAKER
@@ -132,7 +138,8 @@ internal fun DiagnosticsDialog(
     }
     val result = journey.findings.firstOrNull { it.stage == journey.step }
     val title = when {
-        summary -> "Support summary"
+        report != null -> "Report a problem"
+        summary -> if (forCall) "Call diagnostics" else "Support summary"
         symptom == null -> "What’s going wrong?"
         result != null -> result.stage.words
         else -> "Checking the connection"
@@ -144,9 +151,18 @@ internal fun DiagnosticsDialog(
             Column(Modifier.fillMaxWidth().heightIn(max = 540.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
+                    report != null -> {
+                        Text("Only the text below goes to KithMoot support in an encrypted Nostr DM from a one-use key. Relays can see your IP address, the recipient and timing.")
+                        Text("Recipient · npub1mgvl…u0e7q2", style = MaterialTheme.typography.bodySmall)
+                        if (!model.canSendSupportReport()) Text("Sending requires Nostr access. Your network settings have not changed.")
+                        if (failed) Text("Delivery unconfirmed. You can retry with the same reference.")
+                        if (receipt) Text("A relay accepted report ${report?.reference}. Keep this reference for support.",
+                            Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                        SelectionContainer { Text(report?.text.orEmpty()) }
+                    }
                     summary -> {
-                        SelectionContainer { Text(diagnosticsSummary(journey.findings)) }
-                        if (copied) Text("Support summary copied.", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                        SelectionContainer { Text(summaryText.orEmpty()) }
+                        if (copied) Text(if (forCall) "Call diagnostics copied." else "Support summary copied.", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     }
                     symptom == null -> DiagnosticSymptom.entries.forEach { choice ->
                         OutlinedButton(onClick = {
@@ -202,10 +218,15 @@ internal fun DiagnosticsDialog(
                                 TextButton({ showDetails = !showDetails }) { Text(if (showDetails) "Hide details" else "Show details") }
                                 if (showDetails) Text(result.code.name)
                             }
-                            if (journey.findings.any { it.outcome in setOf(DiagnosticOutcome.PROBLEM, DiagnosticOutcome.UNKNOWN) }) {
-                                TextButton({ summary = true }) { Text("Preview support summary") }
+                            if (!forCall && journey.findings.any { it.outcome in setOf(DiagnosticOutcome.PROBLEM, DiagnosticOutcome.UNKNOWN) }) {
+                                TextButton({ summaryText = diagnosticsSummary(journey.findings) }) { Text("Preview support summary") }
                             }
                         }
+                        TextButton({
+                            failed = false
+                            receipt = false
+                            report = model.supportPreview(journey)
+                        }) { Text("Report a problem") }
                         if (journey.firstSymptom == null) TextButton({
                             journey.symptom = null
                             journey.findings = emptyList()
@@ -216,16 +237,37 @@ internal fun DiagnosticsDialog(
             }
         },
         confirmButton = {
-            if (summary) Button(onClick = {
-                clipboard.setText(AnnotatedString(diagnosticsSummary(journey.findings)))
+            if (report != null) {
+                if (!receipt) Button(enabled = !sending && model.canSendSupportReport(), onClick = {
+                    val snapshot = report ?: return@Button
+                    if (sending || receipt) return@Button
+                    sending = true
+                    failed = false
+                    scope.launch {
+                        try {
+                            model.sendSupportReport(journey, snapshot)
+                            receipt = true
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { failed = true }
+                        finally { sending = false }
+                    }
+                }) { Text(if (sending) "Sending…" else "Send encrypted report") }
+            } else if (summary) Button(onClick = {
+                clipboard.setText(AnnotatedString(summaryText.orEmpty()))
                 copied = true
-            }) { Text("Copy support summary") }
+            }) { Text(if (forCall) "Copy call diagnostics" else "Copy support summary") }
+            else if (forCall) Button(onClick = {
+                // Freeze exactly the preview that the person chooses to copy.
+                summaryText = diagnosticsSummary(journey.findings) + "\n" + model.callDiagnostics(journey.target)
+            }) { Text("Preview call diagnostics") }
         },
         dismissButton = {
-            TextButton(onClick = if (summary) ({
-                summary = false
+            TextButton(enabled = !sending, onClick = if (report != null && !receipt) ({
+                report = null
+            }) else if (summary) ({
+                summaryText = null
                 copied = false
-            }) else onDismiss) { Text(if (summary) "Back to results" else "Close") }
+            }) else onDismiss) { Text(if (summary || report != null && !receipt) "Back to results" else "Close") }
         },
     )
 }
