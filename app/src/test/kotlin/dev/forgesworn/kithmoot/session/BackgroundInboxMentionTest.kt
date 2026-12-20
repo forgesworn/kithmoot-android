@@ -30,4 +30,46 @@ class BackgroundInboxMentionTest {
         val unread = BackgroundInbox(Store(old.toByteArray()), room, me, device).state().unread
         assertEquals(listOf(BackgroundInbox.Unread("m1", other, 5, mentioned = false)), unread)
     }
+
+    @Test fun `remote read position preserves same-second message identity and agrees between unread and mentions`() {
+        val store = Store()
+        val inbox = BackgroundInbox(store, room, me, device)
+        val firstId = "11111111111111111111111111111111"
+        val secondId = "22222222222222222222222222222222"
+        val thirdId = "33333333333333333333333333333333"
+        assertTrue(inbox.record("e1", 500, ChatMessage(firstId, other, "c".repeat(64), "plain", 500)))
+        assertTrue(inbox.record("e2", 500, ChatMessage(secondId, other, "c".repeat(64), "@me look", 500, mentions = listOf(me))))
+
+        // Another device read up to firstId in the same second: secondId stays unread AND mentioned.
+        assertTrue(inbox.applyRemoteRead(ReadPosition(500, firstId)))
+        val afterFirst = BackgroundInbox(store, room, me, device).state()
+        assertEquals(ReadPosition(500, firstId), afterFirst.readPosition)
+        assertEquals(listOf(secondId), afterFirst.unread.map { it.id })
+        assertTrue(afterFirst.unread.single().mentioned)
+
+        // A late arrival of an older same-second id is already covered; a higher same-second id still counts.
+        assertFalse(inbox.record("e0", 500, ChatMessage("00000000000000000000000000000000", other, "c".repeat(64), "already read", 500)))
+        assertTrue(inbox.record("e3", 500, ChatMessage(thirdId, other, "c".repeat(64), "later in same second", 500)))
+        assertEquals(listOf(secondId, thirdId), inbox.state().unread.map { it.id })
+
+        // Advancing remote read past secondId clears the mention while leaving thirdId unread.
+        assertTrue(inbox.applyRemoteRead(ReadPosition(500, secondId)))
+        assertEquals(listOf(thirdId), inbox.state().unread.map { it.id })
+        assertFalse(inbox.state().unread.any { it.mentioned })
+
+        // Local markRead records the exact (sentAt, id) boundary of the newest shown message.
+        val pos = inbox.markRead(505, listOf(ChatMessage(thirdId, other, "c".repeat(64), "later in same second", 500)))
+        assertEquals(ReadPosition(500, thirdId), pos)
+        assertTrue(inbox.state().unread.isEmpty())
+
+        // A slow-clocked sender arriving after local markRead (within clock allowance) still counts,
+        // even when our own published read position echoes back to applyRemoteRead.
+        val slowStore = Store()
+        val slowInbox = BackgroundInbox(slowStore, room, me, device)
+        val localPos = slowInbox.markRead(2_000, listOf(ChatMessage("shown", other, "c".repeat(64), "seen", 1_960)))
+        assertEquals(ReadPosition(1_960, "shown"), localPos)
+        assertTrue(slowInbox.record("e-slow", 1_951, ChatMessage("slow", other, "c".repeat(64), "behind clock", 1_951)))
+        assertFalse(slowInbox.applyRemoteRead(localPos!!))
+        assertEquals(listOf("slow"), slowInbox.state().unread.map { it.id })
+    }
 }

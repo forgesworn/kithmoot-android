@@ -1662,6 +1662,8 @@ fun KithMootApp(
                             onSend = model::sendChat,
                             onPoll = model::sendPoll,
                             onReply = model::sendReply,
+                            onEditMessage = model::editChat,
+                            onRetractMessage = model::retractChat,
                             onReact = model::react,
                             attachments = roomState.chatAttachments,
                             recordings = dev.forgesworn.kithmoot.ui.room.ComposerRecordings(
@@ -1713,6 +1715,8 @@ fun KithMootApp(
                             nodeRoom = roomState.nodeHosted != null,
                             internetAllowed = roomState.route.internet,
                             relaysUp = roomState.relaysUp,
+                            catchUp = roomState.historyCatchUp,
+                            onRetryCatchUp = model::retryUnfinishedRelays,
                             nearby = roomState.route.nearby,
                             quiet = roomState.quiet,
                             quietCanSend = roomState.quietCanSend,

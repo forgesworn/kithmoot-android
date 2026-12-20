@@ -210,7 +210,7 @@ class RelayPool(
     private val sendGuard: (String) -> Boolean = { true },
     /** Private room transports may forbid any later route expansion. */
     private val pinnedUrls: Set<String>? = null,
-) : BoundedRoomTransport {
+) : BoundedRoomTransport, MonitoredCatchUpTransport {
 
     private val lock = Any()
     private val links = mutableMapOf<String, RelayLink>()
@@ -853,6 +853,18 @@ class RelayPool(
         return subscribeWithControl(filters, null, {}, onComplete, keeperRequests = false, catchUpSkewSeconds = skewSeconds)
     }
 
+    override fun subscribeCatchingUpMonitored(
+        filters: () -> List<Filter>,
+        skewSeconds: Long,
+        onRelay: (RelayCatchUpUpdate) -> Unit,
+        onControl: (CatchUpSubscriptionControl) -> Unit,
+        onComplete: () -> Unit,
+    ): Flow<NostrEvent> {
+        require(skewSeconds >= 0)
+        return subscribeWithControl(filters, null, {}, onComplete, keeperRequests = false,
+            catchUpSkewSeconds = skewSeconds, onRelay = onRelay, onControl = onControl)
+    }
+
     /** Identical original authority requests may retry after an answer is lost.
      * This bounded exception does not change ordinary room/chat deduplication. */
     internal fun subscribeKeeperRequests(filters: List<Filter>, onInstalled: () -> Unit = {}): Flow<NostrEvent> {
@@ -885,7 +897,9 @@ class RelayPool(
     }
     private fun subscribeWithControl(filters: () -> List<Filter>, only: Set<String>?, onEose: (url: String) -> Unit,
         onReplayComplete: () -> Unit, keeperRequests: Boolean, onInstalled: () -> Unit = {},
-        catchUpSkewSeconds: Long? = null): Flow<NostrEvent> {
+        catchUpSkewSeconds: Long? = null,
+        onRelay: ((RelayCatchUpUpdate) -> Unit)? = null,
+        onControl: ((CatchUpSubscriptionControl) -> Unit)? = null): Flow<NostrEvent> {
         // The REQ goes out only once the collector is attached. Sending it in
         // `subscribe` instead would open a window where events arrive with
         // nobody listening, and a shared flow drops those on the floor - which
@@ -902,19 +916,26 @@ class RelayPool(
                 var caughtUp = false
                 val subscription = PoolSubscription(id,
                     { if (recoveries > 0 && !caughtUp) recoveryFilters else filters() },
-                    only, onEose, if (keeperRequests) now else null, seen, catchUpSkewSeconds)
+                    only, onEose, if (keeperRequests) now else null, seen, catchUpSkewSeconds, onRelay)
                 val replayed = mutableSetOf<String>()
                 emitAll(subscription.events
                     .onSubscription {
                         open(subscription)
+                        onControl?.invoke(object : CatchUpSubscriptionControl {
+                            override fun retryRelays(urls: Set<String>, force: Boolean) {
+                                retrySubscriptionRelays(subscription, urls, force)
+                            }
+                        })
                         // Registration is local, not remote delivery or EOSE.
                         onInstalled()
                     }
                     .transform { item ->
                         item.event?.let { emit(it) }
-                        item.eose?.let { replayed += it }
+                        item.eose?.let { url ->
+                            if (!subscription.wasCapped(url)) replayed += url
+                        }
                         // Completion follows the collector's checks, and only
-                        // a loss-free attempt can establish complete replay.
+                        // a loss-free uncapped attempt can establish complete replay.
                         if (!subscription.lostEvents && readRelays.isNotEmpty() && replayed.containsAll(readRelays)) {
                             caughtUp = true
                             if (!complete) { complete = true; onReplayComplete() }
@@ -926,6 +947,7 @@ class RelayPool(
                         // window; exhaustion continues live without claiming
                         // complete history. Keeper repeat budgets are unchanged.
                         if (subscription.consumed(!keeperRequests && recoveries < MAX_SUBSCRIPTION_RECOVERIES)) {
+                            subscription.notifyLostEvents(readRelays)
                             recoveries++
                             throw SubscriptionOverflow()
                         }
@@ -933,6 +955,46 @@ class RelayPool(
                     .onCompletion { close(subscription) })
             }.retryWhen { cause, _ -> cause is SubscriptionOverflow })
         }
+    }
+
+    private fun retrySubscriptionRelays(subscription: PoolSubscription, urls: Set<String>, force: Boolean) {
+        if (urls.isEmpty()) return
+        val targets = synchronized(lock) {
+            if (subscriptions[subscription.id] !== subscription) return
+            if (force) {
+                for (url in urls) {
+                    subscription.stoppedOn -= url
+                    subscription.deferredOn -= url
+                }
+            }
+            links.values.filter { it.url in urls && it.url in readRelays && (subscription.only == null || it.url in subscription.only) }
+        }
+        for (link in targets) {
+            subscription.resetRelayCheck(link.url)
+            if (deferIfHeld(link, subscription)) {
+                subscription.emitRelay(RelayCatchUpUpdate(link.url, RelayCatchUpPhase.REFUSED, 0, "rate limited", permanent = false))
+                continue
+            }
+            if (link.isOpen) {
+                sendRequest(link, subscription, emitChecking = true)
+            } else {
+                subscription.emitRelay(RelayCatchUpUpdate(link.url, RelayCatchUpPhase.CHECKING, 0))
+                armRelayDeadline(subscription, link.url, disconnectedOnTimeout = true)
+            }
+        }
+    }
+
+    private fun armRelayDeadline(subscription: PoolSubscription, url: String, disconnectedOnTimeout: Boolean) {
+        if (subscription.onRelay == null) return
+        val job = scope.launch {
+            delay(SUBSCRIBE_EOSE_DEADLINE_MS)
+            val stillOpen = synchronized(lock) {
+                subscriptions[subscription.id] === subscription && links[url]?.isOpen == true
+            }
+            if (synchronized(lock) { subscriptions[subscription.id] !== subscription }) return@launch
+            subscription.timeoutIfUnsettled(url, disconnected = disconnectedOnTimeout && !stillOpen)
+        }
+        subscription.setDeadlineJob(url, job)
     }
 
     private fun subscriptionTargets(subscription: PoolSubscription): List<RelayLink> = synchronized(lock) {
@@ -948,13 +1010,27 @@ class RelayPool(
         // A REQ is not queued if the relay is down: on reconnect every live
         // subscription is re-sent wholesale, so queueing it here would only
         // send it twice. One the relay is holding off waits for the hold to lift.
-        for (link in targets) if (!deferIfHeld(link, subscription)) sendRequest(link, subscription)
+        for (link in targets) {
+            if (deferIfHeld(link, subscription)) {
+                subscription.emitRelay(RelayCatchUpUpdate(link.url, RelayCatchUpPhase.REFUSED, 0, "rate limited", permanent = false))
+            } else if (link.isOpen) {
+                sendRequest(link, subscription, emitChecking = true)
+            } else {
+                subscription.emitRelay(RelayCatchUpUpdate(link.url, RelayCatchUpPhase.CHECKING, 0))
+                armRelayDeadline(subscription, link.url, disconnectedOnTimeout = true)
+            }
+        }
     }
 
     /** Sends [subscription]'s REQ to [link], from that relay's own read cursor when it has one. */
-    private fun sendRequest(link: RelayLink, subscription: PoolSubscription) {
+    private fun sendRequest(link: RelayLink, subscription: PoolSubscription, emitChecking: Boolean = false) {
         if (!link.isOpen) return
-        link.sendIfOpen(RelayCodec.requestFrame(subscription.id, subscription.requestFilters(link.url, now() / 1_000)))
+        val filters = subscription.requestFilters(link.url, now() / 1_000)
+        if (emitChecking || !subscription.hasCompleted(link.url)) {
+            subscription.emitRelay(RelayCatchUpUpdate(link.url, RelayCatchUpPhase.CHECKING, 0))
+            armRelayDeadline(subscription, link.url, disconnectedOnTimeout = false)
+        }
+        link.sendIfOpen(RelayCodec.requestFrame(subscription.id, filters))
     }
 
     /** Under no lock. True when [link]'s relay is held, in which case [subscription] is sent when it lifts. */
@@ -995,11 +1071,11 @@ class RelayPool(
     }
 
     /** A refusal [link]'s relay gave, by what it asks for. */
-    private fun refused(link: RelayLink, kind: RelayRefusalKind?, subscriptionId: String? = null, eventId: String? = null) {
+    private fun refused(link: RelayLink, kind: RelayRefusalKind?, subscriptionId: String? = null, eventId: String? = null, rawMessage: String = "") {
+        val subscription = subscriptionId?.let { id -> synchronized(lock) { subscriptions[id] } }
         when (kind) {
             RelayRefusalKind.RATE_LIMITED -> {
                 gate.rateLimited(link.url, now())
-                val subscription = subscriptionId?.let { id -> synchronized(lock) { subscriptions[id] } }
                 if (subscription != null) synchronized(lock) { subscription.deferredOn += link.url }
                 scheduleLift(link)
             }
@@ -1008,6 +1084,17 @@ class RelayPool(
                 eventId?.let { gate.stopEvent(link.url, it, restricted = kind == RelayRefusalKind.RESTRICTED) }
             }
             null -> Unit
+        }
+        if (subscription != null) {
+            val stripped = RelayRefusal.strip(rawMessage)
+            val safeReason = when {
+                stripped.startsWith("auth-required:") -> "authentication required"
+                kind == RelayRefusalKind.RATE_LIMITED || stripped.startsWith("rate-limited:") -> "rate limited"
+                kind == RelayRefusalKind.STOP || kind == RelayRefusalKind.RESTRICTED -> "refused"
+                else -> "closed by relay"
+            }
+            val permanent = kind == RelayRefusalKind.STOP || kind == RelayRefusalKind.RESTRICTED
+            subscription.markRefused(link.url, safeReason, permanent)
         }
     }
 
@@ -1022,9 +1109,9 @@ class RelayPool(
 
     private fun deliver(url: String, subscriptionId: String, event: NostrEvent) {
         val subscription = synchronized(lock) { subscriptions[subscriptionId] } ?: return
-        // Before de-duplication: what this relay holds moves its own cursor,
-        // whichever relay delivered the event first.
-        subscription.delivered(url, event.createdAt, now() / 1_000)
+        // Before de-duplication: what this relay holds moves its own cursor
+        // and counts against its filter limit, whichever relay delivered the event first.
+        subscription.delivered(url, event, now() / 1_000)
         subscription.offer(event)
     }
 
@@ -1163,6 +1250,8 @@ class RelayPool(
         synchronized(lock) { negentropyQueries.values.filter { it.url == link.url }.forEach { it.fail("NIP-77 relay closed") } }
         synchronized(lock) { nip77FetchQueries.values.filter { it.url == link.url }.forEach { it.fail("NIP-77 relay closed") } }
         synchronized(lock) { nip77OfferPublications.values.filter { it.url == link.url }.toSet().forEach { it.fail("NIP-77 relay closed") } }
+        val activeSubs = synchronized(lock) { subscriptions.values.toList() }
+        if (link.url in readRelays) activeSubs.forEach { it.markDisconnected(link.url) }
         val published = synchronized(lock) { links.values.filter { it.isOpen }.map { it.url }.toSet() }
         _connected.value = published
         observed?.record(RelayTraceEvent.CONNECTED_PUBLISHED, trace?.nextRevision() ?: 0, published.size.toLong())
@@ -1300,7 +1389,7 @@ class RelayPool(
                             readAnswered(link.url, message.subscriptionId,
                                 if (RelayRefusal.strip(message.message).startsWith("auth-required:")) "Authentication required" else READ_REFUSED)
                             refused(link, RelayRefusal.classify(message.message, authenticators.forUrl(link.url) != null),
-                                subscriptionId = message.subscriptionId)
+                                subscriptionId = message.subscriptionId, rawMessage = message.message)
                         }
                         is RelayMessage.Ok -> if (link.url in writeRelays && synchronized(lock) { message.eventId in attemptedWrites }) {
                             health(link.url) { it.copy(write = if (message.accepted) "Write accepted" else writeRefusal(message.message)) }
@@ -1720,6 +1809,7 @@ class RelayPool(
         private val seen: SeenEvents = SeenEvents(),
         /** Set for [subscribeCatchingUp]: re-REQs narrow to each relay's cursor less this. */
         private val catchUpSkewSeconds: Long? = null,
+        val onRelay: ((RelayCatchUpUpdate) -> Unit)? = null,
     ) {
         /**
          * Per relay, the newest `created_at` it delivered, clamped to this
@@ -1731,11 +1821,92 @@ class RelayPool(
         private val readTo = HashMap<String, Long>()
         /** Relays whose current REQ has not reached EOSE, with the newest seen so far. */
         private val replaying = HashMap<String, Long?>()
+        /** Caller-supplied filters with an explicit `limit`, checked for cap saturation before EOSE. */
+        private val cappedFilters = HashMap<String, List<Filter>>()
+        private val beforeEoseCounts = HashMap<String, IntArray>()
+        private val eventsSeen = HashMap<String, Int>()
+        private val settledPhase = HashMap<String, RelayCatchUpPhase>()
+        private val deadlineJobs = HashMap<String, Job>()
+
+        fun emitRelay(update: RelayCatchUpUpdate) {
+            val cb = onRelay ?: return
+            runCatching { cb(update) }
+        }
+
+        @Synchronized
+        fun hasCompleted(url: String): Boolean = settledPhase[url] == RelayCatchUpPhase.COMPLETE
+
+        @Synchronized
+        fun wasCapped(url: String): Boolean = settledPhase[url] == RelayCatchUpPhase.CAPPED
+
+        @Synchronized
+        fun resetRelayCheck(url: String) {
+            settledPhase.remove(url)
+            deadlineJobs.remove(url)?.cancel()
+            eventsSeen[url] = 0
+        }
+
+        @Synchronized
+        fun setDeadlineJob(url: String, job: Job) {
+            deadlineJobs.remove(url)?.cancel()
+            if (stopped) job.cancel() else deadlineJobs[url] = job
+        }
+
+        fun timeoutIfUnsettled(url: String, disconnected: Boolean) {
+            val update = synchronized(this) {
+                if (stopped || settledPhase[url] != null) return@synchronized null
+                val phase = if (disconnected) RelayCatchUpPhase.DISCONNECTED else RelayCatchUpPhase.TIMEOUT
+                settledPhase[url] = phase
+                RelayCatchUpUpdate(url, phase, eventsSeen[url] ?: 0, if (disconnected) "disconnected" else "timed out")
+            }
+            if (update != null) emitRelay(update)
+        }
+
+        fun markRefused(url: String, reason: String, permanent: Boolean) {
+            val update = synchronized(this) {
+                deadlineJobs.remove(url)?.cancel()
+                if (stopped) return@synchronized null
+                settledPhase[url] = RelayCatchUpPhase.REFUSED
+                RelayCatchUpUpdate(url, RelayCatchUpPhase.REFUSED, eventsSeen[url] ?: 0, reason, permanent = permanent)
+            }
+            if (update != null) emitRelay(update)
+        }
+
+        fun markDisconnected(url: String) {
+            val update = synchronized(this) {
+                deadlineJobs.remove(url)?.cancel()
+                if (stopped || settledPhase[url] == RelayCatchUpPhase.COMPLETE || settledPhase[url] == RelayCatchUpPhase.REFUSED) {
+                    return@synchronized null
+                }
+                settledPhase[url] = RelayCatchUpPhase.DISCONNECTED
+                RelayCatchUpUpdate(url, RelayCatchUpPhase.DISCONNECTED, eventsSeen[url] ?: 0, "disconnected")
+            }
+            if (update != null) emitRelay(update)
+        }
+
+        fun notifyLostEvents(urls: Set<String>) {
+            val updates = synchronized(this) {
+                if (stopped) return@synchronized emptyList()
+                urls.mapNotNull { url ->
+                    if (only != null && url !in only) return@mapNotNull null
+                    deadlineJobs.remove(url)?.cancel()
+                    settledPhase[url] = RelayCatchUpPhase.LOST_EVENTS
+                    RelayCatchUpUpdate(url, RelayCatchUpPhase.LOST_EVENTS, eventsSeen[url] ?: 0, "events dropped")
+                }
+            }
+            updates.forEach(::emitRelay)
+        }
 
         /** The filters for a REQ to [url] now, which also starts that relay's read afresh. */
         @Synchronized
         fun requestFilters(url: String, nowSeconds: Long): List<Filter> {
             val base = filters()
+            // Track only caller-supplied limits (never the synthetic `limit = 1` live guard below).
+            val capped = base.filter { it.limit != null && it.limit > 0 }
+            cappedFilters[url] = capped
+            beforeEoseCounts[url] = IntArray(capped.size)
+            eventsSeen[url] = 0
+            if (settledPhase[url] != RelayCatchUpPhase.COMPLETE) settledPhase.remove(url)
             val skew = catchUpSkewSeconds ?: return base
             replaying[url] = null
             val cursor = readTo[url] ?: return base
@@ -1751,17 +1922,54 @@ class RelayPool(
         }
 
         @Synchronized
-        fun delivered(url: String, createdAt: Long, nowSeconds: Long) {
+        fun delivered(url: String, event: NostrEvent, nowSeconds: Long) {
+            if (url in replaying || settledPhase[url] == null) {
+                eventsSeen[url] = (eventsSeen[url] ?: 0) + 1
+                val capped = cappedFilters[url]
+                val counts = beforeEoseCounts[url]
+                if (capped != null && counts != null) {
+                    for (i in capped.indices) {
+                        if (filterMatchesEvent(capped[i], event)) counts[i]++
+                    }
+                }
+            }
             if (catchUpSkewSeconds == null) return
-            val at = minOf(createdAt, nowSeconds)
+            val at = minOf(event.createdAt, nowSeconds)
             if (url in replaying) replaying[url] = maxOf(replaying[url] ?: at, at)
             else readTo[url] = maxOf(readTo[url] ?: at, at)
         }
 
-        @Synchronized
         fun endOfStored(url: String) {
-            if (catchUpSkewSeconds == null || url !in replaying) return
-            replaying.remove(url)?.let { newest -> readTo[url] = maxOf(readTo[url] ?: newest, newest) }
+            val update = synchronized(this) {
+                deadlineJobs.remove(url)?.cancel()
+                val capped = cappedFilters[url]?.let { list ->
+                    val counts = beforeEoseCounts[url]
+                    counts != null && list.indices.any { i -> counts[i] >= (list[i].limit ?: Int.MAX_VALUE) }
+                } == true
+                if (catchUpSkewSeconds != null && url in replaying) {
+                    replaying.remove(url)?.let { newest ->
+                        if (!capped && !lostEvents) readTo[url] = maxOf(readTo[url] ?: newest, newest)
+                    }
+                }
+                if (stopped) return@synchronized null
+                val phase = when {
+                    lostEvents -> RelayCatchUpPhase.LOST_EVENTS
+                    capped -> RelayCatchUpPhase.CAPPED
+                    else -> RelayCatchUpPhase.COMPLETE
+                }
+                settledPhase[url] = phase
+                RelayCatchUpUpdate(
+                    url = url,
+                    phase = phase,
+                    eventsSeen = eventsSeen[url] ?: 0,
+                    reason = when (phase) {
+                        RelayCatchUpPhase.CAPPED -> "reached page limit"
+                        RelayCatchUpPhase.LOST_EVENTS -> "events dropped"
+                        else -> null
+                    },
+                )
+            }
+            if (update != null) emitRelay(update)
         }
 
         /** Relays that refused this subscription for good (`blocked:`, `restricted:`, `pow:`,
@@ -1826,9 +2034,29 @@ class RelayPool(
         }
 
         @Synchronized
-        fun stop() { stopped = true }
+        fun stop() {
+            stopped = true
+            deadlineJobs.values.forEach { it.cancel() }
+            deadlineJobs.clear()
+        }
     }
 }
+
+private fun filterMatchesEvent(filter: Filter, event: NostrEvent): Boolean {
+    if (filter.ids != null && event.id !in filter.ids) return false
+    if (filter.authors != null && event.pubkey !in filter.authors) return false
+    if (filter.kinds != null && event.kind !in filter.kinds) return false
+    if (filter.since != null && event.createdAt < filter.since) return false
+    if (filter.until != null && event.createdAt > filter.until) return false
+    for ((key, values) in filter.tags) {
+        if (key.length != 2 || key[0] != '#') continue
+        val tagName = key.substring(1)
+        if (event.tags.none { tag -> tag.size >= 2 && tag[0] == tagName && tag[1] in values }) return false
+    }
+    return true
+}
+
+private const val SUBSCRIBE_EOSE_DEADLINE_MS = 8_000L
 
 private const val SUBSCRIPTION_BUFFER_CAPACITY = 256
 /** Spread added to the end of a hold, so the pools on one phone do not all resume at once. */

@@ -81,7 +81,7 @@ class QuietTransport(
      * box owns this phone's cadence for that epoch, so the phone emits no
      * competing filler or real wrap. */
     private val reservedCounters: (Long) -> Set<Int> = { emptySet() },
-) : BoundedRoomTransport {
+) : BoundedRoomTransport, dev.forgesworn.kithmoot.relay.MonitoredCatchUpTransport {
     /** Only a real scoped node transport can authorise this quiet wrapper. */
     internal fun boundNode(record: dev.forgesworn.kithmoot.protocol.NodeRoomRecord, device: String): Boolean =
         record.existing?.policy?.get("quiet") == kotlinx.serialization.json.JsonPrimitive(true) &&
@@ -641,6 +641,10 @@ class QuietTransport(
      * lookback for the created_at jitter, and, on a real pool, a paged
      * backfill of the stored stream.
      */
+    private val broadcastRelayState = LinkedHashMap<String, dev.forgesworn.kithmoot.relay.RelayCatchUpUpdate>()
+    private val broadcastRelayListeners = mutableSetOf<(dev.forgesworn.kithmoot.relay.RelayCatchUpUpdate) -> Unit>()
+    @Volatile private var broadcastControl: dev.forgesworn.kithmoot.relay.CatchUpSubscriptionControl? = null
+
     private fun ensureBroadcast() {
         if (stopped || broadcast != null) return
         val since = maxOf(0L, now() - HISTORY_SECONDS - RoomDrops.CREATED_AT_JITTER)
@@ -648,7 +652,20 @@ class QuietTransport(
         broadcast = scope.launch {
             if (inner is RelayPool) launch { backfill(since) }
             // A relay that reconnects is asked again from what it last delivered, not the whole lookback.
-            inner.subscribeCatchingUp({ wraps }, CATCH_UP_SKEW_SECONDS).collect { receive(it) }
+            val monitored = inner as? dev.forgesworn.kithmoot.relay.MonitoredCatchUpTransport
+            val flow = monitored?.subscribeCatchingUpMonitored(
+                filters = { wraps },
+                skewSeconds = CATCH_UP_SKEW_SECONDS,
+                onRelay = { update ->
+                    val listeners = synchronized(broadcastRelayState) {
+                        broadcastRelayState[update.url] = update
+                        broadcastRelayListeners.toList()
+                    }
+                    listeners.forEach { runCatching { it(update) } }
+                },
+                onControl = { broadcastControl = it },
+            ) ?: inner.subscribeCatchingUp({ wraps }, CATCH_UP_SKEW_SECONDS)
+            flow.collect { receive(it) }
         }
     }
 
@@ -693,6 +710,40 @@ class QuietTransport(
         return if (now.all { it.kinds != null && it.kinds.none { kind -> kind in quietKinds } })
             trackPlainIngress(inner.subscribeCatchingUp(filters, skewSeconds, onComplete))
         else subscribe(now)
+    }
+
+    override fun subscribeCatchingUpMonitored(
+        filters: () -> List<Filter>,
+        skewSeconds: Long,
+        onRelay: (dev.forgesworn.kithmoot.relay.RelayCatchUpUpdate) -> Unit,
+        onControl: (dev.forgesworn.kithmoot.relay.CatchUpSubscriptionControl) -> Unit,
+        onComplete: () -> Unit,
+    ): Flow<NostrEvent> {
+        val current = filters()
+        if (current.all { it.kinds != null && it.kinds.none { kind -> kind in quietKinds } }) {
+            val monitored = inner as? dev.forgesworn.kithmoot.relay.MonitoredCatchUpTransport
+            return trackPlainIngress(
+                monitored?.subscribeCatchingUpMonitored(filters, skewSeconds, onRelay, onControl, onComplete)
+                    ?: inner.subscribeCatchingUp(filters, skewSeconds, onComplete),
+            )
+        }
+        return kotlinx.coroutines.flow.flow {
+            val snapshot = synchronized(broadcastRelayState) {
+                broadcastRelayListeners += onRelay
+                broadcastRelayState.values.toList()
+            }
+            snapshot.forEach(onRelay)
+            onControl(object : dev.forgesworn.kithmoot.relay.CatchUpSubscriptionControl {
+                override fun retryRelays(urls: Set<String>, force: Boolean) {
+                    broadcastControl?.retryRelays(urls, force)
+                }
+            })
+            try {
+                subscribe(current).collect { emit(it) }
+            } finally {
+                synchronized(broadcastRelayState) { broadcastRelayListeners -= onRelay }
+            }
+        }
     }
 
     override fun subscribe(filters: List<Filter>): Flow<NostrEvent> {

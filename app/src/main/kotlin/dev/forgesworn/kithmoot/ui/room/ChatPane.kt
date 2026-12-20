@@ -141,6 +141,10 @@ fun ChatPane(
     onReact: (ChatMessage, String) -> Unit = { _, _ -> },
     /** Sends the text as a reply to a message, as received, then calls back once it is kept; null offers no Reply. */
     onReply: ((String, ChatMessage, () -> Unit) -> Unit)? = null,
+    /** Publishes an edit replacing this person's own message; null offers no Edit. */
+    onEditMessage: ((ChatMessage, String, () -> Unit) -> Unit)? = null,
+    /** Publishes a cooperative retraction for this person's own message; null offers no Retract. */
+    onRetractMessage: ((ChatMessage) -> Unit)? = null,
     onOpenPrivateConversation: (ChatMessage) -> Unit = {},
     /** The name of a room this phone has saved, by room id: for the sender's own invitation card. */
     savedRoomName: (String) -> String? = { null },
@@ -176,6 +180,10 @@ fun ChatPane(
     internetAllowed: Boolean = true,
     /** Relays the room has reached; with none, an empty chat is not yet known to be empty. */
     relaysUp: Int = 1,
+    /** Honest per-relay catch-up state; null when the caller does not monitor relays. */
+    catchUp: dev.forgesworn.kithmoot.relay.HistoryCatchUpView? = null,
+    /** Targeted retry for unfinished relays only; leaves working relays untouched. */
+    onRetryCatchUp: (() -> Unit)? = null,
     /** A nearby room reaches its members over Bluetooth and has no relays to wait for. */
     nearby: Boolean = false,
     /** A quiet room, and whether this device may post in it. See session/QuietTransport.kt. */
@@ -245,6 +253,8 @@ fun ChatPane(
     var moreReactionTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var profileTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var reactionTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var editingKey by remember { mutableStateOf<MessageRef?>(null) }
+    var retractConfirmTarget by remember { mutableStateOf<ChatMessage?>(null) }
     // The own message whose two ticks were opened, by id.
     var deliveredTarget by remember { mutableStateOf<String?>(null) }
     // The message the next send answers, by its key in the conversation.
@@ -252,7 +262,17 @@ fun ChatPane(
     fun currentReply() = if (composerDraft != null) composerDraft.reply else visitReply
     val replyKey = currentReply()?.key
     fun answer(target: MessageRef?) {
+        if (target != null) editingKey = null
         if (composerDraft != null) composerDraft.answer(target) else visitReply = target
+    }
+    fun startEditing(target: ResolvedMessage) {
+        answer(null)
+        editingKey = refOf(target.original)
+        val existing = target.shown.body
+        replaceDraft(TextFieldValue(existing, TextRange(existing.length)))
+    }
+    fun cancelEditing() {
+        editingKey = null
     }
     var replyFocusRequest by remember { mutableIntStateOf(0) }
     val inputFocus = rememberChatInputFocus(replyFocusRequest)
@@ -286,7 +306,9 @@ fun ChatPane(
     val reactionIndex = remember(messages) { reactionUpdatesByTarget(messages) }
     // A reply's target that has gone (retracted, or another conversation) is let go.
     val replyTarget = replyKey?.let { resolved.byKey[it] }?.takeIf { !it.retracted }
+    val editingTarget = editingKey?.let { resolved.byKey[it.key] }?.takeIf { canEditMessage(it, selfParticipant, canSend, historyOnly) }
     LaunchedEffect(replyKey, resolved) { if (replyKey?.let { resolved.byKey[it]?.retracted } == true) answer(null) }
+    LaunchedEffect(editingKey, resolved) { if (editingKey != null && editingTarget == null) cancelEditing() }
     val privateInvitations = remember(messages, selfParticipant) {
         messages.asReversed().filter { message ->
             val invite = message.invite
@@ -458,6 +480,29 @@ fun ChatPane(
     }
     var choosingFiles by rememberSaveable { mutableStateOf(false) }
     fun send() {
+        val editing = editingTarget
+        if (editing != null && onEditMessage != null) {
+            if (!canSend || sending || mediaBusy) return
+            val submitted = currentDraft().text
+            if (submitted.isBlank()) return
+            if (privateCodeWarning || PrivateGroupTransfer.inRoomText(submitted)) {
+                privateCodeWarning = true
+                return
+            }
+            if (submitted.trim() == editing.shown.body.trim()) {
+                cancelEditing()
+                replaceDraft(TextFieldValue(""))
+                return
+            }
+            val editRef = refOf(editing.original)
+            onEditMessage(editing.original, submitted) {
+                if (editingKey == editRef && currentDraft().text == submitted) {
+                    cancelEditing()
+                    replaceDraft(TextFieldValue(""))
+                }
+            }
+            return
+        }
         if (canSend && !sending && !mediaBusy && (draft.text.isNotBlank() || attachments.isNotEmpty() || artwork.isNotEmpty())) {
             val submitted = currentDraft().text
             if (privateCodeWarning || PrivateGroupTransfer.inRoomText(submitted)) {
@@ -488,6 +533,48 @@ fun ChatPane(
     val compactArtworkSearch = emojiOpen && artworkSearchOpen && maxHeight < 300.dp
     val trayHeight = if (compactArtworkSearch) maxHeight else (maxHeight * 0.48f).coerceIn(160.dp, 320.dp)
     Column(Modifier.fillMaxSize()) {
+        var sawDegradedCatchUp by remember(selfParticipant) { mutableStateOf(false) }
+        var catchUpDismissed by remember(selfParticipant) { mutableStateOf(false) }
+        LaunchedEffect(catchUp?.status) {
+            when (catchUp?.status) {
+                dev.forgesworn.kithmoot.relay.HistoryCatchUpStatus.OFFLINE,
+                dev.forgesworn.kithmoot.relay.HistoryCatchUpStatus.PARTIALLY_SYNCHRONISED -> {
+                    sawDegradedCatchUp = true
+                    catchUpDismissed = false
+                }
+                else -> Unit
+            }
+        }
+        val showCatchUpBanner = !historyOnly && !nearby && catchUp != null && (
+            catchUp.status != dev.forgesworn.kithmoot.relay.HistoryCatchUpStatus.UP_TO_DATE ||
+                (sawDegradedCatchUp && !catchUpDismissed)
+        )
+        if (showCatchUpBanner && catchUp != null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(12.dp),
+                tonalElevation = 1.dp,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(catchUp.label, style = MaterialTheme.typography.labelLarge)
+                        if (catchUp.detail.isNotBlank()) {
+                            Text(catchUp.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (catchUp.canRetry && onRetryCatchUp != null) {
+                        TextButton(onClick = onRetryCatchUp) { Text("Retry") }
+                    }
+                    if (catchUp.status == dev.forgesworn.kithmoot.relay.HistoryCatchUpStatus.UP_TO_DATE) {
+                        TextButton(onClick = { catchUpDismissed = true }) { Text("Dismiss") }
+                    }
+                }
+            }
+        }
         if (history != null && (historyOnly || relaysUp == 0)) Text(
             "Saved on this device · " + (history.checkedAt?.let { "last relay sync check " + messageTime(it) }
                 ?: history.updatedAt?.let { "updated " + messageTime(it) + " · full sync unconfirmed" } ?: "sync unconfirmed"),
@@ -743,7 +830,9 @@ fun ChatPane(
             // Drawn after the list, so it sits above it. Under the empty list
             // filling the box, the text was missing from the accessibility
             // tree that UI Automator reads.
-            if (visible.isEmpty() && shownNotes.isEmpty() && shownPending.isEmpty() && !(LocalEmptyRoomShown.current && query.isBlank())) Text(emptyChat(query, torOnly, relaysUp, nearby), Modifier.align(Alignment.Center).padding(20.dp))
+            if (visible.isEmpty() && shownNotes.isEmpty() && shownPending.isEmpty() && !(LocalEmptyRoomShown.current && query.isBlank())) {
+                Text(emptyChat(query, torOnly, relaysUp, nearby, catchUp?.status), Modifier.align(Alignment.Center).padding(20.dp))
+            }
         }
         if (!following && query.isBlank() && visible.isNotEmpty()) {
             Box(Modifier.fillMaxWidth().padding(end = 12.dp, top = 4.dp, bottom = 4.dp), contentAlignment = Alignment.CenterEnd) {
@@ -853,7 +942,14 @@ fun ChatPane(
                 Text("Private group codes cannot be posted here. Open Private invitations or edit your message.",
                     color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 12.dp))
             }
-            val canPost = canSend && !privateCodeWarning && (replyKey == null || replyTarget != null) && (draft.text.isNotBlank() || attachments.isNotEmpty() || artwork.isNotEmpty()) && !sending && !mediaBusy
+            val canPost = canSend && !privateCodeWarning && (editingTarget != null || replyKey == null || replyTarget != null) &&
+                (draft.text.isNotBlank() || (editingTarget == null && (attachments.isNotEmpty() || artwork.isNotEmpty()))) && !sending && !mediaBusy
+            editingTarget?.let { target ->
+                ReplyingBar("Editing your message", quoteSnippet(target.shown).ifEmpty { target.shown.body }, onCancel = {
+                    cancelEditing()
+                    replaceDraft(TextFieldValue(""))
+                })
+            }
             replyTarget?.let { target ->
                 val mineToo = target.original.participant.equals(selfParticipant, ignoreCase = true)
                 val who = if (mineToo) "yourself" else target.original.name?.takeIf { it.isNotBlank() } ?: nameIn(target.original.participant) ?: NAMELESS
@@ -982,10 +1078,16 @@ fun ChatPane(
                     TextButton(onClick = { moreReactionTarget = target; reactionTarget = null }) { Text("More emoji…") }
                 }
             }
-        }, dismissButton = { Row {
+        }, dismissButton = { FlowRow {
             if (onReply != null && canSend && targetKey != null && resolvedTarget?.retracted != true) TextButton(onClick = {
                 answer(refOf(target)); reactionTarget = null; replyFocusRequest++
             }) { Text("Reply") }
+            if (onEditMessage != null && resolvedTarget != null && canEditMessage(resolvedTarget, selfParticipant, canSend, historyOnly)) TextButton(onClick = {
+                startEditing(resolvedTarget); reactionTarget = null; replyFocusRequest++
+            }) { Text("Edit") }
+            if (onRetractMessage != null && resolvedTarget != null && canRetractMessage(resolvedTarget, selfParticipant, canSend, historyOnly)) TextButton(onClick = {
+                retractConfirmTarget = resolvedTarget.original; reactionTarget = null
+            }) { Text(RetractMessageWords.ACTION, color = MaterialTheme.colorScheme.error) }
             if (bodyText != null) TextButton(onClick = {
                 // A long paste shows only its first lines; the whole text is in
                 // its encrypted document, which the viewer opens and copies.
@@ -1009,7 +1111,51 @@ fun ChatPane(
             }) { Text("Copy text") }
         } }, confirmButton = { TextButton(onClick = { reactionTarget = null }) { Text("Done") } })
     }
+    retractConfirmTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { retractConfirmTarget = null },
+            title = { Text(RetractMessageWords.TITLE) },
+            text = { Text(RetractMessageWords.BODY) },
+            confirmButton = {
+                TextButton(onClick = {
+                    retractConfirmTarget = null
+                    onRetractMessage?.invoke(target)
+                }) { Text(RetractMessageWords.CONFIRM, color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { retractConfirmTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
 }
+
+internal object RetractMessageWords {
+    const val ACTION = "Retract message"
+    const val TITLE = "Retract this message?"
+    const val BODY = "It will be marked retracted. People who already received it may still have a copy."
+    const val CONFIRM = "Retract message"
+}
+
+/** Matches Web/Desktop editableBy: own un-retracted conversation message, never a poll or invitation. */
+internal fun canEditMessage(
+    resolved: ResolvedMessage?,
+    selfParticipant: String,
+    canSend: Boolean,
+    historyOnly: Boolean = false,
+): Boolean = canSend && !historyOnly && resolved != null && !resolved.retracted &&
+    resolved.original.participant.equals(selfParticipant, ignoreCase = true) &&
+    resolved.original.isConversation() && resolved.original.poll == null && resolved.original.invite == null
+
+/** Matches Web/Desktop retraction eligibility: any editable message, plus open polls authored by this person. */
+internal fun canRetractMessage(
+    resolved: ResolvedMessage?,
+    selfParticipant: String,
+    canSend: Boolean,
+    historyOnly: Boolean = false,
+): Boolean = canEditMessage(resolved, selfParticipant, canSend, historyOnly) ||
+    (canSend && !historyOnly && resolved != null && !resolved.retracted &&
+        resolved.original.participant.equals(selfParticipant, ignoreCase = true) &&
+        resolved.original.poll is ChatPoll.Open)
 
 private class ChatInputFocus(val requester: FocusRequester, val leaveField: () -> Unit)
 
@@ -1125,17 +1271,30 @@ private fun messageDate(seconds: Long): String = SimpleDateFormat("d MMM yyyy", 
 private fun messageClock(seconds: Long): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(seconds * 1000))
 
 /**
- * What an empty chat says. Until a relay answers, an empty chat is not yet
- * known to be empty, so it follows the header's "Connecting…" rule
- * (roomSubline) instead of saying nothing was said: a private chat on a
- * KithMoot node read as lost history while it connected (28 November). A
- * Tor-only room keeps no messages on the phone (P6-02, decided 3 October),
- * so it says where its history comes from. A nearby room has no relays.
+ * What an empty chat says. Never claims "Nothing said yet." until every
+ * required read relay has confirmed a genuine loss-free uncapped catch-up
+ * (or the room uses nearby Bluetooth with no relays).
  */
-internal fun emptyChat(query: String, torOnly: Boolean, relaysUp: Int, nearby: Boolean = false): String = when {
+internal fun emptyChat(
+    query: String,
+    torOnly: Boolean,
+    relaysUp: Int,
+    nearby: Boolean = false,
+    catchUpStatus: dev.forgesworn.kithmoot.relay.HistoryCatchUpStatus? = null,
+): String = when {
     query.isNotBlank() -> "No matching messages."
-    nearby || relaysUp > 0 -> "Nothing said yet."
-    torOnly -> "This Tor-only room keeps no messages on this phone. Earlier messages come from its relays and show once one answers."
+    nearby -> "Nothing said yet."
+    catchUpStatus == dev.forgesworn.kithmoot.relay.HistoryCatchUpStatus.UP_TO_DATE -> "Nothing said yet."
+    catchUpStatus == dev.forgesworn.kithmoot.relay.HistoryCatchUpStatus.PARTIALLY_SYNCHRONISED ->
+        "Some relays have not finished checking yet."
+    catchUpStatus == dev.forgesworn.kithmoot.relay.HistoryCatchUpStatus.OFFLINE ->
+        if (torOnly) "This Tor-only room keeps no messages on this phone. Earlier messages come from its relays and show once one answers."
+        else "Messages show once the room connects."
+    catchUpStatus == dev.forgesworn.kithmoot.relay.HistoryCatchUpStatus.CATCHING_UP ->
+        if (torOnly && relaysUp == 0) "This Tor-only room keeps no messages on this phone. Earlier messages come from its relays and show once one answers."
+        else "Checking relays for earlier messages…"
+    torOnly && relaysUp == 0 -> "This Tor-only room keeps no messages on this phone. Earlier messages come from its relays and show once one answers."
+    relaysUp > 0 -> "Checking relays for earlier messages…"
     else -> "Messages show once the room connects."
 }
 

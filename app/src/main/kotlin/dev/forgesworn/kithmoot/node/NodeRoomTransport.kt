@@ -21,7 +21,7 @@ internal class NodeRoomTransport private constructor(
     private val current: () -> Boolean,
     private val now: () -> Long,
     private val scope: CoroutineScope,
-) : BoundedRoomTransport by pool {
+) : BoundedRoomTransport by pool, MonitoredCatchUpTransport {
     @Volatile private var closed = false
     private var watcher: Job? = null
     private var liveness: Job? = null
@@ -75,6 +75,30 @@ internal class NodeRoomTransport private constructor(
         checkCurrent()
         return pool.subscribeCatchingUp(filters, skewSeconds) { if (!closed && current()) onComplete() }
             .filter { !closed && current() }
+    }
+    override fun subscribeCatchingUpMonitored(
+        filters: () -> List<Filter>,
+        skewSeconds: Long,
+        onRelay: (dev.forgesworn.kithmoot.relay.RelayCatchUpUpdate) -> Unit,
+        onControl: (dev.forgesworn.kithmoot.relay.CatchUpSubscriptionControl) -> Unit,
+        onComplete: () -> Unit,
+    ): Flow<NostrEvent> {
+        checkCurrent()
+        return pool.subscribeCatchingUpMonitored(
+            filters,
+            skewSeconds,
+            onRelay = { if (!closed && current()) onRelay(it) },
+            onControl = { control ->
+                if (!closed && current()) {
+                    onControl(object : dev.forgesworn.kithmoot.relay.CatchUpSubscriptionControl {
+                        override fun retryRelays(urls: Set<String>, force: Boolean) {
+                            if (!closed && current()) control.retryRelays(urls, force)
+                        }
+                    })
+                }
+            },
+            onComplete = { if (!closed && current()) onComplete() },
+        ).filter { !closed && current() }
     }
 
     override suspend fun queryStored(filters: List<Filter>, timeoutMs: Long): List<NostrEvent> {
