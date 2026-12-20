@@ -87,11 +87,13 @@ internal fun DiagnosticsDialog(
 ) {
     var checking by remember { mutableStateOf(false) }
     var showDetails by remember(journey.step) { mutableStateOf(false) }
-    var summary by remember { mutableStateOf(false) }
+    var summaryText by remember(journey) { mutableStateOf<String?>(null) }
+    val summary = summaryText != null
     var copied by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val symptom = journey.symptom
+    val forCall = symptom == DiagnosticSymptom.CALL
     val soundOutput = when {
         !room.onCall -> DiagnosticSoundOutput.MEDIA
         room.loudspeakerOn -> DiagnosticSoundOutput.CALL_SPEAKER
@@ -132,7 +134,7 @@ internal fun DiagnosticsDialog(
     }
     val result = journey.findings.firstOrNull { it.stage == journey.step }
     val title = when {
-        summary -> "Support summary"
+        summary -> if (forCall) "Call diagnostics" else "Support summary"
         symptom == null -> "What’s going wrong?"
         result != null -> result.stage.words
         else -> "Checking the connection"
@@ -145,8 +147,8 @@ internal fun DiagnosticsDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
                     summary -> {
-                        SelectionContainer { Text(diagnosticsSummary(journey.findings)) }
-                        if (copied) Text("Support summary copied.", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                        SelectionContainer { Text(summaryText.orEmpty()) }
+                        if (copied) Text(if (forCall) "Call diagnostics copied." else "Support summary copied.", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     }
                     symptom == null -> DiagnosticSymptom.entries.forEach { choice ->
                         OutlinedButton(onClick = {
@@ -202,8 +204,8 @@ internal fun DiagnosticsDialog(
                                 TextButton({ showDetails = !showDetails }) { Text(if (showDetails) "Hide details" else "Show details") }
                                 if (showDetails) Text(result.code.name)
                             }
-                            if (journey.findings.any { it.outcome in setOf(DiagnosticOutcome.PROBLEM, DiagnosticOutcome.UNKNOWN) }) {
-                                TextButton({ summary = true }) { Text("Preview support summary") }
+                            if (!forCall && journey.findings.any { it.outcome in setOf(DiagnosticOutcome.PROBLEM, DiagnosticOutcome.UNKNOWN) }) {
+                                TextButton({ summaryText = diagnosticsSummary(journey.findings) }) { Text("Preview support summary") }
                             }
                         }
                         if (journey.firstSymptom == null) TextButton({
@@ -217,13 +219,17 @@ internal fun DiagnosticsDialog(
         },
         confirmButton = {
             if (summary) Button(onClick = {
-                clipboard.setText(AnnotatedString(diagnosticsSummary(journey.findings)))
+                clipboard.setText(AnnotatedString(summaryText.orEmpty()))
                 copied = true
-            }) { Text("Copy support summary") }
+            }) { Text(if (forCall) "Copy call diagnostics" else "Copy support summary") }
+            else if (forCall) Button(onClick = {
+                // Freeze exactly the preview that the person chooses to copy.
+                summaryText = diagnosticsSummary(journey.findings) + "\n" + model.callDiagnostics(journey.target)
+            }) { Text("Preview call diagnostics") }
         },
         dismissButton = {
             TextButton(onClick = if (summary) ({
-                summary = false
+                summaryText = null
                 copied = false
             }) else onDismiss) { Text(if (summary) "Back to results" else "Close") }
         },

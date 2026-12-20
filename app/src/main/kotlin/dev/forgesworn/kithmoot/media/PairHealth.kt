@@ -159,6 +159,15 @@ class PairHealth(
     /** When each rebuild happened, inside the window the cap is counted over. */
     private val rebuiltAt = mutableListOf<Long>()
 
+    /** Only the sliding rebuild window belongs to the pair. An offer on
+     * a replacement connection gets fresh RTP counters and a full grace
+     * period. A late callback on the retired link cannot mutate this copy. */
+    @Synchronized
+    internal fun replacement(): PairHealth = PairHealth(timing, random).also {
+        it.rebuiltAt.addAll(rebuiltAt)
+        it.restAttempt = restAttempt
+    }
+
     var step: LadderStep = LadderStep.HEALTHY
         private set
 
@@ -186,6 +195,7 @@ class PairHealth(
     private var restUntil: Long? = null
 
     /** Roles this side currently believes it is receiving nothing on. */
+    @get:Synchronized
     val deadSlots: Set<String> get() = reported.toSet()
 
     /**
@@ -197,6 +207,7 @@ class PairHealth(
     fun adopt(now: Long) = reset(now)
 
     /** Start the clocks again, and stand at the bottom of the ladder. */
+    @Synchronized
     fun reset(now: Long) {
         counters.clear()
         reported.clear()
@@ -209,6 +220,7 @@ class PairHealth(
     }
 
     /** The transport's own verdict, as `onConnectionChange` reports it. */
+    @Synchronized
     fun onConnectionState(state: String, now: Long) {
         when (state) {
             "connected" -> {
@@ -219,10 +231,11 @@ class PairHealth(
                 primedAt = now
                 counters.clear()
                 reported.clear()
-                if (step != LadderStep.RESTING) {
-                    step = LadderStep.HEALTHY
-                    rungSince = null
-                }
+                // A delayed answer can land during a rest. Never tear down
+                // that recovered transport when the old timer falls due.
+                restUntil = null
+                step = LadderStep.HEALTHY
+                rungSince = null
             }
             "disconnected", "failed" -> if (disconnectedSince == null) disconnectedSince = now
             else -> Unit
@@ -236,6 +249,7 @@ class PairHealth(
      * is already dealing with something bigger - and at most once per slot per
      * ten seconds, because a far end that is wrong about it will keep saying so.
      */
+    @Synchronized
     fun onHealth(rx: Map<String, String>, now: Long): List<HealthAction> {
         if (step != LadderStep.HEALTHY) return emptyList()
         val actions = mutableListOf<HealthAction>()
@@ -261,6 +275,7 @@ class PairHealth(
      * @param openingNodeConnection the node would replace this generation
      *   for an ICE restart, and its first connection has yet to come up.
      */
+    @Synchronized
     fun sample(
         now: Long,
         slots: Map<String, String>,
@@ -279,10 +294,12 @@ class PairHealth(
             }
         }
 
-        restUntil?.let { due ->
-            if (now < due) return emptyList()
+        val retryAt = restUntil
+        if (retryAt != null) {
+            if (now < retryAt) return emptyList()
             restUntil = null
-            return listOf(rebuild(now))
+            step = LadderStep.HEALTHY
+            rungSince = null
         }
 
         // Nothing is judged inside the grace: before it, silence is only
@@ -301,12 +318,16 @@ class PairHealth(
         val transportDown = disconnectedSince?.let { now - it >= timing.restartAfterMs } == true
         val everythingDead = watched.isNotEmpty() && dead.size == watched.size
 
+        // RTP can resume without a connection-state event. Only replace
+        // the link after resting if it is still down at this sample.
+        if (retryAt != null && (transportDown || everythingDead)) return rebuild(now)
+
         // An opening offer still has its reliable signalling retries. Empty
         // RTP alone must not replace it at the first rung. Keep the normal
         // rebuild deadline, and retain the transport failure path.
         if (openingNodeConnection && everythingDead && !transportDown && step == LadderStep.HEALTHY) {
             val since = rungSince ?: now.also { rungSince = it }
-            return if (now - since >= timing.rebuildAfterMs) listOf(rebuild(now)) else emptyList()
+            return if (now - since >= timing.rebuildAfterMs) rebuild(now) else emptyList()
         }
         if (transportDown || everythingDead) return climb(now)
         if (step == LadderStep.HEALTHY) rungSince = null
@@ -362,10 +383,10 @@ class PairHealth(
             }
             LadderStep.RESTARTED ->
                 if (since == null || now - since < timing.rebuildAfterMs) emptyList()
-                else listOf(rebuild(now))
+                else rebuild(now)
             LadderStep.REBUILT ->
                 if (since == null || now - since < timing.nextStepAfterMs) emptyList()
-                else listOf(rebuild(now))
+                else rebuild(now)
             LadderStep.RESTING -> emptyList()
         }
     }
@@ -379,25 +400,25 @@ class PairHealth(
      * pair nothing will ever repair; the interface says "reconnecting" and
      * means it.
      */
-    private fun rebuild(now: Long): HealthAction {
-        rebuiltAt.removeAll { now - it > timing.rebuildWindowMs }
+    private fun rebuild(now: Long): List<HealthAction> {
+        rebuiltAt.removeAll { now - it >= timing.rebuildWindowMs }
         if (rebuiltAt.size >= timing.maxRebuilds) {
             step = LadderStep.RESTING
             val base = timing.restMs.getOrElse(restAttempt) { timing.restCapMs }
             val spread = 1 + (random() * 2 - 1) * timing.restJitter
             restAttempt += 1
-            restUntil = now + (min(base, timing.restCapMs) * spread).toLong()
-            rebuiltAt.clear()
-        } else {
-            step = LadderStep.REBUILT
-            restAttempt = 0
+            restUntil = maxOf(rebuiltAt.first() + timing.rebuildWindowMs,
+                now + (min(base, timing.restCapMs) * spread).toLong())
+            return emptyList()
         }
+        step = LadderStep.REBUILT
+        if (rebuiltAt.isEmpty()) restAttempt = 0
         rebuiltAt += now
         rungSince = now
         primedAt = now
         counters.clear()
         reported.clear()
         disconnectedSince = null
-        return HealthAction.Rebuild
+        return listOf(HealthAction.Rebuild)
     }
 }

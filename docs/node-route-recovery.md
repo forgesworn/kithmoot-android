@@ -152,3 +152,32 @@ minutes, then stalled around its second renewal with per-login allocation
 refusals. Its successful removal and storage erasure did not qualify the
 failed media soak. The call-membership fix needs a new signed build and the
 same twelve-minute runtime gate within the existing node quotas.
+
+## Rechecking a stalled call on a handset
+
+Use a physical Android handset, a desktop signed into the same account and
+a second participant. Record the builds and UTC times. Keep the room open
+through at least two relay renewals.
+
+1. Start speech and camera motion. Stop one camera stream while keeping
+   audio flowing. Trigger a report of a dead camera and negotiate with the
+   other peer. Verify that the refresh completes, the other peer can answer
+   and audio continues. Repeat after leaving and rejoining the call.
+2. Keep one peer unanswered for two minutes. Check that local health
+   rebuilds across replacements stay within three per rolling minute.
+   Restore media while the pair is resting. A delayed retry must leave the
+   recovered connection in place.
+3. Move microphone and playback to the desktop and back. Check audible
+   speech and moving video in both directions. In call diagnostics, preview
+   and copy two reports at least ten seconds apart. Compare device and call
+   prefixes, audio ownership, signal counts, track refreshes, Fleetwing
+   counters and media progress. The copy must match its preview and omit
+   identifiers beyond their prefixes, addresses, credentials and content.
+4. Repeatedly leave and rejoin while switching between Wi-Fi and mobile
+   data. Check for a fresh authenticated signalling route, relay-only media
+   recovery and native crashes during network changes and teardown. Test
+   the native watcher fallback when platform registration is unavailable.
+   Check an ordinary room separately.
+
+The simulated signalling tests cannot qualify the native callback lifecycle,
+perceived sound or video playback on a physical handset.

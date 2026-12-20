@@ -711,13 +711,14 @@ class PeerLink(
      * end says it is receiving nothing on, while the transport carrying it is
      * plainly fine.
      */
-    suspend fun refreshSlot(role: String) = operations.withLock {
-        val set = slots ?: return@withLock
-        val mid = set.midOf(role) ?: return@withLock
-        val track = set.track(role) ?: return@withLock
-        connection.setSlotTrack(mid, null)
-        connection.setSlotTrack(mid, track.media)
-        Unit
+    suspend fun refreshSlot(role: String): Boolean = operations.withLock {
+        if (closed) return@withLock false
+        val set = slots ?: return@withLock false
+        val mid = set.midOf(role) ?: return@withLock false
+        val track = set.track(role) ?: return@withLock false
+        val detached = connection.setSlotTrack(mid, null)
+        if (closed) return@withLock false
+        connection.setSlotTrack(mid, track.media) && detached
     }
 
     /** One sample of the counters the health ladder reads. */
@@ -739,10 +740,7 @@ class PeerLink(
             roomId = roomId,
             scope = timers,
             transmit = send,
-            // Delivery takes the operations lock; the channel is careful to
-            // call this with none of its own held, so a negotiator that sends
-            // from inside its own delivery cannot deadlock against it.
-            deliver = { body -> operations.withLock { applySignal(body) } },
+            deliver = ::deliverSignal,
             peerConn = peerConn,
             expectedSeq = expectedSeq,
             onNewerGeneration = { gen, body ->
@@ -1000,8 +998,7 @@ class PeerLink(
      * On a profile-2 pair this is three steps with the lock held for as little
      * of them as possible: judge the generation, hand the body to the reliable
      * channel, and let the channel deliver it back in seq order once it is sure
-     * it is the next one. Profile 1 is unchanged - straight through, under the
-     * lock, exactly as it has always been.
+     * it is the next one. Profile 1 goes straight to delivery.
      */
     suspend fun onRemoteSignal(body: SignalEnvelope) {
         // The connection is gone. A description pushed at a closed one is
@@ -1010,7 +1007,7 @@ class PeerLink(
         if (closed) return
         if (acceptFleetwingGrant != null && (body.gen == null || body.conn == null || callProfile != CALL_PROFILE_2)) return
         if (callProfile != CALL_PROFILE_2) {
-            operations.withLock { applySignal(body) }
+            deliverSignal(body)
             return
         }
         if (downgraded) return
@@ -1129,18 +1126,27 @@ class PeerLink(
         fresh.receive(body)
     }
 
-    /** One signal, in order and deduplicated, ready to be acted on. Called with
-     *  [operations] held. */
-    private suspend fun applySignal(body: SignalEnvelope) {
-        when (body.type) {
-            SignalType.OFFER, SignalType.ANSWER ->
-                body.sdp?.let { onRemoteDescription(SdpData(body.type, it), body) }
-            SignalType.ICE -> {
-                val wire = body.candidates ?: listOfNotNull(body.candidate)
-                for (one in wire) IceCandidateData.fromWire(one)?.let { onRemoteCandidate(it) }
+    /** The channel has checked the generation and address before delivery.
+     * A health callback may synchronously refresh a slot, which takes the
+     * non-reentrant operations lock. Holding it here would stall every peer
+     * on the engine's single inbound collector. */
+    private suspend fun deliverSignal(body: SignalEnvelope) {
+        if (closed) return
+        if (body.type == SignalType.HEALTH) {
+            body.rx?.let { onHealthSignal?.invoke(it) }
+            return
+        }
+        operations.withLock {
+            if (closed) return@withLock
+            when (body.type) {
+                SignalType.OFFER, SignalType.ANSWER ->
+                    body.sdp?.let { onRemoteDescription(SdpData(body.type, it), body) }
+                SignalType.ICE -> {
+                    val wire = body.candidates ?: listOfNotNull(body.candidate)
+                    for (one in wire) IceCandidateData.fromWire(one)?.let { onRemoteCandidate(it) }
+                }
+                else -> Unit
             }
-            SignalType.HEALTH -> body.rx?.let { onHealthSignal?.invoke(it) }
-            else -> Unit
         }
     }
 
