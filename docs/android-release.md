@@ -1,3 +1,16 @@
+## 0.6.261 (284) — Edits, retractions, read sync and per-relay recovery
+
+Edit or cooperatively retract your own published messages directly from chat,
+with clear cooperative-retraction wording matching web and desktop. Explicit
+mentions now survive saving and restarting the app. Signed-in accounts sync
+read positions across web, desktop and Android through your existing signer
+(NIP-55, NIP-46 and Signet) without exporting raw secrets, preserving
+same-second message identity so unread counts and Mentions stay in step.
+Conversations now report independent per-relay catch-up status (Offline,
+Catching up, Partially synchronised with targeted Retry for unfinished relays,
+and Up to date only after genuine uncapped EOSE) without showing "Nothing said
+yet." while checks are still incomplete.
+
 ## 0.6.260 (283) — Private groups with MLS
 
 Turn on **Private groups (MLS)** in **Settings → Relays** to create and
