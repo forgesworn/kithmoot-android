@@ -40,6 +40,21 @@ publication blocked when the authority or a paired Bothy cannot prove a safe
 transition. Removed and closed devices receive terminal states without a
 successor secret.
 
+Everyday messaging and catch-up recovery match the web and desktop contract:
+the composer sends replies, edits (`replaces`) and cooperative retractions
+(`retracts`, with clear cooperative-retraction wording), explicit mentions
+survive serialisation and process restart (`ConversationHistory`), and
+signed-in accounts publish and consume NIP-78 encrypted read positions through
+`ParticipantSigner` (NIP-55, NIP-46 and Signet without exporting raw secrets)
+with same-second message-identity preservation so unread counts and Mentions
+agree across devices. Conversations show independent per-relay catch-up states
+(**Offline**, **Catching up**, **Partially synchronised** with targeted retry
+for unfinished relays only, and **Up to date** only after genuine EOSE for an
+uncapped, loss-free window), keep saved messages and working relays usable
+immediately, and do not display "Nothing said yet." while history checks remain
+incomplete. Automated JVM unit, lint, debug-build and cross-client wire tests
+cover these paths; physical GrapheneOS acceptance remains a separate check.
+
 **It joins rooms.** The protocol layer is checked against the published interop
 vectors; on top of it sit a relay pool, the room state machine, a WebRTC mesh
 and an Android interface. Two emulators have been in the same room as one
@@ -55,17 +70,16 @@ What is *not* here:
   carried in the published set and counted by the coverage guard, but
   nothing on this side implements them yet. File attachments are
   implemented and checked against every `chatAttachment` vector.
-- **The message layer is partly written.** Replies and threads,
-  edits, retractions, mentions on the wire, direct-message invitations and
-  read positions are decoded and resolved exactly as the reference does,
-  checked against every `chatThread`, `chatEdit`, `chatRetract`,
-  `chatMention`, `chatInvite` and `readPosition` vector, and the chat pane
-  shows edits, retractions and threads. A signed-in participant can choose
-  somebody present, create a persistent two-member room, and send its full
-  invitation sealed through the account signer's NIP-44 interface; the
-  recipient deliberately opens and validates it before joining. The composer
-  still sends plain messages: no reply, edit or retract control, and read
-  positions are not published. `members` on a room policy is enforced.
+- **Remaining message-layer limits.** Replies, edits, cooperative retractions,
+  persisted explicit mentions, direct-message invitations and signer-backed
+  read positions are encoded, read and resolved as the reference does, checked
+  against every `chatThread`, `chatEdit`, `chatRetract`, `chatMention`,
+  `chatInvite` and `readPosition` vector and cross-client wire tests. A
+  signed-in participant can choose somebody present, create a persistent
+  two-member room, and send its full invitation sealed through the account
+  signer's NIP-44 interface; the recipient deliberately opens and validates it
+  before joining. `members` on a room policy is enforced. Named room channels
+  and multi-channel switching remain separate work.
 - **Android cannot start a quiet room yet.** It can join one, follow its signed
   successor epochs and hand a bounded cadence to a paired Bothy. Creating the
   quiet policy remains a web-client action. Relays hand back two days of quiet
@@ -85,9 +99,11 @@ What is *not* here:
   Finding public call relays (Settings, Connections) is off by default; when
   on, adverts are read from your own Nostr relays, and KithMoot ships no list
   and runs no directory of call relays.
-- Accessibility acceptance with TalkBack and physical-device testing of the
-  new saved-room flows remain to do. Emulator tests cover the entry, recovery
-  and destructive-confirmation controls.
+- Accessibility acceptance with TalkBack and physical GrapheneOS device
+  testing of the saved-room, authoring, read-sync and per-relay catch-up flows
+  remain to do, separate from automated JVM unit, cross-client wire and
+  emulator checks. Emulator tests cover the entry, recovery and
+  destructive-confirmation controls.
 
 ### Saved rooms and identities
 
@@ -218,7 +234,7 @@ privacy and expiry behaviour.
 | Roster events | Kind 20461, NIP-44 encrypted to the room key, with the device credential verified on the way in |
 | Signal wrapping | Kind 21059 ephemeral gift wrap carrying SDP and ICE, NIP-44 encrypted to the recipient under a throwaway key |
 | Durable chat | Kind 1460, matching the TypeScript wire format and fixed interop event; room-key encrypted, credential/proof checked, 2,000-character and 30-per-minute sender bounds, 30-day query horizon and 500-message in-memory cap |
-| The message layer | Replies and threads, edits, retractions, mentions, DM invitations and read positions read and resolved as the reference does (`session/Messages.kt`, `Dm.kt`, `ReadPosition.kt`); native signer-sealed creation and deliberate opening of persistent two-member rooms; a two-member `members` policy enforced at the gate |
+| The message layer | Replies and threads, edits, cooperative retractions, explicit mentions preserved across restarts (`ConversationHistory`), DM invitations and signer-backed NIP-78 read positions (`ParticipantSigner`, same-second unread/mention parity) encoded, read and resolved as the reference does (`session/Messages.kt`, `Dm.kt`, `ReadPosition.kt`, `account/ReadPositionSync.kt`); native signer-sealed creation and deliberate opening of persistent two-member rooms; a two-member `members` policy enforced at the gate; independent per-relay catch-up status and targeted unfinished-relay retry (`relay/RelayCatchUp.kt`) |
 | Kindred access | The `kin > kith > ken > open` tier ladder, proof issuing and verification, and the room gate |
 | TURN credentials | coturn's REST convention: `<expiry>:<name>` with an HMAC-SHA1 password |
 | Dead-drop keys and quiet rooms | `nostr-deaddrop`'s derivation, written from its README: a pair's ikm as forgesworn-link's rendezvous material, a room's under its own case byte, one key per epoch, sender and counter (`protocol/DeadDrop.kt`); room drops and the key table (`protocol/RoomDrop.kt`, `QuietKeys.kt`); and the transport that rides a room's chat in them (`session/QuietTransport.kt`). A room whose policy says `quiet` beside its members list reads and posts in drops from this client, with the counters spent and any message waiting for a slot kept on the device. Two devices per person post; a third reads. A paired Bothy can take over this device's bounded cadence through the durable ownership flow in [the quiet cadence guide](docs/quiet-cadence.md). This client cannot start a quiet room yet, only join one from its link |

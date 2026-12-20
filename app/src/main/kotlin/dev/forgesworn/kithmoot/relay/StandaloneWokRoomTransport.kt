@@ -10,7 +10,7 @@ private val STANDALONE_WRITE_KINDS = setOf(1460, 20461)
 class StandaloneWokRoomTransport(
     private val inner: RoomTransport,
     private val roomId: String,
-) : BoundedRoomTransport {
+) : BoundedRoomTransport, MonitoredCatchUpTransport {
     override fun publish(event: NostrEvent) = inner.publish(permitted(event))
 
     override suspend fun publishConfirmed(event: NostrEvent, timeoutMs: Long): Boolean =
@@ -58,6 +58,20 @@ class StandaloneWokRoomTransport(
         val requested = filters()
         if (!complete(requested)) return emptyFlow()
         return inner.subscribeCatchingUp({ requested.map(::scoped) }, skewSeconds, onComplete)
+    }
+
+    override fun subscribeCatchingUpMonitored(
+        filters: () -> List<Filter>,
+        skewSeconds: Long,
+        onRelay: (RelayCatchUpUpdate) -> Unit,
+        onControl: (CatchUpSubscriptionControl) -> Unit,
+        onComplete: () -> Unit,
+    ): Flow<NostrEvent> {
+        val requested = filters()
+        if (!complete(requested)) return emptyFlow()
+        val monitored = inner as? MonitoredCatchUpTransport
+        return monitored?.subscribeCatchingUpMonitored({ requested.map(::scoped) }, skewSeconds, onRelay, onControl, onComplete)
+            ?: inner.subscribeCatchingUp({ requested.map(::scoped) }, skewSeconds, onComplete)
     }
 
     override fun receivedEventConfirmsPublication(eventId: String): Boolean = inner.receivedEventConfirmsPublication(eventId)

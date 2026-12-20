@@ -1,5 +1,7 @@
 package dev.forgesworn.kithmoot.session
 
+import dev.forgesworn.kithmoot.account.ParticipantSigner
+import dev.forgesworn.kithmoot.account.checkedSignedEvent
 import dev.forgesworn.kithmoot.crypto.Digests
 import dev.forgesworn.kithmoot.crypto.Entropy
 import dev.forgesworn.kithmoot.crypto.Nip44
@@ -10,6 +12,8 @@ import dev.forgesworn.kithmoot.crypto.normaliseHex
 import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.protocol.Events
 import dev.forgesworn.kithmoot.protocol.NostrEvent
+import dev.forgesworn.kithmoot.protocol.withRoomExpiration
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -70,6 +74,43 @@ fun encodeReadPositions(
     auxRand = auxRand,
 )
 
+/** Signer-backed encoding for NIP-55, NIP-46, Signet and local accounts without exporting raw secret keys. */
+suspend fun encodeReadPositions(
+    read: Map<String, ReadPosition>,
+    roomId: String,
+    roomKey: ByteArray,
+    signer: ParticipantSigner,
+    createdAt: Long,
+    roomEnds: Long? = null,
+): NostrEvent {
+    check(signer.canEncrypt) { "This signer cannot encrypt read positions." }
+    val tags = withRoomExpiration(
+        listOf(listOf("d", readPositionId(roomKey)), listOf("l", READ_POSITION_LABEL)),
+        roomEnds,
+    )
+    val content = signer.nip44Encrypt(signer.pubkey, readPositionPlaintext(roomId, read))
+    val signed = signer.sign(READ_POSITION_KIND, createdAt, tags, content)
+    return checkedSignedEvent(signed, signer.pubkey, READ_POSITION_KIND, createdAt, tags, content)
+}
+
+internal fun parseReadPositionPlaintext(plaintext: String, roomId: String): ReadPositionRecord? {
+    val body = Json.parseToJsonElement(plaintext).jsonObject
+    if (body["v"]?.jsonPrimitive?.int != 1) return null
+    val room = (body["room"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+    if (!room.hexEquals(roomId)) return null
+    val rawRead = body["read"] as? JsonObject ?: return null
+    val read = LinkedHashMap<String, ReadPosition>()
+    for ((channel, raw) in rawRead) {
+        if (channel.length > 64) continue
+        val p = raw as? JsonObject ?: continue
+        val at = (p["at"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull() ?: continue
+        if (at < 0) continue
+        val id = (p["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { validMessageId(it) }
+        read[channel] = ReadPosition(at, id)
+    }
+    return ReadPositionRecord(room.normaliseHex(), read)
+}
+
 /** Reads a record, or null. Never throws. */
 fun decodeReadPositions(
     event: NostrEvent,
@@ -79,33 +120,48 @@ fun decodeReadPositions(
     participantSecretKey: ByteArray,
 ): ReadPositionRecord? {
     return try {
-    when {
-        event.kind != READ_POSITION_KIND -> null
-        !event.pubkey.hexEquals(participant) -> null
-        event.tagValue("d")?.hexEquals(readPositionId(roomKey)) != true -> null
-        event.tags.none { it.size >= 2 && it[0] == "l" && it[1] == READ_POSITION_LABEL } -> null
-        !Events.verify(event) -> null
-        else -> {
-            val body = Json.parseToJsonElement(Nip44.decrypt(event.content, selfKey(participantSecretKey))).jsonObject
-            if (body["v"]?.jsonPrimitive?.int != 1) return null
-            val room = (body["room"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
-            if (!room.hexEquals(roomId)) return null
-            val rawRead = body["read"] as? JsonObject ?: return null
-            val read = LinkedHashMap<String, ReadPosition>()
-            for ((channel, raw) in rawRead) {
-                if (channel.length > 64) continue
-                val p = raw as? JsonObject ?: continue
-                val at = (p["at"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull() ?: continue
-                if (at < 0) continue
-                val id = (p["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { validMessageId(it) }
-                read[channel] = ReadPosition(at, id)
-            }
-            ReadPositionRecord(room.normaliseHex(), read)
+        when {
+            event.kind != READ_POSITION_KIND -> null
+            !event.pubkey.hexEquals(participant) -> null
+            event.tagValue("d")?.hexEquals(readPositionId(roomKey)) != true -> null
+            event.tags.none { it.size >= 2 && it[0] == "l" && it[1] == READ_POSITION_LABEL } -> null
+            !Events.verify(event) -> null
+            else -> parseReadPositionPlaintext(Nip44.decrypt(event.content, selfKey(participantSecretKey)), roomId)
         }
-    }
     } catch (_: Exception) {
         null
     }
+}
+
+/** Signer-backed decoding for NIP-55, NIP-46, Signet and local accounts. Returns null on mismatch or decryption error; propagates cancellation. */
+suspend fun decodeReadPositions(
+    event: NostrEvent,
+    roomId: String,
+    roomKey: ByteArray,
+    signer: ParticipantSigner,
+): ReadPositionRecord? {
+    return try {
+        when {
+            !signer.canEncrypt -> null
+            event.kind != READ_POSITION_KIND -> null
+            !event.pubkey.hexEquals(signer.pubkey) -> null
+            event.tagValue("d")?.hexEquals(readPositionId(roomKey)) != true -> null
+            event.tags.none { it.size >= 2 && it[0] == "l" && it[1] == READ_POSITION_LABEL } -> null
+            !Events.verify(event) -> null
+            else -> parseReadPositionPlaintext(signer.nip44Decrypt(signer.pubkey, event.content), roomId)
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/** Whether a message at [sentAt] with [id] is already read at [position], preserving same-second identity. */
+fun isCoveredByReadPosition(sentAt: Long, id: String, position: ReadPosition?): Boolean {
+    if (position == null) return false
+    if (sentAt != position.at) return sentAt < position.at
+    return position.id == null || id <= position.id
 }
 
 private fun JsonPrimitive.longOrNull(): Long? = runCatching { long }.getOrNull()

@@ -1023,8 +1023,21 @@ class RoomSession(
 
     private val _historyChecked = MutableStateFlow<Pair<Int, Long>?>(null)
     val historyChecked = _historyChecked.asStateFlow()
+    private val _historyCatchUp = MutableStateFlow(
+        dev.forgesworn.kithmoot.relay.computeHistoryCatchUpView(
+            relays = transport.describe().map { dev.forgesworn.kithmoot.relay.RelayCheckState(url = it) },
+            relayBacked = transport.describe().isNotEmpty(),
+        ),
+    )
+    val historyCatchUp: StateFlow<dev.forgesworn.kithmoot.relay.HistoryCatchUpView> = _historyCatchUp.asStateFlow()
+    @Volatile private var catchUpController: dev.forgesworn.kithmoot.relay.HistoryCatchUpController? = null
     private val _chat = MutableStateFlow<List<ChatMessage>>(emptyList())
     val chat: StateFlow<List<ChatMessage>> = _chat.asStateFlow()
+
+    /** Explicitly retry only unfinished chat read relays without disturbing healthy relays. */
+    fun retryUnfinishedChatRelays() {
+        catchUpController?.retryUnfinished()
+    }
 
     private val _liveRecording = MutableStateFlow<ReceivedLiveRecording?>(null)
     private val liveRecordingPublicationMutex = Mutex()
@@ -1237,9 +1250,47 @@ class RoomSession(
             // only from the newest chat it delivered, less the catch-up skew.
             val epochs = chatEpochIds()
             val checking = epochKeys().epoch
-            transport.subscribeCatchingUp({ listOf(chatFilter(epochs)) }, CHAT_CATCH_UP_SKEW_SECONDS) {
-                if (epochKeys().epoch == checking) _historyChecked.value = checking to now()
-            }.collect(::onChatEvent)
+            val relays = transport.describe()
+            kotlinx.coroutines.coroutineScope {
+                var control: dev.forgesworn.kithmoot.relay.CatchUpSubscriptionControl? = null
+                val controller = dev.forgesworn.kithmoot.relay.HistoryCatchUpController(
+                    relays = relays,
+                    scope = this,
+                    onRetry = { urls, force -> control?.retryRelays(urls, force) },
+                    relayBacked = relays.isNotEmpty(),
+                    initialLastConfirmedAt = _historyCatchUp.value.lastConfirmedAt,
+                    now = now,
+                )
+                catchUpController = controller
+                val observer = launch(start = CoroutineStart.UNDISPATCHED) {
+                    controller.view.collect { view ->
+                        if (epochKeys().epoch == checking) _historyCatchUp.value = view
+                    }
+                }
+                try {
+                    val monitored = transport as? dev.forgesworn.kithmoot.relay.MonitoredCatchUpTransport
+                    val flow = if (monitored != null) {
+                        monitored.subscribeCatchingUpMonitored(
+                            filters = { listOf(chatFilter(epochs)) },
+                            skewSeconds = CHAT_CATCH_UP_SKEW_SECONDS,
+                            onRelay = { update -> controller.onRelayUpdate(update) },
+                            onControl = { control = it },
+                            onComplete = {
+                                if (epochKeys().epoch == checking) _historyChecked.value = checking to now()
+                            },
+                        )
+                    } else {
+                        transport.subscribeCatchingUp({ listOf(chatFilter(epochs)) }, CHAT_CATCH_UP_SKEW_SECONDS) {
+                            if (epochKeys().epoch == checking) _historyChecked.value = checking to now()
+                        }
+                    }
+                    flow.collect(::onChatEvent)
+                } finally {
+                    if (catchUpController === controller) catchUpController = null
+                    controller.close()
+                    observer.cancel()
+                }
+            }
         }
         // Receipts get a subscription of their own, so a transport that refuses
         // their filter (the nearby mesh caps sizes and limits) can never take
@@ -1999,14 +2050,13 @@ class RoomSession(
 
     /** A person's message is shown as sent only after at least one relay accepts it. */
     suspend fun sendChatConfirmed(body: String, reaction: ChatReaction? = null, attachments: List<ChatAttachment> = emptyList(),
-        artwork: List<ChatArtwork> = emptyList(), replyTo: ChatMessage? = null, poll: ChatPoll? = null): Boolean {
-        requireFilesAllowed(attachments, artwork)
+        artwork: List<ChatArtwork> = emptyList(), replyTo: ChatMessage? = null, poll: ChatPoll? = null,
+        replaces: String? = null, retracts: String? = null, mentions: List<String>? = null): Boolean {
+        val validated = validateChatSend(body, reaction, attachments, artwork, replyTo, poll, replaces, retracts, mentions)
+            ?: return false
+        requireFilesAllowed(validated.attachments, validated.artwork)
         check(trafficAllowed()) { "Room publication is blocked during a secure update" }
         check(!heldForMove) { dev.forgesworn.kithmoot.node.NodeFollowWords.NOT_SENT_WHILE_MOVING }
-        val refs = replyRefs(reaction, replyTo)
-        val text = body.trim().ifEmpty { artworkFallback(artwork.map { requireNotNull(normaliseArtwork(it)) }) }
-        if (text.isEmpty()) return false
-        require(text.length <= MAX_CHAT_TEXT_LENGTH) { "chat message exceeds $MAX_CHAT_TEXT_LENGTH characters" }
         ensureCredential()
         check(trafficAllowed()) { "Room publication is blocked during a secure update" }
         val sentAt = now()
@@ -2014,7 +2064,7 @@ class RoomSession(
         check(sentAt < (ends ?: Long.MAX_VALUE)) { "This conference room has ended" }
         val epoch = epochKeys()
         val event = encodeChatEvent(
-            body = text,
+            body = validated.text,
             participant = identity.participant,
             credential = identity.credential,
             roomId = epoch.id,
@@ -2024,10 +2074,13 @@ class RoomSession(
             sentAtMs = millisWithin(sentAt),
             proof = proof,
             reaction = reaction,
-            reply = refs?.first,
-            thread = refs?.second,
-            attachments = attachments,
-            artwork = artwork,
+            reply = validated.refs?.first,
+            thread = validated.refs?.second,
+            replaces = replaces,
+            retracts = retracts,
+            mentions = validated.mentions,
+            attachments = validated.attachments,
+            artwork = validated.artwork,
             poll = poll,
             credentialRoomId = room.roomId,
             roomEnds = signingEnd(),
@@ -2047,12 +2100,14 @@ class RoomSession(
      */
     suspend fun sendChatDurable(body: String, reaction: ChatReaction? = null,
         attachments: List<ChatAttachment> = emptyList(), artwork: List<ChatArtwork> = emptyList(),
-        replyTo: ChatMessage? = null, submittedDraft: String? = null, poll: ChatPoll? = null, onRetained: suspend () -> Unit = {}): Boolean {
+        replyTo: ChatMessage? = null, submittedDraft: String? = null, poll: ChatPoll? = null,
+        replaces: String? = null, retracts: String? = null, mentions: List<String>? = null,
+        onRetained: suspend () -> Unit = {}): Boolean {
         checkNotNull(chatOutbox) { "This room has no durable message journal" }
         // Renewed first when it has run out: the draft stays in the composer
         // while it waits, and nothing is signed or kept until it is good.
         ensureCredential()
-        val prepared = prepareChatForSend(body, reaction, attachments, artwork, replyTo, poll) ?: return false
+        val prepared = prepareChatForSend(body, reaction, attachments, artwork, replyTo, poll, replaces, retracts, mentions) ?: return false
         return sendPreparedChatDurable(prepared, submittedDraft = submittedDraft, submittedReply = replyTo?.let(::refOf), onRetained = onRetained)
     }
 
@@ -2061,28 +2116,80 @@ class RoomSession(
      * retry without creating another signed message. */
     fun prepareChatForSend(body: String, reaction: ChatReaction? = null,
         attachments: List<ChatAttachment> = emptyList(), artwork: List<ChatArtwork> = emptyList(),
-        replyTo: ChatMessage? = null, poll: ChatPoll? = null): PreparedRoomChat? {
-        requireFilesAllowed(attachments, artwork)
+        replyTo: ChatMessage? = null, poll: ChatPoll? = null,
+        replaces: String? = null, retracts: String? = null, mentions: List<String>? = null): PreparedRoomChat? {
+        val validated = validateChatSend(body, reaction, attachments, artwork, replyTo, poll, replaces, retracts, mentions)
+            ?: return null
+        requireFilesAllowed(validated.attachments, validated.artwork)
         check(trafficAllowed()) { "Room publication is blocked during a secure update" }
-        val refs = replyRefs(reaction, replyTo)
-        val text = body.trim().ifEmpty { artworkFallback(artwork.map { requireNotNull(normaliseArtwork(it)) }) }
-        if (text.isEmpty()) return null
-        require(text.length <= MAX_CHAT_TEXT_LENGTH)
         val at = now()
         check(at < (ends ?: Long.MAX_VALUE)) { "This conference room has ended" }
         requireCurrentCredential(at)
         val epoch = epochKeys()
-        val event = encodeChatEvent(text, identity.participant, identity.credential, epoch.id, epoch.key,
-            identity.deviceSecretKey, at, proof, reaction = reaction, reply = refs?.first, thread = refs?.second,
+        val event = encodeChatEvent(validated.text, identity.participant, identity.credential, epoch.id, epoch.key,
+            identity.deviceSecretKey, at, proof, reaction = reaction, reply = validated.refs?.first, thread = validated.refs?.second,
+            replaces = replaces, retracts = retracts, mentions = validated.mentions,
             credentialRoomId = room.roomId, roomEnds = signingEnd(),
-            sentAtMs = millisWithin(at), attachments = attachments, artwork = artwork, poll = poll)
+            sentAtMs = millisWithin(at), attachments = validated.attachments, artwork = validated.artwork, poll = poll)
         val own = decodeOwnChat(event, at, epoch)
         // Edit puts a kept message's words back in the composer as a new
         // message, so it is offered only where nothing else would be lost:
-        // not for a reaction, files, artwork or the message a reply answers.
+        // not for a reaction, edit, retraction, files, artwork or a reply.
         return PreparedRoomChat(room.roomId, identity.participant, identity.devicePubkey,
-            PendingChatOutbox.Pending(epoch.id, event, editable = reaction == null && poll == null && attachments.isEmpty() && artwork.isEmpty() && refs == null,
-                text = text, messageId = own.id))
+            PendingChatOutbox.Pending(epoch.id, event,
+                editable = reaction == null && poll == null && replaces == null && retracts == null &&
+                    validated.attachments.isEmpty() && validated.artwork.isEmpty() && validated.refs == null,
+                text = validated.text, messageId = own.id))
+    }
+
+    private data class ValidatedChatSend(
+        val text: String,
+        val refs: Pair<MessageRef, MessageRef>?,
+        val attachments: List<ChatAttachment>,
+        val artwork: List<ChatArtwork>,
+        val mentions: List<String>?,
+    )
+
+    private fun validateChatSend(
+        body: String,
+        reaction: ChatReaction?,
+        attachments: List<ChatAttachment>,
+        artwork: List<ChatArtwork>,
+        replyTo: ChatMessage?,
+        poll: ChatPoll?,
+        replaces: String?,
+        retracts: String?,
+        mentions: List<String>?,
+    ): ValidatedChatSend? {
+        val statements = listOfNotNull(reaction, replaces, retracts, poll)
+        require(statements.size <= 1) { "a message says one thing about another message, not two" }
+        if (replyTo != null) require(statements.isEmpty()) { "only a message can answer another" }
+        if (replaces != null) {
+            require(validMessageId(replaces)) { "an edit must name the message it replaces" }
+            val resolved = resolveConversation(_chat.value)
+            val target = resolved.byKey[MessageRef(replaces, identity.participant).key]
+            require(target != null && !target.retracted && target.original.poll == null && target.original.invite == null) {
+                "Only your own un-retracted message can be edited"
+            }
+        }
+        if (retracts != null) {
+            require(validMessageId(retracts)) { "a retraction must name the message it retracts" }
+            require(attachments.isEmpty() && artwork.isEmpty() && mentions == null) {
+                "a retraction carries no attachments, artwork or mentions"
+            }
+            val resolved = resolveConversation(_chat.value)
+            val target = resolved.byKey[MessageRef(retracts, identity.participant).key]
+            require(target != null && !target.retracted && target.original.invite == null &&
+                (target.original.poll == null || target.original.poll is ChatPoll.Open)) {
+                "Only your own un-retracted message can be retracted"
+            }
+        }
+        val refs = replyRefs(reaction, replyTo)
+        val text = if (retracts != null) body.trim().ifEmpty { retractionText() }
+            else body.trim().ifEmpty { artworkFallback(artwork.map { requireNotNull(normaliseArtwork(it)) }) }
+        if (text.isEmpty()) return null
+        require(text.length <= MAX_CHAT_TEXT_LENGTH) { "chat message exceeds $MAX_CHAT_TEXT_LENGTH characters" }
+        return ValidatedChatSend(text, refs, attachments, artwork, mentions)
     }
 
     /** The `reply` and `thread` a message answering [replyTo] carries; a reaction answers nothing. */
@@ -2863,6 +2970,7 @@ class RoomSession(
     private val receiptsSeen: MutableSet<String> = java.util.Collections.synchronizedSet(LinkedHashSet())
 
     private fun ingestChat(incoming: ChatMessage): Boolean {
+        if (blockedParticipant(incoming.participant)) return false
         // The lane is the reader's finding: the relays this session reads
         // over, never anything the message says about itself.
         val display = if (nodeRoom == null || nodeRoom.existing != null) incoming else incoming.copy(attachments = emptyList(), artwork = emptyList(), roomLogo = null)
@@ -2887,7 +2995,7 @@ class RoomSession(
             while (chatLog.size > timing.chatHistory) {
                 chatSeen.remove(chatLog.removeAt(0).id)
             }
-            _chat.value = chatLog.toList()
+            _chat.value = chatLog.filterNot { blockedParticipant(it.participant) }
             // Keep the same permitted projection the live reader received, including node media restrictions.
             (_epochState.value as? RoomEpochState.Active)?.let { onHistoryMessage(it.epoch, message) }
             return true

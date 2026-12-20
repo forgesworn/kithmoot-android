@@ -52,4 +52,23 @@ class ConversationHistoryTest {
         val state = store.merge(0, listOf(message("deleted", 511).copy(retracts = original.id)), 511) { true }!!
         assertTrue(resolveConversation(state.messages).byKey.getValue(refOf(original).key).retracted)
     }
+
+    @Test fun explicitMentionsEmptyMentionsAndLegacyAbsentMentionsSurviveRestart() {
+        val disk = Disk()
+        val other = "c".repeat(64)
+        val explicit = message("explicit", 10).copy(body = "Hello there", mentions = listOf(other, EVERYONE))
+        val explicitNone = message("explicit-none", 11).copy(body = "Ada is mentioned only in text", mentions = emptyList())
+        val legacyAbsent = message("legacy-absent", 12).copy(body = "Ada legacy mention", mentions = null)
+        ConversationHistory(disk, "mentions-room").merge(0, listOf(explicit, explicitNone, legacyAbsent), 12) { true }
+
+        val restored = ConversationHistory(disk, "mentions-room").load(0).messages
+        assertEquals(listOf(other, EVERYONE), restored.first { it.id == "explicit" }.mentions)
+        assertEquals(emptyList(), restored.first { it.id == "explicit-none" }.mentions)
+        assertNull(restored.first { it.id == "legacy-absent" }.mentions)
+
+        // Explicit empty mentions must stay empty rather than triggering legacy text-name fallback.
+        val ada = Named("d".repeat(64), "Ada")
+        assertFalse(mentionedBy(restored.first { it.id == "explicit-none" }, ada.participant, listOf(ada)))
+        assertTrue(mentionedBy(restored.first { it.id == "legacy-absent" }, ada.participant, listOf(ada)))
+    }
 }

@@ -92,6 +92,7 @@ internal class ConversationHistory(private val storage: RoomStorage, private val
         m.name?.let { put("name", it) }; m.sentAtMs?.let { put("ms", it) }
         m.reply?.let { put("reply", it.toJson()) }; m.thread?.let { put("thread", it.toJson()) }
         m.replaces?.let { put("replaces", it) }; m.retracts?.let { put("retracts", it) }
+        m.mentions?.let { put("mentions", JsonArray(it.map(::JsonPrimitive))) }
         m.poll?.let { put("poll", it.toJson()) }
         if (m.attachments.isNotEmpty()) put("files", JsonArray(m.attachments.map { it.toJson() }))
         if (m.artwork.isNotEmpty()) put("art", JsonArray(m.artwork.map { it.toJson() }))
@@ -103,6 +104,7 @@ internal class ConversationHistory(private val storage: RoomStorage, private val
             requireNotNull(text("body")), o.getValue("time").jsonPrimitive.long, text("name"), o["ms"]?.jsonPrimitive?.long,
             reply = parseMessageRef(o["reply"]), thread = parseMessageRef(o["thread"]),
             replaces = text("replaces"), retracts = text("retracts"),
+            mentions = o["mentions"]?.jsonArray?.let(::normaliseMentions),
             attachments = o["files"]?.jsonArray?.mapNotNull(::parseAttachment).orEmpty(),
             artwork = o["art"]?.jsonArray?.mapNotNull(::parseArtwork).orEmpty(), poll = parseChatPoll(o["poll"]))
     }

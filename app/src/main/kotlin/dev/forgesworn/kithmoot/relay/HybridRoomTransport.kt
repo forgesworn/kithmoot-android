@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicLong
 /** Participant-owned fanout over two explicitly authorised lanes. Receiving
  * somebody else's event never forwards it. The caller owns lane lifecycles. */
 class HybridRoomTransport(private val nearby: RoomTransport, private val internet: RoomTransport,
-    private val nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 }) : BoundedRoomTransport {
+    private val nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 }) : BoundedRoomTransport, MonitoredCatchUpTransport {
     private val lock = Any()
     private val generation = AtomicLong()
     @Volatile private var blocked = false
@@ -108,6 +108,17 @@ class HybridRoomTransport(private val nearby: RoomTransport, private val interne
     // Only the relays narrow on reconnect; the nearby lane takes the full filters.
     override fun subscribeCatchingUp(filters: () -> List<Filter>, skewSeconds: Long, onComplete: () -> Unit): Flow<NostrEvent> =
         combined(filters()) { internet.subscribeCatchingUp(filters, skewSeconds, onComplete) }
+    override fun subscribeCatchingUpMonitored(
+        filters: () -> List<Filter>,
+        skewSeconds: Long,
+        onRelay: (RelayCatchUpUpdate) -> Unit,
+        onControl: (CatchUpSubscriptionControl) -> Unit,
+        onComplete: () -> Unit,
+    ): Flow<NostrEvent> = combined(filters()) {
+        val monitored = internet as? MonitoredCatchUpTransport
+        monitored?.subscribeCatchingUpMonitored(filters, skewSeconds, onRelay, onControl, onComplete)
+            ?: internet.subscribeCatchingUp(filters, skewSeconds, onComplete)
+    }
 
     private fun combined(filters: List<Filter>, internetSource: () -> Flow<NostrEvent>): Flow<NostrEvent> = channelFlow {
         val seen = linkedMapOf<String, Seen>()

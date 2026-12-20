@@ -1,3 +1,10 @@
+## 0.6.261 (20 December 2026)
+
+- Edit or cooperatively retract your own published messages directly from chat, matching the web and desktop wire contract and cooperative-retraction wording.
+- Preserve explicit mentions across local history serialisation and process restart.
+- Sync encrypted NIP-78 read positions across web, desktop and Android through your existing account signer (NIP-55, NIP-46 and Signet) with same-second message identity for accurate unread counts and Mentions.
+- Keep saved messages and working relays usable immediately with independent per-relay catch-up states (Offline, Catching up, Partially synchronised with targeted Retry for unfinished relays, and Up to date only after genuine uncapped EOSE), removing premature "Nothing said yet." while checks are incomplete.
+
 ## 0.6.260 (19 December 2026)
 
 - Turn on Private groups (MLS) in Settings → Relays to create and join private groups over your paired Bothy home. It starts off and remembers this device's choice without changing ordinary rooms.

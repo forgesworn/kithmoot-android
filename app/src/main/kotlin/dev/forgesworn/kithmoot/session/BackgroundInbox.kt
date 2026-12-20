@@ -45,7 +45,11 @@ class BackgroundInbox(
     data class Unread(val id: String, val participant: String, val sentAt: Long, val mentioned: Boolean = false)
     data class State(val cursor: Long, val readThrough: Long, val seen: List<String>, val unread: List<Unread>,
         /** Actual conversation-message time, independent of subscription/read clocks. */
-        val latestMessageAt: Long = 0)
+        val latestMessageAt: Long = 0,
+        /** Furthest synced or local read boundary, preserving same-second message identity. */
+        val readPosition: ReadPosition? = null,
+        /** Furthest read boundary received from another device; keeps local clock-skew allowance intact. */
+        val remoteReadPosition: ReadPosition? = null)
 
     @Synchronized fun state(): State = read() ?: EMPTY
 
@@ -82,12 +86,14 @@ class BackgroundInbox(
     private fun add(current: State, ids: List<String>, cursor: Long, createdAt: Long, message: ChatMessage): Boolean {
         val seen = (current.seen + ids + refOf(message).key).takeLast(MAX_SEEN)
         val counts = !message.participant.hexEquals(participant) && message.isConversation() &&
-            maxOf(message.sentAt, createdAt) > current.readThrough - SENDER_CLOCK_ALLOWANCE_SECONDS
+            maxOf(message.sentAt, createdAt) > current.readThrough - SENDER_CLOCK_ALLOWANCE_SECONDS &&
+            !isCoveredByReadPosition(message.sentAt, message.id, current.remoteReadPosition)
         val unread = if (counts) (current.unread + Unread(message.id, message.participant, message.sentAt,
             mentionedBy(message, participant))).takeLast(MAX_UNREAD)
             else current.unread
         write(State(cursor, current.readThrough, seen, unread,
-            maxOf(current.latestMessageAt, if (message.isConversation()) message.sentAt else 0L)))
+            maxOf(current.latestMessageAt, if (message.isConversation()) message.sentAt else 0L),
+            current.readPosition, current.remoteReadPosition))
         return counts
     }
 
@@ -106,14 +112,46 @@ class BackgroundInbox(
      * [shown] is what the room showed: those inside the sender clock
      * allowance are seen, so they do not count either.
      */
-    @Synchronized fun markRead(at: Long, shown: List<ChatMessage> = emptyList()) {
+    @Synchronized fun markRead(at: Long, shown: List<ChatMessage> = emptyList(), position: ReadPosition? = null): ReadPosition? {
         val current = state()
         val readThrough = maxOf(current.readThrough, at)
         val keys = shown.filter { it.sentAt > readThrough - SENDER_CLOCK_ALLOWANCE_SECONDS }
             .map { refOf(it).key }.distinct().filter { it !in current.seen }
+        val candidate = position
+            ?: shown.filter { it.isConversation() }.maxWithOrNull(compareMessages)?.let { ReadPosition(it.sentAt, it.id) }
+            ?: ReadPosition(at, null)
+        val nextPosition = if (furtherOn(candidate, current.readPosition)) candidate else current.readPosition
         write(current.copy(cursor = maxOf(current.cursor, at), readThrough = readThrough,
             seen = (current.seen + keys).takeLast(MAX_SEEN), unread = emptyList(),
-            latestMessageAt = maxOf(current.latestMessageAt, shown.filter { it.isConversation() }.maxOfOrNull { it.sentAt } ?: 0L)))
+            latestMessageAt = maxOf(current.latestMessageAt, shown.filter { it.isConversation() }.maxOfOrNull { it.sentAt } ?: 0L),
+            readPosition = nextPosition))
+        return nextPosition
+    }
+
+    /**
+     * Apply a read position synced from another device. Preserves same-second
+     * message identity: messages in the same second with a greater id remain
+     * unread (and keep their mention mark), while covered messages clear.
+     */
+    @Synchronized fun applyRemoteRead(position: ReadPosition): Boolean {
+        val current = state()
+        val advanced = furtherOn(position, current.readPosition)
+        val nextPosition = if (advanced) position else current.readPosition
+        val nextRemote = if (advanced && furtherOn(position, current.remoteReadPosition)) position else current.remoteReadPosition
+        val remaining = if (advanced) current.unread.filterNot { isCoveredByReadPosition(it.sentAt, it.id, nextRemote) } else current.unread
+        val nextReadThrough = maxOf(current.readThrough, position.at)
+        val nextCursor = maxOf(current.cursor, position.at)
+        if (!advanced && remaining == current.unread && nextReadThrough == current.readThrough && nextCursor == current.cursor) {
+            return false
+        }
+        write(current.copy(
+            cursor = nextCursor,
+            readThrough = nextReadThrough,
+            unread = remaining,
+            readPosition = nextPosition,
+            remoteReadPosition = nextRemote,
+        ))
+        return true
     }
 
     @Synchronized fun clear() = storage.reset()
@@ -124,6 +162,18 @@ class BackgroundInbox(
             put("cursor", state.cursor)
             put("readThrough", state.readThrough)
             put("latestMessageAt", state.latestMessageAt)
+            state.readPosition?.let { pos ->
+                put("readPosition", buildJsonObject {
+                    put("at", pos.at)
+                    pos.id?.let { put("id", it) }
+                })
+            }
+            state.remoteReadPosition?.let { pos ->
+                put("remoteReadPosition", buildJsonObject {
+                    put("at", pos.at)
+                    pos.id?.let { put("id", it) }
+                })
+            }
             put("seen", buildJsonArray { state.seen.forEach(::add) })
             put("unread", buildJsonArray { state.unread.forEach { entry -> add(buildJsonObject {
                 put("id", entry.id); put("participant", entry.participant); put("sentAt", entry.sentAt)
@@ -155,6 +205,16 @@ class BackgroundInbox(
                 // never be migrated into message activity. Unread stamps are real.
                 root["latestMessageAt"]?.jsonPrimitive?.longOrNull?.coerceAtLeast(0L)
                     ?: root.getValue("unread").jsonArray.maxOfOrNull { it.jsonObject.getValue("sentAt").jsonPrimitive.long }?.coerceAtLeast(0L) ?: 0L,
+                (root["readPosition"] as? JsonObject)?.let { pos ->
+                    val at = pos["at"]?.jsonPrimitive?.longOrNull?.takeIf { it >= 0 } ?: return@let null
+                    val id = pos["id"]?.jsonPrimitive?.content?.takeIf { validMessageId(it) }
+                    ReadPosition(at, id)
+                },
+                (root["remoteReadPosition"] as? JsonObject)?.let { pos ->
+                    val at = pos["at"]?.jsonPrimitive?.longOrNull?.takeIf { it >= 0 } ?: return@let null
+                    val id = pos["id"]?.jsonPrimitive?.content?.takeIf { validMessageId(it) }
+                    ReadPosition(at, id)
+                },
             )
         } finally { bytes.fill(0) }
     }
