@@ -1356,6 +1356,31 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
+    internal fun supportPreview(journey: DiagnosticJourney): SupportReport {
+        val symptom = requireNotNull(journey.symptom)
+        val state = _room.value
+        val live = session
+        if (symptom != DiagnosticSymptom.CALL || live == null || state.roomId.isEmpty() ||
+            journey.target.room != state.roomId || live.room.roomId != state.roomId) {
+            return SupportReport.create(symptom, journey.findings)
+        }
+        return SupportReport.create(symptom, journey.findings, live.relaysReachable(),
+            state.micElsewhere, state.listeningHere, engine?.callDiagnostics().orEmpty())
+    }
+
+    internal fun canSendSupportReport() = networkPolicy.allowsNostr && !AccountWriteHold.process.isHeld
+
+    internal suspend fun sendSupportReport(journey: DiagnosticJourney, report: SupportReport) = withContext(Dispatchers.IO) {
+        val token = networkPolicy.token()
+        fun current() = networkPolicy.current(token) && canSendSupportReport() && _diagnosticJourney.value === journey
+        check(current())
+        val event = report.envelope(epochSeconds(), ::current)
+        check(current())
+        val accepted = dev.forgesworn.kithmoot.account.deliverToInboxRelays(event, supportRelays,
+            ordinaryRelaySockets(), ::epochSeconds, ::current)
+        check(accepted.isNotEmpty())
+    }
+
     internal fun closeDiagnostics() { _diagnosticJourney.value = null }
 
     private var diagnosticCameraFront = true

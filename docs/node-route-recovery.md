@@ -181,3 +181,16 @@ through at least two relay renewals.
 
 The simulated signalling tests cannot qualify the native callback lifecycle,
 perceived sound or video playback on a physical handset.
+
+## Sending a support report
+
+Select the call symptom in Diagnostics, choose **Report a problem** and
+review its text before pressing **Send encrypted report**. The report goes
+to the support Nostr inbox with a random reference. Keep the reference for
+follow-up. When public Nostr access is disabled, copying is still available.
+
+Check the preview against the recipient's decrypted NIP-17 message using
+a test inbox in an isolated build. No short device or room IDs, target
+labels, addresses, free text or credentials from the local copy should
+appear. Cancelling before sending should create no delivery. A relay
+refusal should leave an unconfirmed report available to retry.
