@@ -4,9 +4,9 @@ KithMoot consumes ForgeSworn Link as a reviewed binary hand-off. It does not
 rebuild Link, copy JNI libraries into the repository, or accept an unpinned
 release name.
 
-The current hand-off is Link commit `9076195e7a6e3173a58efd8c76b05705bccfdeb7`,
-published as the permanent prerelease `android-ffi-9076195`, with archive SHA-256
-`277e9e9ff10a52bfa40e16be77488d1478d4c0d575bacadc6434b1920fa6d738`.
+The current hand-off is Link commit `f4c37bb5946bbf736e2bf3c28ac76840895dd66c`,
+published as the permanent prerelease `android-ffi-f4c37bb`, with archive SHA-256
+`4cccd7e2d05d8349a5a8abdeffa377f415adf1e51d34f80d67badf95dedcc699`.
 Its manifest pins the two shipped ABIs and the generated UniFFI Kotlin binding
 individually.
 
@@ -49,8 +49,7 @@ they load `dev.forgesworn.link.ffi`.
 
 ## Device access for a private relay
 
-The pinned package above lacks the new UniFFI constructor. Saving a grant
-requires a reviewed package exposing
+The pinned package includes the device access constructor
 `LinkEngine.startAdmitted(config, approvedRelay, grant)`. Verify both ABI
 libraries and the Kotlin binding before updating the archive and checksums.
 
