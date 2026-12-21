@@ -8,6 +8,7 @@ import dev.forgesworn.kithmoot.storage.EncryptedRoomStorage
 import dev.forgesworn.kithmoot.storage.RollbackResistantRoomStorage
 import dev.forgesworn.kithmoot.storage.RoomRepository
 import dev.forgesworn.kithmoot.relay.LinkTransportVault
+import dev.forgesworn.kithmoot.relay.LinkDeviceAccess
 import dev.forgesworn.kithmoot.relay.LinkTransportManager
 import dev.forgesworn.kithmoot.relay.ReflectiveLinkTransportRuntime
 import dev.forgesworn.kithmoot.relay.LinkConsentVault
@@ -125,6 +126,11 @@ class KithMootApplication : Application() {
     val contacts: ContactBook by lazy { ContactBook(EncryptedRoomStorage(this, "kithmoot.contacts.v1")) }
 
     /** Link credentials have their own encrypted vault, distinct from rooms and accounts. */
+    val linkDeviceAccess by lazy {
+        val name = "kithmoot.link-device-access.v1"
+        LinkDeviceAccess(EncryptedRoomStorage(this, name, 4096, name.encodeToByteArray()))
+    }
+
     val linkTransport: LinkTransportVault by lazy { LinkTransportVault(EncryptedRoomStorage(this, "kithmoot.link-transport.v1")) }
 
     /** Account-and-room permissions are deliberately separate from Link route credentials. */
@@ -173,7 +179,7 @@ class KithMootApplication : Application() {
     val roomMembers: RoomMembers by lazy { RoomMembers(EncryptedRoomStorage(this, "kithmoot.room-members.v1", 1024 * 1024)) }
 
     /** One engine owner for the whole process; room consent selects any usable route later. */
-    val linkEngine: LinkTransportManager by lazy { LinkTransportManager(linkTransport, ReflectiveLinkTransportRuntime()) }
+    val linkEngine: LinkTransportManager by lazy { LinkTransportManager(linkTransport, ReflectiveLinkTransportRuntime(linkDeviceAccess)) }
 
     private val vmlsPreferences by lazy { getSharedPreferences("kithmoot.vmls", MODE_PRIVATE) }
     private val vmlsPreferenceKey by lazy { dev.forgesworn.kithmoot.mls.InvitationAccessPolicy.current().devicePreferenceKey }

@@ -1,6 +1,7 @@
 package dev.forgesworn.kithmoot.account
 
 import android.content.Context
+import dev.forgesworn.kithmoot.KithMootApplication
 import dev.forgesworn.kithmoot.relay.ReflectiveLinkTransportRuntime
 import dev.forgesworn.kithmoot.storage.AndroidMlsVaultStores
 import java.util.concurrent.atomic.AtomicBoolean
@@ -20,7 +21,8 @@ class EngineCore private constructor(val vault: MlsVault, val links: PersonaLink
 
         @Synchronized fun of(context: Context): EngineCore = built ?: run {
             val quiet = AtomicBoolean(false)
-            val links = PersonaLinks(ReflectiveLinkTransportRuntime(), quiet = quiet::get)
+            val access = (context.applicationContext as KithMootApplication).linkDeviceAccess
+            val links = PersonaLinks(ReflectiveLinkTransportRuntime(access), quiet = quiet::get)
             val vault = MlsVault.coordinated(VaultCoordination(AndroidMlsVaultStores(context.applicationContext), links))
             EngineCore(vault, links, quiet, CoroutineScope(SupervisorJob() + Dispatchers.IO)).also { built = it }
         }
