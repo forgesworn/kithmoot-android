@@ -1147,6 +1147,27 @@ class VmlsRuntime(
     /** [persona]'s room [session] as last driven, or as stored before its first round. */
     fun room(persona: String, session: String): VmlsRoom? = synchronized(this) { live[key(persona, session)] } ?: store.room(persona, session)
 
+    override suspend fun chatMoveReview(persona: String, session: String): ChatMoveReview? = rounding.withLock {
+        suspend fun ready() = viewer == persona && coordination[persona] == CoordinationStatus.Active &&
+            !held(persona, session) && rooms.value.any { it.session == session && it.ownIdentity == persona &&
+                it.privateGroup && it.canSend && !it.held && it.state == VmlsRoomState.READY }
+        if (!ready()) return@withLock null
+        val engine = engine(persona) ?: return@withLock null
+        val stored = store.room(persona, session)?.takeIf { it.closing == null } ?: return@withLock null
+        val read = engine.host.step(persona, session.hexToBytes()) { s ->
+            check(s.phase() == Phase.Active && s.inner.profile() == VmlsGroupProfile.INVITATION_ADMINS2 && !s.inner.updateRequired())
+            val roster = s.inner.members()
+            val own = roster.single { it.own }
+            check(own.member.identity.toHex() == persona && own.member.device.toHex() == engine.device.device)
+            check(roster.none { it.pending || it.bindingExpiresAt <= now().toULong() })
+            val target = dev.forgesworn.kithmoot.protocol.mlsDestination(checkNotNull(s.inner.groupId()).toHex(), stored.box)
+            EngineStep(null, ChatMoveReview(session, target, roster.map { row ->
+                VmlsMemberView(row.member.leafId.toHex(), row.member.identity.toHex(), row.member.device.toHex(), row.pending)
+            }.sortedBy { it.leaf }))
+        }
+        (read as? Hosted.Released)?.value?.takeIf { ready() }
+    }
+
     /** Sends [text] to [persona]'s room [session]; it leaves at the next round. */
     suspend fun send(persona: String, session: String, text: String): Unit = rounding.withLock {
         val engine = engine(persona) ?: throw IllegalStateException("This account cannot hold a VMLS room yet.")

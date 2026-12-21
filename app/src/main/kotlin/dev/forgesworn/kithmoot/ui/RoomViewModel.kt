@@ -1005,6 +1005,7 @@ data class RoomState(
     val workError: String? = null,
     val workCompleted: Long = 0,
     val chatSending: Boolean = false,
+    val mlsChatMoved: Boolean = false,
     /** The message being sent has waited a few seconds for the signer to renew this device's access. */
     val chatWaitingForSigner: Boolean = false,
     val chatSendError: String? = null,
@@ -1871,6 +1872,40 @@ class RoomViewModel @JvmOverloads constructor(
     private var nodeLiveRoom: dev.forgesworn.kithmoot.node.NodeLiveRoom? = null
     private var nodeMigrationJob: Job? = null
     private var pendingNodeMigration: Pair<RoomSession,SavedRoom>? = null
+
+    private val chatMoves by lazy {
+        dev.forgesworn.kithmoot.ui.room.MlsChatMoves(getApplication<Application>().noBackupFilesDir)
+    }
+
+    internal suspend fun confirmChatMove(room: String, persona: String, review: dev.forgesworn.kithmoot.mls.ChatMoveReview,
+                                         code: String): Boolean {
+        val source = savedRoom ?: return false
+        val authority = source.authority ?: return false
+        val live = session ?: return false
+        val owner = accountSigner ?: return false
+        val state = _room.value
+        if (source.id != room || state.roomId != room || owner.pubkey != persona || source.participant != persona ||
+            live.identity.participant != persona || source.route != RoomRoute.INTERNET || source.nodeRoom != null ||
+            state.privateConversation || state.anonymous || state.quiet || state.destruct || state.endsAt != null ||
+            state.movingRoomToNode || live.chatHeldForMove || state.movedOn != null) return false
+        if (review.members.isEmpty() || review.members.any {
+            it.invited || it.identity in live.removedParticipants() || deviceBlocks?.contains(it.identity) == true ||
+                signetContacts?.state?.value?.blocked?.contains(it.identity) == true ||
+                source.policy?.members?.takeIf { members -> members.isNotEmpty() }?.contains(it.identity) == false
+        }) return false
+        if (chatMoves.held(room)) return chatMoves.destination(room, authority) == review.destination
+        if (live.pendingChat()) return false
+        val fresh = _room.value
+        if (session !== live || accountSigner !== owner || savedRoom !== source || fresh.roomId != room ||
+            fresh.chatSending || fresh.mediaBusy || fresh.pendingChats.isNotEmpty() || fresh.voiceDraft != null ||
+            fresh.chatAttachments.isNotEmpty() || fresh.chatArtwork.isNotEmpty() || fresh.composerDraftSaveFailed ||
+            fresh.composerDraft?.value?.text?.isNotEmpty() == true || fresh.composerDraft?.reply != null) return false
+        return try {
+            chatMoves.apply(room, authority, code, review.destination)
+        } finally {
+            _room.update { if (it.roomId == room) it.copy(mlsChatMoved = chatMoves.held(room)) else it }
+        }
+    }
 
     private fun refreshNodeMigrationAvailability() {
         val saved=savedRoom
@@ -8489,6 +8524,7 @@ class RoomViewModel @JvmOverloads constructor(
                 held?.sig != null && dev.forgesworn.kithmoot.protocol.listedBaseOf(held.nodes, attachment.url, attachment.sha256) != null
             },
             chatOutbox = pendingChat,
+            mlsChatHeld = { chatMoves.held(record.id) },
             ends = record.ends,
             epochGate = if (anonymousProfile || record.authority == null) null else { event, notice ->
                 withContext(Dispatchers.IO) {
@@ -8593,6 +8629,7 @@ class RoomViewModel @JvmOverloads constructor(
             // while consent is pending, do not start the usual room preview.
             if (deferCallMedia) state.copy(mediaRunning = false, listeningHere = false) else state
         }.copy(savedConversation = archive?.let { runCatching { it.load(openedEpoch.epoch) }.getOrNull() },
+            mlsChatMoved = chatMoves.held(record.id),
             composerDraft = composer, composerDraftSaveFailed = chatJournal != null && record.longLived && record.ends == null && !record.destruct && composer == null)
         if (record.viaAccount) scope.launch {
             live.credentialExpiry.collect { expiresAt ->
@@ -14029,6 +14066,10 @@ class RoomViewModel @JvmOverloads constructor(
         explicitAttachments: List<ChatAttachment>? = null, explicitArtwork: List<ChatArtwork>? = null) {
         val live = session ?: return
         val scope = sessionScope ?: return
+        if (_room.value.mlsChatMoved || body.contains("KMM1:")) {
+            showNotice("Open the MLS chat from Room details. Keep signed move codes private.")
+            return
+        }
         val isStatement = reaction != null || poll != null || replaces != null || retracts != null
         val attachments = explicitAttachments ?: if (!isStatement) _room.value.chatAttachments else emptyList()
         val artwork = explicitArtwork ?: if (!isStatement) _room.value.chatArtwork else emptyList()

@@ -459,6 +459,41 @@ fun KithMootApp(
     val invitationNetwork = app?.accountNetwork?.state?.collectAsState()?.value
     // The open VMLS room (P3-03b-3), by session.
     var vmlsSession by rememberSaveable { mutableStateOf<String?>(null) }
+    @Composable
+    fun PrivateGroupChat(boxes: dev.forgesworn.kithmoot.mls.VmlsBoxes, session: String?, close: () -> Unit) {
+        val vmlsRooms by boxes.rooms.collectAsState()
+        val vmlsState by boxes.state.collectAsState()
+        val persona = witnessPersona
+        val room = vmlsRooms.firstOrNull { it.session == session && it.ownIdentity == persona }
+        dev.forgesworn.kithmoot.ui.start.VmlsRoomScreen(
+            room = room, error = vmlsState.error, quiet = restoreWitness?.quiet?.get() == true,
+            onBack = close,
+            onSay = { text -> if (persona != null && session != null) boxes.say(persona, session, text) },
+            onInvite = {
+                if (persona != null && session != null) homeCoroutines.launch {
+                    runCatching { boxes.inviteLink(persona, session, accountModel.vmlsJoinBase(), DEFAULT_RELAYS) }
+                        .onSuccess { link -> share(context, link, "Send invite link") }
+                }
+            },
+            onRetire = { if (persona != null && session != null) boxes.retireInvite(persona, session) },
+            onRemove = { target, person, compromised ->
+                if (persona != null && session != null) when {
+                    // The immediate revocation is signed by the keeper: without its signer, nothing starts and the error says so.
+                    compromised -> boxes.removeCompromised(persona, accountModel.vmlsSigner(), session, target, person)
+                    person -> boxes.removePerson(persona, session, target)
+                    else -> boxes.removeMember(persona, session, target)
+                }
+            },
+            plan = { target, person, compromised ->
+                if (persona != null && session != null) boxes.removalPlan(persona, session, target, person, compromised) else null
+            },
+            onRetryRemoval = { key -> if (persona != null) boxes.retryRemoval(persona, key) },
+            onRequestDevice = { device -> if (persona != null && session != null) { boxes.requestOwnDevice(persona, accountModel.vmlsSigner(), session, device); close(); homePage = HomePage.VMLS_BOXES } },
+            onLeave = { if (persona != null && session != null) boxes.leave(persona, session) },
+            onClose = { force -> if (persona != null && session != null) boxes.close(persona, accountModel.vmlsSigner(), session, force) },
+            onForget = { if (persona != null && session != null) boxes.forgetRoom(persona, session) },
+        )
+    }
     val vmlsRoomOnScreen by androidx.compose.runtime.rememberUpdatedState(homePage == HomePage.VMLS_ROOM)
     if (vmlsBoxes != null) {
         LaunchedEffect(vmlsBoxes, witnessPersona, lifecycle) {
@@ -1318,39 +1353,7 @@ fun KithMootApp(
                         dev.forgesworn.kithmoot.ui.start.VmlsBoxesScreen(it, witnessPersona, signer = accountModel::vmlsSigner, onBack = { homePage = HomePage.SETTINGS })
                     }
                     HomePage.VMLS_ROOM -> vmlsBoxes?.let { boxes ->
-                        val vmlsRooms by boxes.rooms.collectAsState()
-                        val vmlsState by boxes.state.collectAsState()
-                        val persona = witnessPersona
-                        val session = vmlsSession
-                        val room = vmlsRooms.firstOrNull { it.session == session }
-                        dev.forgesworn.kithmoot.ui.start.VmlsRoomScreen(
-                            room = room, error = vmlsState.error, quiet = restoreWitness?.quiet?.get() == true,
-                            onBack = { homePage = HomePage.ROOMS },
-                            onSay = { text -> if (persona != null && session != null) boxes.say(persona, session, text) },
-                            onInvite = {
-                                if (persona != null && session != null) homeCoroutines.launch {
-                                    runCatching { boxes.inviteLink(persona, session, accountModel.vmlsJoinBase(), DEFAULT_RELAYS) }
-                                        .onSuccess { link -> share(context, link, "Send invite link") }
-                                }
-                            },
-                            onRetire = { if (persona != null && session != null) boxes.retireInvite(persona, session) },
-                            onRemove = { target, person, compromised ->
-                                if (persona != null && session != null) when {
-                                    // The immediate revocation is signed by the keeper: without its signer, nothing starts and the error says so.
-                                    compromised -> boxes.removeCompromised(persona, accountModel.vmlsSigner(), session, target, person)
-                                    person -> boxes.removePerson(persona, session, target)
-                                    else -> boxes.removeMember(persona, session, target)
-                                }
-                            },
-                            plan = { target, person, compromised ->
-                                if (persona != null && session != null) boxes.removalPlan(persona, session, target, person, compromised) else null
-                            },
-                            onRetryRemoval = { key -> if (persona != null) boxes.retryRemoval(persona, key) },
-                            onRequestDevice = { device -> if (persona != null && session != null) { boxes.requestOwnDevice(persona, accountModel.vmlsSigner(), session, device); homePage = HomePage.VMLS_BOXES } },
-                            onLeave = { if (persona != null && session != null) boxes.leave(persona, session) },
-                            onClose = { force -> if (persona != null && session != null) boxes.close(persona, accountModel.vmlsSigner(), session, force) },
-                            onForget = { if (persona != null && session != null) boxes.forgetRoom(persona, session) },
-                        )
+                        PrivateGroupChat(boxes, vmlsSession) { homePage = HomePage.ROOMS }
                     }
                     HomePage.PROJECTS -> ProjectsScreen(startState.copy(projects = workspaceAccountState.projects,
                         projectsBusy = workspaceAccountState.projectsBusy, projectError = workspaceAccountState.projectError), homeProjectActions,
@@ -1425,6 +1428,19 @@ fun KithMootApp(
                 val inlineBoard = currentBoard?.takeIf {
                     !separateBoardWindow && it.roomId == roomState.roomId && it.participant == roomState.selfParticipant
                 }
+                var movedSession by remember(roomState.roomId, witnessPersona, vmlsBoxes, lockedCallOnly, callAnswering) {
+                    mutableStateOf<String?>(null)
+                }
+                if (!lockedCallOnly && !callAnswering && vmlsBoxes != null && movedSession != null) {
+                    androidx.compose.ui.window.Dialog(
+                        onDismissRequest = { movedSession = null },
+                        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                    ) {
+                        androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+                            PrivateGroupChat(vmlsBoxes, movedSession) { movedSession = null }
+                        }
+                    }
+                }
                 RoomScreen(
                     callPrivacy = callPrivacy ?: CallPrivacy(),
                     privateFileRoute = roomState.roomId in startState.linkConnectedRooms,
@@ -1447,7 +1463,10 @@ fun KithMootApp(
                     filesLine = roomState.roomStorageNodes?.takeIf { it.isNotEmpty() }
                         ?.joinToString(prefix = "Files and voice notes · ") { android.net.Uri.parse(it).host.orEmpty() }
                         ?: roomState.roomFilesLine ?: startState.files.roomLine().takeUnless { roomState.roomId in startState.linkConnectedRooms },
-                    bothyFiles = { dev.forgesworn.kithmoot.ui.room.BothyFileSettings(model, roomState.roomId) },
+                    bothyFiles = {
+                        dev.forgesworn.kithmoot.ui.room.BothyFileSettings(model, roomState.roomId)
+                        dev.forgesworn.kithmoot.ui.room.MlsChatMove(model, roomState, vmlsBoxes, witnessPersona) { movedSession = it }
+                    },
                     onSpryShare = model::setSpryShare,
                     state = roomState,
                     audioActivity = model.audioActivity,
@@ -1725,7 +1744,8 @@ fun KithMootApp(
                             nearby = roomState.route.nearby,
                             quiet = roomState.quiet,
                             quietCanSend = roomState.quietCanSend,
-                            canSend = roomState.movedOn == null && !roomState.conferenceEnded,
+                            historyOnly = roomState.mlsChatMoved,
+                            canSend = !roomState.mlsChatMoved && roomState.movedOn == null && !roomState.conferenceEnded,
                             sending = roomState.chatSending,
                             waitingForSigner = roomState.chatWaitingForSigner,
                             delivery = dev.forgesworn.kithmoot.ui.room.ComposerDelivery(

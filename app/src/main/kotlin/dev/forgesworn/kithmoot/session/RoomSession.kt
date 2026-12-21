@@ -478,6 +478,7 @@ class RoomSession(
     val requireFleetwing: Boolean = false,
     /** A separate, authority-signed store may serve a node room. */
     private val allowNodeAttachment: (ChatAttachment) -> Boolean = { false },
+    private val mlsChatHeld: () -> Boolean = { false },
 ) {
 
     init {
@@ -2020,6 +2021,7 @@ class RoomSession(
 
     fun sendChat(body: String, reaction: ChatReaction? = null) {
         check(trafficAllowed()) { "Room publication is blocked during a secure update" }
+        check(!mlsChatHeld()) { "Open the verified MLS conversation to write." }
         check(!heldForMove) { dev.forgesworn.kithmoot.node.NodeFollowWords.NOT_SENT_WHILE_MOVING }
         val text = body.trim()
         if (text.isEmpty()) return
@@ -2058,6 +2060,7 @@ class RoomSession(
             ?: return false
         requireFilesAllowed(validated.attachments, validated.artwork)
         check(trafficAllowed()) { "Room publication is blocked during a secure update" }
+        check(!mlsChatHeld()) { "Open the verified MLS conversation to write." }
         check(!heldForMove) { dev.forgesworn.kithmoot.node.NodeFollowWords.NOT_SENT_WHILE_MOVING }
         ensureCredential()
         check(trafficAllowed()) { "Room publication is blocked during a secure update" }
@@ -2088,7 +2091,7 @@ class RoomSession(
             roomEnds = signingEnd(),
         )
         val message = decodeOwnChat(event, sentAt, epoch)
-        if (!transport.publishConfirmed(event, CHAT_CONFIRM_TIMEOUT_MS)) return false
+        if (mlsChatHeld() || !transport.publishConfirmed(event, CHAT_CONFIRM_TIMEOUT_MS)) return false
         if (ingestChat(message)) acceptedChat(event, message)
         noteDelivery(message, event)
         return true
@@ -2122,6 +2125,7 @@ class RoomSession(
         replaces: String? = null, retracts: String? = null, mentions: List<String>? = null): PreparedRoomChat? {
         val validated = validateChatSend(body, reaction, attachments, artwork, replyTo, poll, replaces, retracts, mentions)
             ?: return null
+        check(!mlsChatHeld()) { "Open the verified MLS conversation to write." }
         requireFilesAllowed(validated.attachments, validated.artwork)
         check(trafficAllowed()) { "Room publication is blocked during a secure update" }
         val at = now()
@@ -2212,6 +2216,7 @@ class RoomSession(
         require(ownsChat(prepared.pending.event)) { "The prepared message was not written by this device" }
         check(trafficAllowed()) { "Room publication is blocked during a secure update" }
         check(now() < (ends ?: Long.MAX_VALUE)) { "This conference room has ended" }
+        check(!mlsChatHeld()) { "Open the verified MLS conversation to write." }
         outbox.retainPrepared(prepared.pending, submittedDraft, submittedReply, commitGuard)
         refreshPendingChats()
         onRetained()
@@ -2226,6 +2231,7 @@ class RoomSession(
             prepared.device == identity.devicePubkey) { "The prepared message belongs to another room or sending identity" }
         require(ownsChat(prepared.pending.event)) { "The prepared message was not written by this device" }
         check(trafficAllowed() && stillOwned()) { "The original recording's Send is no longer allowed" }
+        check(!mlsChatHeld()) { "Open the verified MLS conversation to write." }
         check(!heldForMove) { dev.forgesworn.kithmoot.node.NodeFollowWords.NOT_SENT_WHILE_MOVING }
         val at = now()
         val epoch = epochKeys()
@@ -2246,7 +2252,7 @@ class RoomSession(
         )
         val confirmed = transport.publishConfirmedBounded(prepared.pending.event, transport.publicationGeneration(),
             publishBefore, {
-            trafficAllowed() && stillOwned() && activeTrafficRoomIs(prepared.pending.epochId) &&
+            trafficAllowed() && !mlsChatHeld() && stillOwned() && activeTrafficRoomIs(prepared.pending.epochId) &&
                 now() < originalDeadline &&
                 now() < credentialDeadline && now() < accessDeadline && now() < (ends ?: Long.MAX_VALUE) &&
                 prepared.pending.event.createdAt >= now() - CHAT_RETENTION_SECONDS
@@ -2296,7 +2302,7 @@ class RoomSession(
      *  True when a relay took it; whether it is kept this time shows on its tick. */
     suspend fun retryNotKept(messageId: String): Boolean {
         val ticks = delivery ?: return false
-        if (heldForMove) return false
+        if (heldForMove || mlsChatHeld()) return false
         val event = ticks.retry(messageId)?.event ?: return false
         watchDelivery()
         return try {
@@ -2414,7 +2420,7 @@ class RoomSession(
         // Only a message that never left may be called never sent; see PendingChatOutbox.setState.
         suspend fun moved(): PendingPublication { outbox.setState(event.id, PendingChatState.MOVED); refreshPendingChats(); return PendingPublication.COMPLETE }
         // Kept exactly as it is for the node: neither offered here nor judged against this route's state.
-        if (heldForMove) return PendingPublication.BLOCKED
+        if (heldForMove || mlsChatHeld()) return PendingPublication.BLOCKED
         if (!trafficAllowed()) return PendingPublication.BLOCKED
         val generation = transport.publicationGeneration()
         val epoch = epochKeys()
@@ -2444,7 +2450,7 @@ class RoomSession(
             val confirmed = transport.publishConfirmedBounded(event, generation,
                 minOf(offerBefore, credentialDeadline, accessDeadline, ends ?: Long.MAX_VALUE,
                     event.createdAt + CHAT_RETENTION_SECONDS), {
-                trafficAllowed() && activeTrafficRoomIs(item.epochId) && now() < offerBefore && now() < credentialDeadline && now() < accessDeadline && now() < (ends ?: Long.MAX_VALUE) &&
+                trafficAllowed() && !mlsChatHeld() && activeTrafficRoomIs(item.epochId) && now() < offerBefore && now() < credentialDeadline && now() < accessDeadline && now() < (ends ?: Long.MAX_VALUE) &&
                     event.createdAt >= now() - CHAT_RETENTION_SECONDS
             }, CHAT_CONFIRM_TIMEOUT_MS, retryRestricted = pressed)
             if (confirmed) {
@@ -2556,7 +2562,7 @@ class RoomSession(
             roomEnds = signingEnd(),
         )
         val message = decodeOwnChat(event, sentAt, epoch)
-        if (!transport.publishConfirmed(event, CHAT_CONFIRM_TIMEOUT_MS)) return false
+        if (mlsChatHeld() || !transport.publishConfirmed(event, CHAT_CONFIRM_TIMEOUT_MS)) return false
         if (ingestChat(message)) acceptedChat(event, message)
         return true
     }
