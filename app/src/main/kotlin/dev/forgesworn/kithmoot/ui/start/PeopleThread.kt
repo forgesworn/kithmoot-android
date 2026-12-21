@@ -317,7 +317,27 @@ private fun Composer(
     var editedAt by remember(person.pubkey) { mutableStateOf(-1) }
     val field = remember { androidx.compose.ui.focus.FocusRequester() }
     val notSent = inbox.notSentTo == person.pubkey && inbox.sendStatus.isNotEmpty() && editedAt != inbox.sends
+    val selfPubkey = state.account?.pubkey
+    val alreadySentToPeer = thread?.messages?.any { it.author == selfPubkey } == true
+    val lookalikeCtx = remember(person.pubkey, label, person.address, state.localIdentityChecks, state.signetContacts, state.contactCards, alreadySentToPeer) {
+        if (alreadySentToPeer) null
+        else actions.lookalikeContext?.invoke(person.pubkey, if (request) null else label, person.address)
+            ?.takeIf { it.requiresConfirmation || it.lookalike.status == dev.forgesworn.kithmoot.protocol.LookalikeStatus.WARNING }
+    }
+    var lookalikeConfirmed by remember(person.pubkey) { mutableStateOf(false) }
+    var inspectingLookalike by remember(person.pubkey) { mutableStateOf<Boolean?>(null) }
+    fun submitDraft() {
+        if (draft.isBlank() || bytesLeft(draft) < 0 || inbox.sending) return
+        if (lookalikeCtx?.requiresConfirmation == true && !lookalikeConfirmed) {
+            inspectingLookalike = true
+            return
+        }
+        actions.sendNostr(person.pubkey, draft, thread?.messages?.lastOrNull()?.id)
+    }
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).navigationBarsPadding().imePadding()) {
+        lookalikeCtx?.let { ctx ->
+            dev.forgesworn.kithmoot.ui.NewKeyLookalikeBanner(ctx, onInspect = { inspectingLookalike = false })
+        }
         if (request) BarLine(PeopleWords.requestBar(shortNpub(person.pubkey)), PeopleWords.BLOCK, { actions.block(person.pubkey) })
         if (inbox.sending && !notSent) BarLine(PeopleWords.OUTCOME_SENDING, null, {}, live = true)
         if (notSent) {
@@ -360,7 +380,7 @@ private fun Composer(
                             modifier = Modifier.padding(end = 8.dp)) },
                         maxLines = 5, shape = RoundedCornerShape(24.dp),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default))
-                    IconButton({ actions.sendNostr(person.pubkey, draft, thread?.messages?.lastOrNull()?.id) }, Modifier.size(48.dp),
+                    IconButton({ submitDraft() }, Modifier.size(48.dp),
                         enabled = draft.isNotBlank() && left >= 0 && !inbox.sending) {
                         Icon(Icons.AutoMirrored.Filled.Send, PeopleWords.SEND)
                     }
@@ -370,6 +390,23 @@ private fun Composer(
                     modifier = Modifier.padding(start = 16.dp, top = 2.dp).semantics { liveRegion = LiveRegionMode.Polite })
             }
         }
+    }
+    inspectingLookalike?.let { confirming ->
+        val ctx = lookalikeCtx
+        if (ctx != null) {
+            dev.forgesworn.kithmoot.ui.IdentityInspectDialog(
+                context = ctx,
+                title = "Check identity before messaging",
+                onDismiss = { inspectingLookalike = null },
+                onMarkChecked = actions.onMarkIdentityChecked,
+                onForgetCheck = actions.onForgetIdentityCheck,
+                proceedLabel = if (confirming) "Send anyway" else null,
+                onProceed = if (confirming) ({
+                    lookalikeConfirmed = true
+                    actions.sendNostr(person.pubkey, draft, thread?.messages?.lastOrNull()?.id)
+                }) else null,
+            )
+        } else inspectingLookalike = null
     }
 }
 

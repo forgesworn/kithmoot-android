@@ -13,6 +13,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.node.NodeHostedRoomView
+import dev.forgesworn.kithmoot.protocol.NodeJoinRequest
+import dev.forgesworn.kithmoot.ui.IdentityInspectDialog
+import dev.forgesworn.kithmoot.ui.PreDecisionContext
+import dev.forgesworn.kithmoot.ui.PreDecisionSummaryLines
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -22,27 +26,56 @@ internal fun NodeAdmissionPanel(
     maxHeight: Dp = 260.dp,
     onAnswer: (String, Boolean) -> Unit,
     introductionHints: Map<String, Boolean> = emptyMap(),
+    contextFor: ((NodeJoinRequest) -> PreDecisionContext)? = null,
+    onMarkChecked: ((pubkey: String, name: String) -> Unit)? = null,
+    onForgetCheck: ((pubkey: String) -> Unit)? = null,
 ) {
     if (!view.keeper || view.requests.isEmpty()) return
+    var inspecting by remember { mutableStateOf<Pair<NodeJoinRequest, Boolean>?>(null) }
     Column(modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Waiting to join (${view.requests.size})", Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite },
             style = MaterialTheme.typography.titleSmall)
         for (request in view.requests) key(request.id) {
+            val ctx = contextFor?.invoke(request)
             Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("${request.name ?: "Guest"} wants to join", style = MaterialTheme.typography.titleSmall)
-                    introductionHints[request.id]?.let { bot ->
-                        Text(if (bot) "Has a verified bot sponsorship." else "Has a verified introduction.", style = MaterialTheme.typography.bodySmall)
+                    if (ctx != null) {
+                        PreDecisionSummaryLines(ctx)
+                    } else {
+                        introductionHints[request.id]?.let { bot ->
+                            Text(if (bot) "Has a verified bot sponsorship." else "Has a verified introduction.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text("Check who this is before admitting them.", style = MaterialTheme.typography.bodySmall)
                     }
-                    Text("Check who this is before admitting them.", style = MaterialTheme.typography.bodySmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { onAnswer(request.id, true) }, enabled = !view.busy && !view.pendingClose) { Text("Admit") }
+                        TextButton(onClick = {
+                            if (ctx?.requiresConfirmation == true) inspecting = request to true
+                            else onAnswer(request.id, true)
+                        }, enabled = !view.busy && !view.pendingClose) { Text("Admit") }
                         TextButton(onClick = { onAnswer(request.id, false) }, enabled = !view.busy) { Text("Decline") }
+                        if (ctx != null) {
+                            TextButton(onClick = { inspecting = request to false }, enabled = !view.busy) { Text("Check identity") }
+                        }
                     }
                 }
             }
         }
+    }
+    inspecting?.let { (request, confirming) ->
+        val ctx = contextFor?.invoke(request)
+        if (ctx != null) {
+            IdentityInspectDialog(
+                context = ctx,
+                title = "Check identity before admitting",
+                onDismiss = { inspecting = null },
+                onMarkChecked = onMarkChecked,
+                onForgetCheck = onForgetCheck,
+                proceedLabel = if (confirming) "Admit anyway" else null,
+                onProceed = if (confirming) ({ onAnswer(request.id, true) }) else null,
+            )
+        } else inspecting = null
     }
 }
 

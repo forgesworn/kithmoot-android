@@ -7,7 +7,7 @@ import java.util.concurrent.ConcurrentHashMap
 /** Contacts, their invitation inbox and this phone's blocks have independent account-bound vaults.
  * Android Keystore and AtomicFile supply the same at-rest guarantees as rooms. */
 class ContactAccountVault(context: Context, account: String, purpose: String) : ProjectStorage {
-    init { require(account.matches(Regex("[0-9a-f]{64}"))); require(purpose in setOf("directory", "inbox", "blocks", "nostr-messages")) }
+    init { require(account.matches(Regex("[0-9a-f]{64}"))); require(purpose in setOf("directory", "inbox", "blocks", "checks", "nostr-messages")) }
     private val alias = "kithmoot.contacts.$purpose.$account"
     private val vault = EncryptedRoomStorage(context, alias, 4 * 1024 * 1024)
     private val owner = Any()
@@ -22,7 +22,7 @@ class ContactAccountVault(context: Context, account: String, purpose: String) : 
         /** Read a vault without taking it, for a reader that never writes: a node keeper
          * checking this phone's blocks while the account's contacts are closed. */
         fun peek(context: Context, account: String, purpose: String): String? {
-            require(account.matches(Regex("[0-9a-f]{64}")) && purpose in setOf("directory", "inbox", "blocks"))
+            require(account.matches(Regex("[0-9a-f]{64}")) && purpose in setOf("directory", "inbox", "blocks", "checks"))
             return EncryptedRoomStorage(context, "kithmoot.contacts.$purpose.$account", 4 * 1024 * 1024).read()
                 ?.let { try { it.toString(Charsets.UTF_8) } finally { it.fill(0) } }
         }

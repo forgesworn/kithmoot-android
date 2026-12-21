@@ -324,6 +324,12 @@ fun RoomScreen(
     onJoinWithoutAudio: (() -> Unit)? = null,
     /** Opens a page of the app's Settings with the room left running, for the privacy dial's fixes. */
     onOpenSettings: ((dev.forgesworn.kithmoot.ui.settings.SettingsPage) -> Unit)? = null,
+    onContextForInvitationAdmission: ((dev.forgesworn.kithmoot.session.PendingInvitationAdmission) -> dev.forgesworn.kithmoot.ui.PreDecisionContext)? = null,
+    onContextForNodeKnock: ((dev.forgesworn.kithmoot.protocol.NodeJoinRequest) -> dev.forgesworn.kithmoot.ui.PreDecisionContext)? = null,
+    onContextForKeeperKnock: ((dev.forgesworn.kithmoot.protocol.KeeperKnock) -> dev.forgesworn.kithmoot.ui.PreDecisionContext)? = null,
+    onContextForLetIn: ((dev.forgesworn.kithmoot.ui.LetInAsk) -> dev.forgesworn.kithmoot.ui.PreDecisionContext)? = null,
+    onMarkIdentityChecked: ((pubkey: String, name: String) -> Unit)? = null,
+    onForgetIdentityCheck: ((pubkey: String) -> Unit)? = null,
 ) {
     RoomScreenContent(state, callPrivacy, privateFileRoute, sendDeliveryReceipts, videos, eglBase, audioActivity, microphoneGate, privateMicTestAvailable, modifier, RoomScreenActions(
         onToggleMic = onToggleMic,
@@ -432,6 +438,12 @@ fun RoomScreen(
         onOpenBoardWindow = onOpenBoardWindow,
         shareRedactionShowing = shareRedactionShowing,
         onEditShareRedaction = onEditShareRedaction,
+        onContextForInvitationAdmission = onContextForInvitationAdmission,
+        onContextForNodeKnock = onContextForNodeKnock,
+        onContextForKeeperKnock = onContextForKeeperKnock,
+        onContextForLetIn = onContextForLetIn,
+        onMarkIdentityChecked = onMarkIdentityChecked,
+        onForgetIdentityCheck = onForgetIdentityCheck,
     ))
 }
 
@@ -543,6 +555,12 @@ private class RoomScreenActions(
     val onOpenBoardWindow: (() -> Boolean)? = null,
     val shareRedactionShowing: Boolean?,
     val onEditShareRedaction: (() -> Unit)?,
+    val onContextForInvitationAdmission: ((dev.forgesworn.kithmoot.session.PendingInvitationAdmission) -> dev.forgesworn.kithmoot.ui.PreDecisionContext)? = null,
+    val onContextForNodeKnock: ((dev.forgesworn.kithmoot.protocol.NodeJoinRequest) -> dev.forgesworn.kithmoot.ui.PreDecisionContext)? = null,
+    val onContextForKeeperKnock: ((dev.forgesworn.kithmoot.protocol.KeeperKnock) -> dev.forgesworn.kithmoot.ui.PreDecisionContext)? = null,
+    val onContextForLetIn: ((dev.forgesworn.kithmoot.ui.LetInAsk) -> dev.forgesworn.kithmoot.ui.PreDecisionContext)? = null,
+    val onMarkIdentityChecked: ((pubkey: String, name: String) -> Unit)? = null,
+    val onForgetIdentityCheck: ((pubkey: String) -> Unit)? = null,
 )
 
 /** True while the room screen shows its empty-room block over the chat, so
@@ -1128,25 +1146,44 @@ private fun RoomScreenContent(
             }
         }
         state.nodeFollow?.let { NodeFollowPanel(it) }
-        if (state.invitationAdmissions.isNotEmpty()) {
+        if (!actions.lockedCallOnly && !actions.inPictureInPicture && state.invitationAdmissions.isNotEmpty()) {
             Text("Waiting to join (${state.invitationAdmissions.size})",
                 Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.titleSmall)
             Column(Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
                 for (request in state.invitationAdmissions) androidx.compose.runtime.key(request.requestId) {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                        InvitationAdmissionPanel(request, onDismiss = actions.onDismissInvitationAdmission, onAnswer = actions.onAnswerInvitationAdmission)
+                        InvitationAdmissionPanel(
+                            request,
+                            onDismiss = actions.onDismissInvitationAdmission,
+                            onAnswer = actions.onAnswerInvitationAdmission,
+                            context = actions.onContextForInvitationAdmission?.invoke(request),
+                            onMarkChecked = actions.onMarkIdentityChecked,
+                            onForgetCheck = actions.onForgetIdentityCheck,
+                        )
                     }
                 }
             }
         }
-        for (ask in state.letInAsks) {
+        if (!actions.lockedCallOnly && !actions.inPictureInPicture) for (ask in state.letInAsks) {
             Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                LetInPanel(ask, actions.onAnswerLetIn)
+                LetInPanel(
+                    ask,
+                    actions.onAnswerLetIn,
+                    context = actions.onContextForLetIn?.invoke(ask),
+                    onMarkChecked = actions.onMarkIdentityChecked,
+                    onForgetCheck = actions.onForgetIdentityCheck,
+                )
             }
         }
-        for (knock in state.knockCards) androidx.compose.runtime.key(knock.id) {
+        if (!actions.lockedCallOnly && !actions.inPictureInPicture) for (knock in state.knockCards) androidx.compose.runtime.key(knock.id) {
             Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                KnockCard(knock, actions.onAnswerKnock)
+                KnockCard(
+                    knock,
+                    actions.onAnswerKnock,
+                    context = actions.onContextForKeeperKnock?.invoke(knock),
+                    onMarkChecked = actions.onMarkIdentityChecked,
+                    onForgetCheck = actions.onForgetIdentityCheck,
+                )
             }
         }
        }
@@ -1154,8 +1191,16 @@ private fun RoomScreenContent(
         if (!actions.lockedCallOnly && !actions.inPictureInPicture) state.nodeHosted?.let {
             val insets = if (chromeVisible || landscapeCall) Modifier
                 else Modifier.windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
-            NodeAdmissionPanel(it, modifier = insets, maxHeight = if (landscapeCall) 144.dp else 260.dp,
-                onAnswer = actions.onAnswerNodeAdmission, introductionHints = actions.introductionHints)
+            NodeAdmissionPanel(
+                it,
+                modifier = insets,
+                maxHeight = if (landscapeCall) 144.dp else 260.dp,
+                onAnswer = actions.onAnswerNodeAdmission,
+                introductionHints = actions.introductionHints,
+                contextFor = actions.onContextForNodeKnock,
+                onMarkChecked = actions.onMarkIdentityChecked,
+                onForgetCheck = actions.onForgetIdentityCheck,
+            )
         }
         // The final minute of a room that self-destructs, across the chat or the call.
         if (state.destruct && !state.conferenceEnded && state.movedOn == null) state.endsAt?.let { FinalMinuteBanner(it) }
@@ -1692,23 +1737,51 @@ private fun EpochTroublePanel(lines: List<String>, onDismiss: () -> Unit) {
 
 /** Somebody the room does not know asking to come in, after a removal (kithmoot#207). */
 @Composable
-private fun LetInPanel(ask: dev.forgesworn.kithmoot.ui.LetInAsk, onAnswer: (String, Boolean) -> Unit) {
+private fun LetInPanel(
+    ask: dev.forgesworn.kithmoot.ui.LetInAsk,
+    onAnswer: (String, Boolean) -> Unit,
+    context: dev.forgesworn.kithmoot.ui.PreDecisionContext? = null,
+    onMarkChecked: ((pubkey: String, name: String) -> Unit)? = null,
+    onForgetCheck: ((pubkey: String) -> Unit)? = null,
+) {
+    var inspecting by remember { mutableStateOf<Boolean?>(null) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(MaterialTheme.colorScheme.secondaryContainer)
             .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
             text = "${ask.label} wants to join.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSecondaryContainer,
         )
-        Row(modifier = Modifier.align(Alignment.End)) {
-            TextButton(onClick = { onAnswer(ask.participant, false) }) { Text("Decline") }
-            Button(onClick = { onAnswer(ask.participant, true) }) { Text("Let in") }
+        if (context != null) {
+            dev.forgesworn.kithmoot.ui.PreDecisionSummaryLines(context)
         }
+        Row(modifier = Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (context != null) TextButton(onClick = { inspecting = false }) { Text("Check identity") }
+            TextButton(onClick = { onAnswer(ask.participant, false) }) { Text("Decline") }
+            Button(onClick = {
+                if (context?.requiresConfirmation == true) inspecting = true
+                else onAnswer(ask.participant, true)
+            }) { Text("Let in") }
+        }
+    }
+    inspecting?.let { confirming ->
+        if (context != null) {
+            dev.forgesworn.kithmoot.ui.IdentityInspectDialog(
+                context = context,
+                title = "Check identity before letting in",
+                onDismiss = { inspecting = null },
+                onMarkChecked = onMarkChecked,
+                onForgetCheck = onForgetCheck,
+                proceedLabel = if (confirming) "Let in anyway" else null,
+                onProceed = if (confirming) ({ onAnswer(ask.participant, true) }) else null,
+            )
+        } else inspecting = null
     }
 }
 
@@ -1717,7 +1790,14 @@ internal fun knockCardText(knock: dev.forgesworn.kithmoot.protocol.KeeperKnock):
 
 /** Somebody knocking on a keeper room's link, put to this room's admins by its keeper. */
 @Composable
-internal fun KnockCard(knock: dev.forgesworn.kithmoot.protocol.KeeperKnock, onAnswer: (String, Boolean) -> Unit) {
+internal fun KnockCard(
+    knock: dev.forgesworn.kithmoot.protocol.KeeperKnock,
+    onAnswer: (String, Boolean) -> Unit,
+    context: dev.forgesworn.kithmoot.ui.PreDecisionContext? = null,
+    onMarkChecked: ((pubkey: String, name: String) -> Unit)? = null,
+    onForgetCheck: ((pubkey: String) -> Unit)? = null,
+) {
+    var inspecting by remember { mutableStateOf<Boolean?>(null) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1725,6 +1805,7 @@ internal fun KnockCard(knock: dev.forgesworn.kithmoot.protocol.KeeperKnock, onAn
             .background(MaterialTheme.colorScheme.secondaryContainer)
             .semantics(mergeDescendants = false) { liveRegion = LiveRegionMode.Polite }
             .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
             text = knockCardText(knock),
@@ -1737,10 +1818,30 @@ internal fun KnockCard(knock: dev.forgesworn.kithmoot.protocol.KeeperKnock, onAn
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSecondaryContainer,
         )
-        Row(modifier = Modifier.align(Alignment.End)) {
-            TextButton(onClick = { onAnswer(knock.id, false) }) { Text("Not now") }
-            Button(onClick = { onAnswer(knock.id, true) }) { Text("Let in") }
+        if (context != null) {
+            dev.forgesworn.kithmoot.ui.PreDecisionSummaryLines(context, showKeyProof = false)
         }
+        Row(modifier = Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (context != null) TextButton(onClick = { inspecting = false }) { Text("Check identity") }
+            TextButton(onClick = { onAnswer(knock.id, false) }) { Text("Not now") }
+            Button(onClick = {
+                if (context?.requiresConfirmation == true) inspecting = true
+                else onAnswer(knock.id, true)
+            }) { Text("Let in") }
+        }
+    }
+    inspecting?.let { confirming ->
+        if (context != null) {
+            dev.forgesworn.kithmoot.ui.IdentityInspectDialog(
+                context = context,
+                title = "Check identity before letting in",
+                onDismiss = { inspecting = null },
+                onMarkChecked = onMarkChecked,
+                onForgetCheck = onForgetCheck,
+                proceedLabel = if (confirming) "Let in anyway" else null,
+                onProceed = if (confirming) ({ onAnswer(knock.id, true) }) else null,
+            )
+        } else inspecting = null
     }
 }
 

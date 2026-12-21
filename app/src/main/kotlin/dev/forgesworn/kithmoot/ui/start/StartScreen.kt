@@ -124,6 +124,9 @@ fun StartScreen(
     onAcceptInvitation: (String) -> Unit = {},
     onDeclineInvitation: (String) -> Unit = {},
     onDeclineAndBlockInvitation: (String) -> Unit = {},
+    onInvitationContext: ((dev.forgesworn.kithmoot.account.ContactInvitation) -> dev.forgesworn.kithmoot.ui.PreDecisionContext)? = null,
+    onMarkIdentityChecked: ((pubkey: String, name: String) -> Unit)? = null,
+    onForgetIdentityCheck: ((pubkey: String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val is24Hour = remember { android.text.format.DateFormat.is24HourFormat(context) }
@@ -335,6 +338,7 @@ fun StartScreen(
                 vmlsRooms = vmlsRooms, onDismissTombstone = onDismissTombstone,
                 selectedRoomId = selectedRoomId,
                 onMessageContact = onMessageContact, onAcceptInvitation = onAcceptInvitation, onDeclineInvitation = onDeclineInvitation, onDeclineAndBlockInvitation = onDeclineAndBlockInvitation,
+                onInvitationContext = onInvitationContext, onMarkIdentityChecked = onMarkIdentityChecked, onForgetIdentityCheck = onForgetIdentityCheck,
             )
         }
     }
@@ -602,6 +606,9 @@ private fun BoxWithConstraintsScope.ReturningContent(
     onAcceptInvitation: (String) -> Unit = {},
     onDeclineInvitation: (String) -> Unit = {},
     onDeclineAndBlockInvitation: (String) -> Unit = {},
+    onInvitationContext: ((dev.forgesworn.kithmoot.account.ContactInvitation) -> dev.forgesworn.kithmoot.ui.PreDecisionContext)? = null,
+    onMarkIdentityChecked: ((pubkey: String, name: String) -> Unit)? = null,
+    onForgetIdentityCheck: ((pubkey: String) -> Unit)? = null,
 ) {
     val projectsAvailable = remember(homeRooms) { homeRooms.mapNotNull { it.project }.distinct().sorted() }
     val filter = chatFilterOf(projectTab, projectsAvailable)
@@ -709,7 +716,10 @@ private fun BoxWithConstraintsScope.ReturningContent(
                         InvitationRow(invitation, invitationSender(state, invitation.sender), now, zone, locale, is24Hour, enabled,
                             onAccept = { onAcceptInvitation(invitation.id) }, onDecline = { onDeclineInvitation(invitation.id) },
                             onDeclineAndBlock = { onDeclineAndBlockInvitation(invitation.id) },
-                            profile = state.followProfiles[invitation.sender].takeIf { state.publicProfiles })
+                            profile = state.followProfiles[invitation.sender].takeIf { state.publicProfiles },
+                            context = onInvitationContext?.invoke(invitation),
+                            onMarkChecked = onMarkIdentityChecked,
+                            onForgetCheck = onForgetIdentityCheck)
                     }
                 }
                 for (group in groups) {
@@ -874,7 +884,10 @@ internal fun invitationSender(state: StartState, sender: String): String =
 private fun InvitationRow(invitation: dev.forgesworn.kithmoot.account.ContactInvitation, sender: String,
     now: Long, zone: java.time.ZoneId, locale: java.util.Locale, is24Hour: Boolean, enabled: Boolean,
     onAccept: () -> Unit, onDecline: () -> Unit, onDeclineAndBlock: () -> Unit = {},
-    profile: dev.forgesworn.kithmoot.ui.room.PublicProfile? = null) {
+    profile: dev.forgesworn.kithmoot.ui.room.PublicProfile? = null,
+    context: dev.forgesworn.kithmoot.ui.PreDecisionContext? = null,
+    onMarkChecked: ((pubkey: String, name: String) -> Unit)? = null,
+    onForgetCheck: ((pubkey: String) -> Unit)? = null) {
     // "2 minutes ago" stops being true, so the row keeps its own clock, once a minute as on the web.
     val ticking by produceState(now) {
         while (true) {
@@ -882,6 +895,7 @@ private fun InvitationRow(invitation: dev.forgesworn.kithmoot.account.ContactInv
             value = System.currentTimeMillis() / 1000
         }
     }
+    var inspecting by remember { mutableStateOf<Boolean?>(null) }
     val time = invitationWhen(invitation.sentAt, maxOf(now, ticking), zone, locale, is24Hour)
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         PersonAvatar(invitation.sender, sender, profile)
@@ -891,9 +905,17 @@ private fun InvitationRow(invitation: dev.forgesworn.kithmoot.account.ContactInv
                 Text(listOf("Sealed for you", time).filter { it.isNotEmpty() }.joinToString(" · "),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            if (context != null) {
+                dev.forgesworn.kithmoot.ui.PreDecisionSummaryLines(context)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 FilledTonalButton(onDecline, Modifier.heightIn(min = 48.dp)) { Text("Decline") }
-                Button(onAccept, Modifier.heightIn(min = 48.dp), enabled = enabled) { Text("Accept") }
+                Button(onClick = {
+                    if (context?.requiresConfirmation == true) inspecting = true else onAccept()
+                }, Modifier.heightIn(min = 48.dp), enabled = enabled) { Text("Accept") }
+                if (context != null) {
+                    TextButton(onClick = { inspecting = false }, Modifier.heightIn(min = 48.dp)) { Text("Check identity") }
+                }
                 // The row's ⋮ (design-calm-shell 6.3): Decline and block. Two
                 // deliberate presses, so no confirmation; Settings › Privacy undoes it.
                 var more by remember { mutableStateOf(false) }
@@ -909,6 +931,19 @@ private fun InvitationRow(invitation: dev.forgesworn.kithmoot.account.ContactInv
                 }
             }
         }
+    }
+    inspecting?.let { confirming ->
+        if (context != null) {
+            dev.forgesworn.kithmoot.ui.IdentityInspectDialog(
+                context = context,
+                title = "Check identity before accepting",
+                onDismiss = { inspecting = null },
+                onMarkChecked = onMarkChecked,
+                onForgetCheck = onForgetCheck,
+                proceedLabel = if (confirming) "Accept anyway" else null,
+                onProceed = if (confirming) onAccept else null,
+            )
+        } else inspecting = null
     }
 }
 

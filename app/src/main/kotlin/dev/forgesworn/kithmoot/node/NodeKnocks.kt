@@ -50,12 +50,17 @@ internal object NodeKnocks {
     }
 
     /** Lets them in from a keeper whose room is open, here or in the background service. */
-    suspend fun admit(knock: Knock) { if (!knock.opensRoom) knock.inbox.admit(knock.request.id) }
+    suspend fun admit(knock: Knock, now: Long = System.currentTimeMillis() / 1000) {
+        if (now >= knock.request.expiresAt) { settled(knock.request.id); return }
+        if (!knock.opensRoom) knock.inbox.admit(knock.request.id)
+    }
 
     /** Yes to a knock on a room closed here, said before the room opens. */
-    @Synchronized fun approve(knock: Knock) {
-        approved.entries.removeAll { it.value.second <= System.currentTimeMillis() / 1000 }
+    @Synchronized fun approve(knock: Knock, now: Long = System.currentTimeMillis() / 1000): Boolean {
+        approved.entries.removeAll { it.value.second <= now }
+        if (now >= knock.request.expiresAt) { settled(knock.request.id); return false }
         approved[knock.request.id] = knock.room to knock.request.expiresAt
+        return true
     }
 
     /** Whether the owner already said yes to this request for this room; once only. */
