@@ -103,7 +103,7 @@ object BoxStatuses {
         oneOf(value(e, "role"), setOf("phone", "box"), "role")
         val state = value(e, "status")!!
         oneOf(state, setOf("active", "retired"), "claim status")
-        require(e.tags.all { it[0] in setOf("d", "p", "role", "status", "region", "name", "alt") }) { "unknown claim tag" }
+        require(e.tags.all { it[0] in setOf("d", "p", "role", "status", "region", "name", "alt", "profile") }) { "unknown claim tag" }
         val people = e.tags.filter { it[0] == "p" }
         require(people.all { it.size == 4 && HEX.matches(it[1]) && it[3] in setOf("node", "master", "stash", "persona") }) { "claim keys" }
         require(people.map { it[1] }.toSet().size == people.size) { "duplicate claim key" }
@@ -111,7 +111,13 @@ object BoxStatuses {
         require(people.first { it[3] == "node" }[1] == node && people.first { it[3] == "master" }[1] == e.pubkey) { "claim key binding" }
         for ((key, max) in listOf("region" to 64, "name" to 32)) value(e, key, false)?.let { require(bytes(it) <= max) { "claim $key too long" } }
         value(e, "alt", false)
-        require(if (state == "active") people.count { it[3] == "stash" } == 1 else people.none { it[3] in setOf("stash", "persona") }) { "claim stash or retirement" }
+        if (e.tags.any { it[0] == "profile" }) {
+            require(value(e, "profile") == "master-1" && state == "active" &&
+                e.tags.size == 6 && people.size == 2 &&
+                e.tags.all { if (it[0] == "p") it[2].isEmpty() else it.size == 2 }) { "invalid master-only claim" }
+        } else {
+            require(if (state == "active") people.count { it[3] == "stash" } == 1 else people.none { it[3] in setOf("stash", "persona") }) { "claim stash or retirement" }
+        }
         BoxClaimResult.Ok(VerifiedBoxClaim(e.id, node, e.pubkey, e.createdAt, state == "retired"))
     } catch (e: Exception) { BoxClaimResult.Refused(e.message ?: "invalid box claim") }
 
