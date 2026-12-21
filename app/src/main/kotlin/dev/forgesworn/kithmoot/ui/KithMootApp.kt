@@ -1444,7 +1444,9 @@ fun KithMootApp(
                     onRequestAgent = model::requestRoomAgent,
                     introductionHints = introductionHints,
                     onMoveRoomToNode = model::moveCurrentRoomToNode,
-                    filesLine = roomState.roomFilesLine ?: startState.files.roomLine().takeUnless { roomState.roomId in startState.linkConnectedRooms },
+                    filesLine = roomState.roomStorageNodes?.takeIf { it.isNotEmpty() }
+                        ?.joinToString(prefix = "Files and voice notes · ") { android.net.Uri.parse(it).host.orEmpty() }
+                        ?: roomState.roomFilesLine ?: startState.files.roomLine().takeUnless { roomState.roomId in startState.linkConnectedRooms },
                     bothyFiles = { dev.forgesworn.kithmoot.ui.room.BothyFileSettings(model, roomState.roomId) },
                     onSpryShare = model::setSpryShare,
                     state = roomState,
@@ -1690,9 +1692,11 @@ fun KithMootApp(
                                 actions = fileChoiceActions,
                                 roomLine = roomState.roomFilesLine, waiting = roomState.waitingFiles, onRemoveWaiting = model::removeWaitingFile,
                                 uploading = roomState.fileUploadRunning, onCancelUpload = model::cancelChatFileUpload,
+                                voiceStaged = roomState.voiceDraft != null, discardVoice = model::discardVoiceNote,
                                 voiceNote = {
                                     if (!callBusy && !roomState.voiceNoteBlocked()) {
-                                        VoiceNoteComposer(model, roomState.roomId) { model.attachVoiceNote(roomState.roomId, it) }
+                                        VoiceNoteComposer(model, roomState.roomId, roomState.roomStorageNodes?.joinToString()
+                                            ?: if (roomState.roomId in startState.linkConnectedRooms) "Paired Bothy" else startState.files.summary()) { model.attachVoiceNote(roomState.roomId, it) }
                                     }
                                 },
                             ),
@@ -1714,6 +1718,7 @@ fun KithMootApp(
                             torOnly = roomState.anonymous,
                             nodeRoom = roomState.nodeHosted != null,
                             internetAllowed = roomState.route.internet,
+                            voicePlaybackAllowed = !callBusy && !roomState.onCall && !roomState.callJoinPending && roomState.callOtherDevices == 0,
                             relaysUp = roomState.relaysUp,
                             catchUp = roomState.historyCatchUp,
                             onRetryCatchUp = model::retryUnfinishedRelays,

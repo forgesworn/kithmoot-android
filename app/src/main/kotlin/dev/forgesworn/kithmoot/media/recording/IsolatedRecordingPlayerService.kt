@@ -91,6 +91,22 @@ class IsolatedRecordingPlayerService : Service() {
             }
         }
 
+        private var rate = 1f
+
+        override fun speed(rate: Float) {
+            if (rate != 1f && rate != 1.5f && rate != 2f) return
+            handler.post {
+                val active = player ?: return@post
+                if (closed.get() || !prepared) return@post
+                this.rate = rate
+                // setPlaybackParams can start a paused MediaPlayer.
+                if (state == IIsolatedRecordingPlayer.STATE_STARTED) {
+                    runCatching { active.playbackParams = active.playbackParams.setSpeed(rate) }
+                        .onFailure { fail(IIsolatedRecordingPlayer.ERROR_SERVICE) }
+                }
+            }
+        }
+
         override fun play() {
             handler.post {
                 val active = player
@@ -101,6 +117,7 @@ class IsolatedRecordingPlayerService : Service() {
                         active.seekTo(0)
                     }
                     active.start()
+                    active.playbackParams = active.playbackParams.setSpeed(rate)
                     state = IIsolatedRecordingPlayer.STATE_STARTED
                     handler.removeCallbacks(positionUpdates)
                     notifyState()

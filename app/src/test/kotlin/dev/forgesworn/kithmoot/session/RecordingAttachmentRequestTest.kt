@@ -22,6 +22,34 @@ class RecordingAttachmentRequestTest {
             override fun source(): BufferedSource = input
         }).build()
 
+    @Test fun `a private voice note uses the room source and never retries a refusal anonymously`() {
+        val root = Files.createTempDirectory("voice-group-").toFile()
+        try {
+            val source = File(root, "Voice note.m4a").apply { writeBytes(ByteArray(4096) { it.toByte() }) }
+            val sealed = sealFile(source, File(root, "note.enc"), source.name, "audio/mp4")
+            val share = ChatAttachment("https://files.example/${sealed.hash}", sealed.hash, sealed.key,
+                source.name, "audio/mp4", sealed.file.length())
+            val direct = AtomicInteger()
+            val http = OkHttpClient.Builder().addInterceptor { direct.incrementAndGet(); error("Unexpected GET") }.build()
+            val cache = File(root, "cache")
+            val group = GroupFileSource { item, target, limit ->
+                assertEquals(share, item)
+                assertTrue(sealed.file.length() <= limit)
+                sealed.file.copyTo(target, overwrite = true)
+                true
+            }
+            RecordingAttachmentRequest(share, cache, http, group).use {
+                assertEquals(fileSha256(source), fileSha256(it.download().file))
+            }
+            val denied = GroupFileSource { _, _, _ -> error("Grant revoked") }
+            RecordingAttachmentRequest(share, cache, http, denied).use {
+                assertEquals("Grant revoked", assertFails { it.download() }.message)
+            }
+            assertTrue(cache.listFiles()!!.isEmpty())
+            assertEquals(0, direct.get())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun `Show streams a recording larger than the image limit and Close removes plaintext`() {
         val root = Files.createTempDirectory("recording-viewer-").toFile()
         try {

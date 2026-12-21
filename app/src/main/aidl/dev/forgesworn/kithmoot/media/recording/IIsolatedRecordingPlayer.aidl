@@ -23,4 +23,5 @@ interface IIsolatedRecordingPlayer {
     void pause();
     void seekTo(int positionMs);
     void close();
+    void speed(float rate);
 }

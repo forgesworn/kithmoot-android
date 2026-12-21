@@ -178,7 +178,7 @@ class RoomWork(
         nodeRoom?.let { require(it.room==roomId&&it.authority==authority&&it.endsAt==ends)
             require((transport as? dev.forgesworn.kithmoot.node.NodeRoomTransport)?.boundTo(it,identity.devicePubkey)==true ||
                 it.existing!=null && policy?.quiet==true && (transport as? QuietTransport)?.boundNode(it,identity.devicePubkey)==true)
-            if(it.existing==null)require(initialRoomRelays==null&&initialRoomStorage==null) }
+            if(it.existing==null)require(initialRoomRelays==null) }
     }
     private fun signingEnd():Long?=if(nodeRoom==null||nodeRoom.existing!=null)ends else minOf(now()+dev.forgesworn.kithmoot.protocol.NODE_HORIZON_SECONDS,ends?:Long.MAX_VALUE)
     private val nodeMigrationFrames=dev.forgesworn.kithmoot.protocol.NodeMigrationFrameReceiver()
@@ -446,7 +446,7 @@ class RoomWork(
             "approval-request" -> { receiveKnock(message); return }
             "approval" -> { receiveApproval(message); return }
         }
-        if(nodeRoom!=null&&(operation=="relays"||nodeRoom.existing==null&&operation in setOf("storage","storage-grant","storage-grant?")))return
+        if (nodeRoom != null && operation == "relays") return
         when(operation) {
             "node-grant" -> { if(control.keys==setOf("op","event")) (control["event"] as? JsonObject)?.let(onNodeGrant);return }
             "node" -> { if(nodeRoom==null&&control.keys==setOf("op","event")) (control["event"] as? JsonObject)?.let(onNodeDestination);return }
@@ -611,8 +611,7 @@ class RoomWork(
     /** Keeper, send this device's storage grants again: `{"op":"storage-grant?"}`.
      *  The asker is this message's own device, so it names nothing. The caller rate-limits. */
     suspend fun askForStorageGrants():Boolean {
-        if(nodeRoom!=null&&nodeRoom.existing==null)return false
-        if(closed)return false
+        if (closed || knownRoomStorage?.nodes.isNullOrEmpty()) return false
         val event=encodeChatEvent("{\"op\":\"storage-grant?\"}",identity.participant,identity.credential,trafficRoomId,trafficRoomKey,identity.deviceSecretKey,now(),channel="control",credentialRoomId=roomId,roomEnds=signingEnd())
         return runCatching{transport.publishConfirmed(event)}.getOrDefault(false)
     }

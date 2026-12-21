@@ -19,12 +19,13 @@ import kotlinx.coroutines.delay
 
 internal fun RoomState.voiceNoteBlocked() = onCall || callJoinPending || callChanging || callRelayPending ||
     currentCall != null || callOtherDevices > 0 || micOn || cameraOn || screenOn || chatOnly ||
+    roomStorageNodes?.isEmpty() == true || (requiresRoomStorage && roomStorageNodes == null) ||
     anonymous || !route.internet || mediaBusy || fileNotice != null || chatAttachments.size + waitingFiles.size >= 4
 
 @Composable
-internal fun VoiceNoteComposer(model: RoomViewModel, roomId: String, upload: (ByteArray) -> Unit) {
+internal fun VoiceNoteComposer(model: RoomViewModel, roomId: String, destination: String, stage: (ByteArray) -> Unit) {
     var open by remember(model, roomId) { mutableStateOf(false) }
-    TextButton(onClick = { open = true }) { Text("Voice note") }
+    if (!open) TextButton(onClick = { open = true }) { Text("Voice note") }
     if (!open) return
     val mask by model.microphoneGate.voiceMask.collectAsState()
     val ring by model.callRingBanner.collectAsState()
@@ -84,33 +85,29 @@ internal fun VoiceNoteComposer(model: RoomViewModel, roomId: String, upload: (By
             }
         }
     }
-    AlertDialog(
-        onDismissRequest = ::discard,
-        title = { Text("Voice note") },
-        text = {
-            Column {
-                when (phase) {
-                    Phase.IDLE -> Text(if (refused) "Microphone access was declined. Allow it to record a voice note."
-                        else "Use the microphone to record up to two minutes. Listen back here before uploading.")
-                    Phase.RECORDING -> Text("Recording on this device · ${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')} / 2:00")
-                    Phase.READY -> {
-                        Text("Only on this device. Upload the encrypted file to attach it, then press Send.")
-                        TextButton(onClick = draft::listen) { Text("Listen back") }
-                    }
-                    Phase.FAILED -> Text("The note could not be recorded or played. Nothing was uploaded.")
-                    Phase.CLOSED -> Unit
-                }
-            }
-        },
-        confirmButton = {
+    androidx.activity.compose.BackHandler { discard() }
+    Column {
+        Text(destination, style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
+        when (phase) {
+            Phase.IDLE -> Text(if (refused) "Microphone access was declined. Allow it to record a voice note."
+                else "Record up to two minutes. Nothing uploads before Send.")
+            Phase.RECORDING -> Text("Recording · ${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')} / 2:00")
+            Phase.READY -> Text("Only on this device. Add to your message, then press Send.")
+            Phase.FAILED -> Text("The note could not be recorded or played. Nothing was uploaded.")
+            Phase.CLOSED -> Unit
+        }
+        androidx.compose.foundation.layout.Row {
+            TextButton(onClick = ::discard) { Text(if (phase == Phase.IDLE) "Cancel" else "Discard") }
             when (phase) {
                 Phase.IDLE -> if (granted) TextButton(onClick = draft::record) { Text("Record") }
                     else TextButton(onClick = { ask.launch(permission) }) { Text("Allow microphone") }
                 Phase.RECORDING -> TextButton(onClick = draft::stop) { Text("Stop") }
-                Phase.READY -> TextButton(onClick = { draft.take()?.let(upload) }) { Text("Upload and attach") }
+                Phase.READY -> {
+                    TextButton(onClick = draft::listen) { Text("Listen back") }
+                    TextButton(onClick = { draft.take()?.let(stage) }) { Text("Add to message") }
+                }
                 else -> Unit
             }
-        },
-        dismissButton = { TextButton(onClick = ::discard) { Text(if (phase == Phase.IDLE) "Cancel" else "Discard") } },
-    )
+        }
+    }
 }

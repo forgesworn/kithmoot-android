@@ -70,10 +70,11 @@ private val attachmentHttp = MetadataHttp.builder().followRedirects(false).follo
 fun AttachmentViewer(attachment: ChatAttachment, onClose: () -> Unit,
     /** A file on the room's own storage is read with a signed token; null bytes mean any other file, fetched as before. */
     fetchGroup: (suspend (ChatAttachment) -> ByteArray?)? = null,
+    groupSource: GroupFileSource? = null,
     sender: String? = null,
     copyOnOpen: CopyOnOpen? = null) {
     if (recordingPlaybackMime(attachment.type) != null) {
-        RecordingAttachmentViewer(attachment, onClose)
+        RecordingAttachmentViewer(attachment, onClose, groupSource = groupSource)
         return
     }
     val context = LocalContext.current

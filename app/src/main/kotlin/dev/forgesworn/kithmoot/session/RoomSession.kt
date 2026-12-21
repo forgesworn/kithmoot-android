@@ -476,6 +476,8 @@ class RoomSession(
     /** Signed node profile; requires its sole scoped transport as one unit. */
     val nodeRoom: NodeRoomRecord? = null,
     val requireFleetwing: Boolean = false,
+    /** A separate, authority-signed store may serve a node room. */
+    private val allowNodeAttachment: (ChatAttachment) -> Boolean = { false },
 ) {
 
     init {
@@ -493,7 +495,7 @@ class RoomSession(
     }
     private fun signingEnd(): Long? = if (nodeRoom == null || nodeRoom.existing != null) ends else minOf(now() + NODE_HORIZON_SECONDS, ends ?: Long.MAX_VALUE)
     private fun requireFilesAllowed(attachments: List<ChatAttachment>, artwork: List<ChatArtwork>) {
-        require(nodeRoom == null || nodeRoom.existing != null || attachments.isEmpty() && artwork.isEmpty()) { "Files are off in this node room" }
+        require(nodeRoom == null || nodeRoom.existing != null || attachments.all(allowNodeAttachment) && artwork.isEmpty()) { "Files are off in this node room" }
     }
     private val lock = ReentrantLock()
     private val epochMutex = Mutex()
@@ -2973,7 +2975,7 @@ class RoomSession(
         if (blockedParticipant(incoming.participant)) return false
         // The lane is the reader's finding: the relays this session reads
         // over, never anything the message says about itself.
-        val display = if (nodeRoom == null || nodeRoom.existing != null) incoming else incoming.copy(attachments = emptyList(), artwork = emptyList(), roomLogo = null)
+        val display = if (nodeRoom == null || nodeRoom.existing != null) incoming else incoming.copy(attachments = incoming.attachments.filter(allowNodeAttachment), artwork = emptyList(), roomLogo = null)
         val message = display.copy(lane = laneOfRelays(transport.receivedViaRelays(incoming.id), transport.circleRelays()))
         lock.withStateLock {
             val at = now()
