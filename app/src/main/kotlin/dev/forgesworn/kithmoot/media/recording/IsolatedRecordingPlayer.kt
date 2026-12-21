@@ -115,6 +115,8 @@ class IsolatedRecordingPlayer(
         command { it.pause() }
     }
 
+    fun speed(rate: Float) = command { it.speed(rate) }
+
     fun seekTo(positionMs: Int) {
         command { it.seekTo(positionMs) }
     }

@@ -108,6 +108,8 @@ class UpdateIdleTest {
     fun eachUnfinishedThingInARoomIsBusy() {
         val empty = RoomState()
         assertTrue(roomHasUnfinishedWork(empty, typed = true))
+        val voice = dev.forgesworn.kithmoot.ui.ChatFileInput.VoiceNote(byteArrayOf(1))
+        assertTrue(roomHasUnfinishedWork(empty.copy(voiceDraft = voice), typed = false))
         assertTrue(roomHasUnfinishedWork(empty.copy(chatSending = true), typed = false))
         assertTrue(roomHasUnfinishedWork(empty.copy(mediaBusy = true), typed = false))
         assertTrue(roomHasUnfinishedWork(empty.copy(recordingUploadRunning = true), typed = false))
