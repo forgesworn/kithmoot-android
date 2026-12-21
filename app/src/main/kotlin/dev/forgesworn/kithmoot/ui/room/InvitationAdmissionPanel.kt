@@ -16,10 +16,10 @@ import dev.forgesworn.kithmoot.ui.PreDecisionSummaryLines
 internal fun InvitationAdmissionPanel(
     request: PendingInvitationAdmission,
     onDismiss: (String) -> Unit = {},
-    onAnswer: (String, Boolean) -> Unit,
     context: PreDecisionContext? = null,
     onMarkChecked: ((pubkey: String, name: String) -> Unit)? = null,
     onForgetCheck: ((pubkey: String) -> Unit)? = null,
+    onAnswer: (String, Boolean) -> Unit,
 ) {
     val sending = request.phase == AdmissionDecisionPhase.SENDING
     val retry = request.phase == AdmissionDecisionPhase.RETRY
