@@ -44,6 +44,10 @@ fi
 ./gradlew "${gradle_profile_args[@]}" :protocol:test :app:testDebugUnitTest :app:lintRelease :app:assembleRelease --no-daemon
 unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
 [[ -s "$unsigned" ]] || { echo "Unsigned release APK was not produced" >&2; exit 1; }
+unzip -p "$unsigned" lib/arm64-v8a/libvmls_ffi.so | cmp - app/build/vmls-admin2-ffi/jniLibs/arm64-v8a/libvmls_ffi.so || {
+  echo "Unsigned APK does not carry the verified Private groups engine" >&2
+  exit 1
+}
 unsigned_badging="$("$build_tools/aapt" dump badging "$unsigned")"
 version_name="$(printf '%s\n' "$unsigned_badging" | sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p")"
 version_code="$(printf '%s\n' "$unsigned_badging" | sed -n "s/^package:.*versionCode='\([0-9][0-9]*\)'.*/\1/p")"

@@ -33,7 +33,7 @@ Run `cargo test --manifest-path fleetwing/Cargo.toml --locked` for native vector
 | Command | Purpose |
 |---------|---------|
 | `scripts/fetch-link-bridge.sh build/link-ffi-android.zip && python3 scripts/prepare-link-bridge.py build/link-ffi-android.zip` | Fetch and verify the reviewed ForgeSworn Link bundle (required before any `:app` task) |
-| `scripts/fetch-vmls-ffi.sh build/vmls-ffi-android.zip && python3 scripts/prepare-vmls-ffi.py build/vmls-ffi-android.zip` | Fetch and verify the reviewed VMLS engine bundle (required before any `:app` task) |
+| `scripts/fetch-vmls-ffi.sh --admin2 build/vmls-admin2-ffi-android.zip && python3 scripts/prepare-vmls-ffi.py --admin2 build/vmls-admin2-ffi-android.zip` | Fetch and verify the reviewed VMLS engine bundle (required before any `:app` task) |
 | `python3 scripts/prepare-mesh-radio.py` | Fetch and verify the pinned native BLE engine (required before any `:app` task) |
 | `python3 scripts/prepare-webrtc-android.py` | Fetch and verify the reviewed Android WebRTC SDK |
 | `./gradlew :protocol:test` | Protocol interop vectors (pure JVM, no Android) |

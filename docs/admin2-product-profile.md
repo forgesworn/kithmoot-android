@@ -1,17 +1,16 @@
 # Android private-group product candidate
 
-This is an explicit, default-off candidate selection. It does not publish a native asset, build or sign an APK, install it, enroll accounts, pair nodes, or create groups. Qualification and owner approval remain separate.
-
-Select both properties explicitly. The first command keeps Nostr available
-to ordinary rooms on a fresh installation. The second starts a fresh
-installation with ordinary account networking paused.
+Normal debug and release builds carry the pinned Private groups engine.
+The switch starts off. A fresh install keeps Nostr available to ordinary
+rooms. To test with ordinary account networking paused, use the second command.
 
 ```sh
-./gradlew -Pkithmoot.invitationProfile=admin2 -Pkithmoot.accountNetworkDefault=nostr :app:testReleaseUnitTest
-./gradlew -Pkithmoot.invitationProfile=admin2 -Pkithmoot.accountNetworkDefault=private-invitations :app:testReleaseUnitTest
+./gradlew :app:testReleaseUnitTest
+./gradlew -Pkithmoot.accountNetworkDefault=private-invitations :app:testReleaseUnitTest
 ```
 
-`kithmoot.invitationProfile` accepts only `disabled` (default) or `admin2`.
+`kithmoot.invitationProfile` defaults to `admin2`. Only legacy debug
+fixtures may select `disabled`. Release tasks refuse that value.
 Prepare the [pinned Admin2 bundle](vmls-ffi-android.md#private-groups-candidate)
 before testing the selected profile. The product selection rejects both
 `kithmoot.experimentalInvitationMls=true` and `kithmoot.adminInvitationBundle=true`.
@@ -35,7 +34,7 @@ changes neither the account network nor an existing room's format.
 
 **Private invitations** is a manual authenticated private ceremony. Pairing does not grant storage rights. The group and each member must use the same paired home. An independently authorized node keeper handles minimal package registration and returns its exact node-signed receipt. A designated exact device leaf controls group invitations, Add/Remove and admin roles; node keeper authority is separate. Consent retains the exact profile, policy, intended identities, device, credential, installation, admin-set commitment and deadline. This is not an automatic invitation UX.
 
-Trusted local restart uses the existing sealed snapshot, generation and witness checks and the Admin2-specific native opener. Lost or untrusted state requires a fresh invitation and rejoin; no migration or fallback is implemented. Historical Invitation1 snapshots are refused in the selected product. A default build refuses both invitation profiles at restore and at public invitation operation boundaries; historical FullVmls1 remains separate.
+Trusted local restart uses the existing sealed snapshot, generation and witness checks and the Admin2-specific native opener. Lost or untrusted state requires a fresh invitation and rejoin; no migration or fallback is implemented. Historical Invitation1 snapshots are refused in the selected product. A legacy debug build refuses both invitation profiles at restore and at public invitation operation boundaries; historical FullVmls1 remains separate.
 
 The normal preparer verifies the archive SHA-256 and source commit. At every Android build boundary, `--verify-prepared` pins both manifest bytes to that reviewed ZIP, checks the exact file set, and validates each native library and generated binding against those immutable manifest hashes. Rewriting a generated payload and its manifest together cannot satisfy this check.
 
