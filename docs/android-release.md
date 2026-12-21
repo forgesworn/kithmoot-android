@@ -1,3 +1,20 @@
+## 0.6.263 (286) — Lookalike warnings and pre-decision identity context
+
+Local lookalike and changed-key checks now flag exact names on new keys,
+confusable characters, invisible or direction marks, and small spelling
+changes on names and NIP-05 addresses using only your authorised local
+contacts and encrypted on-device identity checks, while keeping genuine
+namesakes distinct.
+
+Join-request cards (in-room, away knocks, node rooms and invitation
+admission) and private-chat invitations clearly separate chosen name,
+proof of key control and previous identity check, with a **Check
+identity** dialog before letting someone in, accepting an invitation or
+messaging a new key. Sensitive identity context stays off lock screens
+and notifications with zero third-party requests, and blocks, expiry,
+revoked Signet access and current authority are rechecked at decision
+time.
+
 ## 0.6.262 (285) — Call recovery and support reports
 
 Repairing a silent track no longer blocks answers from other devices.
