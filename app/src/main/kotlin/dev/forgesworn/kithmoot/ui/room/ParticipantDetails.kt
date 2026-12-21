@@ -14,11 +14,22 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.account.npubOf
+import dev.forgesworn.kithmoot.ui.PreDecisionContext
+import dev.forgesworn.kithmoot.ui.PreDecisionSummaryLines
 
 /** The caller supplies only profiles allowed by the current lookup setting. */
 @Composable
-fun ParticipantDetails(participant: String, assertedName: String?, profile: PublicProfile?, onClose: () -> Unit, onMessage: (() -> Unit)? = null,
-    onInvite: (() -> Unit)? = null) {
+fun ParticipantDetails(
+    participant: String,
+    assertedName: String?,
+    profile: PublicProfile?,
+    onClose: () -> Unit,
+    onMessage: (() -> Unit)? = null,
+    onInvite: (() -> Unit)? = null,
+    identityContext: PreDecisionContext? = null,
+    onMarkChecked: ((pubkey: String, name: String, nip05: String?) -> Unit)? = null,
+    onForgetCheck: ((pubkey: String) -> Unit)? = null,
+) {
     val context = LocalContext.current
     var copied by remember(participant) { mutableStateOf<String?>(null) }
     fun copy(label: String, value: String) {
@@ -37,6 +48,18 @@ fun ParticipantDetails(participant: String, assertedName: String?, profile: Publ
                 Text("Self-reported NIP-05 address", style = MaterialTheme.typography.labelMedium)
                 Text(address)
                 TextButton(onClick = { copy("NIP-05", address) }) { Text(if (copied == "NIP-05") "Copied NIP-05" else "Copy NIP-05") }
+            }
+            if (identityContext != null) {
+                PreDecisionSummaryLines(identityContext, showChosenName = false, showKeyProof = false)
+                if (identityContext.canMarkCheckedLocally) {
+                    if (identityContext.locallyChecked && onForgetCheck != null) {
+                        TextButton(onClick = { onForgetCheck(participant) }) { Text("Remove local check") }
+                    } else if (onMarkChecked != null) {
+                        TextButton(onClick = {
+                            onMarkChecked(participant, identityContext.authorisedContactName ?: profile?.name ?: assertedName.orEmpty(), profile?.nip05)
+                        }) { Text("Mark key checked here") }
+                    }
+                }
             }
             onMessage?.let { TextButton(onClick = it) { Text("Message privately") } }
             onInvite?.let { invite ->

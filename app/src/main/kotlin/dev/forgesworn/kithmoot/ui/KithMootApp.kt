@@ -1171,6 +1171,9 @@ fun KithMootApp(
                         onAcceptInvitation = model::openContactInvitation,
                         onDeclineInvitation = model::dismissContactInvitation,
                         onDeclineAndBlockInvitation = model::declineAndBlockInvitation,
+                        onInvitationContext = model::preDecisionContextForPrivateInvitation,
+                        onMarkIdentityChecked = { pk, name -> model.rememberLocalIdentityCheck(pk, name) },
+                        onForgetIdentityCheck = model::forgetLocalIdentityCheck,
                     )
             }
         }
@@ -1226,6 +1229,9 @@ fun KithMootApp(
                             saveNostrRelays = accountModel::publishDmRelays,
                             openChat = { room -> homePage = HomePage.ROOMS; openFromList(room) },
                             searchNostr = model::searchPeopleOnNostr,
+                            lookalikeContext = { pk, name, nip05 -> model.preDecisionContextForNewKey(pk, name, nip05) },
+                            onMarkIdentityChecked = { pk, name -> model.rememberLocalIdentityCheck(pk, name) },
+                            onForgetIdentityCheck = model::forgetLocalIdentityCheck,
                         ),
                         insets = if (topCleared) WindowInsets(0, 0, 0, 0) else TopAppBarDefaults.windowInsets,
                         accountButton = if (wide && shellChrome) null else accountButton,
@@ -1534,6 +1540,12 @@ fun KithMootApp(
                     onAskFirst = model::setAskFirst,
                     onAnswerInvitationAdmission = model::answerInvitationAdmission,
                     onDismissInvitationAdmission = model::dismissInvitationAdmission,
+                    onContextForInvitationAdmission = model::preDecisionContextForInvitationAdmission,
+                    onContextForNodeKnock = { req -> model.preDecisionContextForNodeKnock(roomState.roomId, req) },
+                    onContextForKeeperKnock = model::preDecisionContextForKeeperKnock,
+                    onContextForLetIn = model::preDecisionContextForLetIn,
+                    onMarkIdentityChecked = { pk, name -> model.rememberLocalIdentityCheck(pk, name) },
+                    onForgetIdentityCheck = model::forgetLocalIdentityCheck,
                     onRenameRoom = model::renameRoomForEveryone,
                     onEditRoomLogo = model::openRoomLogoEditor,
                     onOpenCards = { cardsOpen = true },
@@ -1702,6 +1714,13 @@ fun KithMootApp(
                             memberPackAvailable = model::memberPackAvailable,
                             unlockMemberPacks = model::unlockMemberPacks,
                             onOpenPrivateConversation = model::openPrivateConversation,
+                            dmLookalikeContext = roomState.privatePeer?.let { peer ->
+                                val peerName = roomState.tiles.firstOrNull { it.participant == peer }?.name ?: roomState.profiles[peer]?.name
+                                model.preDecisionContextForNewKey(peer, peerName, roomState.profiles[peer]?.nip05)
+                            },
+                            participantIdentityContext = { pk, name, nip05 -> model.preDecisionContextForNewKey(pk, name, nip05) },
+                            onMarkIdentityChecked = { pk, name, nip05 -> model.rememberLocalIdentityCheck(pk, name, nip05) },
+                            onForgetIdentityCheck = model::forgetLocalIdentityCheck,
                             privateConversationPeers = if (roomState.privateConversationBusy) emptyList() else roomState.privateConversationPeers,
                             onMessagePrivately = model::startPrivateConversation,
                             roomInvitePeers = roomState.roomInvitePeers,

@@ -200,22 +200,21 @@ class MainActivity : ComponentActivity() {
                 val reviewed = spryAccountState.contactInbox.invitations.firstOrNull {
                     it.id == reviewingInvitation && it.recipient == spryAccountState.account?.pubkey
                 }
-                if (reviewed != null && !getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) androidx.compose.material3.AlertDialog(
-                    onDismissRequest = { reviewingInvitation = null },
-                    title = { androidx.compose.material3.Text("Private conversation invitation") },
-                    text = {
-                        val sender = spryAccountState.followProfiles[reviewed.sender]?.name
-                            ?: dev.forgesworn.kithmoot.account.shortNpub(reviewed.sender)
-                        androidx.compose.material3.Text("Invitation from $sender")
-                    },
-                    confirmButton = { androidx.compose.material3.TextButton(onClick = {
-                        reviewingInvitation = null
-                        model.openContactInvitation(reviewed.id)
-                    }) { androidx.compose.material3.Text("Open conversation") } },
-                    dismissButton = { androidx.compose.material3.TextButton(onClick = { reviewingInvitation = null }) {
-                        androidx.compose.material3.Text("Close")
-                    } },
-                )
+                if (reviewed != null && !getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) {
+                    val reviewedCtx = model.preDecisionContextForPrivateInvitation(reviewed)
+                    dev.forgesworn.kithmoot.ui.IdentityInspectDialog(
+                        context = reviewedCtx,
+                        title = "Private conversation invitation",
+                        onDismiss = { reviewingInvitation = null },
+                        onMarkChecked = { pk, name -> model.rememberLocalIdentityCheck(pk, name) },
+                        onForgetCheck = { pk -> model.forgetLocalIdentityCheck(pk) },
+                        proceedLabel = if (reviewedCtx.requiresConfirmation) "Open conversation anyway" else "Open conversation",
+                        onProceed = {
+                            reviewingInvitation = null
+                            model.openContactInvitation(reviewed.id)
+                        },
+                    )
+                }
                 spryPairing?.let { pairing ->
                     androidx.compose.material3.AlertDialog(
                         onDismissRequest = { model.cancelSpryPairing() },
@@ -520,11 +519,22 @@ class MainActivity : ComponentActivity() {
                     dev.forgesworn.kithmoot.ui.AwayKnocks(away,
                         roomName = { id -> dev.forgesworn.kithmoot.ui.start.roomLabel(names[id], id) },
                         onLetIn = { knock ->
-                            if (knock.opensRoom) { dev.forgesworn.kithmoot.node.NodeKnocks.approve(knock); notificationRoom.value = knock.room }
-                            else lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { dev.forgesworn.kithmoot.node.NodeKnocks.admit(knock) } }
+                            val now = System.currentTimeMillis() / 1000
+                            val recheck = model.recheckAwayKnock(knock, now)
+                            if (!recheck.ok) {
+                                model.showNotice(recheck.message ?: "This join request is no longer available.")
+                            } else if (knock.opensRoom) {
+                                if (dev.forgesworn.kithmoot.node.NodeKnocks.approve(knock, now)) notificationRoom.value = knock.room
+                                else model.showNotice("This request has expired.")
+                            } else {
+                                lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { dev.forgesworn.kithmoot.node.NodeKnocks.admit(knock, now) } }
+                            }
                         },
                         onDecline = { knock -> lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { dev.forgesworn.kithmoot.node.NodeKnocks.decline(knock) } } },
                         onOpen = { id -> notificationRoom.value = id },
+                        contextFor = { knock -> model.preDecisionContextForNodeKnock(knock.room, knock.request) },
+                        onMarkChecked = { pk, name -> model.rememberLocalIdentityCheck(pk, name) },
+                        onForgetCheck = { pk -> model.forgetLocalIdentityCheck(pk) },
                         modifier = androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.TopCenter)
                             .statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp))
                     // The countdown to an automatic install, over whichever screen this is (rooms too): idle means

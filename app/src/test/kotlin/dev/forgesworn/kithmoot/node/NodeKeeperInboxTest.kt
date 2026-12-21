@@ -148,4 +148,29 @@ class NodeKeeperInboxTest {
         allowed = false; assertNull(desk.answer(ask)); allowed = true
         keeper.remove(guest.participant); assertNull(desk.answer(ask))
     }
+
+    @Test fun `blocking a waiting guest after their knock arrived refuses admission at decision time`(): Unit = runTest {
+        val keeper = prepare()
+        val sockets = FakeSocketFactory()
+        val blockedSet = mutableSetOf<String>()
+        val inbox = NodeKeeperInbox(
+            node, owner.participant, store, keeper, vault, sockets, backgroundScope,
+            { allowed }, { clock }, blocked = { it in blockedSet },
+        )
+        inbox.start(); runCurrent()
+        val socket = sockets.opened.single(); socket.open(); runCurrent(); socket.deliverAuth("root-ask"); runCurrent()
+        val auth = NostrEvent.fromJson(Json.parseToJsonElement(socket.authFrames().single()).jsonArray[1])
+        socket.deliverOk(auth.id, true); runCurrent()
+        val ask = NodeAdmissions.request(node, guest.deviceSecretKey, guest.credential.toJson(), now, "Guest")
+        inbox.ingest(ask.event)
+        assertEquals(listOf(guest.participant), inbox.requests.value.map { it.participant })
+
+        // Guest is blocked before the keeper taps Admit.
+        blockedSet.add(guest.participant)
+        inbox.admit(ask.requestId)
+        assertTrue(posts.isEmpty())
+        assertTrue(sockets.opened.single().publishedFrames().isEmpty())
+        assertTrue(inbox.requests.value.isEmpty())
+        inbox.close()
+    }
 }

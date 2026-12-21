@@ -77,6 +77,9 @@ class TemporaryRoomAdmissionDesk(
         else -> null
     }
 
+    private fun isRowBlocked(row: PendingInvitationAdmission): Boolean =
+        row.verifiedParticipant?.let(blocked) == true || row.claimedParticipant?.let(blocked) == true
+
     private fun publishRows() { mutablePending.value = entries.values.map { it.row } }
 
     fun start(): Job = synchronized(lock) {
@@ -90,7 +93,7 @@ class TemporaryRoomAdmissionDesk(
                             delay(1_000)
                             synchronized(lock) {
                                 if (!allowed()) entries.clear()
-                                else entries.entries.removeAll { now() >= it.value.row.expiresAt }
+                                else entries.entries.removeAll { now() >= it.value.row.expiresAt || isRowBlocked(it.value.row) }
                                 publishRows()
                             }
                         }
@@ -150,7 +153,7 @@ class TemporaryRoomAdmissionDesk(
     private fun answer(requestId: String, decision: AdmissionDecision) {
         val selected = synchronized(lock) {
             val entry = entries[requestId] ?: return
-            if (!allowed() || now() >= entry.row.expiresAt) {
+            if (!allowed() || now() >= entry.row.expiresAt || isRowBlocked(entry.row)) {
                 entries.remove(requestId); publishRows(); return
             }
             if (entry.row.phase == AdmissionDecisionPhase.SENDING ||
@@ -163,7 +166,7 @@ class TemporaryRoomAdmissionDesk(
         CoroutineScope(scope.coroutineContext + owner).launch {
             try {
                 val grant = selected.grant ?: synchronized(lock) {
-                    check(allowed() && now() < selected.row.expiresAt)
+                    check(allowed() && now() < selected.row.expiresAt && !isRowBlocked(selected.row))
                     when {
                         decision == AdmissionDecision.DECLINE -> encodeInvitationDecline(host, selected.row.device, requestId, now())
                         approvedEpoch != null -> {
@@ -180,7 +183,7 @@ class TemporaryRoomAdmissionDesk(
                 }
                 coroutineContext.ensureActive()
                 val accepted = transport.publishConfirmedGuarded(grant, sourceGeneration, {
-                    synchronized(lock) { allowed() && entries.containsKey(requestId) && now() < selected.row.expiresAt }
+                    synchronized(lock) { allowed() && entries.containsKey(requestId) && now() < selected.row.expiresAt && !isRowBlocked(selected.row) }
                 }, confirmationTimeoutMs)
                 synchronized(lock) {
                     val entry = entries[requestId] ?: return@launch

@@ -250,6 +250,9 @@ data class PeopleActions(
     val saveNostrRelays: (List<String>) -> Unit = {},
     val openChat: (String) -> Unit = {},
     val searchNostr: suspend (String) -> List<PeopleSearchResult> = { emptyList() },
+    val lookalikeContext: ((pubkey: String, name: String?, nip05: String?) -> dev.forgesworn.kithmoot.ui.PreDecisionContext)? = null,
+    val onMarkIdentityChecked: ((pubkey: String, name: String) -> Unit)? = null,
+    val onForgetIdentityCheck: ((pubkey: String) -> Unit)? = null,
 )
 
 /** One line of the list, in order, so the A to Z strip can point at where a row really sits. */
@@ -690,20 +693,45 @@ private fun InviteMenu(state: StartState, person: Person, label: String, actions
         !reach -> PeopleWords.INVITE_ROOM_KNOWN_ONLY
         else -> null
     }
+    val lookalikeCtx = remember(person.pubkey, label, person.address, state.localIdentityChecks, state.signetContacts, state.contactCards) {
+        if (person.chatId != null) null
+        else actions.lookalikeContext?.invoke(person.pubkey, if (person.request) null else label, person.address)
+            ?.takeIf { it.requiresConfirmation }
+    }
+    var confirmingLookalike by remember(person.pubkey) { mutableStateOf(false) }
+    fun startPrivateChat() {
+        onDismiss()
+        if (needsRelays) { onSetUp(); return }
+        // An existing chat is opened, with no note and no new invitation. A new one goes by the
+        // private-chat route for contacts and follows, and by the paired node for anyone else.
+        when {
+            person.chatId != null -> actions.openChat(person.chatId)
+            reach -> actions.contacts.message(person.pubkey)
+            else -> actions.invitePrivateChat(person.pubkey, label)
+        }
+    }
+    if (confirmingLookalike && lookalikeCtx != null) {
+        dev.forgesworn.kithmoot.ui.IdentityInspectDialog(
+            context = lookalikeCtx,
+            title = "Check identity before starting private chat",
+            onDismiss = { confirmingLookalike = false; onDismiss() },
+            onMarkChecked = actions.onMarkIdentityChecked,
+            onForgetCheck = actions.onForgetIdentityCheck,
+            proceedLabel = "Start private chat anyway",
+            onProceed = { confirmingLookalike = false; startPrivateChat() },
+        )
+        return
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp)) {
             Text(PeopleWords.inviteHeading(label), style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).semantics { heading() })
             InviteChoice(PeopleWords.INVITE_CHAT, chatReason ?: if (person.chatId != null) PeopleWords.INVITE_CHAT_EXISTS
                 else if (needsRelays) PeopleWords.INVITE_SET_UP else PeopleWords.inviteChatStarts(label), chatReason == null) {
-                onDismiss()
-                if (needsRelays) { onSetUp(); return@InviteChoice }
-                // An existing chat is opened, with no note and no new invitation. A new one goes by the
-                // private-chat route for contacts and follows, and by the paired node for anyone else.
-                when {
-                    person.chatId != null -> actions.openChat(person.chatId)
-                    reach -> actions.contacts.message(person.pubkey)
-                    else -> actions.invitePrivateChat(person.pubkey, label)
+                if (person.chatId == null && !needsRelays && lookalikeCtx != null) {
+                    confirmingLookalike = true
+                } else {
+                    startPrivateChat()
                 }
             }
             InviteChoice(PeopleWords.INVITE_ROOM, roomReason ?: PeopleWords.INVITE_ROOM_SUB, roomReason == null) { onDismiss(); actions.invite(person.pubkey) }
