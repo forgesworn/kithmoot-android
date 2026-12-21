@@ -65,6 +65,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private fun ChatAttachment.isVoiceNote() = name in setOf("Voice note.m4a", "Voice note.webm", "Voice note.ogg") &&
+    dev.forgesworn.kithmoot.session.recordingPlaybackMime(type)?.startsWith("audio/") == true
+
 /** [copy] is set when Copy text on a long paste opened the document to copy all of it. */
 internal data class ExpandedAttachment(val message: MessageRef, val index: Int, val attachment: ChatAttachment, val copy: CopyOnOpen? = null)
 
@@ -178,6 +181,7 @@ fun ChatPane(
     /** A room on a KithMoot node: its messages go to the node, not public relays. */
     nodeRoom: Boolean = false,
     internetAllowed: Boolean = true,
+    voicePlaybackAllowed: Boolean = true,
     /** Relays the room has reached; with none, an empty chat is not yet known to be empty. */
     relaysUp: Int = 1,
     /** Honest per-relay catch-up state; null when the caller does not monitor relays. */
@@ -220,6 +224,8 @@ fun ChatPane(
     onPoll: ((ChatPoll, () -> Unit) -> Unit)? = null,
 ) {
     var expandedImage by remember { mutableStateOf<ExpandedAttachment?>(null) }
+    var voice by remember { mutableStateOf<ExpandedAttachment?>(null) }
+
     val visit = LocalChatVisit.current ?: remember(selfParticipant) { ChatVisitState() }
     var creatingPoll by remember(visit) { mutableStateOf(false) }
     var visitDraft by visit.draft
@@ -297,6 +303,9 @@ fun ChatPane(
         if (history == null) messages else (messages + history.messages).distinctBy(::refOf)
     }
     val resolved = remember(all) { resolveConversation(all) }
+    val playing = voice?.takeIf { internetAllowed && voicePlaybackAllowed && expandedImage == null &&
+        expandedAttachmentMessage(it, resolved) != null }
+    if (voice != null && playing == null) LaunchedEffect(voice) { voice = null }
     val polls = remember(all, selfParticipant) { chatPollResults(all, selfParticipant) }
     val mayPostPoll = !historyOnly && canSend && (!quiet || quietCanSend)
     if (creatingPoll && onPoll != null) {
@@ -503,7 +512,7 @@ fun ChatPane(
             }
             return
         }
-        if (canSend && !sending && !mediaBusy && (draft.text.isNotBlank() || attachments.isNotEmpty() || artwork.isNotEmpty())) {
+        if (canSend && !sending && !mediaBusy && (draft.text.isNotBlank() || attachments.isNotEmpty() || files.voiceStaged || artwork.isNotEmpty())) {
             val submitted = currentDraft().text
             if (privateCodeWarning || PrivateGroupTransfer.inRoomText(submitted)) {
                 privateCodeWarning = true
@@ -763,7 +772,20 @@ fun ChatPane(
                                         // Any other file is a compact item: name, size and type, then Save or Open with.
                                         AttachmentPresentation.FILE -> FileAttachmentRow(attachment, enabled = internetAllowed, ink = bubbleInk, metaInk = metaInk,
                                             boundary = if (mine) tokens.onMine.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outline, onOpen = open)
-                                        AttachmentPresentation.RECORDING -> TextButton(onClick = open, enabled = internetAllowed) {
+                                        AttachmentPresentation.RECORDING -> if (attachment.isVoiceNote()) {
+                                            val selection = ExpandedAttachment(refOf(r.original), attachmentIndex, attachment)
+                                            if (playing == selection) key(selection) {
+                                                DisposableEffect(selection) {
+                                                    onDispose { if (voice == selection) voice = null }
+                                                }
+                                                RecordingAttachmentViewer(attachment, { voice = null },
+                                                    groupSource = groupFileSource, inline = true)
+                                            } else TextButton(enabled = internetAllowed && voicePlaybackAllowed,
+                                                onClick = { voice = selection }) {
+                                                Text("Play voice note · " + android.net.Uri.parse(attachment.url).host.orEmpty(),
+                                                    color = bubbleInk)
+                                            }
+                                        } else TextButton(onClick = open, enabled = internetAllowed) {
                                             Text("Show recording: ${attachment.name ?: "Recording"}")
                                         }
                                         AttachmentPresentation.DOCUMENT -> TextButton(onClick = open, enabled = internetAllowed) {
@@ -924,10 +946,17 @@ fun ChatPane(
             }
         }
         files.off?.let { FilesOffLine(it, onChoose = { choosingFiles = true }, onDismiss = files.onDismissOff) }
+        if (!compactArtworkSearch && !historyOnly && editingTarget == null) {
+            if (files.voiceStaged) {
+                InputChip(selected = true, enabled = !sending && !mediaBusy, onClick = files.discardVoice,
+                    label = { Text("Voice note · on this device ×") })
+            } else if (canSend && !torOnly && internetAllowed && !sending && !mediaBusy &&
+                files.roomLine != GROUP_NO_STORAGE) files.voiceNote()
+        }
         MediaComposer(canSend && !torOnly && internetAllowed, mediaBusy, attachments, files.onPick, onRemoveAttachment,
             showFiles = mediaOpen, showControls = !compactArtworkSearch, artworkEnabled = canSend && artwork.size < MAX_CHAT_ARTWORK, onOpenArtwork = { inputFocus.leaveField(); artworkStartTab = ArtworkTab.STICKERS; emojiOpen = true },
             waiting = files.waiting, onRemoveWaiting = files.onRemoveWaiting, roomLine = files.roomLine,
-            uploading = files.uploading, onCancelUpload = files.onCancelUpload, voiceNote = files.voiceNote)
+            uploading = files.uploading, onCancelUpload = files.onCancelUpload)
         if (!compactArtworkSearch && artwork.isNotEmpty()) FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             artwork.forEachIndexed { index, reference ->
                 InputChip(selected = true, onClick = { onRemoveArtwork(index) }, label = { Text("${reference.label} ×") },
@@ -943,7 +972,7 @@ fun ChatPane(
                     color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 12.dp))
             }
             val canPost = canSend && !privateCodeWarning && (editingTarget != null || replyKey == null || replyTarget != null) &&
-                (draft.text.isNotBlank() || (editingTarget == null && (attachments.isNotEmpty() || artwork.isNotEmpty()))) && !sending && !mediaBusy
+                (draft.text.isNotBlank() || (editingTarget == null && (attachments.isNotEmpty() || files.voiceStaged || artwork.isNotEmpty()))) && !sending && !mediaBusy
             editingTarget?.let { target ->
                 ReplyingBar("Editing your message", quoteSnippet(target.shown).ifEmpty { target.shown.body }, onCancel = {
                     cancelEditing()
@@ -1012,7 +1041,7 @@ fun ChatPane(
                 if (attachmentPresentation(selection.attachment) == AttachmentPresentation.FILE) {
                     FileAttachmentDialog(selection.attachment, onClose = { expandedImage = null }, groupSource = groupFileSource,
                         sender = message.shown.name ?: nameIn(message.shown.participant))
-                } else AttachmentViewer(selection.attachment, onClose = { expandedImage = null }, fetchGroup = fetchGroupAttachment,
+                } else AttachmentViewer(selection.attachment, onClose = { expandedImage = null }, fetchGroup = fetchGroupAttachment, groupSource = groupFileSource,
                     sender = message.shown.name ?: nameIn(message.shown.participant), copyOnOpen = selection.copy)
             }
         } else LaunchedEffect(selection) { expandedImage = null }

@@ -22,6 +22,7 @@ class RecordingAttachmentRequest(
     private val attachment: ChatAttachment,
     private val cache: File,
     client: OkHttpClient = recordingTransferHttp,
+    private val groupSource: GroupFileSource? = null,
 ) : Closeable {
     private val lock = Any()
     private var started = false
@@ -46,7 +47,7 @@ class RecordingAttachmentRequest(
         }
         var complete = false
         try {
-            val result = fetchFileAttachment(attachment, File(directory, "recording"), http)
+            val result = fetchFileAttachment(attachment, File(directory, "recording"), http, groupSource)
             require(recordingPlaybackMime(result.type) != null) { "This attachment is not a supported recording" }
             synchronized(lock) {
                 check(!closed) { "This recording viewer has closed" }

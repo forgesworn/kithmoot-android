@@ -91,7 +91,7 @@ internal fun relayBlocks(phase: dev.forgesworn.kithmoot.callrelay.RelayPhase?, w
  * of these is idle like any other screen: being in a room is not busy.
  */
 fun roomHasUnfinishedWork(state: RoomState, typed: Boolean): Boolean =
-    typed || state.chatAttachments.isNotEmpty() || state.chatArtwork.isNotEmpty() || state.recordingDrafts.isNotEmpty() ||
+    typed || state.voiceDraft != null || state.chatAttachments.isNotEmpty() || state.chatArtwork.isNotEmpty() || state.recordingDrafts.isNotEmpty() ||
         state.chatSending || state.mediaBusy || state.recordingUploadRunning || state.fileUploadRunning || state.waitingFiles.isNotEmpty()
 
 /** The gate, for the composables that hold a draft. Null in previews and tests, where nothing reports. */

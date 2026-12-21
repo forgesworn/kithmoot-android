@@ -764,6 +764,7 @@ data class RoomState(
     val composerDraft: dev.forgesworn.kithmoot.ui.room.ChatComposerDraft? = null,
     val composerDraftSaveFailed: Boolean = false,
     val chatAttachments: List<ChatAttachment> = emptyList(),
+    val voiceDraft: ChatFileInput.VoiceNote? = null,
     val recordingDrafts: List<dev.forgesworn.kithmoot.media.recording.RecordingShareDraft> = emptyList(),
     val recordingHandoffStates: Map<String, dev.forgesworn.kithmoot.cadence.RecordingNodeHandoffState> = emptyMap(),
     val recordingStorageChoice: dev.forgesworn.kithmoot.media.recording.RecordingStorageChoice? = null,
@@ -807,6 +808,7 @@ data class RoomState(
     /** Why a picked file was held: uploads are off on this device. */
     val filesOff: dev.forgesworn.kithmoot.session.FileDestination.Off? = null,
     /** Room info's and the composer's line for a room that names its own storage (S5); null when it names none. */
+    val requiresRoomStorage: Boolean = false,
     val roomFilesLine: String? = null,
     val roomStorageNodes: List<String>? = null,
     /** Files waiting for the group's storage: sealed here, sent once a node takes them. */
@@ -8482,6 +8484,10 @@ class RoomViewModel @JvmOverloads constructor(
             epochCatchUp = rotation == null || rotation.desk,
             authorityOnlyCatchUp = rotation?.desk == true,
             nodeRoom = node,
+            allowNodeAttachment = { attachment ->
+                val held = savedRoom?.takeIf { it.id == record.id }?.roomStorageRecord
+                held?.sig != null && dev.forgesworn.kithmoot.protocol.listedBaseOf(held.nodes, attachment.url, attachment.sha256) != null
+            },
             chatOutbox = pendingChat,
             ends = record.ends,
             epochGate = if (anonymousProfile || record.authority == null) null else { event, notice ->
@@ -8953,7 +8959,7 @@ class RoomViewModel @JvmOverloads constructor(
                         runCatching { keeper.learnMembers((seen + roomMembers.knownParticipants(record.id)).filter { it !in removed }) }
                     }
                 } }
-                if(node==null||node.existing!=null)startGroupFiles(record,who,work,scope)
+                startGroupFiles(record, who, work, scope)
                 work.followLiveRecording(live.liveRecording)
                 work.followParticipantRecordings(live.participantRecordings)
                 scope.launch { work.recordingStopPending.collect { pending ->
@@ -9282,6 +9288,7 @@ class RoomViewModel @JvmOverloads constructor(
             nodeHosted = node?.let { dev.forgesworn.kithmoot.node.NodeHostedRoomView(java.net.URI(it.origin).host, nodeRuntime?.keeper != null,
                 existingRoom = it.existing != null, destruct = it.existing?.destruct ?: true,
                 pairedNode = usesPairedNode(who.participant, it)) },
+            requiresRoomStorage = node != null && node.existing == null,
             roomFilesLine = if (node != null && node.existing==null) "Files are off in this node room" else null,
             // The device's remembered choice, not the constructor's default:
             // this state becomes the camera's background when media starts.
@@ -10174,6 +10181,7 @@ class RoomViewModel @JvmOverloads constructor(
         // signature and a pile of socket closes, and nobody should watch them.
         _videos.value = emptyMap()
         _audioActivity.value = dev.forgesworn.kithmoot.media.CallAudioActivity()
+        _room.value.voiceDraft?.bytes?.fill(0)
         _room.value = RoomState(background = backgrounds.load())
         _stage.value = Stage.START
         _start.update { it.copy(busy = true) }
@@ -13002,6 +13010,8 @@ class RoomViewModel @JvmOverloads constructor(
     // -------------------------------------------------------------------------
 
     /** The storage list this device holds for the open room, or null when it names none. */
+    private fun nodeFilesOff() = session?.nodeRoom?.let { it.existing == null } == true && currentRoomStorage() == null
+
     private fun currentRoomStorage(): dev.forgesworn.kithmoot.protocol.RoomStorageRecord? =
         savedRoom?.takeIf { it.id == _room.value.roomId && !it.anonymous }?.roomStorageRecord
 
@@ -13132,7 +13142,7 @@ class RoomViewModel @JvmOverloads constructor(
         val deviceKey = who.deviceSecretKey.copyOf()
         val generation = synchronized(earlyStorageGrants) { groupGeneration }
         _room.update { if (it.roomId == record.id) it.copy(
-            roomFilesLine = dev.forgesworn.kithmoot.session.roomFilesLine(record.roomStorageRecord),
+            roomFilesLine = dev.forgesworn.kithmoot.session.roomFilesLine(record.roomStorageRecord) ?: it.roomFilesLine,
             roomStorageNodes = record.roomStorageRecord?.nodes,
         ) else it }
         scope.launch(Dispatchers.IO) {
@@ -13372,7 +13382,8 @@ class RoomViewModel @JvmOverloads constructor(
     private fun stopGroupFiles() {
         val files = synchronized(earlyStorageGrants) { earlyStorageGrants.clear(); groupGeneration++; groupFiles.also { groupFiles = null } }
         synchronized(heldGroupFiles) { heldGroupFiles.values.forEach { it.file.delete() }; heldGroupFiles.clear() }
-        _room.update { it.copy(waitingFiles = emptyList(), roomFilesLine = null, roomStorageNodes = null) }
+        _room.value.voiceDraft?.bytes?.fill(0)
+        _room.update { it.copy(waitingFiles = emptyList(), roomFilesLine = null, roomStorageNodes = null, voiceDraft = null) }
         files?.let { f -> CoroutineScope(Dispatchers.IO).launch { f.close(keep = true) } }
     }
 
@@ -13644,7 +13655,7 @@ class RoomViewModel @JvmOverloads constructor(
     }
 
     fun addChatArtwork(reference: ChatArtwork) {
-        if (session?.nodeRoom?.let { it.existing==null }==true) return note("Files are off in this node room.")
+        if (session?.nodeRoom?.let { it.existing == null } == true) return note("Files are off in this node room.")
         if (resolveCatalogueArtwork(reference) == null) return
         _room.update { if (it.chatArtwork.size >= 4) it else it.copy(chatArtwork = it.chatArtwork + reference.copy()) }
     }
@@ -13725,15 +13736,67 @@ class RoomViewModel @JvmOverloads constructor(
 
     internal fun attachVoiceNote(roomId: String, audio: ByteArray) {
         val state = _room.value
-        if (session == null || _stage.value != Stage.ROOM || callRoomId != null || roomId != state.roomId ||
+        if (session == null || nodeFilesOff() || state.voiceDraft != null || _stage.value != Stage.ROOM || callRoomId != null || roomId != state.roomId ||
             state.voiceNoteBlocked() || callRingBanner.value != null ||
             microphoneGate.voiceMask.value != dev.forgesworn.kithmoot.media.VoiceMaskPreset.OFF ||
-            audio.size !in 1..VOICE_NOTE_MAX_BYTES) return
-        pickChatAttachment(ChatFileInput.VoiceNote(audio))
+            audio.size !in 1..VOICE_NOTE_MAX_BYTES) { audio.fill(0); return }
+        _room.update { it.copy(voiceDraft = ChatFileInput.VoiceNote(audio)) }
+    }
+
+    fun discardVoiceNote() {
+        val state = _room.value
+        if (state.mediaBusy || state.chatSending) return
+        state.voiceDraft?.bytes?.fill(0)
+        _room.update { it.copy(voiceDraft = null) }
+    }
+
+    /** A staged microphone draft stays in memory. Seal it only on an explicit composer Send. */
+    private suspend fun uploadVoiceDraft(live: RoomSession, roomId: String, draft: ChatFileInput.VoiceNote,
+        group: Boolean, bothy: Boolean, origin: String?): ChatAttachment = kotlinx.coroutines.coroutineScope {
+        val work = java.io.File(getApplication<Application>().cacheDir, "voice-upload").apply { mkdirs() }
+        val target = currentRoomStorage()
+        check((target != null) == group) { "Room storage changed. Check the destination and try again." }
+        val file = sealPicked(draft, pickedFile(draft), work)
+        val ledger = dev.forgesworn.kithmoot.storage.MediaUploadLedger(getApplication())
+        try {
+            check(session === live && _room.value.voiceDraft === draft && currentRoomStorage() == target) { "The voice note changed. Try again." }
+            when {
+                group -> {
+                    val files = checkNotNull(groupFiles?.takeIf { it.roomId == roomId }) { "Room storage is still opening." }
+                    when (val result = files.storage.upload(file.file, file.hash)) {
+                        is dev.forgesworn.kithmoot.session.GroupUploadResult.Stored -> {
+                            recordGroupUpload(live, roomId, result.url, file.hash)
+                            check(session === live && dev.forgesworn.kithmoot.protocol.listedBaseOf(
+                                currentRoomStorage()?.nodes.orEmpty(), result.url, file.hash) != null) { "Room storage changed." }
+                            file.attachmentAt(result.url)
+                        }
+                        is dev.forgesworn.kithmoot.session.GroupUploadResult.Held -> error(result.reason.words)
+                    }
+                }
+                bothy -> {
+                    check(currentRoomStorage() == null) { "Room storage changed." }
+                    uploadPrivateRoomFile(bothyUploadRoom(live, roomId), file)
+                }
+                else -> {
+                    val server = checkNotNull(origin)
+                    check(currentRoomStorage() == null && !roomIsShelteredForFiles(roomId)) { "Room storage changed." }
+                    val choice = dev.forgesworn.kithmoot.session.resolveFileDestination(filePreferences)
+                    check(choice is dev.forgesworn.kithmoot.session.FileDestination.Server && choice.origin == server) { "Storage changed. Try again." }
+                    runInterruptible {
+                        uploadSealedChatFile(live, roomId, server, ledger, file.hash, "Try again.") { auth ->
+                            uploadFileMedia(file, server, auth, fileTransferHttp)
+                        }
+                    }
+                }
+            }
+        } catch (failure: Exception) {
+            ledger.due(hash = file.hash)
+            throw failure
+        } finally { file.file.delete() }
     }
 
     private fun pickChatAttachment(input: ChatFileInput) {
-        if (session?.nodeRoom?.let { it.existing==null }==true) return note("Files are off in this node room.")
+        if (nodeFilesOff()) return note("Files are off in this node room.")
         if (!_room.value.route.internet) return note("Choose an Internet connection to share files.")
         if (_room.value.anonymous) return note("File sharing is unavailable in an anonymous room.")
         if (_room.value.mediaBusy || _room.value.chatAttachments.size + _room.value.waitingFiles.size >= 4) return
@@ -13784,7 +13847,7 @@ class RoomViewModel @JvmOverloads constructor(
     }
 
     private fun uploadChatFile(input: ChatFileInput, chosen: String) {
-        if (session?.nodeRoom?.let { it.existing==null }==true) return note("Files are off in this node room.")
+        if (nodeFilesOff()) return note("Files are off in this node room.")
         // A choice made before the room's storage list arrived (a notice left open) does not send the file there.
         when (dev.forgesworn.kithmoot.session.resolveRoomFiles(currentRoomStorage()) { dev.forgesworn.kithmoot.session.FileDestination.Off(chosen = false) }) {
             is dev.forgesworn.kithmoot.session.RoomFiles.Group -> return uploadGroupFile(input)
@@ -13972,12 +14035,18 @@ class RoomViewModel @JvmOverloads constructor(
         // A paste over the chat limit goes as an encrypted text document with a
         // short preview, as the web client sends it, never cut and never dropped.
         val asDocument = !isStatement && body.isNotBlank() && chatTextNeedsDocument(body)
-        if (live.nodeRoom?.let {it.existing==null}==true && (asDocument || attachments.isNotEmpty() || artwork.isNotEmpty())) {
+        val voice = _room.value.voiceDraft.takeIf { fromComposer && !isStatement && explicitAttachments == null }
+        if (voice != null && (attachments.size >= 4 || asDocument || _room.value.mediaBusy)) {
+            _room.update { it.copy(chatSendError = "Send the voice note separately from a long document or four other files.") }
+            return
+        }
+        val needsFile = asDocument || voice != null
+        if (live.nodeRoom?.let { it.existing == null } == true && (artwork.isNotEmpty() || (currentRoomStorage() == null && (needsFile || attachments.isNotEmpty())))) {
             _room.update { it.copy(chatSendError = if (asDocument) "Shorten this message. Files are off in this node room." else "Files are off in this node room.") }
             return
         }
         val text = if (body.isBlank()) (listOf(artworkFallback(artwork)).filter(String::isNotBlank) +
-            attachments.map { it.name ?: "File" }).joinToString("; ").take(MAX_CHAT_TEXT_LENGTH) else body
+            attachments.map { it.name ?: "File" } + listOfNotNull(voice?.let { "Voice note" })).joinToString("; ").take(MAX_CHAT_TEXT_LENGTH) else body
         if (_room.value.cadence?.busy == true) {
             note("Finish the quiet schedule change before sending.")
             return
@@ -13992,7 +14061,7 @@ class RoomViewModel @JvmOverloads constructor(
             _room.update { it.copy(chatSendError = dev.forgesworn.kithmoot.session.GROUP_FILE_STILL_WAITING) }
             return
         }
-        val roomFiles = if (asDocument) dev.forgesworn.kithmoot.session.resolveRoomFiles(currentRoomStorage()) {
+        val roomFiles = if (needsFile) dev.forgesworn.kithmoot.session.resolveRoomFiles(currentRoomStorage()) {
             dev.forgesworn.kithmoot.session.resolveFileDestination(filePreferences)
         } else null
         if (roomFiles == dev.forgesworn.kithmoot.session.RoomFiles.Withdrawn) {
@@ -14000,14 +14069,14 @@ class RoomViewModel @JvmOverloads constructor(
             return
         }
         val toGroup = roomFiles is dev.forgesworn.kithmoot.session.RoomFiles.Group
-        val toBothy = !toGroup && asDocument && roomIsShelteredForFiles(_room.value.roomId)
+        val toBothy = !toGroup && needsFile && roomIsShelteredForFiles(_room.value.roomId)
         val destination = (roomFiles as? dev.forgesworn.kithmoot.session.RoomFiles.Device)?.destination.takeUnless { toBothy }
         val storage = (destination as? dev.forgesworn.kithmoot.session.FileDestination.Server)?.origin
-        if (asDocument) {
+        if (needsFile) {
             val state = _room.value
             // Every other reason first; then where the document would go, as an image picked now would.
             val refusal = longChatRefusal(body, state.anonymous, state.route.internet, storageChosen = true, state.mediaBusy, attachments.size)
-            if (refusal != null) {
+            if (asDocument && refusal != null) {
                 _room.update { it.copy(chatSendError = refusal) }
                 return
             }
@@ -14026,21 +14095,26 @@ class RoomViewModel @JvmOverloads constructor(
         val roomId = _room.value.roomId
         val composer = _room.value.composerDraft.takeIf { fromComposer }
         // The upload is a file upload: it holds the file controls too, so nothing else is staged meanwhile.
-        _room.update { it.copy(chatSending = true, chatSendError = null, mediaBusy = it.mediaBusy || asDocument) }
+        _room.update { it.copy(chatSending = true, chatSendError = null, mediaBusy = it.mediaBusy || needsFile) }
         scope.launch(Dispatchers.IO) {
             var composerReleased = false
             var document: ChatAttachment? = null
             var kept = false
             try {
-                if (asDocument) {
+                if (needsFile) {
                     document = try {
                         when {
+                            voice != null -> uploadVoiceDraft(live, roomId, voice, toGroup, toBothy, storage)
                             toGroup -> uploadLongTextToGroup(live, roomId, body)
                             toBothy -> uploadLongTextToBothy(live, roomId, body)
                             else -> uploadLongTextDocument(live, roomId, checkNotNull(storage), body)
                         }
                     }
                         finally { if (session === live) _room.update { it.copy(mediaBusy = false) } }
+                }
+                if (voice != null) {
+                    check(session === live && _room.value.voiceDraft === voice) { "The voice note changed." }
+                    check((currentRoomStorage() != null) == toGroup) { "Room storage changed. Try again." }
                 }
                 val outgoingText = if (asDocument) longChatPreviewBody(body) else text
                 val outgoing = attachments + listOfNotNull(document)
@@ -14049,10 +14123,12 @@ class RoomViewModel @JvmOverloads constructor(
                     withContext(Dispatchers.Main.immediate) { if (session === live) {
                         if (explicitAttachments == null && explicitArtwork == null) {
                             _room.update {
-                                it.copy(chatAttachments = it.chatAttachments.filterNot { file -> file in attachments },
+                                it.copy(voiceDraft = it.voiceDraft.takeUnless { draft -> draft === voice },
+                                    chatAttachments = it.chatAttachments.filterNot { file -> file in attachments },
                                     chatArtwork = it.chatArtwork.filterNot { staged -> artwork.any { submitted -> staged === submitted } })
                             }
                         }
+                        voice?.bytes?.fill(0)
                         onRetained()
                         if (durable) {
                             composerReleased = true

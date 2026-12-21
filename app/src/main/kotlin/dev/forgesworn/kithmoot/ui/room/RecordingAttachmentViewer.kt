@@ -15,6 +15,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.forgesworn.kithmoot.session.GroupFileSource
 import dev.forgesworn.kithmoot.session.ChatAttachment
 import dev.forgesworn.kithmoot.session.OpenedFile
 import dev.forgesworn.kithmoot.session.RecordingAttachmentRequest
@@ -32,16 +33,18 @@ internal val LocalRecordingAttachmentHttpClient = staticCompositionLocalOf<OkHtt
 
 /** Entered through the recipient's explicit Show action. No remote URI or media
  * decoder reaches the app process; authenticated bytes play in an isolated service. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RecordingAttachmentViewer(attachment: ChatAttachment, onClose: () -> Unit, client: OkHttpClient? = null) {
+fun RecordingAttachmentViewer(attachment: ChatAttachment, onClose: () -> Unit, client: OkHttpClient? = null,
+    groupSource: GroupFileSource? = null, inline: Boolean = false) {
     val http = client ?: LocalRecordingAttachmentHttpClient.current
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val request = remember(attachment, http) {
         runCatching {
             val cache = (context.applicationContext as KithMootApplication).recordingPlaybackCache
-            if (http == null) RecordingAttachmentRequest(attachment, cache)
-            else RecordingAttachmentRequest(attachment, cache, http)
+            if (http == null) RecordingAttachmentRequest(attachment, cache, groupSource = groupSource)
+            else RecordingAttachmentRequest(attachment, cache, http, groupSource)
         }
     }
     var opened by remember(attachment) { mutableStateOf<OpenedFile?>(null) }
@@ -79,6 +82,50 @@ fun RecordingAttachmentViewer(attachment: ChatAttachment, onClose: () -> Unit, c
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer); isolated?.pause() }
+    }
+    if (inline) {
+        var speed by remember(attachment) { mutableFloatStateOf(1f) }
+        var requested by remember(attachment) { mutableStateOf(true) }
+        // Only the explicit Play tap creates this viewer. Never resume after an interruption.
+        DisposableEffect(lifecycle) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_PAUSE) { requested = false; player?.pause(); onClose() }
+            }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
+        LaunchedEffect(playback.prepared) {
+            if (requested && playback.prepared && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                requested = false
+                player?.play()
+            }
+        }
+        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
+            Column(Modifier.widthIn(max = 320.dp).padding(horizontal = 8.dp)) {
+                if (error != null) {
+                    Text(error!!, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = onClose) { Text("Close") }
+                } else {
+                    FlowRow {
+                        if (playback.prepared) TextButton(onClick = {
+                            if (playback.playing) player?.pause() else player?.play()
+                        }) { Text(if (playback.playing) "Pause" else "Play") }
+                        else CircularProgressIndicator(Modifier.size(24.dp))
+                        Text(recordingClock(playback.positionMs) + " / " + recordingClock(playback.durationMs),
+                            style = MaterialTheme.typography.labelMedium)
+                        TextButton(enabled = playback.prepared, onClick = {
+                            speed = if (speed >= 2f) 1f else speed + 0.5f
+                            player?.speed(speed)
+                        }) { Text("${speed}×") }
+                        TextButton(onClick = onClose) { Text("Close") }
+                    }
+                    if (playback.durationMs > 0) Slider(value = playback.positionMs.toFloat(),
+                        valueRange = 0f..playback.durationMs.toFloat(), enabled = playback.prepared,
+                        onValueChange = { player?.seekTo(it.toInt()) })
+                }
+            }
+        }
+        return
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize()) {

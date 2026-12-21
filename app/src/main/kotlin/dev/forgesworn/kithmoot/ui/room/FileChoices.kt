@@ -50,6 +50,8 @@ class ComposerFiles(
     /** A file is being sealed or uploaded, and this ends it. */
     val uploading: Boolean = false,
     val onCancelUpload: () -> Unit = {},
+    val voiceStaged: Boolean = false,
+    val discardVoice: () -> Unit = {},
     val voiceNote: @Composable () -> Unit = {},
 )
 

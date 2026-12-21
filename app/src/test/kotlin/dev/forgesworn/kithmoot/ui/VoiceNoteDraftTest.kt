@@ -99,6 +99,7 @@ class VoiceNoteDraftTest {
             room.copy(callOtherDevices = 1), room.copy(pendingCallAudio = CallJoinAudio.WITHOUT_AUDIO), room.copy(callChanging = true),
             room.copy(callRelayPending = true), room.copy(chatOnly = true), room.copy(micOn = true),
             room.copy(screenOn = true), room.copy(cameraOn = true), room.copy(anonymous = true),
+            room.copy(requiresRoomStorage = true), room.copy(roomStorageNodes = emptyList()),
             room.copy(mediaBusy = true), room.copy(fileNotice = FileNotice("example", null)),
         )) assertEquals(true, busy.voiceNoteBlocked())
     }
