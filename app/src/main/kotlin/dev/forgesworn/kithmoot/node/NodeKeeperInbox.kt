@@ -42,7 +42,7 @@ internal class NodeKeeperInbox(
     private var signingKey: ByteArray? = null
     @Volatile private var releaseClaim: (() -> Unit)? = null
     private fun publishWaiting() {
-        waiting.entries.removeAll { now() >= it.value.request.expiresAt }
+        waiting.entries.removeAll { now() >= it.value.request.expiresAt || blocked(it.value.request.participant) }
         _requests.value = waiting.values.map { it.request }
         // Every room's knocks, for the room not on screen ([NodeKnocks]).
         NodeKnocks.put(this, waiting.values.map { NodeKnocks.Knock(node.room, it.request, yields, this) })
@@ -114,9 +114,14 @@ internal class NodeKeeperInbox(
     private suspend fun respond(pending: Pending, manual: Boolean) {
         try {
             if (!allowed() || now() >= pending.request.expiresAt) return
+            // Recheck blocks and current admission eligibility right when acting.
+            if (blocked(pending.request.participant) || !admissions.permits(admissions.state(), pending.request.participant)) {
+                settle(pending.request.id)
+                return
+            }
             val row = admissions.admit(pending.request.credential, manuallyApproved = manual) ?: return
             NodeKeeperAdmissions.lockFor(participant, node.room).withLock {
-                check(allowed())
+                check(allowed() && !blocked(pending.request.participant) && now() < pending.request.expiresAt)
                 val saved = requireNotNull(store.custody(participant, node.room))
                 require(saved.pendingClose == null && saved.node.event.id == node.event.id)
                 val confirmed = NodeKeeperState.read(saved.keeper, node).devices.single { it.device == row.device }

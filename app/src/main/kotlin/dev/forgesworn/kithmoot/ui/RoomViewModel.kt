@@ -473,6 +473,8 @@ data class StartState(
     val nostrPeople: dev.forgesworn.kithmoot.account.NostrPeopleView = dev.forgesworn.kithmoot.account.NostrPeopleView(),
     /** Who this account blocked on this phone, newest first (account/DeviceBlocks.kt). */
     val blockedHere: List<dev.forgesworn.kithmoot.account.DeviceBlock> = emptyList(),
+    /** Keys this account has checked locally on this phone, newest first (account/DeviceIdentityChecks.kt). */
+    val localIdentityChecks: List<dev.forgesworn.kithmoot.account.LocalIdentityCheck> = emptyList(),
     val contactPairingUri: String? = null,
     val contactPairingCode: String? = null,
     val contactsBusy: Boolean = false,
@@ -2093,6 +2095,29 @@ class RoomViewModel @JvmOverloads constructor(
                 pairedNode = usesPairedNode(current.selfParticipant, runtime.node))) }
     }
     internal fun answerNodeAdmission(id: String, admit: Boolean) = runNodeAction { runtime, _ ->
+        val request = runtime.inbox?.requests?.value?.firstOrNull { it.id == id }
+        val now = epochSeconds()
+        val blocked = request != null && (deviceBlocks?.contains(request.participant) == true ||
+            signetContacts?.state?.value?.blocked?.contains(request.participant) == true)
+        val recheck = recheckDecisionAuthority(
+            now = now,
+            expiresAt = request?.expiresAt,
+            blocked = if (admit) blocked else false,
+            signetStatus = if (admit) signetContacts?.state?.value?.status else null,
+            reliedOnSignetCheck = admit && signetCheckShownTargets.contains("node:$id"),
+            hasAuthority = runtime.keeper != null && runtime.permitted() && _room.value.nodeHosted?.pendingClose != true,
+        )
+        if (!recheck.ok) {
+            if (recheck.reason == DecisionRefusalReason.CONTACT_ACCESS_REVOKED) {
+                signetCheckShownTargets.remove("node:$id")
+            }
+            _room.update { it.copy(notice = recheck.message ?: "This join request is no longer available.") }
+            if (request != null && recheck.reason in setOf(DecisionRefusalReason.EXPIRED, DecisionRefusalReason.BLOCKED)) {
+                runtime.inbox?.decline(id)
+            }
+            return@runNodeAction
+        }
+        signetCheckShownTargets.remove("node:$id")
         if (admit) runtime.inbox?.admit(id) else runtime.inbox?.decline(id)
     }
     internal fun removeNodeMember(person: String) = runNodeAction { runtime, live ->
@@ -3316,6 +3341,8 @@ class RoomViewModel @JvmOverloads constructor(
     private var signetContacts: SignetContactDirectory? = null
     /** This account's blocks on this phone; open with the contacts. */
     @Volatile private var deviceBlocks: dev.forgesworn.kithmoot.account.DeviceBlocks? = null
+    /** Persistent per-account local identity checks on this phone; open with the contacts. */
+    @Volatile private var identityChecks: dev.forgesworn.kithmoot.account.DeviceIdentityChecks? = null
     private var contactInbox: ContactInbox? = null
     @Volatile private var peopleNostrAccount: AccountSession? = null
     @Volatile private var peopleNostrInbox: dev.forgesworn.kithmoot.account.NostrPeopleInbox? = null
@@ -3834,8 +3861,8 @@ class RoomViewModel @JvmOverloads constructor(
         cancelContactPairing()
         pairing?.join()
         contactsScope?.coroutineContext?.get(Job)?.cancelAndJoin(); contactsLifecycle?.join()
-        signetContacts = null; contactInbox = null; deviceBlocks = null; contactsScope = null; contactsLifecycle = null
-        _start.update { it.copy(signetContacts = SignetDirectoryView(), contactInbox = ContactInboxView(), blockedHere = emptyList(), contactsError = null) }
+        signetContacts = null; contactInbox = null; deviceBlocks = null; identityChecks = null; contactsScope = null; contactsLifecycle = null
+        _start.update { it.copy(signetContacts = SignetDirectoryView(), contactInbox = ContactInboxView(), blockedHere = emptyList(), localIdentityChecks = emptyList(), contactsError = null) }
     }
 
     private fun startSignetContacts(account: AccountSession) {
@@ -3862,6 +3889,9 @@ class RoomViewModel @JvmOverloads constructor(
         val blocks = dev.forgesworn.kithmoot.account.DeviceBlocks(account.signer.pubkey,
             ContactAccountVault(getApplication(), account.signer.pubkey, "blocks"))
         deviceBlocks = blocks
+        val checks = dev.forgesworn.kithmoot.account.DeviceIdentityChecks(account.signer.pubkey,
+            ContactAccountVault(getApplication(), account.signer.pubkey, "checks"))
+        identityChecks = checks
         contactsLifecycle = scope.launch {
             var inbox: ContactInbox? = null
             val observer = launch { directory.state.collect { value ->
@@ -3871,9 +3901,13 @@ class RoomViewModel @JvmOverloads constructor(
             val blocksObserver = launch { blocks.state.collect { value ->
                 if (deviceBlocks === blocks) { _start.update { it.copy(blockedHere = value) }; inbox?.repaint(); peopleNostrInbox?.repaint() }
             } }
+            val checksObserver = launch { checks.state.collect { value ->
+                if (identityChecks === checks) { _start.update { it.copy(localIdentityChecks = value) } }
+            } }
             var releaseKeeperBlocks: (() -> Unit)? = null
             try {
                 blocks.open()
+                checks.open()
                 directory.open()
                 // Every node keeper on this phone asks the same as the invitation desk, room open or not.
                 releaseKeeperBlocks = dev.forgesworn.kithmoot.node.NodeKeeperBlocks.register(account.signer.pubkey) { peer ->
@@ -3919,7 +3953,7 @@ class RoomViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { if (signetContacts === directory) _start.update { it.copy(contactsError = "Contacts could not open. Check your signer and relays, then retry.") } }
             finally { withContext(NonCancellable) {
-                releaseKeeperBlocks?.invoke(); inbox?.close(); directory.close(); blocks.close(); observer.cancel(); blocksObserver.cancel()
+                releaseKeeperBlocks?.invoke(); inbox?.close(); directory.close(); blocks.close(); checks.close(); observer.cancel(); blocksObserver.cancel(); checksObserver.cancel()
                 dev.forgesworn.kithmoot.service.BackgroundCallListenerService.refreshInvitationWatch()
             } }
         }
@@ -7967,7 +8001,35 @@ class RoomViewModel @JvmOverloads constructor(
 
     fun answerInvitationAdmission(requestId: String, admit: Boolean) {
         val desk = invitationAdmissionDesk ?: return
-        if (admit) desk.admit(requestId) else desk.decline(requestId)
+        if (!admit) {
+            signetCheckShownTargets.remove("inv:$requestId")
+            desk.decline(requestId)
+            return
+        }
+        val pending = _room.value.invitationAdmissions.firstOrNull { it.requestId == requestId }
+        val participant = pending?.verifiedParticipant ?: pending?.claimedParticipant
+        val blocked = participant != null && (deviceBlocks?.contains(participant) == true ||
+            signetContacts?.state?.value?.blocked?.contains(participant) == true)
+        val recheck = recheckDecisionAuthority(
+            now = epochSeconds(),
+            expiresAt = pending?.expiresAt,
+            blocked = blocked,
+            signetStatus = signetContacts?.state?.value?.status,
+            reliedOnSignetCheck = signetCheckShownTargets.contains("inv:$requestId"),
+            hasAuthority = session != null && invitationAdmissionDesk === desk,
+        )
+        if (!recheck.ok) {
+            if (recheck.reason == DecisionRefusalReason.CONTACT_ACCESS_REVOKED) {
+                signetCheckShownTargets.remove("inv:$requestId")
+            }
+            _room.update { it.copy(notice = recheck.message ?: "This join request is no longer available.") }
+            if (recheck.reason in setOf(DecisionRefusalReason.EXPIRED, DecisionRefusalReason.BLOCKED)) {
+                desk.dismiss(requestId)
+            }
+            return
+        }
+        signetCheckShownTargets.remove("inv:$requestId")
+        desk.admit(requestId)
     }
 
     fun dismissInvitationAdmission(requestId: String) { invitationAdmissionDesk?.dismiss(requestId) }
@@ -14572,11 +14634,315 @@ class RoomViewModel @JvmOverloads constructor(
             .mapNotNull { runCatching { canonicalRoomRelayUrl(it[1]) }.getOrNull() }.distinct().take(12)
     }
 
+    fun rememberLocalIdentityCheck(participant: String, name: String?, nip05: String? = null) {
+        val store = identityChecks ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { store.remember(participant, name, nip05) }
+        }
+    }
+
+    fun forgetLocalIdentityCheck(participant: String) {
+        val store = identityChecks ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { store.forget(participant) }
+        }
+    }
+
+    private fun localBlockedPubkeys(): Set<String> = buildSet {
+        for (b in _start.value.blockedHere) add(b.participant.lowercase())
+        for (b in _start.value.signetContacts.blocked) add(b.lowercase())
+    }
+
+    private fun localCardContacts(): List<dev.forgesworn.kithmoot.protocol.KnownIdentityContact> =
+        _start.value.contactCards.map { card ->
+            dev.forgesworn.kithmoot.protocol.KnownIdentityContact(
+                pubkey = card.p,
+                name = card.name,
+                source = dev.forgesworn.kithmoot.protocol.ContactSource.CARD,
+                checked = false,
+            )
+        }
+
+    private fun localFollowContacts(): List<dev.forgesworn.kithmoot.protocol.KnownIdentityContact> {
+        val profiles = _start.value.privateChatProfiles + _start.value.followProfiles
+        return _start.value.follows.orEmpty().map { pk ->
+            val p = profiles[pk]
+            dev.forgesworn.kithmoot.protocol.KnownIdentityContact(
+                pubkey = pk,
+                name = p?.name,
+                nip05 = p?.nip05,
+                source = dev.forgesworn.kithmoot.protocol.ContactSource.FOLLOW,
+                checked = false,
+            )
+        }
+    }
+
+    private fun localPriorInteractionFor(pubkey: String): PriorInteractionInfo? {
+        val hasPrivateChat = _start.value.savedRooms.any { room ->
+            !room.quiet && !room.ended && room.privatePeer.equals(pubkey, ignoreCase = true)
+        }
+        val nostrMessages = _start.value.nostrPeople.threads.firstOrNull { it.peer == pubkey }?.messages?.size ?: 0
+        val currentRoomMessages = _room.value.chat.count { it.participant.equals(pubkey, ignoreCase = true) }
+        val total = nostrMessages + currentRoomMessages
+        if (!hasPrivateChat && total == 0) return null
+        return PriorInteractionInfo(hasPrivateChat = hasPrivateChat, messageCount = total)
+    }
+
+    private fun localMutualRoomsFor(pubkey: String): List<MutualRoomInfo> {
+        val rooms = mutableListOf<MutualRoomInfo>()
+        val seen = HashSet<String>()
+        val active = _room.value
+        if (active.roomId.isNotBlank() && !active.privateConversation &&
+            (active.tiles.any { it.participant.equals(pubkey, ignoreCase = true) } ||
+                active.chat.any { it.participant.equals(pubkey, ignoreCase = true) })
+        ) {
+            seen.add(active.roomId)
+            rooms.add(MutualRoomInfo(active.roomId, dev.forgesworn.kithmoot.ui.start.roomLabel(active.name, active.roomId)))
+        }
+        for (saved in _start.value.savedRooms) {
+            if (saved.id in seen || saved.ended || saved.privatePeer != null) continue
+            val knownMembers = runCatching { roomMembers.knownParticipants(saved.id) }.getOrDefault(emptySet())
+            if (knownMembers.any { it.equals(pubkey, ignoreCase = true) }) {
+                seen.add(saved.id)
+                rooms.add(MutualRoomInfo(saved.id, dev.forgesworn.kithmoot.ui.start.roomLabel(saved.name, saved.id)))
+            }
+        }
+        return rooms
+    }
+
+    /** Targets whose pre-decision card displayed a Signet identity check; used to catch revocation at decision time. */
+    private val signetCheckShownTargets: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+
+    private fun trackSignetReliance(key: String, ctx: PreDecisionContext): PreDecisionContext {
+        if (ctx.reliedOnSignetCheck) {
+            if (signetCheckShownTargets.size >= 500) signetCheckShownTargets.clear()
+            signetCheckShownTargets.add(key)
+        }
+        return ctx
+    }
+
+    internal fun preDecisionContextForNodeKnock(
+        roomId: String,
+        request: dev.forgesworn.kithmoot.protocol.NodeJoinRequest,
+        introBot: Boolean? = null,
+    ): PreDecisionContext {
+        val start = _start.value
+        val cachedNip05 = (start.privateChatProfiles + start.followProfiles)[request.participant]?.nip05
+        val intro = introBot?.let { bot ->
+            VerifiedIntroductionInfo(
+                sponsor = request.participant,
+                sponsorName = "a verified member",
+                bot = bot,
+                expiresAt = request.expiresAt,
+            )
+        }
+        return trackSignetReliance(
+            "node:${request.id}",
+            buildPreDecisionContext(
+                PreDecisionInput(
+                    kind = PreDecisionKind.NODE_KNOCK,
+                    chosenName = request.name,
+                    nip05 = cachedNip05,
+                    deviceKey = request.device,
+                    verifiedParticipant = request.participant,
+                    selfPubkey = start.account?.pubkey ?: _room.value.selfParticipant.takeIf { it.isNotBlank() },
+                    blocked = localBlockedPubkeys(),
+                    signet = start.signetContacts,
+                    verifiedLocal = start.localIdentityChecks,
+                    cards = localCardContacts(),
+                    follows = localFollowContacts(),
+                    priorInteraction = localPriorInteractionFor(request.participant),
+                    mutualRooms = localMutualRoomsFor(request.participant),
+                    introduction = intro,
+                    now = epochSeconds(),
+                    expiresAt = request.expiresAt,
+                ),
+            ),
+        )
+    }
+
+    internal fun preDecisionContextForInvitationAdmission(request: dev.forgesworn.kithmoot.session.PendingInvitationAdmission): PreDecisionContext {
+        val start = _start.value
+        val proved = request.verifiedParticipant
+        val cachedNip05 = proved?.let { (start.privateChatProfiles + start.followProfiles)[it]?.nip05 }
+        return trackSignetReliance(
+            "inv:${request.requestId}",
+            buildPreDecisionContext(
+                PreDecisionInput(
+                    kind = PreDecisionKind.INVITATION_KNOCK,
+                    chosenName = request.name,
+                    nip05 = cachedNip05,
+                    deviceKey = request.device,
+                    verifiedParticipant = proved,
+                    claimedParticipant = if (proved == null) request.claimedParticipant else null,
+                    selfPubkey = start.account?.pubkey ?: _room.value.selfParticipant.takeIf { it.isNotBlank() },
+                    blocked = localBlockedPubkeys(),
+                    signet = start.signetContacts,
+                    verifiedLocal = start.localIdentityChecks,
+                    cards = localCardContacts(),
+                    follows = localFollowContacts(),
+                    priorInteraction = proved?.let(::localPriorInteractionFor),
+                    mutualRooms = proved?.let(::localMutualRoomsFor).orEmpty(),
+                    now = epochSeconds(),
+                    expiresAt = request.expiresAt,
+                ),
+            ),
+        )
+    }
+
+    internal fun preDecisionContextForKeeperKnock(knock: dev.forgesworn.kithmoot.protocol.KeeperKnock): PreDecisionContext {
+        val start = _start.value
+        val proved = knock.participant
+        val cachedNip05 = proved?.let { (start.privateChatProfiles + start.followProfiles)[it]?.nip05 }
+        return trackSignetReliance(
+            "knock:${knock.id}",
+            buildPreDecisionContext(
+                PreDecisionInput(
+                    kind = PreDecisionKind.KEEPER_KNOCK,
+                    chosenName = knock.name,
+                    nip05 = cachedNip05,
+                    verifiedParticipant = proved,
+                    selfPubkey = start.account?.pubkey ?: _room.value.selfParticipant.takeIf { it.isNotBlank() },
+                    blocked = localBlockedPubkeys(),
+                    signet = start.signetContacts,
+                    verifiedLocal = start.localIdentityChecks,
+                    cards = localCardContacts(),
+                    follows = localFollowContacts(),
+                    priorInteraction = proved?.let(::localPriorInteractionFor),
+                    mutualRooms = proved?.let(::localMutualRoomsFor).orEmpty(),
+                    now = epochSeconds(),
+                    expiresAt = knock.expiresAt,
+                ),
+            ),
+        )
+    }
+
+    internal fun preDecisionContextForLetIn(ask: LetInAsk): PreDecisionContext {
+        val start = _start.value
+        val cachedNip05 = (start.privateChatProfiles + start.followProfiles)[ask.participant]?.nip05
+        return trackSignetReliance(
+            "ask:${ask.participant}",
+            buildPreDecisionContext(
+                PreDecisionInput(
+                    kind = PreDecisionKind.MEMBER_ASK,
+                    chosenName = ask.label,
+                    nip05 = cachedNip05,
+                    verifiedParticipant = ask.participant,
+                    roomCredentialVerified = true,
+                    selfPubkey = start.account?.pubkey ?: _room.value.selfParticipant.takeIf { it.isNotBlank() },
+                    blocked = localBlockedPubkeys(),
+                    signet = start.signetContacts,
+                    verifiedLocal = start.localIdentityChecks,
+                    cards = localCardContacts(),
+                    follows = localFollowContacts(),
+                    priorInteraction = localPriorInteractionFor(ask.participant),
+                    mutualRooms = localMutualRoomsFor(ask.participant),
+                    now = epochSeconds(),
+                ),
+            ),
+        )
+    }
+
+    internal fun preDecisionContextForPrivateInvitation(invite: ContactInvitation): PreDecisionContext {
+        val start = _start.value
+        val peer = invite.sender
+        val now = epochSeconds()
+        val known = start.signetContacts.contacts.any { it.pubkey == peer } ||
+            start.contactCards.any { it.p == peer } ||
+            start.follows.orEmpty().contains(peer)
+        val profile = (start.privateChatProfiles + start.followProfiles)[peer]
+        val chosenName = if (known) profile?.name ?: dev.forgesworn.kithmoot.ui.start.knownPersonName(start, peer) else null
+        val nodeExpired = invite.node && NodeRooms.parseLink(invite.link, now)?.takeIf { it.room == invite.room } == null
+        return trackSignetReliance(
+            "dm-invite:${invite.id}",
+            buildPreDecisionContext(
+                PreDecisionInput(
+                    kind = PreDecisionKind.PRIVATE_INVITATION,
+                    chosenName = chosenName,
+                    nip05 = profile?.nip05,
+                    verifiedParticipant = peer,
+                    selfPubkey = start.account?.pubkey,
+                    blocked = localBlockedPubkeys(),
+                    signet = start.signetContacts,
+                    verifiedLocal = start.localIdentityChecks,
+                    cards = localCardContacts(),
+                    follows = localFollowContacts(),
+                    priorInteraction = localPriorInteractionFor(peer),
+                    mutualRooms = localMutualRoomsFor(peer),
+                    now = now,
+                    expiresAt = if (nodeExpired) now else null,
+                ),
+            ),
+        )
+    }
+
+    internal fun preDecisionContextForNewKey(peer: String, name: String? = null, nip05: String? = null): PreDecisionContext {
+        val start = _start.value
+        val profile = (start.privateChatProfiles + start.followProfiles + _room.value.profiles)[peer]
+        return buildPreDecisionContext(
+            PreDecisionInput(
+                kind = PreDecisionKind.NEW_KEY_MESSAGE,
+                chosenName = name ?: profile?.name,
+                nip05 = nip05 ?: profile?.nip05,
+                verifiedParticipant = peer,
+                selfPubkey = start.account?.pubkey ?: _room.value.selfParticipant.takeIf { it.isNotBlank() },
+                blocked = localBlockedPubkeys(),
+                signet = start.signetContacts,
+                verifiedLocal = start.localIdentityChecks,
+                cards = localCardContacts(),
+                follows = localFollowContacts(),
+                priorInteraction = localPriorInteractionFor(peer),
+                mutualRooms = localMutualRoomsFor(peer),
+                now = epochSeconds(),
+            ),
+        )
+    }
+
+    internal fun recheckAwayKnock(knock: dev.forgesworn.kithmoot.node.NodeKnocks.Knock, now: Long = epochSeconds()): DecisionRecheckResult {
+        val key = "node:${knock.request.id}"
+        val blocked = deviceBlocks?.contains(knock.request.participant) == true ||
+            signetContacts?.state?.value?.blocked?.contains(knock.request.participant) == true
+        val res = recheckDecisionAuthority(
+            now = now,
+            expiresAt = knock.request.expiresAt,
+            blocked = blocked,
+            signetStatus = signetContacts?.state?.value?.status,
+            reliedOnSignetCheck = signetCheckShownTargets.contains(key),
+            hasAuthority = accountSigner != null,
+        )
+        if (!res.ok && res.reason == DecisionRefusalReason.CONTACT_ACCESS_REVOKED) {
+            signetCheckShownTargets.remove(key)
+        } else if (res.ok) {
+            signetCheckShownTargets.remove(key)
+        }
+        return res
+    }
+
     fun openContactInvitation(id: String) {
         if (!nostrActionAllowed()) return
         AccountWriteHold.process.personActed()
         val actor = accountSigner ?: return
         val offered = contactInbox?.state?.value?.invitations?.firstOrNull { it.id == id } ?: return
+        val peer = if (offered.sender == actor.pubkey) offered.recipient else offered.sender
+        val now = epochSeconds()
+        val nodeExpired = offered.node && NodeRooms.parseLink(offered.link, now)?.takeIf { it.room == offered.room } == null
+        val key = "dm-invite:$id"
+        val recheck = recheckDecisionAuthority(
+            now = now,
+            expiresAt = if (nodeExpired) now else null,
+            blocked = deviceBlocks?.contains(peer) == true || signetContacts?.state?.value?.blocked?.contains(peer) == true,
+            signetStatus = signetContacts?.state?.value?.status,
+            reliedOnSignetCheck = signetCheckShownTargets.contains(key),
+            hasAuthority = offered.recipient == actor.pubkey || offered.sender == actor.pubkey,
+        )
+        if (!recheck.ok) {
+            if (recheck.reason == DecisionRefusalReason.CONTACT_ACCESS_REVOKED) {
+                signetCheckShownTargets.remove(key)
+            }
+            showNotice(recheck.message ?: "This private chat invitation is no longer available.")
+            return
+        }
+        signetCheckShownTargets.remove(key)
         if (anonymousRoom) return
         if (_stage.value == Stage.ROOM) leave()
         enter(label = "Private conversation", opening = "Opening your private conversation…") { openContactInvitationNow(offered, actor) }
@@ -15861,6 +16227,28 @@ class RoomViewModel @JvmOverloads constructor(
     /** An admin answered a keeper's knock card: Let in, or Not now. A card whose answer did not go comes back. */
     fun answerKnock(id: String, letIn: Boolean) {
         val work = roomWork ?: return
+        val card = work.knocks.value.firstOrNull { it.id == id } ?: return
+        val key = "knock:$id"
+        val cardParticipant = card.participant
+        val blocked = cardParticipant != null && (deviceBlocks?.contains(cardParticipant) == true ||
+            signetContacts?.state?.value?.blocked?.contains(cardParticipant) == true)
+        val recheck = recheckDecisionAuthority(
+            now = epochSeconds(),
+            expiresAt = card.expiresAt,
+            blocked = if (letIn) blocked else false,
+            signetStatus = if (letIn) signetContacts?.state?.value?.status else null,
+            reliedOnSignetCheck = letIn && signetCheckShownTargets.contains(key),
+            hasAuthority = session != null && work.knocks.value.any { it.id == id },
+        )
+        if (!recheck.ok) {
+            if (recheck.reason == DecisionRefusalReason.CONTACT_ACCESS_REVOKED) {
+                signetCheckShownTargets.remove(key)
+            }
+            _room.update { it.copy(notice = recheck.message ?: "This request can no longer be answered.") }
+            showKnockCards(work)
+            return
+        }
+        signetCheckShownTargets.remove(key)
         if (!answeringKnocks.add(id)) return
         showKnockCards(work)
         viewModelScope.launch(Dispatchers.IO) {
@@ -15874,6 +16262,31 @@ class RoomViewModel @JvmOverloads constructor(
     fun answerLetIn(participant: String, yes: Boolean) {
         val room = savedRoom ?: return
         val ask = _room.value.letInAsks.firstOrNull { it.participant == participant } ?: return
+        val key = "ask:$participant"
+        if (yes) {
+            val blocked = deviceBlocks?.contains(participant) == true ||
+                signetContacts?.state?.value?.blocked?.contains(participant) == true
+            val recheck = recheckDecisionAuthority(
+                now = epochSeconds(),
+                blocked = blocked,
+                signetStatus = signetContacts?.state?.value?.status,
+                reliedOnSignetCheck = signetCheckShownTargets.contains(key),
+                hasAuthority = session != null && (room.nativeAuthority == null || nativeKeeperController != null),
+            )
+            if (!recheck.ok) {
+                if (recheck.reason == DecisionRefusalReason.CONTACT_ACCESS_REVOKED) {
+                    signetCheckShownTargets.remove(key)
+                }
+                _room.update {
+                    it.copy(
+                        letInAsks = if (recheck.reason == DecisionRefusalReason.BLOCKED) it.letInAsks.filterNot { a -> a.participant == participant } else it.letInAsks,
+                        notice = recheck.message ?: "This request can no longer be answered.",
+                    )
+                }
+                return
+            }
+        }
+        signetCheckShownTargets.remove(key)
         _room.update { it.copy(letInAsks = it.letInAsks.filterNot { a -> a.participant == participant }) }
         if (!yes) { notNow["${room.id}:${participant.lowercase()}"] = epochSeconds(); return }
         notNow.remove("${room.id}:${participant.lowercase()}")

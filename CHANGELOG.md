@@ -1,3 +1,10 @@
+## 0.6.263 (21 December 2026)
+
+- Warn locally when a join request, private-chat invitation or new messaging key uses a name or NIP-05 address matching or resembling one of your authorised local contacts (including confusable characters, invisible or direction marks, and small spelling changes), while keeping genuine namesakes distinct and never merging identities or granting access on similarity alone.
+- Keep persistent, account-scoped encrypted local identity checks on this device alongside authorised Signet checks.
+- Upgrade join-request cards (in-room, away knocks, node rooms, keeper knocks and invitation admission) and private-chat invitations to clearly separate chosen name, key proof and previous identity check, with a direct Check identity review dialog before deciding or messaging a new key.
+- Keep identity checks, mutual rooms, introductions and lookalike details off lock screens and notifications, make zero third-party requests, and recheck expiry, blocks, revoked Signet access and decision-maker authority at action time.
+
 ## 0.6.262 (20 December 2026)
 
 - Keep receiving call signals while repairing a silent track. Limit repeated repairs of the same connection and avoid duplicate network monitoring in managed relay calls.

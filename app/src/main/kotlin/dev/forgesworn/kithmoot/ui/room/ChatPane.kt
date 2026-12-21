@@ -196,6 +196,12 @@ fun ChatPane(
     /** False while a room key transition is incomplete or terminal. */
     canSend: Boolean = true,
     sending: Boolean = false,
+    /** Pre-decision lookalike context for a 1:1 DM with a new key before our first sent message. */
+    dmLookalikeContext: dev.forgesworn.kithmoot.ui.PreDecisionContext? = null,
+    /** Pre-decision identity context for ParticipantDetails inspection. */
+    participantIdentityContext: ((participant: String, name: String?, nip05: String?) -> dev.forgesworn.kithmoot.ui.PreDecisionContext)? = null,
+    onMarkIdentityChecked: ((pubkey: String, name: String, nip05: String?) -> Unit)? = null,
+    onForgetIdentityCheck: ((pubkey: String) -> Unit)? = null,
     /** The send has waited a few seconds on the signer to renew this device's access to the room. */
     waitingForSigner: Boolean = false,
     delivery: ComposerDelivery = ComposerDelivery(),
@@ -984,20 +990,50 @@ fun ChatPane(
                 val who = if (mineToo) "yourself" else target.original.name?.takeIf { it.isNotBlank() } ?: nameIn(target.original.participant) ?: NAMELESS
                 ReplyingBar("Replying to $who", quoteSnippet(target.shown).ifEmpty { target.shown.body }, onCancel = { answer(null) })
             }
-            ChatComposerRow(draft, inputFocus.requester, canSend, sending, canAddFile, canPost,
-                onEdit = ::replaceDraft, onAddFile = { mediaOpen = !mediaOpen },
-                onCreatePoll = if (onPoll == null) null else ({
-                    inputFocus.leaveField()
-                    creatingPoll = true
-                }),
-                canCreatePoll = mayPostPoll && !sending,
-                onEmoji = {
-                    inputFocus.leaveField()
-                    artworkStartTab = ArtworkTab.EMOJI
-                    emojiOpen = !emojiOpen
-                },
-                onSend = ::send,
-            )
+        var dmLookalikeConfirmed by remember(selfParticipant, dmLookalikeContext?.provedPubkey) { mutableStateOf(false) }
+        var inspectingDmLookalike by remember(selfParticipant, dmLookalikeContext?.provedPubkey) { mutableStateOf<Boolean?>(null) }
+        val sentAnyBySelf = messages.any { it.participant.equals(selfParticipant, ignoreCase = true) }
+        val activeDmLookalike = dmLookalikeContext?.takeIf {
+            !sentAnyBySelf && (it.requiresConfirmation || it.lookalike.status == dev.forgesworn.kithmoot.protocol.LookalikeStatus.WARNING)
+        }
+        fun sendWithLookalikeGuard() {
+            if (activeDmLookalike?.requiresConfirmation == true && !dmLookalikeConfirmed) {
+                inspectingDmLookalike = true
+                return
+            }
+            send()
+        }
+        activeDmLookalike?.let { ctx ->
+            dev.forgesworn.kithmoot.ui.NewKeyLookalikeBanner(ctx, onInspect = { inspectingDmLookalike = false })
+        }
+        inspectingDmLookalike?.let { confirming ->
+            val ctx = activeDmLookalike
+            if (ctx != null) {
+                dev.forgesworn.kithmoot.ui.IdentityInspectDialog(
+                    context = ctx,
+                    title = "Check identity before sending",
+                    onDismiss = { inspectingDmLookalike = null },
+                    onMarkChecked = onMarkIdentityChecked?.let { mark -> { pk, label -> mark(pk, label, null) } },
+                    onForgetCheck = onForgetIdentityCheck,
+                    proceedLabel = if (confirming) "Send anyway" else null,
+                    onProceed = if (confirming) ({ dmLookalikeConfirmed = true; send() }) else null,
+                )
+            } else inspectingDmLookalike = null
+        }
+        ChatComposerRow(draft, inputFocus.requester, canSend, sending, canAddFile, canPost,
+            onEdit = ::replaceDraft, onAddFile = { mediaOpen = !mediaOpen },
+            onCreatePoll = if (onPoll == null) null else ({
+                inputFocus.leaveField()
+                creatingPoll = true
+            }),
+            canCreatePoll = mayPostPoll && !sending,
+            onEmoji = {
+                inputFocus.leaveField()
+                artworkStartTab = ArtworkTab.EMOJI
+                emojiOpen = !emojiOpen
+            },
+            onSend = ::sendWithLookalikeGuard,
+        )
         }
         // Kept messages release the composer at once; only an upload or a wait for a relay lasts long enough to explain.
         var slowSend by remember { mutableStateOf(false) }
@@ -1047,10 +1083,18 @@ fun ChatPane(
         } else LaunchedEffect(selection) { expandedImage = null }
     }
     profileTarget?.let { target ->
-        ParticipantDetails(target.participant, target.name, if (profilesEnabled) profiles[target.participant] else null,
+        val peerProfile = if (profilesEnabled) profiles[target.participant] else null
+        ParticipantDetails(
+            target.participant,
+            target.name,
+            peerProfile,
             onClose = { profileTarget = null },
             onMessage = if (target.participant in privateConversationPeers) ({ profileTarget = null; onMessagePrivately(target.participant) }) else null,
-            onInvite = if (target.participant in roomInvitePeers) ({ profileTarget = null; onInviteToRoom(target.participant) }) else null)
+            onInvite = if (target.participant in roomInvitePeers) ({ profileTarget = null; onInviteToRoom(target.participant) }) else null,
+            identityContext = participantIdentityContext?.invoke(target.participant, target.name, peerProfile?.nip05),
+            onMarkChecked = onMarkIdentityChecked,
+            onForgetCheck = onForgetIdentityCheck,
+        )
     }
     if (privacyOpen) AlertDialog(onDismissRequest = { privacyOpen = false }, title = { Text("Message privacy") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

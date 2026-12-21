@@ -18,6 +18,31 @@ import dev.forgesworn.kithmoot.R
  * own. The lock screen sees only that somebody wants to join a room. Tapping
  * opens the room, where its keeper lists the request.
  */
+internal data class KnockNoticeCopy(
+    val publicTitle: String,
+    val publicBody: String,
+    val privateTitle: String,
+    val privateBody: String,
+)
+
+/**
+ * Lock-screen-safe copy for join-request notifications.
+ *
+ * Neither the lock-screen public copy nor the unlocked notification includes
+ * identity checks, mutual rooms, prior interactions, introductions, NIP-05
+ * addresses or lookalike details.
+ */
+internal fun knockNoticeCopy(roomLabel: String, @Suppress("UNUSED_PARAMETER") who: String, waiting: Int): KnockNoticeCopy {
+    val cleanRoom = dev.forgesworn.kithmoot.protocol.DisplayName.sanitise(roomLabel)?.ifBlank { null } ?: "a room"
+    val privateTitle = if (waiting > 1) "$waiting people want to join" else "Join request"
+    return KnockNoticeCopy(
+        publicTitle = "KithMoot",
+        publicBody = "Somebody wants to join a room",
+        privateTitle = privateTitle,
+        privateBody = "Asking to join $cleanRoom. Open KithMoot to review.",
+    )
+}
+
 object KnockNotices {
     const val ID = 4613
 
@@ -32,12 +57,12 @@ object KnockNotices {
             .putExtra(ChatNotifications.ROOM, roomId)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val open = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val copy = knockNoticeCopy(roomLabel, who, waiting)
         val public = NotificationCompat.Builder(context, ChatNotifications.CHANNEL).setSmallIcon(R.drawable.ic_chat_notice)
-            .setContentTitle("KithMoot").setContentText("Somebody wants to join a room").build()
-        val title = if (waiting > 1) "$waiting people want to join" else "$who wants to join"
+            .setContentTitle(copy.publicTitle).setContentText(copy.publicBody).build()
         val notice = NotificationCompat.Builder(context, ChatNotifications.CHANNEL).setSmallIcon(R.drawable.ic_chat_notice)
-            .setContentTitle(title)
-            .setContentText("Asking to join $roomLabel. Open it to let them in.")
+            .setContentTitle(copy.privateTitle)
+            .setContentText(copy.privateBody)
             .setContentIntent(open)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(public)

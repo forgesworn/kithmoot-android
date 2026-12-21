@@ -1,0 +1,443 @@
+{
+  "version": 1,
+  "description": "Cross-client local lookalike and changed-key identity safety vectors shared between kithmoot and kithmoot-android.",
+  "normalisation": [
+    {
+      "id": "plain-trim",
+      "raw": "  Ada  ",
+      "stripped": "Ada",
+      "folded": "ada",
+      "skeleton": "ada",
+      "hasInvisibleOrBidi": false,
+      "invisibleCodePoints": []
+    },
+    {
+      "id": "zwsp-inside-name",
+      "raw": "A\u200bda",
+      "stripped": "Ada",
+      "folded": "ada",
+      "skeleton": "ada",
+      "hasInvisibleOrBidi": true,
+      "invisibleCodePoints": ["U+200B"]
+    },
+    {
+      "id": "bidi-rlo-override",
+      "raw": "Ada\u202e",
+      "stripped": "Ada",
+      "folded": "ada",
+      "skeleton": "ada",
+      "hasInvisibleOrBidi": true,
+      "invisibleCodePoints": ["U+202E"]
+    },
+    {
+      "id": "multiple-invisible-and-bidi",
+      "raw": "\u2066A\u00add\u200ca\u2069",
+      "stripped": "Ada",
+      "folded": "ada",
+      "skeleton": "ada",
+      "hasInvisibleOrBidi": true,
+      "invisibleCodePoints": ["U+2066", "U+00AD", "U+200C", "U+2069"]
+    },
+    {
+      "id": "cyrillic-homoglyphs",
+      "raw": "\u0410d\u0430",
+      "stripped": "\u0410d\u0430",
+      "folded": "\u0430d\u0430",
+      "skeleton": "ada",
+      "hasInvisibleOrBidi": false,
+      "invisibleCodePoints": []
+    },
+    {
+      "id": "greek-homoglyphs",
+      "raw": "R\u03bfwan",
+      "stripped": "R\u03bfwan",
+      "folded": "r\u03bfwan",
+      "skeleton": "rowan",
+      "hasInvisibleOrBidi": false,
+      "invisibleCodePoints": []
+    },
+    {
+      "id": "digit-confusable-l",
+      "raw": "A1ice",
+      "stripped": "A1ice",
+      "folded": "a1ice",
+      "skeleton": "alice",
+      "hasInvisibleOrBidi": false,
+      "invisibleCodePoints": []
+    },
+    {
+      "id": "digit-confusable-zero",
+      "raw": "R0wan",
+      "stripped": "R0wan",
+      "folded": "r0wan",
+      "skeleton": "rowan",
+      "hasInvisibleOrBidi": false,
+      "invisibleCodePoints": []
+    },
+    {
+      "id": "mid-word-capital-i",
+      "raw": "AIice",
+      "stripped": "AIice",
+      "folded": "aiice",
+      "skeleton": "alice",
+      "hasInvisibleOrBidi": false,
+      "invisibleCodePoints": []
+    },
+    {
+      "id": "all-caps-preserves-i",
+      "raw": "ALICE",
+      "stripped": "ALICE",
+      "folded": "alice",
+      "skeleton": "alice",
+      "hasInvisibleOrBidi": false,
+      "invisibleCodePoints": []
+    },
+    {
+      "id": "initial-capital-i-preserved",
+      "raw": "Ian",
+      "stripped": "Ian",
+      "folded": "ian",
+      "skeleton": "ian",
+      "hasInvisibleOrBidi": false,
+      "invisibleCodePoints": []
+    },
+    {
+      "id": "rn-digraph",
+      "raw": "rnarie",
+      "stripped": "rnarie",
+      "folded": "rnarie",
+      "skeleton": "marie",
+      "hasInvisibleOrBidi": false,
+      "invisibleCodePoints": []
+    },
+    {
+      "id": "vv-digraph",
+      "raw": "vvren",
+      "stripped": "vvren",
+      "folded": "vvren",
+      "skeleton": "wren",
+      "hasInvisibleOrBidi": false,
+      "invisibleCodePoints": []
+    },
+    {
+      "id": "fullwidth-latin",
+      "raw": "\uff21\uff44\uff41",
+      "stripped": "\uff21\uff44\uff41",
+      "folded": "ada",
+      "skeleton": "ada",
+      "hasInvisibleOrBidi": false,
+      "invisibleCodePoints": []
+    },
+    {
+      "id": "diacritic-folded",
+      "raw": "R\u00f6wan",
+      "stripped": "R\u00f6wan",
+      "folded": "rowan",
+      "skeleton": "rowan",
+      "hasInvisibleOrBidi": false,
+      "invisibleCodePoints": []
+    },
+    {
+      "id": "dotless-i",
+      "raw": "Al\u0131ce",
+      "stripped": "Al\u0131ce",
+      "folded": "al\u0131ce",
+      "skeleton": "alice",
+      "hasInvisibleOrBidi": false,
+      "invisibleCodePoints": []
+    }
+  ],
+  "assessments": [
+    {
+      "id": "exact-name-on-new-key-checked",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Ada", "source": "verified", "checked": true, "checkedAt": 1700000000 }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Ada" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "name", "reason": "exact-name", "changedCheckedKey": true }
+      ]
+    },
+    {
+      "id": "exact-name-unsigned-guest",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Ada", "source": "verified", "checked": true, "checkedAt": 1700000000 }
+      ],
+      "candidate": { "name": "  ADA  " },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "name", "reason": "exact-name", "changedCheckedKey": true }
+      ]
+    },
+    {
+      "id": "invisible-mark-name-on-new-key",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Ada", "source": "signet", "checked": true, "checkedAt": 1700000100 }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "A\u200bda" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "name", "reason": "invisible-marks", "changedCheckedKey": true }
+      ]
+    },
+    {
+      "id": "bidi-override-name-on-new-key",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Rowan", "source": "card", "checked": false }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Rowan\u202e" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "name", "reason": "invisible-marks", "changedCheckedKey": false }
+      ]
+    },
+    {
+      "id": "cyrillic-confusable-name",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "source": "verified", "checked": true, "checkedAt": 1700000000 }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "\u0410lice" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "name", "reason": "confusable-characters", "changedCheckedKey": true }
+      ]
+    },
+    {
+      "id": "digit-1-confusable-name",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "source": "verified", "checked": true, "checkedAt": 1700000000 }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "A1ice" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "name", "reason": "confusable-characters", "changedCheckedKey": true }
+      ]
+    },
+    {
+      "id": "capital-i-confusable-name",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "source": "signet", "checked": false }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "AIice" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "name", "reason": "confusable-characters", "changedCheckedKey": false }
+      ]
+    },
+    {
+      "id": "rn-digraph-confusable-name",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Marie", "source": "follow", "checked": false }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "rnarie" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "name", "reason": "confusable-characters", "changedCheckedKey": false }
+      ]
+    },
+    {
+      "id": "separator-variant-confusable-name",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Ada Lovelace", "source": "signet", "checked": true, "checkedAt": 1700000200 }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "ada_lovelace" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "name", "reason": "confusable-characters", "changedCheckedKey": true }
+      ]
+    },
+    {
+      "id": "small-spelling-substitution",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "source": "verified", "checked": true, "checkedAt": 1700000000 }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Alise" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "name", "reason": "similar-spelling", "changedCheckedKey": true }
+      ]
+    },
+    {
+      "id": "small-spelling-transposition",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Rowan", "source": "card", "checked": false }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Roawn" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "name", "reason": "similar-spelling", "changedCheckedKey": false }
+      ]
+    },
+    {
+      "id": "short-name-suffix-digit",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Ada", "source": "signet", "checked": false }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Ada2" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "name", "reason": "similar-spelling", "changedCheckedKey": false }
+      ]
+    },
+    {
+      "id": "short-distinct-names-do-not-false-positive",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Sam", "source": "verified", "checked": true, "checkedAt": 1700000000 },
+        { "pubkey": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "name": "Ian", "source": "signet", "checked": false }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Pam" },
+      "expectedStatus": "none",
+      "expectedMatches": []
+    },
+    {
+      "id": "capital-l-vs-capital-i-do-not-false-positive",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Ian", "source": "verified", "checked": true, "checkedAt": 1700000000 }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Lan" },
+      "expectedStatus": "none",
+      "expectedMatches": []
+    },
+    {
+      "id": "lowercase-l-vs-capital-i-warns",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Ian", "source": "verified", "checked": true, "checkedAt": 1700000000 }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "lan" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "name", "reason": "confusable-characters", "changedCheckedKey": true }
+      ]
+    },
+    {
+      "id": "exact-nip05-on-new-key",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "nip05": "alice@example.com", "source": "verified", "checked": true, "checkedAt": 1700000000 }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Different", "nip05": "ALICE@EXAMPLE.COM" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "nip05", "reason": "exact-nip05", "changedCheckedKey": true }
+      ]
+    },
+    {
+      "id": "confusable-nip05-domain",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "nip05": "alice@home.example", "source": "signet", "checked": true, "checkedAt": 1700000000 }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Someone", "nip05": "alice@horne.example" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "nip05", "reason": "confusable-nip05", "changedCheckedKey": true }
+      ]
+    },
+    {
+      "id": "invisible-mark-in-nip05",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "nip05": "alice@example.com", "source": "card", "checked": false }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Someone", "nip05": "alice\u200b@example.com" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "nip05", "reason": "invisible-marks", "changedCheckedKey": false }
+      ]
+    },
+    {
+      "id": "similar-nip05-local-part",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "nip05": "alice@example.com", "source": "follow", "checked": false }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Unrelated", "nip05": "alise@example.com" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "nip05", "reason": "similar-nip05", "changedCheckedKey": false }
+      ]
+    },
+    {
+      "id": "similar-nip05-domain-typo",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "nip05": "alice@studio.example", "source": "verified", "checked": true, "checkedAt": 1700000000 }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Unrelated", "nip05": "alice@studoi.example" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "nip05", "reason": "similar-nip05", "changedCheckedKey": true }
+      ]
+    },
+    {
+      "id": "same-local-unrelated-domain-no-warning",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "nip05": "alice@example.com", "source": "verified", "checked": true, "checkedAt": 1700000000 }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Unrelated", "nip05": "alice@other-host.example" },
+      "expectedStatus": "none",
+      "expectedMatches": []
+    },
+    {
+      "id": "two-genuine-namesakes-first-key-known",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Sam", "source": "verified", "checked": true, "checkedAt": 1700000000 },
+        { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Sam", "source": "signet", "checked": true, "checkedAt": 1700000100 }
+      ],
+      "candidate": { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Sam" },
+      "expectedStatus": "known",
+      "expectedMatches": []
+    },
+    {
+      "id": "two-genuine-namesakes-second-key-known",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Sam", "source": "verified", "checked": true, "checkedAt": 1700000000 },
+        { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Sam", "source": "signet", "checked": true, "checkedAt": 1700000100 }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Sam" },
+      "expectedStatus": "known",
+      "expectedMatches": []
+    },
+    {
+      "id": "two-genuine-namesakes-third-unknown-key-warns-both",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Sam", "source": "verified", "checked": true, "checkedAt": 1700000000 },
+        { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Sam", "source": "signet", "checked": true, "checkedAt": 1700000100 }
+      ],
+      "candidate": { "pubkey": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "name": "Sam" },
+      "expectedStatus": "warning",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "name", "reason": "exact-name", "changedCheckedKey": true },
+        { "contactPubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "field": "name", "reason": "exact-name", "changedCheckedKey": true }
+      ]
+    },
+    {
+      "id": "known-key-with-new-name",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Ada", "source": "verified", "checked": true, "checkedAt": 1700000000 }
+      ],
+      "candidate": { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Ada Lovelace" },
+      "expectedStatus": "known-renamed",
+      "expectedPreviousName": "Ada",
+      "expectedMatches": []
+    },
+    {
+      "id": "known-key-renamed-to-other-known-contact",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Ada", "source": "verified", "checked": true, "checkedAt": 1700000000 },
+        { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Bob", "source": "signet", "checked": false }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Ada" },
+      "expectedStatus": "known-renamed",
+      "expectedPreviousName": "Bob",
+      "expectedMatches": [
+        { "contactPubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "field": "name", "reason": "exact-name", "changedCheckedKey": true }
+      ]
+    },
+    {
+      "id": "empty-name-never-warns",
+      "contacts": [
+        { "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "", "source": "verified", "checked": true, "checkedAt": 1700000000 }
+      ],
+      "candidate": { "pubkey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "   " },
+      "expectedStatus": "none",
+      "expectedMatches": []
+    }
+  ]
+}

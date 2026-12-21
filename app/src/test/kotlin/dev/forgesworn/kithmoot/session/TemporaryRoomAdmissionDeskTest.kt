@@ -250,4 +250,35 @@ class TemporaryRoomAdmissionDeskTest {
             f.job.cancel(); runCurrent()
         }
     }
+
+    @Test fun `blocking a queued requester after arrival prevents admission at decision time`() = runTest {
+        val blocked = mutableSetOf<String>()
+        val transport = Transport()
+        val host = createRoomInvitation()
+        val roomSecret = ByteArray(32) { 9 }
+        val clock = 1_800_000_000L
+        var accepted = 0
+        val desk = TemporaryRoomAdmissionDesk(
+            backgroundScope, transport, host, roomSecret, { 0 }, { true },
+            onGrantAccepted = { accepted++ }, now = { clock }, blocked = { it in blocked },
+        )
+        val job = desk.start()
+        val account = ByteArray(32) { 3 }
+        val device = ByteArray(32) { 4 }
+        val accountPubkey = Schnorr.publicKeyHex(account)
+        val req = encodeInvitationRequest(
+            host.invitation, device, clock, name = "Rowan", participant = accountPubkey,
+            accountProof = encodeInvitationAccountProof(host.invitation, Schnorr.publicKeyHex(device), account, clock),
+        )
+        transport.incoming.emit(req); runCurrent()
+        assertEquals(1, desk.pending.value.size)
+
+        // Blocked before decision is acted on.
+        blocked.add(accountPubkey)
+        desk.admit(req.id); runCurrent()
+        assertTrue(transport.offers.isEmpty())
+        assertEquals(0, accepted)
+        assertTrue(desk.pending.value.isEmpty())
+        job.cancel(); runCurrent()
+    }
 }
