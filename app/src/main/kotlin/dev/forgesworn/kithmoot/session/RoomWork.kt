@@ -611,7 +611,10 @@ class RoomWork(
     /** Keeper, send this device's storage grants again: `{"op":"storage-grant?"}`.
      *  The asker is this message's own device, so it names nothing. The caller rate-limits. */
     suspend fun askForStorageGrants():Boolean {
-        if (closed || knownRoomStorage?.nodes.isNullOrEmpty()) return false
+        if (closed) return false
+        // Ordinary rooms can request grants before the signed list arrives.
+        // A new node room keeps files off until an owner explicitly opts in.
+        if (nodeRoom != null && nodeRoom.existing == null && knownRoomStorage?.nodes.isNullOrEmpty()) return false
         val event=encodeChatEvent("{\"op\":\"storage-grant?\"}",identity.participant,identity.credential,trafficRoomId,trafficRoomKey,identity.deviceSecretKey,now(),channel="control",credentialRoomId=roomId,roomEnds=signingEnd())
         return runCatching{transport.publishConfirmed(event)}.getOrDefault(false)
     }
