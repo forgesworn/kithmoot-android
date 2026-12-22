@@ -149,7 +149,9 @@ class NativeReplacementRestartTest {
                 }
                 NativeHostFixture.await("retirement device is durably qualified") {
                     link.events.any { decodeEpochGrant(it, room.roomId, binding.authority, key, ask.id,
-                        System.currentTimeMillis() / 1000) is EpochGrant.Current }
+                        System.currentTimeMillis() / 1000,
+                        sealSks = if (key.contentEquals(member.deviceSecretKey)) member.sealKeys else emptyList(),
+                        pqSealKeys = if (key.contentEquals(member.deviceSecretKey)) member.pqSealKeys else emptyList()) is EpochGrant.Current }
                 }
             }
             peer = RoomSession(room, member, peerMesh, scope, authority = binding.authority,

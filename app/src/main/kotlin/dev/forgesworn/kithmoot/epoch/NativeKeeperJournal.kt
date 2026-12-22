@@ -513,7 +513,7 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         usable(); val at = time()
         if (!allowed() || !binding.permits(lane) || data.pending != null || !answerPhase(kind) || ended(at) ||
             requestEvent.kind != kind) return null
-        if (keeperBytes(requestEvent) > 4096 || !reserve(at, null, 0, false)) return null
+        if (keeperBytes(requestEvent) > MAX_REQUEST_BYTES || !reserve(at, null, 0, false)) return null
         val kept = data.answers.filter { requestDeadline(it.request) > at }
         val previous = kept.firstOrNull { it.request.id == requestEvent.id }
         if (previous?.request?.kind == KIND_INVITATION_REQUEST && previous.generation != data.invitation.generation) return null
@@ -1158,7 +1158,7 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         val spent = data.spends.filter { at - it.at <= window(it.lane) }
         if (spent.size >= MAX_SPENDS || lane == null && !fresh && spent.count { it.lane == null && !it.fresh } >= 64 ||
             fresh && spent.count { it.fresh && at - it.at <= 60 } >= 16 ||
-            lane != null && debt(lane, at) + bytes > if (lane == RekeyLane.NEARBY) 16 * 1024 else 64 * 1024) return false
+            lane != null && debt(lane, at) + bytes > if (lane == RekeyLane.NEARBY) NEARBY_BUDGET_BYTES else INTERNET_BUDGET_BYTES) return false
         require(bytes in 0..MAX_EVENT_BYTES)
         save(next.copy(high = at, spends = spent + Spend(at, lane, bytes, fresh))); return true
     }
@@ -1520,7 +1520,7 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         pending?.let(::validatePending)
         require(phase != KeeperPhase.CLOSED || pending != null || epoch > 0)
         require(spends.count { it.lane == null && !it.fresh && high - it.at <= 60 } <= 64 && spends.count { it.fresh && high - it.at <= 60 } <= 16)
-        for (lane in RekeyLane.entries) require(debt(lane, high) <= if (lane == RekeyLane.NEARBY) 16 * 1024 else 64 * 1024)
+        for (lane in RekeyLane.entries) require(debt(lane, high) <= if (lane == RekeyLane.NEARBY) NEARBY_BUDGET_BYTES else INTERNET_BUDGET_BYTES)
     }
     private fun validateRetirement(kept: Retirement) {
         val value = kept.event
@@ -1651,6 +1651,9 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
     companion object {
         const val MAX_FILE_BYTES = 2 * 1024 * 1024
         const val MAX_EVENT_BYTES = 16 * 1024
+        internal const val NEARBY_BUDGET_BYTES = 48 * 1024
+        internal const val INTERNET_BUDGET_BYTES = 64 * 1024
+        private const val MAX_REQUEST_BYTES = 6144
         private const val MAX_MEMBERS = 128
         private const val MAX_ANSWERS = 128
         private const val MAX_SPENDS = 256
