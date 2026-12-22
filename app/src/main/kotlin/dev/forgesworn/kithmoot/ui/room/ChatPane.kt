@@ -217,6 +217,10 @@ fun ChatPane(
     notes: List<dev.forgesworn.kithmoot.ui.RoomNote> = emptyList(),
     /** Participants who say they are agents: their name carries an outlined "Agent" label. */
     agentParticipants: Set<String> = emptySet(),
+    /** Present room participants, used for local pre-Send agent attachment guidance (G9). */
+    participants: List<Participant> = emptyList(),
+    /** Active room disappearing-message timer in seconds (0 = off). */
+    disappearingSeconds: Long = 0L,
     targetMessage: dev.forgesworn.kithmoot.session.MessageRef? = null,
     targetRequest: Int = 0,
     onClearTarget: () -> Unit = {},
@@ -496,8 +500,9 @@ fun ChatPane(
     var choosingFiles by rememberSaveable { mutableStateOf(false) }
     fun send() {
         val editing = editingTarget
+        val hasStagedMedia = attachments.isNotEmpty() || files.voiceStaged || artwork.isNotEmpty()
         if (editing != null && onEditMessage != null) {
-            if (!canSend || sending || mediaBusy) return
+            if (!canSubmitComposer(canSend, sending, mediaBusy, privateCodeWarning, editing = true, replyReady = true, draftText = currentDraft().text, hasStagedMedia = false)) return
             val submitted = currentDraft().text
             if (submitted.isBlank()) return
             if (privateCodeWarning || PrivateGroupTransfer.inRoomText(submitted)) {
@@ -518,7 +523,7 @@ fun ChatPane(
             }
             return
         }
-        if (canSend && !sending && !mediaBusy && (draft.text.isNotBlank() || attachments.isNotEmpty() || files.voiceStaged || artwork.isNotEmpty())) {
+        if (canSubmitComposer(canSend, sending, mediaBusy, privateCodeWarning, editing = false, replyReady = replyKey == null || replyTarget != null, draftText = draft.text, hasStagedMedia = hasStagedMedia)) {
             val submitted = currentDraft().text
             if (privateCodeWarning || PrivateGroupTransfer.inRoomText(submitted)) {
                 privateCodeWarning = true
@@ -971,14 +976,65 @@ fun ChatPane(
             }
         }
         if (!compactArtworkSearch) {
+            if (disappearingSeconds > 0L) {
+                Text(
+                    dev.forgesworn.kithmoot.protocol.disappearingRoomNotice(disappearingSeconds),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                )
+            }
+            val stagedInfo = remember(attachments, files.waiting) {
+                attachments.map { dev.forgesworn.kithmoot.protocol.StagedFileInfo(it.name ?: "Encrypted file", it.type, it.size) } +
+                    files.waiting.map { dev.forgesworn.kithmoot.protocol.StagedFileInfo(it.name) }
+            }
+            if (stagedInfo.isNotEmpty() && participants.any { it.agent }) {
+                val inputLower = draft.text.lowercase()
+                val agentSubjects = participants.filter { it.agent }.map { p ->
+                    val label = p.devices.mapNotNull { it.name }.firstOrNull()
+                    dev.forgesworn.kithmoot.protocol.RoomAgentCapabilitySubject(
+                        participant = p.participant,
+                        name = label,
+                        present = true,
+                        targeted = !label.isNullOrBlank() && inputLower.contains("@${label.lowercase()}"),
+                        capabilities = p.fileCapabilities,
+                    )
+                }
+                val humanCount = participants.count { !it.agent && !it.participant.equals(selfParticipant, ignoreCase = true) }
+                val guidance = dev.forgesworn.kithmoot.protocol.assessStagedFilesForAgents(
+                    files = stagedInfo,
+                    agents = agentSubjects,
+                    nowSeconds = System.currentTimeMillis() / 1000L,
+                    humanRecipientCount = humanCount,
+                )
+                if (guidance.lines.isNotEmpty()) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                        guidance.lines.forEach { line ->
+                            Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        guidance.memberNotice?.let { notice ->
+                            Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
             val canAddFile = canSend && !torOnly && internetAllowed
             if (replyKey != null && replyTarget == null) ReplyingBar("Reply target unavailable", "Wait for history or cancel this reply.", onCancel = { answer(null) })
             if (privateCodeWarning) {
                 Text("Private group codes cannot be posted here. Open Private invitations or edit your message.",
                     color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 12.dp))
             }
-            val canPost = canSend && !privateCodeWarning && (editingTarget != null || replyKey == null || replyTarget != null) &&
-                (draft.text.isNotBlank() || (editingTarget == null && (attachments.isNotEmpty() || files.voiceStaged || artwork.isNotEmpty()))) && !sending && !mediaBusy
+            val hasStagedMedia = editingTarget == null && (attachments.isNotEmpty() || files.voiceStaged || artwork.isNotEmpty())
+            val canPost = canSubmitComposer(
+                canSend = canSend,
+                sending = sending,
+                mediaBusy = mediaBusy,
+                privateCodeWarning = privateCodeWarning,
+                editing = editingTarget != null,
+                replyReady = replyKey == null || replyTarget != null,
+                draftText = draft.text,
+                hasStagedMedia = hasStagedMedia,
+            )
             editingTarget?.let { target ->
                 ReplyingBar("Editing your message", quoteSnippet(target.shown).ifEmpty { target.shown.body }, onCancel = {
                     cancelEditing()
@@ -1592,4 +1648,26 @@ internal fun ReplyingBar(title: String, words: String, onCancel: () -> Unit) {
         }
         TextButton(onClick = onCancel, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Stop replying" }) { Text("Cancel") }
     }
+}
+
+/**
+ * Pure composer-submission rule: an in-flight media upload (`mediaBusy`) gates
+ * sending additional staged media, but never blocks plain-text messages or edits.
+ */
+internal fun canSubmitComposer(
+    canSend: Boolean,
+    sending: Boolean,
+    mediaBusy: Boolean,
+    privateCodeWarning: Boolean,
+    editing: Boolean,
+    replyReady: Boolean,
+    draftText: String,
+    hasStagedMedia: Boolean,
+): Boolean {
+    if (!canSend || sending || privateCodeWarning) return false
+    if (editing) return draftText.isNotBlank()
+    if (!replyReady) return false
+    val hasContent = draftText.isNotBlank() || hasStagedMedia
+    if (!hasContent) return false
+    return !hasStagedMedia || !mediaBusy
 }

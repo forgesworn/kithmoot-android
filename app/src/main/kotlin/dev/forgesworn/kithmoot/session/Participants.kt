@@ -57,6 +57,10 @@ data class Participant(
      */
     val agent: Boolean = devices.any { it.agent }
 
+    /** Freshest self-declared agent file-processing capabilities across this participant's devices (G9). */
+    val fileCapabilities: dev.forgesworn.kithmoot.protocol.AgentFileCapabilities? =
+        if (!agent) null else devices.mapNotNull { it.fileCapabilities }.maxByOrNull { it.updatedAt }
+
     /**
      * The call this person is on, if any, and which of their devices are on it.
      *

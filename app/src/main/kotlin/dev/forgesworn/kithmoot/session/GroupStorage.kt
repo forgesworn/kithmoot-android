@@ -77,6 +77,22 @@ enum class GroupStorageReason(val words: String) {
     val final: Boolean get() = this == CLOCK || this == LOCKED_OUT || this == NODE_OPEN
 }
 
+/** Honest client-facing status for delegated room storage keepers (never falls back to public servers). */
+fun delegatedKeeperClientStatus(
+    keeperReachable: Boolean,
+    hasValidExistingGrant: Boolean,
+    delegationActive: Boolean,
+    revoked: Boolean,
+    ownerName: String? = null,
+): dev.forgesworn.kithmoot.protocol.DelegatedKeeperStatus =
+    dev.forgesworn.kithmoot.protocol.describeDelegatedKeeperStatus(
+        keeperReachable = keeperReachable,
+        hasValidExistingGrant = hasValidExistingGrant,
+        delegationActive = delegationActive,
+        revoked = revoked,
+        ownerName = ownerName,
+    )
+
 sealed interface GroupUploadResult {
     /** `url` is always `<base>/<sha256>`, built here from the base uploaded to; the node's descriptor is only checked. */
     data class Stored(val url: String, val base: String, val server: String, val size: Long) : GroupUploadResult

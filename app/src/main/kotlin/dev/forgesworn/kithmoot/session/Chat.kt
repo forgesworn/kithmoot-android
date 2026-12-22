@@ -134,6 +134,8 @@ data class ChatMessage(
     /** One part of a change to the room's own board, in the board channel only. Not conversation: see RoomBoardPart.kt. */
     val board: BoardPart? = null,
     val poll: ChatPoll? = null,
+    /** Unix second when this message expires under the room's signed disappearing-message timer. */
+    val disappearsAt: Long? = null,
 )
 
 /** NIP-40 Unix seconds, matching the web reader. Only an absent tag means
@@ -202,8 +204,17 @@ fun encodeChatEvent(
     roomLogo: RoomLogoPayload? = null,
     board: BoardPart? = null,
     poll: ChatPoll? = null,
+    disappearsAt: Long? = null,
 ): NostrEvent {
     require(sentAtMs == null || Math.floorDiv(sentAtMs, 1000L) == sentAt) { "sentAtMs must fall within sentAt's second" }
+    if (disappearsAt != null) {
+        val reserved = setOf("control", "assignments", "board", "boards", "minutes", "agents", "transcript")
+        require(channel == null || channel.trim().lowercase() !in reserved) { "The room timer applies only to conversation" }
+        require(disappearsAt > sentAt && disappearsAt - sentAt <= 2_592_000L) { "Invalid disappearing message deadline" }
+        require(artwork.isEmpty() && roomLogo == null && invite == null && poll == null && board == null && assignment == null) {
+            "Unsupported content in a disappearing message"
+        }
+    }
     if (poll != null) {
         require(channel == null && parseChatPoll(poll.toJson()) == poll && body == chatPollFallback(poll)) {
             "Invalid room poll message"
@@ -260,12 +271,14 @@ fun encodeChatEvent(
         roomLogo?.let { put("roomLogo", it.image?.toJson() ?: JsonNull) }
         board?.let { put("board", it.toJson()) }
         poll?.let { put("poll", it.toJson()) }
+        disappearsAt?.let { put("disappearsAt", it) }
     }
+    val effectiveExpiration = listOfNotNull(disappearsAt, roomEnds).minOrNull()
     return Events.sign(
         secretKey = deviceSecretKey,
         kind = KIND_CHAT,
         createdAt = sentAt,
-        tags = withRoomExpiration(listOf(listOf("d", address.id)), roomEnds),
+        tags = withRoomExpiration(listOf(listOf("d", address.id)), effectiveExpiration),
         content = Nip44.encrypt(plaintext.toString(), address.key, nonce),
         auxRand = auxRand,
     )
@@ -427,6 +440,7 @@ fun decodeChatEvent(
     policy: RoomPolicy? = null,
     channel: String? = null,
     credentialRoomId: String = roomId,
+    messageTimers: dev.forgesworn.kithmoot.protocol.RoomMessageTimers? = null,
 ): ChatMessage? = try {
     val address = deriveChatChannel(roomId,roomKey,channel)
     when {
@@ -438,9 +452,12 @@ fun decodeChatEvent(
             val outer = Json.parseToJsonElement(Nip44.decrypt(event.content, address.key)).jsonObject
             val envelope2 = openChatEnvelope2(outer)
             val json = if (envelope2 != null) Json.parseToJsonElement(envelope2.body).jsonObject else outer
-            // Until history and notifications enforce per-message expiry, refuse even live
-            // timed bodies. Raw ownership checks still need the envelope for deletion.
-            require("disappearsAt" !in json)
+            val disappearsAt = if ("disappearsAt" in json) {
+                val prim = json["disappearsAt"] as? JsonPrimitive
+                val value = prim?.takeIf { !it.isString }?.content?.toLongOrNull()
+                require(value != null)
+                value
+            } else null
             // This is a boundary: `participant` is a free-text JSON field
             // with nothing forcing lower case. Canonicalise it here, once,
             // same as `decodeRosterEvent` - see `normaliseHex`.
@@ -480,7 +497,20 @@ fun decodeChatEvent(
             val retracts = json["retracts"]?.let { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: "" }
             val mentionsRaw = json["mentions"]
             val mentions = (mentionsRaw as? kotlinx.serialization.json.JsonArray)?.let(::normaliseMentions)?.takeIf { it.isNotEmpty() }
+            val reserved = setOf("control", "assignments", "board", "boards", "minutes", "agents", "transcript")
+            val validDisappearance = disappearsAt == null || (
+                messageTimers != null &&
+                    disappearsAt > sentAt &&
+                    disappearsAt - sentAt <= 2_592_000L &&
+                    sentAt == event.createdAt &&
+                    chatEventDeadline(event) == disappearsAt &&
+                    disappearsAt > now &&
+                    (channel == null || channel.trim().lowercase() !in reserved) &&
+                    artwork.isEmpty() && roomLogo == null && invite == null && poll == null && board == null && assignment == null
+                )
             when {
+                messageTimers != null && !messageTimers.accepts(credentialRoomId, sentAt, disappearsAt) -> null
+                !validDisappearance -> null
                 json.containsKey("poll") && (channel != null || poll == null || body != chatPollFallback(poll)) -> null
                 json.containsKey("roomLogo") && roomLogo == null -> null
                 // A board part outside the board channel, or out of shape, is not one to make the
@@ -534,6 +564,7 @@ fun decodeChatEvent(
                     roomLogo = roomLogo,
                     board = board,
                     poll = poll,
+                    disappearsAt = disappearsAt,
                 )
             }
         }

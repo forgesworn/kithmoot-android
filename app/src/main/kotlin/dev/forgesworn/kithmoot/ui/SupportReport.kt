@@ -20,13 +20,15 @@ internal class SupportReport private constructor(val reference: String, val text
     companion object {
         fun create(symptom: DiagnosticSymptom, findings: List<DiagnosticFinding>,
             online: Boolean? = null, micElsewhere: Boolean? = null, listening: Boolean? = null,
-            peers: List<CallPeerSnapshot> = emptyList()): SupportReport {
+            peers: List<CallPeerSnapshot> = emptyList(),
+            sendSummary: String? = null): SupportReport {
             val ref = Entropy.bytes(6).toHex()
             val version = BuildConfig.VERSION_NAME.takeIf { Regex("[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,6}").matches(it) } ?: "unknown"
             val text = buildString {
                 appendLine("KithMoot report $ref")
                 appendLine("Android $version · ${symptom.name}")
                 findings.take(16).forEach { appendLine("${it.code.name} ${it.outcome.name}") }
+                sendSummary?.takeIf { it.isNotBlank() }?.let { appendLine(it.take(120)) }
                 if (symptom == DiagnosticSymptom.CALL && online != null) {
                     appendLine("signalling=$online micElsewhere=$micElsewhere listening=$listening peers=${peers.size}")
                     peers.take(8).forEachIndexed { index, peer ->

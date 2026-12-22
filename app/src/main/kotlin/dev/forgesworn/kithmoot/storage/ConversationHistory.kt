@@ -30,15 +30,17 @@ internal class ConversationHistory(private val storage: RoomStorage, private val
         return state
     }
 
-    fun load(epoch: Int): SavedConversation = synchronized(binding) {
+    fun load(epoch: Int, now: Long? = null): SavedConversation = synchronized(binding) {
         check(generation == binding.generation)
-        if (cachedEpoch == epoch && cachedRevision == binding.revision) cached?.let { return it }
+        if (now == null && cachedEpoch == epoch && cachedRevision == binding.revision) cached?.let { return it }
         val data = storage.read() ?: return remember(epoch, SavedConversation())
         try {
             val root = Json.parseToJsonElement(data.decodeToString()).jsonObject
             require(root["scope"]?.jsonPrimitive?.content == scope && root["v"]?.jsonPrimitive?.int == 1)
             if (root.getValue("epoch").jsonPrimitive.int != epoch) return remember(epoch, SavedConversation())
-            remember(epoch, SavedConversation(root.getValue("rows").jsonArray.map { decode(it.jsonObject) },
+            val decoded = root.getValue("rows").jsonArray.map { decode(it.jsonObject) }
+            val filtered = if (now != null) decoded.filter { it.disappearsAt == null || it.disappearsAt > now } else decoded
+            remember(epoch, SavedConversation(filtered,
                 parseMessageRef(root["read"]), root["updated"]?.jsonPrimitive?.long, root["checked"]?.jsonPrimitive?.long))
         } finally { data.fill(0) }
     }
@@ -48,7 +50,7 @@ internal class ConversationHistory(private val storage: RoomStorage, private val
         synchronized(binding) {
             if (generation != binding.generation || !current()) return null
             val before = load(epoch)
-            val eligible = additions.filter { it.roomLogo == null && it.board == null && it.assignment == null &&
+            val eligible = additions.filter { it.disappearsAt == null && it.roomLogo == null && it.board == null && it.assignment == null &&
                 (it.isConversation() || it.poll is ChatPoll.Vote || it.replaces != null || it.retracts != null) }
             val rows = (before.messages + eligible).distinctBy { refOf(it) }.sortedWith(compareMessages).takeLast(MAX_ROWS)
             val checked = listOfNotNull(before.checkedAt, checkedAt).maxOrNull()
