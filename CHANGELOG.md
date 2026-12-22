@@ -1,3 +1,9 @@
+## 0.6.266 (22 December 2026)
+
+- Protect ordinary room key delivery, invitations and epoch rekeys against harvest-now, decrypt-later attacks with hybrid FIPS 203 ML-KEM-768 + NIP-44 (`pq1:`) encryption while staying compatible with legacy peers.
+- Bundle the zero-dependency Rust `libforgesworn_ml_kem.so` JNI backend (`arm64-v8a` in release, `arm64-v8a` and `x86_64` in debug, 16 KiB ELF page aligned) with pure-Kotlin ACVP-verified fallback support.
+- Add 0-RTT PQ admission, kind-1466 split rekey shards within relay size limits, and PQ room protection indicators in room details and privacy info.
+
 ## 0.6.265 (22 December 2026)
 
 - Drain residual pre-mute playback buffers on unmute during calls so previously queued audio does not play across mute boundaries.
