@@ -1,3 +1,10 @@
+## 0.6.265 (22 December 2026)
+
+- Drain residual pre-mute playback buffers on unmute during calls so previously queued audio does not play across mute boundaries.
+- Keep plain-text sending and message editing available while media attachments or voice notes transfer, with bounded concurrent transfer queues and redacted send-stage diagnostics.
+- Add disappearing-message timer signing, local expiry purge tracking and zero disk archival for expiring messages (including attachments and voice notes), matching web and desktop.
+- Add sanitised agent file-capability advertisements, opt-in local-only speech hooks and signed delegated room storage grant verification with shared cross-client test vectors.
+
 ## 0.6.264 (21 December 2026)
 
 - Turn on Private groups (MLS) in Settings → Relays. The setting starts off. Each device needs its own pairing with a home and restore witness.
