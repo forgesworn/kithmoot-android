@@ -452,6 +452,17 @@ class WebRtcEngine(
 
     internal fun showCameraAnyway() { priority = null }
 
+    @Volatile private var offPageCameras: Set<String> = emptySet()
+
+    internal fun setOffPageCameras(devices: Set<String>) {
+        if (offPageCameras == devices) return
+        offPageCameras = devices.toSet()
+        // A slow negotiation must not hold up the other tiles on this page.
+        for (peer in links.values()) {
+            engineScope.launch(MediaDispatcher) { peer.updateCameraView() }
+        }
+    }
+
     private fun endSpeechProtection() {
         priority = if (speechEnabled) SpeechPriority() else null
         _speechPause.value = null
@@ -834,6 +845,7 @@ class WebRtcEngine(
 
     /** Tears down every connection and every capturer. */
     fun stop() {
+        offPageCameras = emptySet()
         synchronized(lock) { callActivity.value = false }
         endSpeechProtection()
         updateMicrophoneCapture(emptyList())
@@ -1129,6 +1141,7 @@ class WebRtcEngine(
         rx = body.rx,
         fleetwing = body.fleetwing,
         fleetwingGrant = body.fleetwingGrant,
+        cameraVisible = body.cameraVisible,
     )
 
     /**
@@ -1203,6 +1216,7 @@ class WebRtcEngine(
                 rx = envelope.rx,
                 fleetwing = envelope.fleetwing,
                 fleetwingGrant = envelope.fleetwingGrant,
+                cameraVisible = envelope.cameraVisible,
             ),
         )
     }
@@ -1611,7 +1625,7 @@ class WebRtcEngine(
                 // whether a repeated offer would be answered the same way.
                 localMedia = { runCatching { senders.keys.toSet() }.getOrNull() },
                 cameraBitrate = { rung.maxBitrateBps },
-                speechCamera = { speechCamera },
+                speechCamera = { effectiveCamera() },
             )
             handle.fleetwing = cipher
             this.handle = handle
@@ -1629,6 +1643,14 @@ class WebRtcEngine(
                     }
                 },
                 acceptFleetwingGrant = cipher?.let { it::accept },
+                wantsCamera = { device !in offPageCameras },
+                onCameraView = { visible ->
+                    val hidden = !visible
+                    if (!closed && cameraOffPage != hidden) {
+                        cameraOffPage = hidden
+                        applyCameraPolicy()
+                    }
+                },
                 callProfile = if (profileTwo) CALL_PROFILE_2 else 1,
                 scope = engineScope,
                 onRebuild = { generation, open -> rebuildLink(device, generation, open, expected = this@ManagedLink) },
@@ -1642,7 +1664,8 @@ class WebRtcEngine(
                 },
                 onHealthSignal = { rx ->
                     healthReports++
-                    carry(health.onHealth(rx, System.currentTimeMillis()))
+                    val expected = if (effectiveCamera().paused) rx - Roles.CAMERA else rx
+                    carry(health.onHealth(expected, System.currentTimeMillis()))
                 },
                 onRemoteRestart = { offer, candidates -> replaceForRemoteSession(device, this@ManagedLink, offer, candidates) },
                 nextOfferSequence = { legacyOffers.computeIfAbsent(device) { java.util.concurrent.atomic.AtomicLong() }.incrementAndGet() },
@@ -1682,6 +1705,19 @@ class WebRtcEngine(
             }
         }
 
+        suspend fun updateCameraView() {
+            if (!closed && profileTwo && ::link.isInitialized && links.isCurrent(device, this)) {
+                try {
+                    link.updateCameraView()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // A replacement link will send the current page in its description.
+                    Log.w("KithMootMedia", "Could not update the camera view")
+                }
+            }
+        }
+
         /**
          * One sample of this pair's health, and whatever it decided.
          *
@@ -1713,6 +1749,8 @@ class WebRtcEngine(
             val actions = health.sample(
                 System.currentTimeMillis(), slots, live, progress,
                 openingNodeConnection = nodeLease != null && !everConnected,
+                receivingCamera = link.receivingCamera,
+                sendingCamera = !effectiveCamera().paused,
             )
             carry(actions)
         }
@@ -1968,13 +2006,20 @@ class WebRtcEngine(
         // The policy may survive a mute. Never retain a disposed link through it.
         val speechGeneration = Any()
         @Volatile private var speechCamera = SpeechCamera()
-        var pendingCameraChange = false
+        @Volatile private var cameraOffPage = false
+        private fun effectiveCamera(): SpeechCamera = if (cameraOffPage) SpeechCamera(paused = true) else speechCamera
+        @Volatile var pendingCameraChange = false
             private set
 
         fun setSpeechCamera(camera: SpeechCamera): Boolean {
             if (speechCamera == camera && !pendingCameraChange) return true
             speechCamera = camera
-            pendingCameraChange = !capCamera(rung.maxBitrateBps) && (camera.paused || localMedia.localCameraTrack != null)
+            return applyCameraPolicy()
+        }
+
+        private fun applyCameraPolicy(): Boolean {
+            // A camera published later takes the latest policy when bound.
+            pendingCameraChange = !capCamera(rung.maxBitrateBps) && localMedia.localCameraTrack != null
             return !pendingCameraChange
         }
 

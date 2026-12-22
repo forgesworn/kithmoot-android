@@ -12148,6 +12148,10 @@ class RoomViewModel @JvmOverloads constructor(
         engine?.prioritiseSpeech(on)
     }
 
+    internal fun setOffPageCameras(devices: Set<String>) {
+        engine?.setOffPageCameras(devices)
+    }
+
     fun showCameraAnyway() {
         if (_room.value.speechPause != null) engine?.showCameraAnyway()
     }

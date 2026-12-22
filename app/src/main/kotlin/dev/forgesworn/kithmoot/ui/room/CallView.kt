@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.verticalScroll
@@ -143,6 +145,7 @@ internal fun CallView(
     audioStage: Boolean = false,
     microphoneGate: dev.forgesworn.kithmoot.media.MicrophoneGateSettings? = null,
     notices: @Composable () -> Unit = {},
+    onOffPageCameras: (Set<String>) -> Unit = {},
 ) {
     val context = CallTileContext(
         videos = videos,
@@ -345,7 +348,7 @@ internal fun CallView(
                         onCameraAspectChanged = { stageAspect = it ?: 0f }, fitCamera = pairMargin != null)
                 }
             CallLayoutMode.GRID -> Gallery(
-                state, arrangement.grid, galleryPages, galleryPage, { galleryPage = it }, gallerySpeakers,
+                state, arrangement.grid, galleryPages, galleryPage, { galleryPage = it }, gallerySpeakers, onOffPageCameras,
                 Modifier.fillMaxSize().windowInsetsPadding(insets).padding(8.dp),
             ) { item, tileModifier, size, onAspectChanged ->
                 Tile(item, tileModifier, cardSize = size, onCameraAspectChanged = onAspectChanged)
@@ -383,14 +386,21 @@ internal fun CallView(
                         )
                     }
                     if (hasStrip) {
+                        val scroll = rememberLazyListState()
+                        val shown = scroll.layoutInfo.visibleItemsInfo.map { it.key }.toSet()
+                        val hidden = if (shown.isEmpty()) emptySet() else arrangement.strip
+                            .map { it.participant }.filterNot { it in shown }.toSet()
+                        CameraPage(state, hidden, onOffPageCameras)
                         if (landscape) LazyColumn(
                             Modifier.align(Alignment.CenterEnd).width(STRIP_WIDTH).fillMaxHeight(),
+                            state = scroll,
                             verticalArrangement = Arrangement.spacedBy(gap),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             items(arrangement.strip, key = { it.participant }) { Thumbnail(it) }
                         } else LazyRow(
                             Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(STRIP_HEIGHT),
+                            state = scroll,
                             horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
                         ) {
                             items(arrangement.strip, key = { it.participant }) { Thumbnail(it) }
@@ -453,6 +463,21 @@ internal fun CallView(
     }
 }
 
+/** Notify the engine only after the visible set settles. */
+@Composable
+private fun CameraPage(state: RoomState, hidden: Set<String>, publish: (Set<String>) -> Unit) {
+    val current by rememberUpdatedState(publish)
+    val devices = if (state.nativeRecording || state.nativeRecordingPreparing || state.broadcastOutput != null) {
+        emptySet()
+    } else offPageCameraDevices(state.tiles, hidden)
+    DisposableEffect(state.roomId) { onDispose { current(emptySet()) } }
+    LaunchedEffect(state.roomId, devices, state.mediaRunning) {
+        // Coalesce a swipe or a strip fling into a single preference per pair.
+        delay(150)
+        current(devices)
+    }
+}
+
 /** Larger galleries keep pictures readable by showing a bounded set at a time. */
 @Composable
 private fun Gallery(
@@ -462,6 +487,7 @@ private fun Gallery(
     selection: Int,
     onSelect: (Int) -> Unit,
     speakers: List<String>,
+    onOffPageCameras: (Set<String>) -> Unit,
     modifier: Modifier,
     tile: @Composable (CallItem, Modifier, DpSize, ((Float?) -> Unit)?) -> Unit,
 ) {
@@ -482,6 +508,7 @@ private fun Gallery(
         }
         SideEffect { if (page.index != selection) onSelect(page.index) }
         val byId = items.associateBy { it.participant }
+        CameraPage(state, byId.keys - page.visible.toSet(), onOffPageCameras)
         Column(Modifier.fillMaxSize()) {
             GalleryRows(
                 page.visible.mapNotNull(byId::get), grid, cameraAspects.takeIf { page.count == 1 },

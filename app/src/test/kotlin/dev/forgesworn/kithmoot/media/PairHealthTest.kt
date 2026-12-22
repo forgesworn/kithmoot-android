@@ -51,6 +51,18 @@ class PairHealthTest {
     }
 
     @Test
+    fun `off page cameras do not trigger repairs and have time to resume`() {
+        val pair = health()
+        val live = setOf(Roles.CAMERA)
+        val still = inbound("1" to 5L) + outbound("1" to 5L)
+        for (now in 0L..120_000L step 2_000L) {
+            assertTrue(pair.sample(now, slots, live, still, receivingCamera = false, sendingCamera = false).isEmpty())
+        }
+        assertTrue(pair.sample(122_000, slots, live, still).isEmpty())
+        assertTrue(pair.sample(150_000, slots, live, still).isNotEmpty())
+    }
+
+    @Test
     fun `nothing is judged inside the grace`() {
         // Before it, silence is only silence: nothing was ever going to arrive
         // in the first moments of a connection.

@@ -52,6 +52,24 @@ class CallLayoutTest {
     private val me = person("me", self = true, Roles.CAMERA)
     private fun others(count: Int) = (1..count).map { person("p$it", false, Roles.CAMERA) }
 
+    @Test
+    fun `32 cameras can all be visited while the screen remains independent`() {
+        val tiles = listOf(me) + others(30) + person("share", false, Roles.SCREEN)
+            .copy(videos = listOf(TileTrack("share-camera", "cam", Roles.CAMERA), TileTrack("display", "s", Roles.SCREEN)))
+        val ids = tiles.map { it.participant }
+        val pages = CallGalleryPages()
+        val seen = mutableSetOf<String>()
+        for (i in 0..3) {
+            val page = pages.update(ids, 9, i, emptyList())
+            val hidden = offPageCameraDevices(tiles, ids.toSet() - page.visible.toSet())
+            assertEquals(32 - page.visible.size, hidden.size)
+            assertFalse("display" in hidden)
+            assertEquals("share" !in page.visible, "share-camera" in hidden)
+            seen.addAll(page.visible)
+        }
+        assertEquals(ids.toSet(), seen)
+    }
+
     // --- choosing a layout by head count -------------------------------------
 
     @Test

@@ -17,6 +17,30 @@ Chat, admission, recording permissions, network settings and relay selection
 are independent. A separate meeting service is unnecessary. There can be one
 connection per other device. This implementation does not use a forwarder.
 
+## Gallery in ordinary calls
+
+Updated fixed-slot clients advertise `cameraVisible` on offers and answers.
+Only a peer that advertises this field receives subsequent, sequenced
+`camera-view` updates on that same connection. Each viewer can ask to
+pause off-page cameras independently. A page change leaves microphones,
+screen shares, publication permissions and speech protection alone.
+Older peers keep sending. Local recording and broadcast output can require
+all cameras.
+
+For 8–15 other devices the camera steps down to 480×270 at 12 fps and
+240 kbit/s per recipient. At 16 or more it steps down to 320×180 at 10 fps
+and 120 kbit/s. With 32 devices, 31 connections per phone still carry
+separate audio and may each need a camera encoder. The 32-person target
+needs physical testing.
+
+On GrapheneOS without Google Play, join an ordinary room with desktop
+and web peers. Work up to 32 simultaneous microphone and camera publishers.
+Page through the grid, rotate the phone, scroll the speaker strip and
+return to the first page. Verify audible off-page speakers, resumed video,
+uninterrupted shares and no repair loop while cameras are paused. Repeat
+after a network change and with a recording in progress. Measure heat,
+audio gaps and video recovery on the intended relay route.
+
 ## Privacy boundaries
 
 For a private route, configure a trusted relay separately, turn on **Hide my IP

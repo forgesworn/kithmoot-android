@@ -73,6 +73,51 @@ class PeerSlotsTest {
         }
     }
 
+    @Test
+    fun `camera view is negotiated and ordered without a new offer`() = runTest {
+        val recorder = Recorder()
+        var wants = false
+        val views = mutableListOf<Boolean>()
+        val link = PeerLink(low, high, FakePeerConnection(), room, recorder::send,
+            callProfile = CALL_PROFILE_2, scope = backgroundScope, newConnectionId = { "2222222222222222" },
+            wantsCamera = { wants }, onCameraView = { views += it })
+        val from = "1111111111111111"
+        link.onRemoteSignal(SignalEnvelope(high, SignalType.OFFER, room, sdp = offeredSdp(),
+            gen = 1, seq = 1, slots = fourSlots, conn = from, cameraVisible = true))
+        val answer = recorder.sent.single()
+        assertEquals(false, answer.cameraVisible)
+        assertEquals(false, link.receivingCamera)
+        wants = true
+        link.updateCameraView()
+        link.updateCameraView()
+        assertEquals(listOf(SignalType.ANSWER, SignalType.CAMERA_VIEW), recorder.types())
+        assertEquals(from, recorder.sent.last().peerConn)
+        assertEquals(2L, recorder.sent.last().seq)
+        assertEquals(true, recorder.sent.last().cameraVisible)
+        val hide = SignalEnvelope(high, SignalType.CAMERA_VIEW, room, gen = 1, seq = 2,
+            conn = from, peerConn = answer.conn, cameraVisible = false)
+        link.onRemoteSignal(hide.copy(peerConn = "9999999999999999"))
+        link.onRemoteSignal(hide.copy(seq = 3, cameraVisible = true))
+        assertEquals(listOf(true), views)
+        link.onRemoteSignal(hide)
+        link.onRemoteSignal(hide)
+        assertEquals(listOf(true, false, true), views)
+    }
+
+    @Test
+    fun `old profile two peers never see an unacknowledgeable page change`() = runTest {
+        val recorder = Recorder()
+        var wants = true
+        val link = PeerLink(low, high, FakePeerConnection(), room, recorder::send,
+            callProfile = CALL_PROFILE_2, scope = backgroundScope, wantsCamera = { wants })
+        link.onRemoteSignal(SignalEnvelope(high, SignalType.OFFER, room, sdp = offeredSdp(),
+            gen = 1, seq = 1, slots = fourSlots, conn = "1111111111111111"))
+        wants = false
+        link.updateCameraView()
+        assertEquals(listOf(SignalType.ANSWER), recorder.types())
+        assertTrue(link.receivingCamera)
+    }
+
     // --- the description is where the slot map comes from --------------------
 
     @Test

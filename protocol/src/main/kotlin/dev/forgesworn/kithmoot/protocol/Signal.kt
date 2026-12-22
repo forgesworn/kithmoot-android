@@ -156,6 +156,7 @@ data class SignalBody(
     val relayTest: JsonObject? = null,
     val fleetwing: String? = null,
     val fleetwingGrant: String? = null,
+    val cameraVisible: Boolean? = null,
 ) {
     override fun toString() = "SignalBody(type=$type, encryptedMedia=" + (fleetwing != null) + ")"
 
@@ -179,6 +180,7 @@ data class SignalBody(
         if (relayTest != null) put("relayTest", relayTest)
         if (fleetwing != null) put("fleetwing", fleetwing)
         if (fleetwingGrant != null) put("fleetwingGrant", fleetwingGrant)
+        if (cameraVisible != null) put("cameraVisible", cameraVisible)
     }
 
     companion object {
@@ -207,7 +209,20 @@ data class SignalBody(
             relayTest = json["relayTest"] as? JsonObject,
             fleetwing = json.string("fleetwing"),
             fleetwingGrant = json.string("fleetwingGrant"),
+            cameraVisible = json["cameraVisible"]?.jsonPrimitive?.let {
+                require(!it.isString)
+                it.content.toBooleanStrict()
+            },
         ).also { body ->
+            if (body.type == "camera-view" || body.cameraVisible != null) {
+                require(body.type in listOf("offer", "answer", "camera-view") && body.cameraVisible != null)
+                require(connection.matches(json.string("conn").orEmpty()))
+                if ("peerConn" in json) require(connection.matches(json.string("peerConn").orEmpty()))
+                for (field in listOf("gen", "seq")) {
+                    require(json.getValue(field).jsonPrimitive.let { !it.isString && it.long in 1..9007199254740991L })
+                }
+                if (body.type == "camera-view") require(body.peerConn != null && body.first == null)
+            }
             if (body.fleetwing == null) require(body.fleetwingGrant == null)
             else {
                 require(binding.matches(body.fleetwing) && connection.matches(json.string("conn").orEmpty()))

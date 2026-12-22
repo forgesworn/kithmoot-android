@@ -1578,6 +1578,7 @@ fun KithMootApp(
                     onSetVolume = model::setCallVolume,
                     onReadCallConnections = model::readCallConnections,
                     onShowCameraAnyway = model::showCameraAnyway,
+                    onOffPageCameras = model::setOffPageCameras,
                     onUseHere = { choice ->
                         // A handover that starts a microphone here asks for it first;
                         // refused, nothing moves, since the sound alone moving here
