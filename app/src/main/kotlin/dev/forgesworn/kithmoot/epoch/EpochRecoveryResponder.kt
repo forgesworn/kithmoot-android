@@ -5,7 +5,7 @@ import dev.forgesworn.kithmoot.protocol.EpochRequest
 import dev.forgesworn.kithmoot.protocol.NostrEvent
 import dev.forgesworn.kithmoot.protocol.RoomEpoch
 import dev.forgesworn.kithmoot.protocol.RoomPolicy
-import dev.forgesworn.kithmoot.protocol.decodeEpochRequest
+import dev.forgesworn.kithmoot.protocol.decodeVerifiedEpochRequest
 import dev.forgesworn.kithmoot.protocol.encodeEpochGrant
 
 /** The creator's stable-room recovery endpoint, backed only by durable epoch state. */
@@ -45,7 +45,8 @@ class EpochRecoveryResponder(
     private val reported = LinkedHashMap<String, Long>()
 
     fun answer(event: NostrEvent): NostrEvent? {
-        val request = decodeEpochRequest(event, stableRoom, authoritySecretKey, roomKey, now(), policy) ?: return null
+        val verified = decodeVerifiedEpochRequest(event, stableRoom, authoritySecretKey, roomKey, now(), policy) ?: return null
+        val request = verified.request
         val durable = vault.get(stableRoom) ?: return null
         require(durable.authority == authority) { "room authority conflicts with the recovery signer" }
         val refused = when {
@@ -84,6 +85,8 @@ class EpochRecoveryResponder(
             refused = refused,
             members = if (refused == null) members() else null,
             roomEnds = ends,
+            credential = verified.credential(),
+            pqSeal = request.pqSeal,
         )
     }
 }

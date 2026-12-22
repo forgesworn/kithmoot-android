@@ -1290,14 +1290,16 @@ class NativeKeeperControllerTest {
                 r.member.deviceSecretKey, r.member.credential, currentTime / 1000)
             r.inject(request, RekeyLane.NEARBY); runCurrent()
             assertEquals("unknown", (assertNotNull(decodeEpochGrant(r.events(RekeyLane.NEARBY).last { it.kind == KIND_EPOCH_GRANT },
-                r.room.roomId, r.binding.authority, r.member.deviceSecretKey, request.id, currentTime / 1000)) as EpochGrant.Refused).reason)
+                r.room.roomId, r.binding.authority, r.member.deviceSecretKey, request.id, currentTime / 1000,
+                sealSks = r.member.sealKeys, pqSealKeys = r.member.pqSealKeys)) as EpochGrant.Refused).reason)
             controller.approve(r.member.participant)
             advanceTimeBy(1_000)
             val fresh = encodeEpochRequest(r.room.roomId, r.binding.authority, r.room.roomKey,
                 r.member.deviceSecretKey, r.member.credential, currentTime / 1000)
             r.inject(fresh, RekeyLane.NEARBY); runCurrent()
             assertEquals(0, (assertNotNull(decodeEpochGrant(r.events(RekeyLane.NEARBY).last { it.kind == KIND_EPOCH_GRANT },
-                r.room.roomId, r.binding.authority, r.member.deviceSecretKey, fresh.id, currentTime / 1000)) as EpochGrant.Current).epoch)
+                r.room.roomId, r.binding.authority, r.member.deviceSecretKey, fresh.id, currentTime / 1000,
+                sealSks = r.member.sealKeys, pqSealKeys = r.member.pqSealKeys)) as EpochGrant.Current).epoch)
             val before = r.source.snapshot()
             r.selected = false
             advanceTimeBy(1_000); r.inject(challenge, RekeyLane.NEARBY); runCurrent()
@@ -1760,7 +1762,7 @@ class NativeKeeperControllerTest {
                 for (lane in RekeyLane.entries) {
                     val debt = retained.filter { it.jsonObject["lane"] == JsonPrimitive(lane.name) }
                         .sumOf { it.jsonObject.getValue("bytes").jsonPrimitive.int }
-                    assertTrue(debt <= if (lane == RekeyLane.NEARBY) 16384 else 65536)
+                    assertTrue(debt <= if (lane == RekeyLane.NEARBY) NativeKeeperJournal.NEARBY_BUDGET_BYTES else NativeKeeperJournal.INTERNET_BUDGET_BYTES)
                 }
                 assertTrue(bytes.first().size < NativeKeeperJournal.MAX_FILE_BYTES)
                 val counts = ArchiveFactories()
@@ -2005,7 +2007,7 @@ class NativeKeeperControllerTest {
                 for (lane in RekeyLane.entries) {
                     val debt = retained.filter { it.jsonObject["lane"] == JsonPrimitive(lane.name) }
                         .sumOf { it.jsonObject.getValue("bytes").jsonPrimitive.int }
-                    assertTrue(debt <= if (lane == RekeyLane.NEARBY) 16384 else 65536)
+                    assertTrue(debt <= if (lane == RekeyLane.NEARBY) NativeKeeperJournal.NEARBY_BUDGET_BYTES else NativeKeeperJournal.INTERNET_BUDGET_BYTES)
                 }
                 assertTrue(bytes.first().size < NativeKeeperJournal.MAX_FILE_BYTES)
                 val currentInvitation = r.source.invitation()
@@ -2127,9 +2129,9 @@ class NativeKeeperControllerTest {
         assertEquals(417, sizes.getValue("retirement"))
         val minimumOther = sizes.filterKeys { it != "retirement" }.values.min()
         assertTrue(sizes.values.all { it >= 417 })
-        val nearbyRecords = 16384 / 417
-        val internetRecords = 65536 / 417
-        assertEquals(39, nearbyRecords); assertEquals(157, internetRecords)
+        val nearbyRecords = NativeKeeperJournal.NEARBY_BUDGET_BYTES / 417
+        val internetRecords = NativeKeeperJournal.INTERNET_BUDGET_BYTES / 417
+        assertEquals(117, nearbyRecords); assertEquals(157, internetRecords)
         assertTrue(64 + 16 + nearbyRecords < 256 && 64 + 16 + internetRecords < 256)
         println("NATIVE_ACTIVE_SPEND_MINIMUM_KINDS " + buildJsonObject {
             put("eventBytes", buildJsonObject { sizes.forEach { (kind, bytes) -> put(kind, bytes) } })

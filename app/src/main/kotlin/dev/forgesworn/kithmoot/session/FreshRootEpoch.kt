@@ -21,7 +21,7 @@ internal suspend fun requestFreshRootEpoch(
     proof: KindredProof? = null,
     ends: Long? = null,
 ): FreshRootAnswer = requestFreshRootEpoch(room, authority, identity.deviceSecretKey, identity.credential, transport,
-    floor, now, timeoutMs, proof, ends)
+    floor, now, timeoutMs, proof, ends, identity.sealKeys, identity.pqSealKeys, identity.activePqSealEk)
 
 /** Device-only callers cannot enrol another device or open an account signer. */
 internal suspend fun requestFreshRootEpoch(
@@ -35,6 +35,9 @@ internal suspend fun requestFreshRootEpoch(
     timeoutMs: Long,
     proof: KindredProof? = null,
     ends: Long? = null,
+    sealKeys: List<ByteArray> = emptyList(),
+    pqSealKeys: List<PqSealDecryptKey> = emptyList(),
+    pqSeal: String? = null,
 ): FreshRootAnswer {
     require(timeoutMs in 1..90_000)
     val device = requireNotNull(verifyDeviceCredential(credential, room.roomId, now()) as? CredentialCheck.Valid)
@@ -59,7 +62,8 @@ internal suspend fun requestFreshRootEpoch(
                     val request = currentRequest.get() ?: return@collect
                     if (!boundedAdmissionEvent(event, 262_144) || event.toJson().toString().length > 263_168) return@collect
                     checked++
-                    val grant = decodeEpochGrant(event, room.roomId, authority, deviceSecretKey, request, now()) ?: return@collect
+                    val grant = decodeEpochGrant(event, room.roomId, authority, deviceSecretKey, request, now(),
+                        sealSks = sealKeys, pqSealKeys = pqSealKeys) ?: return@collect
                     synchronized(answer) {
                         // Offer rotation may run on another dispatcher while decoding.
                         if (currentRequest.get() != request || answer.isCompleted) return@synchronized
@@ -85,7 +89,7 @@ internal suspend fun requestFreshRootEpoch(
                     // Existing root desks answer an ID once. Renew this request,
                     // while the invitation exchange reuses its cached answer.
                     val request = encodeEpochRequest(room.roomId, authority, room.roomKey, deviceSecretKey,
-                        credential, now(), proof, roomEnds = ends)
+                        credential, now(), proof, roomEnds = ends, pqSeal = pqSeal)
                     val offer = synchronized(answer) {
                         if (answer.isCompleted) false else { currentRequest.set(request.id); true }
                     }

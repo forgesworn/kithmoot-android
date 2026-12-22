@@ -38,6 +38,7 @@ suspend fun requestTemporaryRoomAdmission(
     require(ownerApproved == (invitation.ownerApprovedRoom != null)) { "This room requires host-approved admission." }
     require(timeoutMs > 0 && retryMs > 0)
     val requesterKey = newRequestKey()
+    val ephemeralPq = generatePqSealKey()
     val operation = currentCoroutineContext().job
     val generation = transport.publicationGeneration()
     try {
@@ -58,9 +59,9 @@ suspend fun requestTemporaryRoomAdmission(
                         check(stillCurrent()) { "The account changed. Try opening the room again." }
                         requestId?.let {
                             if (decodeInvitationDecline(event, invitation, requesterKey, it, now()) != null) throw DeclinedInvitationException()
-                            if (ownerApproved) decodeOwnerApprovedRoomAdmissionGrant(event, invitation, requesterKey, it, now())?.let { approved ->
+                            if (ownerApproved) decodeOwnerApprovedRoomAdmissionGrant(event, invitation, requesterKey, it, now(), pqSeed = ephemeralPq.seed)?.let { approved ->
                                 RoomAdmission(approved.secret, null, epoch = approved.epoch.key.epoch, ownerApprovedEpoch = approved.epoch)
-                            } else decodeRoomAdmissionGrant(event, invitation, requesterKey, it, now())
+                            } else decodeRoomAdmissionGrant(event, invitation, requesterKey, it, now(), pqSeed = ephemeralPq.seed)
                         }
                     }.first()
                 }
@@ -74,7 +75,7 @@ suspend fun requestTemporaryRoomAdmission(
                 coroutineContext.ensureActive()
                 check(stillCurrent()) { "The account changed. Try opening the room again." }
                 val request = encodeInvitationRequest(invitation, requesterKey, createdAt,
-                    name = name, participant = account, accountProof = proof)
+                    name = name, participant = account, accountProof = proof, pqEk = ephemeralPq.ek)
                 requestId = request.id
                 onPhase(AdmissionRequestPhase.SENDING)
                 val retry = launch {
@@ -109,5 +110,6 @@ suspend fun requestTemporaryRoomAdmission(
         }
     } finally {
         requesterKey.fill(0)
+        ephemeralPq.seed.fill(0)
     }
 }

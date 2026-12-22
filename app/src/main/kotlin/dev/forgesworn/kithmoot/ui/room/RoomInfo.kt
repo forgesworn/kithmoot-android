@@ -363,6 +363,14 @@ internal fun RoomInfo(
                     if (details) Column(Modifier.bringIntoViewRequester(detailAnchor),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         RoomPrivacyScore(privacyChecks.sumOf { it.points })
+                        state.pqProtection?.let { pq ->
+                            val label = when (pq.mode) {
+                                "active" -> "Post-quantum hybrid (ML-KEM-768 + secp256k1 · ${pq.pqDevices}/${pq.totalDevices} devices)"
+                                "mixed" -> "Post-quantum hybrid mixed (${pq.pqDevices}/${pq.totalDevices} devices)"
+                                else -> "Classical key agreement"
+                            }
+                            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         privacy()
                         RoomPrivacyBreakdown(privacyChecks)
                     }

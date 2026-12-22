@@ -1,5 +1,6 @@
 package dev.forgesworn.kithmoot.epoch
 
+import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.protocol.*
 import dev.forgesworn.kithmoot.relay.RoomRoute
 import dev.forgesworn.kithmoot.session.*
@@ -48,7 +49,8 @@ class NativeKeeperJournalTest {
             NativeKeeperBinding(room.roomId, creation.authority, owner.participant, device, route, relays)
         fun create() = NativeKeeperJournal.create(store, binding, creation, owner.credential) { at }
         fun open(binding: NativeKeeperBinding = this.binding) = NativeKeeperJournal.open(store, binding) { at }
-        fun request(seed: Int = 31) = encodeLivePersistentRequest(LivePersistentContext(invitation, room.roomId), Fixtures.key(seed), at)
+        fun request(seed: Int = 31, pqEk: ByteArray? = null) =
+            encodeLivePersistentRequest(LivePersistentContext(invitation, room.roomId), Fixtures.key(seed), at, pqEk = pqEk)
         fun credentials() = listOf(owner.credential, member.credential)
         fun epochRequest(identity: RoomIdentity = member) = encodeEpochRequest(room.roomId, binding.authority,
             room.roomKey, identity.deviceSecretKey, identity.credential, at)
@@ -1010,7 +1012,8 @@ class NativeKeeperJournalTest {
         r.create().use { journal ->
             journal.select(); refused = assertNotNull(journal.answerEpoch(request, RekeyLane.INTERNET))
             val verdict = decodeEpochGrant(refused.event, r.room.roomId, r.binding.authority,
-                r.member.deviceSecretKey, request.id, r.at) as EpochGrant.Refused
+                r.member.deviceSecretKey, request.id, r.at,
+                sealSks = r.member.sealKeys, pqSealKeys = r.member.pqSealKeys) as EpochGrant.Refused
             assertEquals("unknown", verdict.reason)
             journal.approve(r.member.participant)
         }
@@ -1019,7 +1022,8 @@ class NativeKeeperJournalTest {
             val fresh = r.epochRequest()
             val grant = assertNotNull(journal.answerEpoch(fresh, RekeyLane.INTERNET))
             val decoded = decodeEpochGrant(grant.event, r.room.roomId, r.binding.authority,
-                r.member.deviceSecretKey, fresh.id, r.at) as EpochGrant.Current
+                r.member.deviceSecretKey, fresh.id, r.at,
+                sealSks = r.member.sealKeys, pqSealKeys = r.member.pqSealKeys) as EpochGrant.Current
             assertEquals(0, decoded.epoch); assertNull(decoded.secret)
             assertEquals(listOf(r.member.participant, r.owner.participant).sorted(), decoded.members)
         }
@@ -1073,16 +1077,67 @@ class NativeKeeperJournalTest {
 
     @Test fun aFullNearbyByteBudgetCannotCauseUnboundedFreshSigningOrLeaveInternetFreshCredit() {
         val r = Rig()
-        r.create().use { journal ->
-            journal.select(); var refused = 0
-            repeat(16) { if (journal.answer(r.request(seed = 20 + it), RekeyLane.NEARBY) == null) refused++ }
-            assertTrue(refused > 0, "At least one valid request hits the control-byte ceiling")
-            assertNull(journal.answerEpoch(r.epochRequest(r.owner), RekeyLane.INTERNET),
-                "Even unoffered signatures consume the shared durable signing quota")
+        val pqKey = generatePqSealKey()
+        try {
+            r.create().use { journal ->
+                journal.select(); var refused = 0
+                repeat(16) { if (journal.answer(r.request(seed = 20 + it, pqEk = pqKey.ek), RekeyLane.NEARBY) == null) refused++ }
+                assertTrue(refused > 0, "At least one valid request hits the control-byte ceiling")
+                assertNull(journal.answerEpoch(r.epochRequest(r.owner), RekeyLane.INTERNET),
+                    "Even unoffered signatures consume the shared durable signing quota")
+            }
+            r.open().use { journal ->
+                journal.select(); assertNull(journal.answerEpoch(r.epochRequest(r.owner), RekeyLane.INTERNET))
+                r.at += 61; assertNotNull(journal.answerEpoch(r.epochRequest(r.owner), RekeyLane.INTERNET))
+            }
+        } finally {
+            pqKey.seed.fill(0)
         }
-        r.open().use { journal ->
-            journal.select(); assertNull(journal.answerEpoch(r.epochRequest(r.owner), RekeyLane.INTERNET))
-            r.at += 61; assertNotNull(journal.answerEpoch(r.epochRequest(r.owner), RekeyLane.INTERNET))
+    }
+
+    @Test fun pqEpochGrantsRespectSealTagsAndNearbyControlBudget() = runTest {
+        val r = Rig(route = RoomRoute.NEARBY)
+        val offlineKey = Fixtures.key(77)
+        try {
+            val offlineCred = r.member.enrol(Schnorr.publicKeyHex(offlineKey), r.room.roomId, r.at + 3600, r.at)
+            r.create().use { journal ->
+                journal.select()
+                // Primary member with a committed seal tag (even when no PQ ek is sent) seals to member.sealKeys.
+                val classicalAsk = encodeEpochRequest(r.room.roomId, r.binding.authority, r.room.roomKey,
+                    r.member.deviceSecretKey, r.member.credential, r.at)
+                assertEquals(EpochGrant.Refused("unknown"),
+                    decodeEpochGrant(assertNotNull(journal.answerEpoch(classicalAsk, RekeyLane.NEARBY)).event,
+                        r.room.roomId, r.binding.authority, r.member.deviceSecretKey, classicalAsk.id, r.at,
+                        sealSks = r.member.sealKeys, pqSealKeys = r.member.pqSealKeys))
+                assertNull(decodeEpochGrant(assertNotNull(journal.answerEpoch(classicalAsk, RekeyLane.NEARBY)).event,
+                    r.room.roomId, r.binding.authority, r.member.deviceSecretKey, classicalAsk.id, r.at))
+                journal.approve(r.member.participant)
+
+                // PQ-enabled member request seals as pq1: and opens with member.pqSealKeys.
+                val pqAsk = encodeEpochRequest(r.room.roomId, r.binding.authority, r.room.roomKey,
+                    r.member.deviceSecretKey, r.member.credential, r.at, pqSeal = r.member.activePqSealEk)
+                val pqGrant = assertNotNull(journal.answerEpoch(pqAsk, RekeyLane.NEARBY)).event
+                assertTrue(pqGrant.content.startsWith(PQ_SEAL_PREFIX))
+                assertIs<EpochGrant.Current>(decodeEpochGrant(pqGrant, r.room.roomId, r.binding.authority,
+                    r.member.deviceSecretKey, pqAsk.id, r.at, sealSks = r.member.sealKeys, pqSealKeys = r.member.pqSealKeys))
+
+                // Additional PQ admission + offline grant fits comfortably within NEARBY_BUDGET_BYTES.
+                repeat(4) { i ->
+                    val eph = generatePqSealKey()
+                    try {
+                        assertNotNull(journal.answer(r.request(seed = 30 + i, pqEk = eph.ek), RekeyLane.NEARBY))
+                    } finally {
+                        eph.seed.fill(0)
+                    }
+                }
+                val offlineAsk = encodeEpochRequest(r.room.roomId, r.binding.authority, r.room.roomKey,
+                    offlineKey, offlineCred, r.at)
+                assertIs<EpochGrant.Current>(decodeEpochGrant(
+                    assertNotNull(journal.answerEpoch(offlineAsk, RekeyLane.NEARBY)).event,
+                    r.room.roomId, r.binding.authority, offlineKey, offlineAsk.id, r.at))
+            }
+        } finally {
+            offlineKey.fill(0)
         }
     }
 
@@ -1167,7 +1222,8 @@ class NativeKeeperJournalTest {
                 member.deviceSecretKey, member.credential, 0)
             val epochAnswer = assertNotNull(journal.answerEpoch(epochRequest, RekeyLane.INTERNET))
             val granted = decodeEpochGrant(epochAnswer.event, room.roomId, binding.authority,
-                member.deviceSecretKey, epochRequest.id, 0) as EpochGrant.Current
+                member.deviceSecretKey, epochRequest.id, 0,
+                sealSks = member.sealKeys, pqSealKeys = member.pqSealKeys) as EpochGrant.Current
             assertEquals(1, granted.epoch); assertContentEquals(journal.epoch().secret, granted.secret)
             assertNull(journal.answer(challenge, RekeyLane.INTERNET), "An old challenge must not acquire a new signature/hint")
             val fresh = encodeLivePersistentRequest(LivePersistentContext(invitation, room.roomId), Fixtures.key(32), 0)
@@ -1202,7 +1258,8 @@ class NativeKeeperJournalTest {
             val trying = encodeEpochRequest(room.roomId, binding.authority, room.roomKey, member.deviceSecretKey, member.credential, 0)
             val rejection = assertNotNull(journal.answerEpoch(trying, RekeyLane.INTERNET))
             assertEquals(EpochGrant.Refused("removed"), decodeEpochGrant(rejection.event, room.roomId, binding.authority,
-                member.deviceSecretKey, trying.id, 0))
+                member.deviceSecretKey, trying.id, 0,
+                sealSks = member.sealKeys, pqSealKeys = member.pqSealKeys))
             val remapped = createDeviceCredential(Fixtures.key(13), member.devicePubkey, room.roomId, 10_000, 0)
             val attempt = encodeEpochRequest(room.roomId, binding.authority, room.roomKey, member.deviceSecretKey, remapped, 0)
             assertNotNull(journal.answerEpoch(attempt, RekeyLane.INTERNET))

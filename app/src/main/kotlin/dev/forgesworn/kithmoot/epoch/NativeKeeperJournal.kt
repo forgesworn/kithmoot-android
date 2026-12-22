@@ -134,7 +134,23 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         val destruct: Boolean, val scheduled: Boolean)
     private data class RekeyAudience(val gone: List<String>, val members: List<String>, val devices: List<String>)
     private data class Cached(val request: NostrEvent, val answer: NostrEvent, val epoch: Int, val offers: Int,
-        val lane: RekeyLane, val handed: Boolean = false, val generation: Int = 0)
+        val lane: RekeyLane, val handed: Boolean = false, val generation: Int = 0, val pqSs: ByteArray? = null) {
+        override fun equals(other: Any?): Boolean = other is Cached && request == other.request && answer == other.answer &&
+            epoch == other.epoch && offers == other.offers && lane == other.lane && handed == other.handed &&
+            generation == other.generation && ((pqSs == null && other.pqSs == null) ||
+                (pqSs != null && other.pqSs != null && pqSs.contentEquals(other.pqSs)))
+        override fun hashCode(): Int {
+            var h = request.hashCode()
+            h = 31 * h + answer.hashCode()
+            h = 31 * h + epoch
+            h = 31 * h + offers
+            h = 31 * h + lane.hashCode()
+            h = 31 * h + handed.hashCode()
+            h = 31 * h + generation
+            h = 31 * h + (pqSs?.contentHashCode() ?: 0)
+            return h
+        }
+    }
     private data class Spend(val at: Long, val lane: RekeyLane?, val bytes: Int, val fresh: Boolean)
     private data class Pending(val events: List<NostrEvent>, val epoch: Int, val secret: ByteArray,
         val removed: List<String>, val members: List<String>, val phase: KeeperPhase, val at: Long,
@@ -418,11 +434,25 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         if (data.replacement != null || generation != null && generation != data.invitation.generation ||
             requestEvent.tagValue("d") != invitationId()) return@withLock null
         reserveAnswer(requestEvent, lane, KIND_INVITATION_REQUEST) { at ->
-            decodeLivePersistentRequest(requestEvent, LivePersistentContext(invitationUnlocked(), binding.room), at)
+            val liveReq = decodeLivePersistentRequest(requestEvent, LivePersistentContext(invitationUnlocked(), binding.room), at)
                 ?: return@reserveAnswer null
             if (!reserve(at, null, 0, true)) return@reserveAnswer null
-            encodeLivePersistentAnswer(LivePersistentContext(invitationUnlocked(), binding.room),
-                requestEvent, data.invitation.welcome, material.signer, data.epoch.toLong(), at)
+            val ek = liveReq.pqEk?.let(::parsePqSealEk)
+            if (ek != null) {
+                val kemSeed = Entropy.bytes(32)
+                try {
+                    val enc = MlKem768.encaps(ek, kemSeed)
+                    val event = encodeLivePersistentAnswer(LivePersistentContext(invitationUnlocked(), binding.room),
+                        requestEvent, data.invitation.welcome, material.signer, data.epoch.toLong(), at,
+                        pqEk = ek, kemSeed = kemSeed)
+                    event to enc.ss
+                } finally {
+                    kemSeed.fill(0)
+                }
+            } else {
+                encodeLivePersistentAnswer(LivePersistentContext(invitationUnlocked(), binding.room),
+                    requestEvent, data.invitation.welcome, material.signer, data.epoch.toLong(), at) to null
+            }
         }
     }
 
@@ -443,19 +473,47 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
             }
             if (!reserve(at, null, 0, true)) return@reserveAnswer null
             val current = if (refused == null) RoomEpoch(data.epoch, data.secret) else null
-            try { encodeEpochGrant(binding.room, material.signer, request.device, request.request, at,
-                epoch = current, removed = data.removed, refused = refused,
-                members = if (refused == null) data.members else null, roomEnds = ends()) }
-            finally { current?.secret?.fill(0) }
+            val verifiedPq = verifiedPqSealEk(request.pqSeal, qualified.credential())
+            try {
+                if (verifiedPq != null) {
+                    val kemSeed = Entropy.bytes(32)
+                    try {
+                        val enc = MlKem768.encaps(verifiedPq, kemSeed)
+                        val event = encodeEpochGrant(binding.room, material.signer, request.device, request.request, at,
+                            epoch = current, removed = data.removed, refused = refused,
+                            members = if (refused == null) data.members else null, roomEnds = ends(),
+                            credential = qualified.credential(), pqSeal = verifiedPq, kemSeed = kemSeed)
+                        event to enc.ss
+                    } finally {
+                        kemSeed.fill(0)
+                    }
+                } else {
+                    val event = encodeEpochGrant(binding.room, material.signer, request.device, request.request, at,
+                        epoch = current, removed = data.removed, refused = refused,
+                        members = if (refused == null) data.members else null, roomEnds = ends(),
+                        credential = qualified.credential(), pqSeal = null)
+                    event to null
+                }
+            } finally { current?.secret?.fill(0) }
         }
     }
 
+    private fun openCachedAnswer(content: String, targetSecpPk: String, targetPqEk: Any?, pqSs: ByteArray?): String =
+        if (content.startsWith(PQ_SEAL_PREFIX)) {
+            require(targetPqEk != null && pqSs != null)
+            openHybridSealedAsSender(content, material.signer, targetSecpPk, targetPqEk, pqSs)
+        } else {
+            require(pqSs == null)
+            val key = Nip44.conversationKey(material.signer, targetSecpPk.hexToBytes())
+            try { Nip44.decrypt(content, key) } finally { key.fill(0) }
+        }
+
     private fun reserveAnswer(requestEvent: NostrEvent, lane: RekeyLane, kind: Int,
-        freshAnswer: (Long) -> NostrEvent?): Handoff? {
+        freshAnswer: (Long) -> Pair<NostrEvent, ByteArray?>?): Handoff? {
         usable(); val at = time()
         if (!allowed() || !binding.permits(lane) || data.pending != null || !answerPhase(kind) || ended(at) ||
             requestEvent.kind != kind) return null
-        if (keeperBytes(requestEvent) > 4096 || !reserve(at, null, 0, false)) return null
+        if (keeperBytes(requestEvent) > MAX_REQUEST_BYTES || !reserve(at, null, 0, false)) return null
         val kept = data.answers.filter { requestDeadline(it.request) > at }
         val previous = kept.firstOrNull { it.request.id == requestEvent.id }
         if (previous?.request?.kind == KIND_INVITATION_REQUEST && previous.generation != data.invitation.generation) return null
@@ -464,12 +522,19 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
                 answerDeadline(previous) <= at)) return null
         if (previous == null && (kept.size >= MAX_ANSWERS ||
                 data.spends.count { it.fresh && at - it.at <= 60 } >= 16)) return null
-        val answer = previous?.answer ?: freshAnswer(at) ?: return null
+        val (answer, freshPqSs) = if (previous != null) previous.answer to previous.pqSs else (freshAnswer(at) ?: return null)
+        val answerPqSs = if (previous != null) previous.pqSs else freshPqSs
         val cached = Cached(keeperEvent(requestEvent), keeperEvent(answer), data.epoch, (previous?.offers ?: 0) + 1, lane,
-            generation = if (kind == KIND_INVITATION_REQUEST) data.invitation.generation else 0)
-        if (requestDeadline(requestEvent) <= at || answerDeadline(cached) <= at) return null
+            generation = if (kind == KIND_INVITATION_REQUEST) data.invitation.generation else 0, pqSs = answerPqSs)
+        if (requestDeadline(requestEvent) <= at || answerDeadline(cached) <= at) {
+            if (previous == null) cached.pqSs?.fill(0)
+            return null
+        }
         val next = data.copy(answers = kept.filter { it.request.id != requestEvent.id } + cached)
-        if (!reserve(at, lane, keeperBytes(answer), false, next)) return null
+        if (!reserve(at, lane, keeperBytes(answer), false, next)) {
+            if (previous == null) cached.pqSs?.fill(0)
+            return null
+        }
         return Handoff(keeperEvent(answer), lane, cached.offers, false,
             invitationGeneration = cached.generation.takeIf { kind == KIND_INVITATION_REQUEST })
     }
@@ -488,9 +553,10 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         if (cached.request.kind != KIND_EPOCH_REQUEST) return true
         val qualified = verifiedRequest(cached.request, at) ?: return false
         val request = qualified.request
-        val key = Nip44.conversationKey(material.signer, request.device.hexToBytes())
-        val body = try { Json.parseToJsonElement(Nip44.decrypt(cached.answer.content, key)).jsonObject }
-        finally { key.fill(0) }
+        val targetPk = sealTarget(request.device, qualified.credential())
+        val targetPq = verifiedPqSealEk(request.pqSeal, qualified.credential())
+        val plain = openCachedAnswer(cached.answer.content, targetPk, targetPq, cached.pqSs)
+        val body = Json.parseToJsonElement(plain).jsonObject
         if (body["refused"] != null) return true // No epoch secret was released.
         return request.participant in data.members && request.participant !in data.removed &&
             data.devices.any { it.device == request.device && it.participant == request.participant && !it.removed }
@@ -1092,7 +1158,7 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         val spent = data.spends.filter { at - it.at <= window(it.lane) }
         if (spent.size >= MAX_SPENDS || lane == null && !fresh && spent.count { it.lane == null && !it.fresh } >= 64 ||
             fresh && spent.count { it.fresh && at - it.at <= 60 } >= 16 ||
-            lane != null && debt(lane, at) + bytes > if (lane == RekeyLane.NEARBY) 16 * 1024 else 64 * 1024) return false
+            lane != null && debt(lane, at) + bytes > if (lane == RekeyLane.NEARBY) NEARBY_BUDGET_BYTES else INTERNET_BUDGET_BYTES) return false
         require(bytes in 0..MAX_EVENT_BYTES)
         save(next.copy(high = at, spends = spent + Spend(at, lane, bytes, fresh))); return true
     }
@@ -1106,12 +1172,14 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
             require(bytes.size <= MAX_FILE_BYTES); storage.write(bytes)
             val old = data; data = committed
             invitationBuffers(old).filter { oldBuffer -> invitationBuffers(committed).none { it === oldBuffer } }.forEach { it.fill(0) }
+            old.answers.mapNotNull { it.pqSs }.filter { oldBuf -> committed.answers.none { it.pqSs === oldBuf } }.forEach { it.fill(0) }
             if (old.secret !== committed.secret) old.secret.fill(0)
             if (old.pending?.secret !== committed.pending?.secret) old.pending?.secret?.fill(0)
             if (old.terminalPredecessor !== committed.terminalPredecessor) old.terminalPredecessor?.secret?.fill(0)
         } catch (error: Exception) {
             failed = true; selected = null
             invitationBuffers(committed).filter { nextBuffer -> invitationBuffers(data).none { it === nextBuffer } }.forEach { it.fill(0) }
+            committed.answers.mapNotNull { it.pqSs }.filter { nextBuf -> data.answers.none { it.pqSs === nextBuf } }.forEach { it.fill(0) }
             if (committed.secret !== data.secret) committed.secret.fill(0)
             if (committed.pending?.secret !== data.pending?.secret) committed.pending?.secret?.fill(0)
             if (committed.terminalPredecessor !== data.terminalPredecessor) committed.terminalPredecessor?.secret?.fill(0)
@@ -1127,6 +1195,7 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         if (::material.isInitialized) material.wipe()
         if (::data.isInitialized) {
             invitationBuffers(data).forEach { it.fill(0) }; data.secret.fill(0)
+            data.answers.forEach { it.pqSs?.fill(0) }
             data.pending?.secret?.fill(0); data.terminalPredecessor?.secret?.fill(0)
         }
         decodedBuffers.forEach { it.fill(0) }; decodedBuffers.clear()
@@ -1296,6 +1365,7 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
             put("request", it.request.toJson()); put("answer", it.answer.toJson()); put("epoch", it.epoch); put("offers", it.offers)
             put("lane", it.lane.name); put("handed", it.handed)
             if (record.schema == 6) put("generation", it.generation)
+            it.pqSs?.let { ss -> put("pqSs", ss.toHex()) }
         }) } })
         put("spends", buildJsonArray { record.spends.forEach { add(buildJsonObject {
             put("at", it.at); put("lane", it.lane?.name?.let(::JsonPrimitive) ?: JsonNull); put("bytes", it.bytes); put("fresh", it.fresh)
@@ -1374,10 +1444,13 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         }
         val destruct = boolean(root, "destruct"); require(!welcome.destruct || destruct)
         val answers = root.getValue("answers").jsonArray.also { require(it.size <= MAX_ANSWERS) }.map { raw ->
-            val obj = raw.jsonObject; require(obj.keys == setOf("request", "answer", "epoch", "offers", "lane", "handed") +
-                if (version == 6) setOf("generation") else emptySet())
+            val obj = raw.jsonObject
+            val baseKeys = setOf("request", "answer", "epoch", "offers", "lane", "handed") +
+                if (version == 6) setOf("generation") else emptySet()
+            require(obj.keys == baseKeys || obj.keys == baseKeys + "pqSs")
+            val pqSs = if ("pqSs" in obj) decodedSecret(obj, "pqSs") else null
             Cached(event(obj.getValue("request")), event(obj.getValue("answer")), integer(obj, "epoch"), integer(obj, "offers"),
-                RekeyLane.valueOf(text(obj, "lane")), boolean(obj, "handed"), if (version == 6) integer(obj, "generation") else 0)
+                RekeyLane.valueOf(text(obj, "lane")), boolean(obj, "handed"), if (version == 6) integer(obj, "generation") else 0, pqSs)
         }
         val spends = root.getValue("spends").jsonArray.also { require(it.size <= MAX_SPENDS) }.map { raw ->
             val obj = raw.jsonObject; require(obj.keys == setOf("at", "lane", "bytes", "fresh"))
@@ -1447,7 +1520,7 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         pending?.let(::validatePending)
         require(phase != KeeperPhase.CLOSED || pending != null || epoch > 0)
         require(spends.count { it.lane == null && !it.fresh && high - it.at <= 60 } <= 64 && spends.count { it.fresh && high - it.at <= 60 } <= 16)
-        for (lane in RekeyLane.entries) require(debt(lane, high) <= if (lane == RekeyLane.NEARBY) 16 * 1024 else 64 * 1024)
+        for (lane in RekeyLane.entries) require(debt(lane, high) <= if (lane == RekeyLane.NEARBY) NEARBY_BUDGET_BYTES else INTERNET_BUDGET_BYTES)
     }
     private fun validateRetirement(kept: Retirement) {
         val value = kept.event
@@ -1485,8 +1558,7 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         require(c.answer.kind == KIND_INVITATION_GRANT && c.answer.pubkey == binding.authority && Events.verify(c.answer))
         require(c.answer.tags == listOf(listOf("d", invitationId(active)), listOf("p", request.requester),
             listOf("expiration", minOf(request.expiresAt, c.answer.createdAt + 30).toString())))
-        val key = Nip44.conversationKey(material.signer, request.requester.hexToBytes())
-        val body = try { Nip44.decrypt(c.answer.content, key) } finally { key.fill(0) }
+        val body = openCachedAnswer(c.answer.content, request.requester, request.pqEk, c.pqSs)
         val expected = buildJsonObject {
             put("v", 1); put("profile", "persistent-live"); put("request", request.requestId); put("room", binding.room); put("epoch", c.epoch)
             put("invitation", buildJsonObject {
@@ -1498,13 +1570,13 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         require(body == expected)
     }
     private fun validateEpochAnswer(c: Cached) {
-        val baseKey = deriveRoom(material.base).roomKey
-        val request = try { requireNotNull(decodeEpochRequest(c.request, binding.room, material.signer, baseKey, c.answer.createdAt)) }
-            finally { baseKey.fill(0) }
+        val qualified = requireNotNull(verifiedRequest(c.request, c.answer.createdAt))
+        val request = qualified.request
         require(c.answer.kind == KIND_EPOCH_GRANT && c.answer.pubkey == binding.authority && Events.verify(c.answer))
         require(c.answer.tags == withRoomExpiration(listOf(listOf("d", binding.room), listOf("p", request.device)), ends()))
-        val key = Nip44.conversationKey(material.signer, request.device.hexToBytes())
-        val plain = try { Nip44.decrypt(c.answer.content, key) } finally { key.fill(0) }
+        val targetPk = sealTarget(request.device, qualified.credential())
+        val targetPq = verifiedPqSealEk(request.pqSeal, qualified.credential())
+        val plain = openCachedAnswer(c.answer.content, targetPk, targetPq, c.pqSs)
         val body = Json.parseToJsonElement(plain).jsonObject
         require(integer(body, "v") == 1 && text(body, "request") == request.request)
         val refused = body["refused"]?.let { text(body, "refused") }
@@ -1579,6 +1651,9 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
     companion object {
         const val MAX_FILE_BYTES = 2 * 1024 * 1024
         const val MAX_EVENT_BYTES = 16 * 1024
+        internal const val NEARBY_BUDGET_BYTES = 48 * 1024
+        internal const val INTERNET_BUDGET_BYTES = 64 * 1024
+        private const val MAX_REQUEST_BYTES = 6144
         private const val MAX_MEMBERS = 128
         private const val MAX_ANSWERS = 128
         private const val MAX_SPENDS = 256

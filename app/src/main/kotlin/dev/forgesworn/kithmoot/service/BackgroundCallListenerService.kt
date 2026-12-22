@@ -502,6 +502,8 @@ class BackgroundCallListenerService : Service() {
                     reconcileNow()
                 }
             },
+            sealKeys = candidate.saved::sealSecretKeys,
+            pqSealKeys = candidate.saved::pqSealDecryptKeys,
         ) else null
         // The bell, chat and rekey asks of every room on this pool ride in as few REQs as
         // possible (see BackgroundFeed). Each is rebuilt at every send, first REQ and every

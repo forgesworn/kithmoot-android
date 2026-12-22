@@ -191,7 +191,9 @@ class NativeRekeyRestartTest {
         }
 
         private fun grants(key: ByteArray, request: String) = link.events.mapNotNull {
-            decodeEpochGrant(it, room.roomId, binding.authority, key, request, System.currentTimeMillis() / 1000)
+            decodeEpochGrant(it, room.roomId, binding.authority, key, request, System.currentTimeMillis() / 1000,
+                sealSks = if (key.contentEquals(member.deviceSecretKey)) member.sealKeys else emptyList(),
+                pqSealKeys = if (key.contentEquals(member.deviceSecretKey)) member.pqSealKeys else emptyList())
         }
 
         suspend fun command() = controller!!.rekeyMembers()

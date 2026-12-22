@@ -1,3 +1,9 @@
+## 0.6.266 (289) — Post-quantum protection for ordinary rooms
+
+Ordinary rooms now use hybrid FIPS 203 ML-KEM-768 and NIP-44 encryption (`pq1:`) for key delivery, room invitations and epoch rekeys so new room secrets resist harvest-now, decrypt-later attacks while staying interoperable with legacy peers.
+
+Android bundles the zero-dependency native Rust ML-KEM-768 JNI engine (`libforgesworn_ml_kem.so`, 16 KiB page aligned) with a pure-Kotlin fallback, supports 0-RTT post-quantum admission and kind-1466 split rekey shards within relay event limits, and displays post-quantum protection status in room details and privacy settings.
+
 ## 0.6.265 (288) — Faster call audio recovery, disappearing messages and bounded transfers
 
 Unmuting during a call now drains the residual pre-mute playback buffer so previously queued audio does not leak across the mute boundary.
