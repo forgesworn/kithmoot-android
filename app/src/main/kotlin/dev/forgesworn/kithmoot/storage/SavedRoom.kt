@@ -257,8 +257,10 @@ class SavedRoom private constructor(internal val json: JsonObject) {
         if (movedOn || ended(now)) throw RoomRecoveryException("This room has ended or changed its keys.")
         val credential = keptCredential(now, 0)
             ?: throw RoomRecoveryException("This room's device credential has expired. Reopen using Internet to renew it before going nearby-only.")
+        val seals = sealSecretKeys()
+        val pqs = pqSealDecryptKeys()
         return PrimaryIdentity(dev.forgesworn.kithmoot.account.OfflineParticipantSigner(participant),
-            identityJson.text("deviceKey").keyBytes(), credential)
+            identityJson.text("deviceKey").keyBytes(), credential, seals, pqs)
     }
 
     /** The identity for a room this device holds the keys for. A room joined as an account needs [identity] with its signer. */
@@ -266,11 +268,13 @@ class SavedRoom private constructor(internal val json: JsonObject) {
         if (movedOn) throw RoomRecoveryException("This room has changed its keys. Ask for a current invitation.")
         ends?.takeIf { ended(now) }?.let { throw RoomRecoveryException(conferenceEndedMessage(it)) }
         val device = identityJson.text("deviceKey").keyBytes()
+        val seals = sealSecretKeys()
+        val pqs = pqSealDecryptKeys()
         return when (identityJson.text("type")) {
             "primary" -> PrimaryIdentity.create(id, now + SAVED_CREDENTIAL_TTL, now,
-                identityJson.text("participantKey").keyBytes(), device)
+                identityJson.text("participantKey").keyBytes(), device, seals, pqs)
             "secondary" -> SecondaryIdentity.adopt(
-                NostrEvent.fromJson(identityJson.getValue("credential")), device, id, now,
+                NostrEvent.fromJson(identityJson.getValue("credential")), device, id, now, seals, pqs,
             ) ?: throw RoomRecoveryException("This device's pairing has expired. Pair it again from your main device.")
             "account" -> throw RoomRecoveryException(accountNeeded())
             else -> error("Unknown saved identity")
@@ -298,11 +302,13 @@ class SavedRoom private constructor(internal val json: JsonObject) {
         ends?.takeIf { ended(now) }?.let { throw RoomRecoveryException(conferenceEndedMessage(it)) }
         if (signer == null || signer.pubkey != participant) throw RoomRecoveryException(accountNeeded())
         val device = identityJson.text("deviceKey").keyBytes()
+        val seals = sealSecretKeys()
+        val pqs = pqSealDecryptKeys()
         // The credential minted last time, while it has life enough left:
         // opening a conversation again must not wait on a bunker or a signer
         // app that may take seconds, or never answer.
-        keptCredential(now, reuseWhileRemaining)?.let { return PrimaryIdentity(signer, device, it) }
-        return PrimaryIdentity.createWith(signer, id, now + lifetime, now, device)
+        keptCredential(now, reuseWhileRemaining)?.let { return PrimaryIdentity(signer, device, it, seals, pqs) }
+        return PrimaryIdentity.createWith(signer, id, now + lifetime, now, device, seals, pqs)
     }
 
     /**
@@ -335,7 +341,23 @@ class SavedRoom private constructor(internal val json: JsonObject) {
         return credential.takeIf { expiresAt - now >= minRemaining }
     }
 
-    /** Keeps a fresh credential for this account and device so the next opening can reuse it. */
+    /** Stored classical X25519 seal keys for this room, newest first. */
+    fun sealSecretKeys(): List<ByteArray> =
+        (identityJson["sealKeys"] as? JsonArray).orEmpty().mapNotNull {
+            runCatching { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.hexToBytes()?.takeIf { b -> b.size == 32 } }.getOrNull()
+        }
+
+    /** Stored paired ML-KEM-768 + classical seal keys for this room, newest first. */
+    fun pqSealDecryptKeys(): List<PqSealDecryptKey> =
+        (identityJson["pqSealKeys"] as? JsonArray).orEmpty().mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val seed = runCatching { (obj["pqSeed"] as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.hexToBytes()?.takeIf { b -> b.size == 64 } }.getOrNull()
+                ?: return@mapNotNull null
+            val sealSk = runCatching { (obj["sealSk"] as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.hexToBytes()?.takeIf { b -> b.size == 32 } }.getOrNull()
+            PqSealDecryptKey(seed, sealSk)
+        }
+
+    /** Keeps a fresh credential and seal keys for this account and device so the next opening can reuse them. */
     fun keepingCredential(identity: RoomIdentity): SavedRoom {
         if (!viaAccount || identity !is PrimaryIdentity || identity.participant != participant || identity.devicePubkey != devicePubkey) return this
         val credential = identity.credential
@@ -343,8 +365,20 @@ class SavedRoom private constructor(internal val json: JsonObject) {
         if (check !is CredentialCheck.Valid || check.participant != participant || check.device != devicePubkey) return this
         val expiry = credential.tagValue("expiration")?.toLongOrNull() ?: return this
         if ((keptCredentialExpiry(credential.createdAt) ?: 0) >= expiry) return this
-        return changed { this["identity"] = JsonObject(identityJson.toMutableMap().apply { this["credential"] = credential.toJson() }) }
-            .also { it.validate() }
+        val mergedSeals = (identity.sealKeys + sealSecretKeys()).distinctBy { it.toHex() }.take(128)
+        val mergedPqs = (identity.pqSealKeys + pqSealDecryptKeys()).distinctBy { it.pqSeed.toHex() }.take(128)
+        return changed {
+            this["identity"] = JsonObject(identityJson.toMutableMap().apply {
+                this["credential"] = credential.toJson()
+                if (mergedSeals.isNotEmpty()) this["sealKeys"] = JsonArray(mergedSeals.map { JsonPrimitive(it.toHex()) })
+                if (mergedPqs.isNotEmpty()) this["pqSealKeys"] = JsonArray(mergedPqs.map { pq ->
+                    buildJsonObject {
+                        put("pqSeed", pq.pqSeed.toHex())
+                        pq.sealSk?.let { put("sealSk", it.toHex()) }
+                    }
+                })
+            })
+        }.also { it.validate() }
     }
 
     private fun accountNeeded(): String =
@@ -973,6 +1007,13 @@ class SavedRoom private constructor(internal val json: JsonObject) {
                 ownerApprovedEpoch?.let { approved -> put("hostApproved", approvedJson(approved)) }
                 put("identity", buildJsonObject {
                     put("deviceKey", identity.deviceSecretKey.toHex())
+                    if (identity.sealKeys.isNotEmpty()) put("sealKeys", JsonArray(identity.sealKeys.take(128).map { JsonPrimitive(it.toHex()) }))
+                    if (identity.pqSealKeys.isNotEmpty()) put("pqSealKeys", JsonArray(identity.pqSealKeys.take(128).map { pq ->
+                        buildJsonObject {
+                            put("pqSeed", pq.pqSeed.toHex())
+                            pq.sealSk?.let { put("sealSk", it.toHex()) }
+                        }
+                    }))
                     when (identity) {
                         is PrimaryIdentity -> {
                             val key = if (accountOwned) null else identity.participantKeyForStorage()

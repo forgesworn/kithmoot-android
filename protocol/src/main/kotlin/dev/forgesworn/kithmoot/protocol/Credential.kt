@@ -34,18 +34,31 @@ fun createDeviceCredential(
     expiresAt: Long,
     createdAt: Long = System.currentTimeMillis() / 1000,
     auxRand: ByteArray = Entropy.bytes(32),
-): NostrEvent = Events.sign(
-    secretKey = participantSecretKey,
-    kind = KIND_DEVICE_CREDENTIAL,
-    createdAt = createdAt,
-    tags = listOf(
-        listOf("d", roomId),
-        listOf("device", devicePubkey),
-        listOf("expiration", expiresAt.toString()),
-    ),
-    content = "",
-    auxRand = auxRand,
-)
+    seal: String? = null,
+    pqSeal: String? = null,
+): NostrEvent {
+    val tags = buildList {
+        add(listOf("d", roomId))
+        add(listOf("device", devicePubkey))
+        add(listOf("expiration", expiresAt.toString()))
+        if (seal != null) {
+            require(isSealPubkey(seal)) { "invalid classical seal pubkey" }
+            add(listOf(SEAL_TAG, seal.normaliseHex()))
+        }
+        if (pqSeal != null) {
+            require(isPqSealCommitment(pqSeal)) { "invalid ML-KEM-768 seal commitment" }
+            add(listOf(PQ_SEAL_TAG, pqSeal.normaliseHex()))
+        }
+    }
+    return Events.sign(
+        secretKey = participantSecretKey,
+        kind = KIND_DEVICE_CREDENTIAL,
+        createdAt = createdAt,
+        tags = tags,
+        content = "",
+        auxRand = auxRand,
+    )
+}
 
 /**
  * Mints a person-scoped device credential: the same event with `d` set to the

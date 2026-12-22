@@ -1290,14 +1290,16 @@ class NativeKeeperControllerTest {
                 r.member.deviceSecretKey, r.member.credential, currentTime / 1000)
             r.inject(request, RekeyLane.NEARBY); runCurrent()
             assertEquals("unknown", (assertNotNull(decodeEpochGrant(r.events(RekeyLane.NEARBY).last { it.kind == KIND_EPOCH_GRANT },
-                r.room.roomId, r.binding.authority, r.member.deviceSecretKey, request.id, currentTime / 1000)) as EpochGrant.Refused).reason)
+                r.room.roomId, r.binding.authority, r.member.deviceSecretKey, request.id, currentTime / 1000,
+                sealSks = r.member.sealKeys, pqSealKeys = r.member.pqSealKeys)) as EpochGrant.Refused).reason)
             controller.approve(r.member.participant)
             advanceTimeBy(1_000)
             val fresh = encodeEpochRequest(r.room.roomId, r.binding.authority, r.room.roomKey,
                 r.member.deviceSecretKey, r.member.credential, currentTime / 1000)
             r.inject(fresh, RekeyLane.NEARBY); runCurrent()
             assertEquals(0, (assertNotNull(decodeEpochGrant(r.events(RekeyLane.NEARBY).last { it.kind == KIND_EPOCH_GRANT },
-                r.room.roomId, r.binding.authority, r.member.deviceSecretKey, fresh.id, currentTime / 1000)) as EpochGrant.Current).epoch)
+                r.room.roomId, r.binding.authority, r.member.deviceSecretKey, fresh.id, currentTime / 1000,
+                sealSks = r.member.sealKeys, pqSealKeys = r.member.pqSealKeys)) as EpochGrant.Current).epoch)
             val before = r.source.snapshot()
             r.selected = false
             advanceTimeBy(1_000); r.inject(challenge, RekeyLane.NEARBY); runCurrent()

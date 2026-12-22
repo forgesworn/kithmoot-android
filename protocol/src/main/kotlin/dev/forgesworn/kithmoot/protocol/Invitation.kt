@@ -326,6 +326,7 @@ data class InvitationRequest(
     val participant: String? = null,
     /** An account freshly verified for this invitation, device and request timestamp. */
     val verifiedParticipant: String? = null,
+    val pqEk: String? = null,
 )
 
 /** The exact event an account signer is asked to sign, without a room key. */
@@ -385,16 +386,19 @@ fun encodeInvitationRequest(
     name: String? = null,
     participant: String? = null,
     accountProof: NostrEvent? = null,
+    pqEk: Any? = null,
 ): NostrEvent {
     val device = Schnorr.publicKeyHex(requesterSecretKey)
     require(participant == null || participant.matches(invitationPubkeyPattern)) { "a participant is a 32-byte hex pubkey" }
     require(accountProof == null || verifyInvitationAccountProof(accountProof, invitation, device, participant, now)) { "invalid invitation account proof" }
+    val validPq = pqEk?.let { parsePqSealEk(it) ?: throw IllegalArgumentException("invalid ML-KEM-768 encapsulation key") }
     val body = buildJsonObject {
         put("v", 1)
         put("device", device)
         name?.trim()?.take(MAX_INVITATION_REQUEST_NAME)?.takeIf { it.isNotEmpty() }?.let { put("name", it) }
         participant?.let { put("participant", it.lowercase()) }
         accountProof?.let { put("accountProof", invitationAccountProofJson(it)) }
+        validPq?.let { put("pq", base64UrlEncode(it)) }
     }
     return Events.sign(
         secretKey = requesterSecretKey,
@@ -435,7 +439,8 @@ fun decodeInvitationRequest(
         // admission; they must never confer an account's automatic access.
         val proof = runCatching { NostrEvent.fromJson(body.getValue("accountProof")) }.getOrNull()
         val verified = participant?.takeIf { proof != null && verifyInvitationAccountProof(proof, invitation, device, participant, event.createdAt) }
-        InvitationRequest(device, event.id.lowercase(), name, participant, verified)
+        val validPq = (body["pq"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::parsePqSealEk)?.let(::base64UrlEncode)
+        InvitationRequest(device, event.id.lowercase(), name, participant, verified, validPq)
     } catch (_: Exception) {
         null
     }
@@ -533,6 +538,8 @@ fun encodeInvitationGrant(
      *  secret it receives is the room's current one. Omitted when null. */
     epoch: Int? = null,
     approvedEpoch: OwnerApprovedRoomEpoch? = null,
+    pqEk: Any? = null,
+    kemSeed: ByteArray = Entropy.bytes(32),
 ): NostrEvent {
     require(roomSecret.size == 32) { "a room secret is 32 bytes" }
     require(requester.matches(Regex("^[0-9a-fA-F]{64}$"))) { "a requester is a 32-byte hex pubkey" }
@@ -582,7 +589,7 @@ fun encodeInvitationGrant(
             if (epoch != null && epoch >= 0) put("epoch", epoch)
         }
     }
-    val conversationKey = Nip44.conversationKey(host.inviterSecretKey, canonicalRequester.hexToBytes())
+    val sealedContent = sealTo(body.toString(), host.inviterSecretKey, canonicalRequester, null, pqEk, allowUncommittedPq = true, kemSeed = kemSeed, nip44Nonce = nonce)
     return Events.sign(
         secretKey = host.inviterSecretKey,
         kind = KIND_INVITATION_GRANT,
@@ -591,7 +598,7 @@ fun encodeInvitationGrant(
             listOf("d", deriveInvitationId(host.invitation)),
             listOf("p", canonicalRequester),
         ),
-        content = Nip44.encrypt(body.toString(), conversationKey, nonce),
+        content = sealedContent,
         auxRand = auxRand,
     )
 }
@@ -640,6 +647,7 @@ fun decodeInvitationGrant(
     requestId: String,
     now: Long,
     maxAgeSeconds: Long = INVITATION_MAX_AGE_SECONDS,
+    pqSeed: ByteArray? = null,
 ): ByteArray? = decodeRoomAdmissionGrant(
     event,
     invitation,
@@ -647,6 +655,7 @@ fun decodeInvitationGrant(
     requestId,
     now,
     maxAgeSeconds,
+    pqSeed,
 )?.secret
 
 fun decodeRoomAdmissionGrant(
@@ -656,10 +665,11 @@ fun decodeRoomAdmissionGrant(
     requestId: String,
     now: Long,
     maxAgeSeconds: Long = INVITATION_MAX_AGE_SECONDS,
+    pqSeed: ByteArray? = null,
 ): RoomAdmission? {
     return try {
         if (invitation.ownerApprovedRoom != null) return null
-        val (body, requester, secret) = openInvitationGrant(event, invitation, requesterSecretKey, requestId, now, maxAgeSeconds) ?: return null
+        val (body, requester, secret) = openInvitationGrant(event, invitation, requesterSecretKey, requestId, now, maxAgeSeconds, pqSeed) ?: return null
         if (body["v"]?.jsonPrimitive?.longOrNull != 2L) return null
         val delegation = body.getValue("delegation").jsonArray.map {
             InvitationDelegation.fromJson(it.jsonObject)
@@ -686,11 +696,12 @@ fun decodeOwnerApprovedRoomAdmissionGrant(
     requestId: String,
     now: Long,
     maxAgeSeconds: Long = INVITATION_MAX_AGE_SECONDS,
+    pqSeed: ByteArray? = null,
 ): OwnerApprovedRoomAdmission? {
     val room = invitation.ownerApprovedRoom ?: return null
     if (!event.pubkey.equals(invitation.canonicalInviter, ignoreCase = true)) return null
     return try {
-        val (body, _, secret) = openInvitationGrant(event, invitation, requesterSecretKey, requestId, now, maxAgeSeconds) ?: return null
+        val (body, _, secret) = openInvitationGrant(event, invitation, requesterSecretKey, requestId, now, maxAgeSeconds, pqSeed) ?: return null
         if (body.number("v") != 3L || "delegation" in body || deriveRoom(secret).roomId != room) return null
         val number = body.number("epoch")?.takeIf { it in 1..MAX_EPOCH.toLong() }?.toInt() ?: return null
         val encodedKey = (body["epochSecret"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
@@ -720,14 +731,15 @@ private fun openInvitationGrant(
     requestId: String,
     now: Long,
     maxAgeSeconds: Long,
+    pqSeed: ByteArray? = null,
 ): OpenInvitationGrant? {
     if (event.kind != KIND_INVITATION_GRANT || !Events.verify(event)) return null
     if (event.createdAt !in (now - maxAgeSeconds)..(now + maxAgeSeconds)) return null
     if (event.tagValue("d") != deriveInvitationId(invitation)) return null
     val requester = Schnorr.publicKeyHex(requesterSecretKey)
     if (!event.tagValue("p").equals(requester, ignoreCase = true)) return null
-    val key = Nip44.conversationKey(requesterSecretKey, event.pubkey.hexToBytes())
-    val body = Json.parseToJsonElement(Nip44.decrypt(event.content, key)).jsonObject
+    val pqKeys = if (pqSeed != null) listOf(PqSealDecryptKey(pqSeed)) else emptyList()
+    val body = Json.parseToJsonElement(openSealed(event.content, event.pubkey, requesterSecretKey, emptyList(), pqKeys)).jsonObject
     if (!body.getValue("request").jsonPrimitive.content.equals(requestId, ignoreCase = true)) return null
     val encodedSecret = body.getValue("secret").jsonPrimitive.takeIf { it.isString }?.content ?: return null
     val secret = base64UrlDecode(encodedSecret)

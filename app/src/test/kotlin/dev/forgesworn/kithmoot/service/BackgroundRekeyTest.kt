@@ -5,6 +5,7 @@ import dev.forgesworn.kithmoot.epoch.EpochPhase
 import dev.forgesworn.kithmoot.epoch.EpochVault
 import dev.forgesworn.kithmoot.epoch.pastEpochsFor
 import dev.forgesworn.kithmoot.protocol.KIND_ROOM_REKEY
+import dev.forgesworn.kithmoot.protocol.KIND_ROOM_REKEY_SHARD
 import dev.forgesworn.kithmoot.protocol.NostrEvent
 import dev.forgesworn.kithmoot.protocol.RekeyNotice
 import dev.forgesworn.kithmoot.protocol.RoomEpoch
@@ -63,7 +64,7 @@ class BackgroundRekeyTest {
 
     @Test fun `asks the relays for the room's rekeys from its authority, under the stable room id`() {
         val filter = backgroundRekeyFilter(room, authority)
-        assertEquals(listOf(KIND_ROOM_REKEY), filter.kinds)
+        assertEquals(listOf(KIND_ROOM_REKEY, KIND_ROOM_REKEY_SHARD), filter.kinds)
         assertEquals(listOf(authority), filter.authors)
         assertEquals(mapOf("#d" to listOf(room)), filter.tags)
     }

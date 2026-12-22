@@ -1010,7 +1010,8 @@ class NativeKeeperJournalTest {
         r.create().use { journal ->
             journal.select(); refused = assertNotNull(journal.answerEpoch(request, RekeyLane.INTERNET))
             val verdict = decodeEpochGrant(refused.event, r.room.roomId, r.binding.authority,
-                r.member.deviceSecretKey, request.id, r.at) as EpochGrant.Refused
+                r.member.deviceSecretKey, request.id, r.at,
+                sealSks = r.member.sealKeys, pqSealKeys = r.member.pqSealKeys) as EpochGrant.Refused
             assertEquals("unknown", verdict.reason)
             journal.approve(r.member.participant)
         }
@@ -1019,7 +1020,8 @@ class NativeKeeperJournalTest {
             val fresh = r.epochRequest()
             val grant = assertNotNull(journal.answerEpoch(fresh, RekeyLane.INTERNET))
             val decoded = decodeEpochGrant(grant.event, r.room.roomId, r.binding.authority,
-                r.member.deviceSecretKey, fresh.id, r.at) as EpochGrant.Current
+                r.member.deviceSecretKey, fresh.id, r.at,
+                sealSks = r.member.sealKeys, pqSealKeys = r.member.pqSealKeys) as EpochGrant.Current
             assertEquals(0, decoded.epoch); assertNull(decoded.secret)
             assertEquals(listOf(r.member.participant, r.owner.participant).sorted(), decoded.members)
         }
@@ -1167,7 +1169,8 @@ class NativeKeeperJournalTest {
                 member.deviceSecretKey, member.credential, 0)
             val epochAnswer = assertNotNull(journal.answerEpoch(epochRequest, RekeyLane.INTERNET))
             val granted = decodeEpochGrant(epochAnswer.event, room.roomId, binding.authority,
-                member.deviceSecretKey, epochRequest.id, 0) as EpochGrant.Current
+                member.deviceSecretKey, epochRequest.id, 0,
+                sealSks = member.sealKeys, pqSealKeys = member.pqSealKeys) as EpochGrant.Current
             assertEquals(1, granted.epoch); assertContentEquals(journal.epoch().secret, granted.secret)
             assertNull(journal.answer(challenge, RekeyLane.INTERNET), "An old challenge must not acquire a new signature/hint")
             val fresh = encodeLivePersistentRequest(LivePersistentContext(invitation, room.roomId), Fixtures.key(32), 0)
@@ -1202,7 +1205,8 @@ class NativeKeeperJournalTest {
             val trying = encodeEpochRequest(room.roomId, binding.authority, room.roomKey, member.deviceSecretKey, member.credential, 0)
             val rejection = assertNotNull(journal.answerEpoch(trying, RekeyLane.INTERNET))
             assertEquals(EpochGrant.Refused("removed"), decodeEpochGrant(rejection.event, room.roomId, binding.authority,
-                member.deviceSecretKey, trying.id, 0))
+                member.deviceSecretKey, trying.id, 0,
+                sealSks = member.sealKeys, pqSealKeys = member.pqSealKeys))
             val remapped = createDeviceCredential(Fixtures.key(13), member.devicePubkey, room.roomId, 10_000, 0)
             val attempt = encodeEpochRequest(room.roomId, binding.authority, room.roomKey, member.deviceSecretKey, remapped, 0)
             assertNotNull(journal.answerEpoch(attempt, RekeyLane.INTERNET))

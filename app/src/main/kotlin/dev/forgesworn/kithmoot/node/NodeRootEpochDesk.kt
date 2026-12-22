@@ -23,7 +23,8 @@ internal class NodeRootEpochDesk(
         val secret = saved.roomSecret
         val room = deriveRoom(secret)
         try {
-            val request = decodeEpochRequest(event, node.room, key, room.roomKey, now()) ?: return@withLock null
+            val verified = decodeVerifiedEpochRequest(event, node.room, key, room.roomKey, now()) ?: return@withLock null
+            val request = verified.request
             val state = NodeKeeperState.read(saved.keeper, node)
             val device = state.devices.singleOrNull { it.device == request.device && it.participant == request.participant }
                 ?: return@withLock null
@@ -35,7 +36,8 @@ internal class NodeRootEpochDesk(
                     || request.participant in durable.removed || !allowed()) return@withLock null
                 encodeEpochGrant(node.room, key, request.device, request.request, now(),
                     epoch = RoomEpoch(durable.currentEpoch, durable.currentSecret), removed = durable.removed,
-                    members = state.members, roomEnds = minOf(now() + NODE_HORIZON_SECONDS, node.endsAt ?: Long.MAX_VALUE))
+                    members = state.members, roomEnds = minOf(now() + NODE_HORIZON_SECONDS, node.endsAt ?: Long.MAX_VALUE),
+                    credential = verified.credential(), pqSeal = request.pqSeal)
             } finally { durable.currentSecret.fill(0); durable.pending?.secret?.fill(0) }
         } finally { key.fill(0); secret.fill(0); room.roomKey.fill(0) }
     }

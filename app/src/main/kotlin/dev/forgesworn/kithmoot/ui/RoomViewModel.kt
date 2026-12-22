@@ -140,6 +140,7 @@ import dev.forgesworn.kithmoot.protocol.RoomNameRecord
 import dev.forgesworn.kithmoot.protocol.peekRekeyEpoch
 import dev.forgesworn.kithmoot.protocol.readRekeyEvidence
 import dev.forgesworn.kithmoot.protocol.KIND_ROOM_REKEY
+import dev.forgesworn.kithmoot.protocol.KIND_ROOM_REKEY_SHARD
 import dev.forgesworn.kithmoot.protocol.invitationRelaysFrom
 import dev.forgesworn.kithmoot.storage.ContactBook
 import kotlinx.coroutines.flow.collectLatest
@@ -731,6 +732,7 @@ data class RoomState(
     val route: RoomRoute = RoomRoute.INTERNET,
     val nearby: RoomBleState? = null,
     val sharing: RoomSharingState? = null,
+    val pqProtection: dev.forgesworn.kithmoot.session.RoomSession.PqProtectionStatus? = null,
     /** "Share my call relay here": null where it is not offered (no Spry
      *  pairing, or a room this device made), else whether it is on. */
     val spryShare: Boolean? = null,
@@ -3250,8 +3252,10 @@ class RoomViewModel @JvmOverloads constructor(
                                     val latest = roomEpochs.get(record.id) ?: return@launch
                                     val previous = deriveEpoch(RoomEpoch(latest.currentEpoch, latest.currentSecret))
                                     val deviceKey = current.deviceSecretKey()
-                                    val notice = try { dev.forgesworn.kithmoot.protocol.decodeRekeyEvent(event, current.id, current.authority ?: return@launch, previous, deviceKey) }
-                                        finally { deviceKey.fill(0) }
+                                    val seals = current.sealSecretKeys()
+                                    val pqs = current.pqSealDecryptKeys()
+                                    val notice = try { dev.forgesworn.kithmoot.protocol.decodeRekeyEvent(event, current.id, current.authority ?: return@launch, previous, deviceKey, seals, pqs) }
+                                        finally { deviceKey.fill(0); seals.forEach { it.fill(0) } }
                                     if (notice?.closed != true) return@launch
                                     roomEpochs.terminal(current.id, latest.currentEpoch, notice, event.id, epochSeconds())
                                     if (destruct) { savedRooms.update(current.id) { it.withDestruct() }; selfDestruct(current.id, force = true) }
@@ -5492,7 +5496,7 @@ class RoomViewModel @JvmOverloads constructor(
         val authority = saved.authority ?: return false
         val stored = runCatching { roomEpochs.get(saved.id) }.getOrNull() ?: return false
         val previous = deriveEpoch(RoomEpoch(stored.currentEpoch, stored.currentSecret))
-        val filter = Filter(kinds = listOf(KIND_ROOM_REKEY), authors = listOf(authority), tags = mapOf("#d" to listOf(saved.id)), limit = 50)
+        val filter = Filter(kinds = listOf(KIND_ROOM_REKEY, KIND_ROOM_REKEY_SHARD), authors = listOf(authority), tags = mapOf("#d" to listOf(saved.id)), limit = 50)
         val events = try {
             withGroupRelays(dev.forgesworn.kithmoot.service.RoomSelfDestructor.destructRelays(saved), saved.anonymous, saved.sharedRelays.toSet()) { it.queryAvailable(listOf(filter), 8_000) }
         } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
@@ -8698,7 +8702,13 @@ class RoomViewModel @JvmOverloads constructor(
             if (deferCallMedia) state.copy(mediaRunning = false, listeningHere = false) else state
         }.copy(savedConversation = archive?.let { runCatching { it.load(openedEpoch.epoch) }.getOrNull() },
             mlsChatMoved = chatMoves.held(record.id),
+            pqProtection = live.pqProtection.value,
             composerDraft = composer, composerDraftSaveFailed = chatJournal != null && record.longLived && record.ends == null && !record.destruct && composer == null)
+        scope.launch {
+            live.pqProtection.collect { pq ->
+                _room.update { if (session === live) it.copy(pqProtection = pq) else it }
+            }
+        }
         if (record.viaAccount) scope.launch {
             live.credentialExpiry.collect { expiresAt ->
                 _room.update { if (session === live) it.copy(roomAccessExpiresAt = expiresAt) else it }
@@ -14048,7 +14058,7 @@ class RoomViewModel @JvmOverloads constructor(
         val signer = primary.signer
         if (signer is LocalSigner) return dev.forgesworn.kithmoot.session.RoomCredentialRenewer { _ ->
             val at = epochSeconds()
-            primary.enrol(primary.devicePubkey, roomId, at + CREDENTIAL_TTL_SECONDS, at)
+            primary.enrolSelf(roomId, at + CREDENTIAL_TTL_SECONDS, at)
         }
         // A cached credential may speak for an account offline, but its signer is never asked then.
         if (!internet || signer is dev.forgesworn.kithmoot.account.OfflineParticipantSigner) {
@@ -14089,6 +14099,7 @@ class RoomViewModel @JvmOverloads constructor(
         if (accountSigner !== current) {
             throw dev.forgesworn.kithmoot.session.CredentialRenewalException(dev.forgesworn.kithmoot.session.CredentialRenewalReason.NOT_CONNECTED)
         }
+        primary.adoptDecryptKeys(renewed.sealKeys, renewed.pqSealKeys)
         if (record != null) withContext(Dispatchers.IO) {
             try {
                 savedRooms.update(roomId) { it.keepingCredential(renewed) }

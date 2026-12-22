@@ -22,6 +22,7 @@ import kotlinx.serialization.json.put
 import java.security.MessageDigest
 
 const val KIND_ROOM_REKEY = 1462
+const val KIND_ROOM_REKEY_SHARD = 1466
 const val KIND_EPOCH_REQUEST = 20_468
 const val KIND_EPOCH_GRANT = 20_469
 const val MAX_EPOCH = 1_000_000
@@ -81,13 +82,30 @@ class RekeyNotice(
      * the value `true`; a body carrying it on an open rekey is read in full without it.
      */
     val destruct: Boolean = false,
+    val sealedMode: String? = null,
 ) {
     val removed = removed.toList()
     val secret = secret?.copyOf()
     val members = members?.toList()
 }
 
-data class EpochRequest(val device: String, val participant: String, val request: String)
+data class RekeyRecipient(
+    val device: String,
+    val credential: NostrEvent? = null,
+    val pqSeal: Any? = null,
+)
+
+class RekeyShardNotice(
+    val epoch: Int,
+    val rekeyId: String,
+    val part: Int,
+    secret: ByteArray?,
+    val sealedMode: String? = null,
+) {
+    val secret = secret?.copyOf()
+}
+
+data class EpochRequest(val device: String, val participant: String, val request: String, val pqSeal: String? = null)
 
 /** Qualified enrolment evidence, returned only after request, admission and
  * policy verification. Public credential data is frozen independently of
@@ -95,6 +113,7 @@ data class EpochRequest(val device: String, val participant: String, val request
 class VerifiedEpochRequest internal constructor(val request: EpochRequest,
     credential: NostrEvent, val verifiedAt: Long) {
     private val credentialJson = credential.toCompactJson()
+    val pqSeal: String? get() = request.pqSeal
     fun credential(): NostrEvent = NostrEvent.fromJson(Json.parseToJsonElement(credentialJson))
 }
 
@@ -248,12 +267,136 @@ fun encodeRekeyEvent(
     )
 }
 
+fun encodeRekeyEvents(
+    roomId: String,
+    authoritySecretKey: ByteArray,
+    current: EpochKeys,
+    next: RoomEpoch,
+    recipients: List<RekeyRecipient>,
+    removed: List<String>,
+    now: Long,
+    by: String? = null,
+    closed: Boolean = false,
+    commit: Boolean = false,
+    members: List<String>? = null,
+    scheduled: Boolean = false,
+    destruct: Boolean = false,
+    maxBytes: Int = 64 * 1024,
+    roomEnds: Long? = null,
+): Pair<NostrEvent, List<NostrEvent>> {
+    require(authoritySecretKey.size == 32)
+    require(maxBytes >= 4096) { "maxBytes too small for a rekey event" }
+    val room = requireEpochHex(roomId, "room id")
+    require(next.epoch == current.epoch + 1) { "a rekey moves the room forward by exactly one epoch" }
+    val canonicalRemoved = removed.map { requireEpochHex(it, "removed participant") }.distinct().sorted()
+    require(!scheduled || canonicalRemoved.isEmpty() && !closed) { "a scheduled rekey removes nobody and does not close the room" }
+    require(!destruct || closed) { "only a closing rekey can make the room self-destruct" }
+    val sealed = sealedEpochSecret(base64UrlEncode(next.secret))
+    val entries = linkedMapOf<String, String>()
+    if (!closed) {
+        for (r in recipients) {
+            val device = requireEpochHex(r.device, "recipient device")
+            if (device in entries) continue
+            entries[device] = sealTo(sealed, authoritySecretKey, device, r.credential, r.pqSeal)
+        }
+    }
+    fun buildPrimaryBytes(keys: JsonObject, withCommit: Boolean): Int {
+        val body = rekeyBody(next.epoch, canonicalRemoved, keys, by, closed, if (withCommit) "0".repeat(64) else null, members, scheduled, destruct)
+        val contentLen = Nip44.encodedLength(body.toString().toByteArray(Charsets.UTF_8).size)
+        return NostrEvent(KIND_ROOM_REKEY, now, withRoomExpiration(rekeyTags(room, next.epoch), roomEnds), "A".repeat(contentLen),
+            Schnorr.publicKeyHex(authoritySecretKey), "0".repeat(64), "0".repeat(128)).toCompactJson().toByteArray(Charsets.UTF_8).size
+    }
+    val primaryKeys = linkedMapOf<String, String>()
+    val overflow = mutableListOf<Pair<String, String>>()
+    for ((dev, enc) in entries) {
+        val trial = buildJsonObject {
+            for ((k, v) in primaryKeys) put(k, v)
+            put(dev, enc)
+        }
+        val willSplit = overflow.isNotEmpty()
+        if (!willSplit && buildPrimaryBytes(trial, commit || willSplit) <= maxBytes) {
+            primaryKeys[dev] = enc
+        } else {
+            overflow += dev to enc
+        }
+    }
+    if (overflow.isNotEmpty()) {
+        // Re-check primary fits once commit is forced when splitting.
+        while (primaryKeys.isNotEmpty()) {
+            val trial = buildJsonObject { for ((k, v) in primaryKeys) put(k, v) }
+            if (buildPrimaryBytes(trial, true) <= maxBytes) break
+            val lastKey = primaryKeys.keys.last()
+            val moved = primaryKeys.remove(lastKey)!!
+            overflow.add(0, lastKey to moved)
+        }
+    }
+    val commitment = if (commit || overflow.isNotEmpty()) epochCommitment(room, next.epoch, next.secret) else null
+    val primaryBody = rekeyBody(
+        next.epoch,
+        canonicalRemoved,
+        buildJsonObject { for ((k, v) in primaryKeys) put(k, v) },
+        by,
+        closed,
+        commitment,
+        members,
+        scheduled,
+        destruct,
+    )
+    val primary = Events.sign(
+        authoritySecretKey, KIND_ROOM_REKEY, now,
+        withRoomExpiration(rekeyTags(room, next.epoch), roomEnds),
+        Nip44.encrypt(primaryBody.toString(), current.key, Entropy.bytes(32)), Entropy.bytes(32),
+    )
+    if (overflow.isEmpty()) return primary to emptyList()
+    val shards = mutableListOf<NostrEvent>()
+    var part = 1
+    fun makeShardTags(partNum: Int) = withRoomExpiration(
+        listOf(listOf("d", room), listOf("epoch", next.epoch.toString()), listOf("e", primary.id), listOf("part", partNum.toString())),
+        roomEnds,
+    )
+    fun buildShardBytes(partNum: Int, chunk: Map<String, String>): Int {
+        val sb = buildJsonObject {
+            put("v", 1); put("epoch", next.epoch); put("rekey", primary.id); put("part", partNum)
+            put("keys", buildJsonObject { for ((k, v) in chunk) put(k, v) })
+        }
+        val contentLen = Nip44.encodedLength(sb.toString().toByteArray(Charsets.UTF_8).size)
+        return NostrEvent(KIND_ROOM_REKEY_SHARD, now, makeShardTags(partNum), "A".repeat(contentLen),
+            primary.pubkey, "0".repeat(64), "0".repeat(128)).toCompactJson().toByteArray(Charsets.UTF_8).size
+    }
+    val chunk = linkedMapOf<String, String>()
+    fun flushShard() {
+        if (chunk.isEmpty()) return
+        val sb = buildJsonObject {
+            put("v", 1); put("epoch", next.epoch); put("rekey", primary.id); put("part", part)
+            put("keys", buildJsonObject { for ((k, v) in chunk) put(k, v) })
+        }
+        shards += Events.sign(
+            authoritySecretKey, KIND_ROOM_REKEY_SHARD, now, makeShardTags(part),
+            Nip44.encrypt(sb.toString(), current.key, Entropy.bytes(32)), Entropy.bytes(32),
+        )
+        chunk.clear()
+        part += 1
+    }
+    for ((dev, enc) in overflow) {
+        chunk[dev] = enc
+        if (chunk.size > 1 && buildShardBytes(part, chunk) > maxBytes) {
+            chunk.remove(dev)
+            flushShard()
+            chunk[dev] = enc
+        }
+    }
+    flushShard()
+    return primary to shards
+}
+
 fun decodeRekeyEvent(
     event: NostrEvent,
     roomId: String,
     authority: String,
     current: EpochKeys,
     deviceSecretKey: ByteArray,
+    sealSks: List<ByteArray> = emptyList(),
+    pqSealKeys: List<PqSealDecryptKey> = emptyList(),
 ): RekeyNotice? = runCatching {
     require(deviceSecretKey.size == 32)
     val epoch = peekRekeyEpoch(event, roomId, authority) ?: return null
@@ -268,26 +411,95 @@ fun decodeRekeyEvent(
     val by = body["by"]?.jsonPrimitive?.content?.takeIf(HEX64::matches)?.normaliseHex()
     val commit = (body["commit"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(HEX64::matches)?.normaliseHex()
     var secret: ByteArray? = null
+    var sealedMode: String? = null
     val device = Schnorr.publicKeyHex(deviceSecretKey)
-    val mine = keys.entries.firstOrNull { it.key.hexEquals(device) }?.value?.jsonPrimitive?.content
+    val mine = (keys.entries.firstOrNull { it.key.hexEquals(device) }?.value as? JsonPrimitive)?.takeIf { it.isString }?.content
     // The copies are sealed from the key the `from` tag names, or the signer when there is none.
     // With neither usable the rekey is still read, for its epoch and removals, without a secret.
     val sender = sealSender(event)
     if (mine != null && sender != null) {
-        val conversation = Nip44.conversationKey(deviceSecretKey, sender.hexToBytes())
         try {
-            val sealed = Json.parseToJsonElement(Nip44.decrypt(mine, conversation)).jsonObject
+            val sealed = Json.parseToJsonElement(openSealed(mine, sender, deviceSecretKey, sealSks, pqSealKeys)).jsonObject
             if (sealed["v"]?.jsonPrimitive?.intOrNull == 1) {
                 secret = sealed["secret"]?.jsonPrimitive?.content?.let(::base64UrlDecode)?.takeIf { it.size == 32 }
+                if (secret != null && mine.startsWith(PQ_SEAL_PREFIX)) sealedMode = "pq-hybrid"
             }
-        } finally { conversation.fill(0) }
+        } catch (_: Exception) {
+            // Unreadable copy still allows reporting epoch & removals without a secret.
+        }
     }
     // Believed only beside no removal and no close: a body that contradicts itself is still announced.
     val scheduled = body.isScheduled() && removed.isEmpty() && !closed
     try {
         RekeyNotice(epoch, removed, by, closed, secret, event.createdAt, commit = commit, members = readMemberList(body["members"]), scheduled = scheduled,
-            destruct = closed && body.isDestruct())
+            destruct = closed && body.isDestruct(), sealedMode = sealedMode)
     } finally { secret?.fill(0) }
+}.getOrNull()
+
+fun readRekeyCommit(
+    event: NostrEvent,
+    roomId: String,
+    authority: String,
+    current: EpochKeys,
+): String? = readRekeyEvidence(event, roomId, authority, current.epoch, current.key)?.commit
+
+fun decodeRekeyShardEvent(
+    event: NostrEvent,
+    roomId: String,
+    authority: String,
+    current: EpochKeys,
+    deviceSecretKey: ByteArray,
+    sealSks: List<ByteArray> = emptyList(),
+    pqSealKeys: List<PqSealDecryptKey> = emptyList(),
+    primaryId: String? = null,
+    expectedCommit: String? = null,
+): RekeyShardNotice? = runCatching {
+    require(deviceSecretKey.size == 32)
+    val room = requireEpochHex(roomId, "room id")
+    if (event.kind != KIND_ROOM_REKEY_SHARD || !event.pubkey.hexEquals(authority)) return null
+    if (event.tagValue("d")?.hexEquals(room) != true) return null
+    val epochTag = event.tagValue("epoch") ?: return null
+    if (!EPOCH_TAG.matches(epochTag)) return null
+    val epoch = epochTag.toIntOrNull()?.takeIf { it == current.epoch + 1 && it <= MAX_EPOCH } ?: return null
+    val rekeyTag = event.tagValue("e")?.takeIf(HEX64::matches)?.normaliseHex() ?: return null
+    if (primaryId != null && !rekeyTag.hexEquals(primaryId)) return null
+    val partTag = event.tagValue("part") ?: return null
+    if (!EPOCH_TAG.matches(partTag)) return null
+    val part = partTag.toIntOrNull() ?: return null
+    if (!Events.verify(event)) return null
+    val body = Json.parseToJsonElement(Nip44.decrypt(event.content, current.key)).jsonObject
+    if (body["v"].exactInt() != 1 || body["epoch"].exactInt() != epoch) return null
+    val bodyRekey = (body["rekey"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(HEX64::matches)?.normaliseHex() ?: return null
+    if (!bodyRekey.hexEquals(rekeyTag) || body["part"].exactInt() != part) return null
+    val keys = body["keys"] as? JsonObject ?: return null
+    val device = Schnorr.publicKeyHex(deviceSecretKey)
+    val mine = (keys.entries.firstOrNull { it.key.hexEquals(device) }?.value as? JsonPrimitive)?.takeIf { it.isString }?.content
+    var secret: ByteArray? = null
+    var sealedMode: String? = null
+    val sender = sealSender(event)
+    if (mine != null && sender != null) {
+        try {
+            val sealed = Json.parseToJsonElement(openSealed(mine, sender, deviceSecretKey, sealSks, pqSealKeys)).jsonObject
+            if (sealed["v"].exactInt() == 1) {
+                val candidate = (sealed["secret"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::base64UrlDecode)?.takeIf { it.size == 32 }
+                if (candidate != null) {
+                    if (expectedCommit != null && !epochCommitment(room, epoch, candidate).hexEquals(expectedCommit)) {
+                        candidate.fill(0)
+                        return null
+                    }
+                    secret = candidate
+                    sealedMode = if (mine.startsWith(PQ_SEAL_PREFIX)) "pq-hybrid" else "classical"
+                }
+            }
+        } catch (_: Exception) {
+            // Unreadable shard leaves secret null.
+        }
+    }
+    try {
+        RekeyShardNotice(epoch, rekeyTag, part, secret, sealedMode)
+    } finally {
+        secret?.fill(0)
+    }
 }.getOrNull()
 
 /**
@@ -409,16 +621,19 @@ fun encodeEpochRequest(
     auxRand: ByteArray = Entropy.bytes(32),
     /** A conference room's end; see [withRoomExpiration]. */
     roomEnds: Long? = null,
+    pqSeal: Any? = null,
 ): NostrEvent {
     require(deviceSecretKey.size == 32)
     val room = requireEpochHex(roomId, "room id")
     val peer = requireEpochHex(authority, "authority pubkey")
+    val pqEk = pqSeal?.let { parsePqSealEk(it) ?: throw IllegalArgumentException("invalid ML-KEM-768 encapsulation key") }
     val admission = epochRequestAdmission(roomKey, room, peer, Schnorr.publicKeyHex(deviceSecretKey), now)
     val body = buildJsonObject {
         put("v", 1)
         put("credential", credential.toJson())
         if (proof != null) put("proof", proof.toJson())
         put("admission", admission)
+        if (pqEk != null) put("pq", base64UrlEncode(pqEk))
     }
     val key = Nip44.conversationKey(deviceSecretKey, peer.hexToBytes())
     return try {
@@ -474,7 +689,8 @@ fun decodeVerifiedEpochRequest(
         val proof = (body["proof"] as? JsonObject)?.let(KindredProof::fromJson)
         if (!evaluateAccess(policy, verdict.participant, proof, now, room).admitted) return null
     }
-    VerifiedEpochRequest(EpochRequest(verdict.device, verdict.participant, event.id), credential, now)
+    val pqEk = (body["pq"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::parsePqSealEk)?.let(::base64UrlEncode)
+    VerifiedEpochRequest(EpochRequest(verdict.device, verdict.participant, event.id, pqEk), credential, now)
 }.getOrNull()
 
 fun encodeEpochGrant(
@@ -499,6 +715,10 @@ fun encodeEpochGrant(
     auxRand: ByteArray = Entropy.bytes(32),
     /** A conference room's end; see [withRoomExpiration]. */
     roomEnds: Long? = null,
+    credential: NostrEvent? = null,
+    pqSeal: Any? = null,
+    allowUncommittedPq: Boolean = false,
+    kemSeed: ByteArray = Entropy.bytes(32),
 ): NostrEvent {
     require(authoritySecretKey.size == 32)
     val room = requireEpochHex(roomId, "room id")
@@ -522,10 +742,8 @@ fun encodeEpochGrant(
             if (passed.isNotEmpty()) put("passed", passedList(passed, current.epoch))
         }
     }
-    val key = Nip44.conversationKey(authoritySecretKey, recipient.hexToBytes())
-    return try {
-        Events.sign(authoritySecretKey, KIND_EPOCH_GRANT, now, withRoomExpiration(listOf(listOf("d", room), listOf("p", recipient)), roomEnds), Nip44.encrypt(body.toString(), key, nonce), auxRand)
-    } finally { key.fill(0) }
+    val sealedContent = sealTo(body.toString(), authoritySecretKey, recipient, credential, pqSeal, allowUncommittedPq, kemSeed, nonce)
+    return Events.sign(authoritySecretKey, KIND_EPOCH_GRANT, now, withRoomExpiration(listOf(listOf("d", room), listOf("p", recipient)), roomEnds), sealedContent, auxRand)
 }
 
 fun decodeEpochGrant(
@@ -536,6 +754,8 @@ fun decodeEpochGrant(
     request: String,
     now: Long,
     maxAgeSeconds: Long = EPOCH_MAX_AGE_SECONDS,
+    sealSks: List<ByteArray> = emptyList(),
+    pqSealKeys: List<PqSealDecryptKey> = emptyList(),
 ): EpochGrant? = runCatching {
     require(deviceSecretKey.size == 32)
     if (event.kind != KIND_EPOCH_GRANT || !event.pubkey.hexEquals(authority) || !Events.verify(event) || !epochFresh(event.createdAt, now, maxAgeSeconds)) return null
@@ -544,8 +764,7 @@ fun decodeEpochGrant(
     if (event.tagValue("d")?.hexEquals(room) != true || event.tagValue("p")?.hexEquals(device) != true) return null
     // Sealed from the key the `from` tag names, or the signer when there is none; no usable sender, no grant.
     val sender = sealSender(event) ?: return null
-    val key = Nip44.conversationKey(deviceSecretKey, sender.hexToBytes())
-    val body = try { Json.parseToJsonElement(Nip44.decrypt(event.content, key)).jsonObject } finally { key.fill(0) }
+    val body = Json.parseToJsonElement(openSealed(event.content, sender, deviceSecretKey, sealSks, pqSealKeys)).jsonObject
     if (body["v"]?.jsonPrimitive?.intOrNull != 1 || body["request"]?.jsonPrimitive?.content?.hexEquals(request) != true) return null
     body["refused"]?.jsonPrimitive?.content?.let { if (it in EPOCH_REFUSALS) return EpochGrant.Refused(it) }
     val epoch = body["epoch"]?.jsonPrimitive?.intOrNull?.takeIf { it in 0..MAX_EPOCH } ?: return null

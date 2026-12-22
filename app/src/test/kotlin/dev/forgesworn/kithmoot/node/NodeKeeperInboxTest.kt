@@ -140,7 +140,8 @@ class NodeKeeperInboxTest {
         assertNull(desk.answer(ask))
         fail = false; keeper.admit(guest.credential.toJson())
         val answer = requireNotNull(desk.answer(ask))
-        val grant = assertIs<EpochGrant.Current>(decodeEpochGrant(answer, node.room, root.pubkey, guest.deviceSecretKey, ask.id, now))
+        val grant = assertIs<EpochGrant.Current>(decodeEpochGrant(answer, node.room, root.pubkey, guest.deviceSecretKey, ask.id, now,
+            sealSks = guest.sealKeys, pqSealKeys = guest.pqSealKeys))
         assertEquals(0, grant.epoch)
         assertEquals((now + NODE_HORIZON_SECONDS).toString(), answer.tags.single { it[0] == "expiration" }[1])
         val other = PrimaryIdentity.create(room.roomId, now + 3600, now, participantSecretKey = ByteArray(32) { 7 }, deviceSecretKey = ByteArray(32) { 9 })

@@ -2,6 +2,7 @@ package dev.forgesworn.kithmoot.service
 
 import dev.forgesworn.kithmoot.protocol.KIND_CALL_BELL
 import dev.forgesworn.kithmoot.protocol.KIND_ROOM_REKEY
+import dev.forgesworn.kithmoot.protocol.KIND_ROOM_REKEY_SHARD
 import dev.forgesworn.kithmoot.protocol.NostrEvent
 import dev.forgesworn.kithmoot.relay.RelayGate
 import dev.forgesworn.kithmoot.relay.RelayPool
@@ -46,7 +47,7 @@ class BackgroundFeedTest {
         assertEquals(listOf(KIND_CHAT), chat.kinds)
         assertEquals(setOf("epoch1", "past1", "epoch2", "past2"), chat.tags.getValue("#d").toSet())
         assertEquals(now - 900, chat.since, "From the room furthest behind")
-        assertEquals(listOf(KIND_ROOM_REKEY), rekey.kinds)
+        assertEquals(listOf(KIND_ROOM_REKEY, KIND_ROOM_REKEY_SHARD), rekey.kinds)
         assertEquals(setOf("author1", "author3"), rekey.authors!!.toSet())
         assertEquals(setOf("room1", "room3"), rekey.tags.getValue("#d").toSet())
     }
