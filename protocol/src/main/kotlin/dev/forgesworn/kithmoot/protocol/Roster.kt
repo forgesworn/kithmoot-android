@@ -155,6 +155,8 @@ data class RosterEntry(
      * heard of agents.
      */
     val agent: Boolean = false,
+    /** Optional self-declared file types and byte ceiling an agent can process. Dropped unless [agent] is true. */
+    val fileCapabilities: AgentFileCapabilities? = null,
     val reply: Boolean = false,
     /**
      * True on the last entry a device publishes: it has left the room.
@@ -231,7 +233,10 @@ data class RosterEntry(
         put("claims", buildJsonObject { for ((role, since) in claims) put(role, since) })
         put("updatedAt", updatedAt)
         if (reply) put("reply", true)
-        if (agent) put("agent", true)
+        if (agent) {
+            put("agent", true)
+            fileCapabilities?.let { put("fileCapabilities", it.toJson()) }
+        }
         if (left) put("left", true)
         if (callProfile != null) put("callProfile", callProfile)
         if (callProfile == 2 && call != null && !left && sanitiseCallJoin(callJoin) != null && fleetwing == 1) put("fleetwing", 1)
@@ -249,6 +254,7 @@ data class RosterEntry(
         fun fromJson(json: JsonObject): RosterEntry {
             val call = CallMembership.sanitise(json["call"])
             val left = json["left"].isHonestTrue()
+            val isAgent = json["agent"].isHonestTrue()
             return RosterEntry(
                 participant = json.getValue("participant").jsonPrimitive.content,
                 device = json.getValue("device").jsonPrimitive.content,
@@ -276,7 +282,8 @@ data class RosterEntry(
                 // only an honest `true` is a farewell: the flag decides what a
                 // member sends this device, so a looser client's `1` or `"yes"`
                 // is a person.
-                agent = json["agent"].isHonestTrue(),
+                agent = isAgent,
+                fileCapabilities = if (isAgent) sanitiseAgentFileCapabilities(json["fileCapabilities"]) else null,
                 left = left,
                 // Only the exact number 2 is the profile claim - anything else
                 // (a string, a float, a future 3) is treated as absent rather

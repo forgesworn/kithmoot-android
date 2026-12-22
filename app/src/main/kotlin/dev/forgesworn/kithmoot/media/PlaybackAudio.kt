@@ -18,6 +18,9 @@ class PlaybackAudio {
     private var recorder: AudioRecord? = null
     private val playback = ByteBuffer.allocateDirect(960).order(ByteOrder.LITTLE_ENDIAN)
     private val voiceMask = PcmVoiceMask()
+    private var hasBeenLive = false
+    private var mutedAfterLive = false
+    private var unmuteDiscardFrames = 0
     val active: Boolean @Synchronized get() = recorder != null
 
     @SuppressLint("MissingPermission") // Caller checks RECORD_AUDIO before starting.
@@ -46,7 +49,9 @@ class PlaybackAudio {
     @Synchronized
     fun stop() { recorder?.let { runCatching { it.stop() }; it.release() }; recorder = null }
 
-    /** Always overwrite the input when the microphone is off, even on failure. */
+    /** Always overwrite the input when the microphone is off, even on failure.
+     * On an explicit unmute after capture was muted, drain one 20 ms boundary
+     * frame so pre-unmute hardware capture spanning the click never leaks out. */
     @Synchronized
     fun fill(
         buffer: ByteBuffer,
@@ -59,8 +64,34 @@ class PlaybackAudio {
         val length = minOf(bytes, buffer.capacity())
         val input = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         val mic = microphone
-        voiceMask.apply(input, format, channels, rate, bytes, if (mic) preset else VoiceMaskPreset.OFF)
-        if (!mic) for (i in 0 until length) input.put(i, 0)
+        if (!mic) {
+            if (hasBeenLive) mutedAfterLive = true
+            unmuteDiscardFrames = 0
+            voiceMask.apply(input, format, channels, rate, bytes, VoiceMaskPreset.OFF)
+            for (i in 0 until length) input.put(i, 0)
+        } else {
+            if (!hasBeenLive) {
+                hasBeenLive = true
+            } else if (mutedAfterLive) {
+                mutedAfterLive = false
+                if (rate > 0) unmuteDiscardFrames = kotlin.math.ceil(rate / 50.0).toInt()
+            }
+            if (unmuteDiscardFrames > 0 && format == AudioFormat.ENCODING_PCM_16BIT && channels in 1..2) {
+                val frameBytes = 2 * channels
+                val totalFrames = length / frameBytes
+                val dropFrames = minOf(totalFrames, unmuteDiscardFrames)
+                val dropBytes = dropFrames * frameBytes
+                for (i in 0 until dropBytes) input.put(i, 0)
+                unmuteDiscardFrames -= dropFrames
+                if (dropFrames == totalFrames) {
+                    voiceMask.apply(input, format, channels, rate, bytes, VoiceMaskPreset.OFF)
+                } else {
+                    voiceMask.apply(input, format, channels, rate, bytes, preset)
+                }
+            } else {
+                voiceMask.apply(input, format, channels, rate, bytes, preset)
+            }
+        }
         if (format != AudioFormat.ENCODING_PCM_16BIT || channels != 1 || rate != 48_000 || length > playback.capacity()) return
         val record = recorder ?: return
         playback.clear()

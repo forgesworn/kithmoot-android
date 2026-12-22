@@ -1716,6 +1716,7 @@ fun KithMootApp(
                             onAddArtwork = model::addChatArtwork,
                             onRemoveArtwork = model::removeChatArtwork,
                             mediaBusy = roomState.mediaBusy,
+                            participants = model.currentParticipants(),
                             files = dev.forgesworn.kithmoot.ui.room.ComposerFiles(
                                 choice = startState.files, notice = roomState.fileNotice, off = roomState.filesOff,
                                 onPick = model::pickChatFile, onAcceptNotice = model::acceptFileNotice,

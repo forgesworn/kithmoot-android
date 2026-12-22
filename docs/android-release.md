@@ -1,3 +1,11 @@
+## 0.6.265 (288) — Faster call audio recovery, disappearing messages and bounded transfers
+
+Unmuting during a call now drains the residual pre-mute playback buffer so previously queued audio does not leak across the mute boundary.
+
+Sending plain text and editing messages stay available while attachments or voice notes transfer, with concurrent downloads and uploads bounded and redacted send-stage timings included in diagnostics.
+
+Room owners can set disappearing-message timers (including attachments and voice notes) with local expiry purging and no disk archival of expiring chat items. Agent attachment capability checks, opt-in local-only speech helper hooks and signed delegated room storage grants match web and desktop.
+
 ## 0.6.264 (287) — Private groups and access while travelling
 
 Turn on Private groups (MLS) in Settings → Relays. The setting starts off. Each device needs its own pairing with a home and restore witness.

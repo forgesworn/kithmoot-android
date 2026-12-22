@@ -974,7 +974,7 @@ class RoomSession(
             if (at >= (ends ?: Long.MAX_VALUE) ||
                 verifyDeviceCredential(identity.credential, room.roomId, at) !is CredentialCheck.Valid ||
                 (policy != null && !evaluateAccess(policy, identity.participant, proof, at, room.roomId).admitted)) return ForwardingVerdict.MOVED
-            val message = decodeChatEvent(event, activeEpoch.id, activeEpoch.key, at, policy, credentialRoomId = room.roomId)
+            val message = decodeChatEvent(event, activeEpoch.id, activeEpoch.key, at, policy, credentialRoomId = room.roomId, messageTimers = messageTimers)
                 ?: return ForwardingVerdict.MOVED
             return if (message.participant !in binding.senders || message.participant in removedParticipants) ForwardingVerdict.MOVED
             else ForwardingVerdict.CURRENT
@@ -2047,7 +2047,7 @@ class RoomSession(
         transport.publish(event)
         // Shown at once rather than waiting for a relay to echo it back. The id
         // is the event id, so the echo is de-duplicated against this.
-        decodeChatEvent(event, epoch.id, epoch.key, sentAt, policy, credentialRoomId = room.roomId)?.let {
+        decodeChatEvent(event, epoch.id, epoch.key, sentAt, policy, credentialRoomId = room.roomId, messageTimers = messageTimers)?.let {
             if (ingestChat(it)) acceptedChat(event, it)
         }
     }
@@ -2218,6 +2218,7 @@ class RoomSession(
         check(now() < (ends ?: Long.MAX_VALUE)) { "This conference room has ended" }
         check(!mlsChatHeld()) { "Open the verified MLS conversation to write." }
         outbox.retainPrepared(prepared.pending, submittedDraft, submittedReply, commitGuard)
+        sendTracer.enqueue(prepared.pending.event.id)
         refreshPendingChats()
         onRetained()
         drainPendingChats(outbox)
@@ -2441,6 +2442,7 @@ class RoomSession(
         // Not offered while no relay is connected: it stays cleanly unsent.
         if (!transport.reachable()) return PendingPublication.BLOCKED
         val before = outbox.begin(event.id) ?: return PendingPublication.COMPLETE
+        sendTracer.publish(event.id)
         inFlight += event.id
         refreshPendingChats()
         val credentialDeadline = identity.credential.tagValue("expiration")?.toLongOrNull() ?: 0L
@@ -2454,12 +2456,15 @@ class RoomSession(
                     event.createdAt >= now() - CHAT_RETENTION_SECONDS
             }, CHAT_CONFIRM_TIMEOUT_MS, retryRestricted = pressed)
             if (confirmed) {
+                sendTracer.ack(event.id, SendTraceOutcome.CONFIRMED)
                 if (ingestChat(message)) acceptedChat(event, message)
+                sendTracer.display(event.id)
                 outbox.confirm(event.id)
                 noteDelivery(message, event)
                 return PendingPublication.COMPLETE
             }
             // Every relay said no. A rekey also ends an attempt that way, and that one was on the wire.
+            sendTracer.ack(event.id, SendTraceOutcome.REFUSED)
             if (transport.publicationGeneration() == generation) withContext(NonCancellable) {
                 outbox.setState(event.id, PendingChatState.REFUSED, force = before.state != PendingChatState.UNKNOWN)
             }
@@ -2569,8 +2574,8 @@ class RoomSession(
 
     /** A confirmed send cannot report success for an event this room refuses. */
     private fun decodeOwnChat(event: NostrEvent, sentAt: Long, epoch: EpochKeys): ChatMessage {
-        decodeChatEvent(event, epoch.id, epoch.key, sentAt, policy, credentialRoomId = room.roomId)?.let { requireFilesAllowed(it.attachments, it.artwork); return it }
-        if (decodeChatEvent(event, epoch.id, epoch.key, sentAt, credentialRoomId = room.roomId) != null) {
+        decodeChatEvent(event, epoch.id, epoch.key, sentAt, policy, credentialRoomId = room.roomId, messageTimers = messageTimers)?.let { requireFilesAllowed(it.attachments, it.artwork); return it }
+        if (decodeChatEvent(event, epoch.id, epoch.key, sentAt, credentialRoomId = room.roomId, messageTimers = messageTimers) != null) {
             error("The current room policy refused this sender.")
         }
         error("The generated message failed local integrity validation.")
@@ -2769,7 +2774,7 @@ class RoomSession(
             if (tag == activeEpoch.id) activeEpoch to false
             else pastEpochs.values.firstOrNull { it.keys.id == tag }?.let { it.keys to true }
         } ?: return
-        val message = decodeChatEvent(event, epoch.id, epoch.key, now(), policy, credentialRoomId = room.roomId) ?: return
+        val message = decodeChatEvent(event, epoch.id, epoch.key, now(), policy, credentialRoomId = room.roomId, messageTimers = messageTimers) ?: return
         // Somebody removed from the room still holds the keys of the epochs
         // before their removal: on those, what they write now is refused.
         if (left && lock.withStateLock { message.participant.lowercase() in removedParticipants }) return
@@ -2974,6 +2979,29 @@ class RoomSession(
         catch (_: Exception) { /* Tried; the writer tries again later. */ }
     }
 
+    /** Local 4-stage send latency trace (no message text or secrets). */
+    val sendTracer: SendTracer = SendTracer()
+
+    @Volatile
+    private var messageTimers: dev.forgesworn.kithmoot.protocol.RoomMessageTimers? = null
+
+    fun setMessageTimers(timers: dev.forgesworn.kithmoot.protocol.RoomMessageTimers) {
+        messageTimers = timers
+    }
+
+    fun currentMessageTimers(): dev.forgesworn.kithmoot.protocol.RoomMessageTimers? = messageTimers
+
+    /** Purge any expired disappearing messages before display, search or offline wake. */
+    fun purgeExpiredMessages(at: Long = now()): List<ChatMessage> = lock.withStateLock {
+        val expired = chatLog.filter { it.disappearsAt != null && it.disappearsAt <= at }
+        if (expired.isEmpty()) return emptyList()
+        val expiredIds = expired.map { it.id }.toSet()
+        chatLog.removeAll { it.id in expiredIds }
+        chatSeen.removeAll(expiredIds)
+        _chat.value = chatLog.filterNot { blockedParticipant(it.participant) }
+        expired
+    }
+
     /** Receipts already decoded, by event id: every relay replays them on each subscription. */
     private val receiptsSeen: MutableSet<String> = java.util.Collections.synchronizedSet(LinkedHashSet())
 
@@ -2983,8 +3011,9 @@ class RoomSession(
         // over, never anything the message says about itself.
         val display = if (nodeRoom == null || nodeRoom.existing != null) incoming else incoming.copy(attachments = incoming.attachments.filter(allowNodeAttachment), artwork = emptyList(), roomLogo = null)
         val message = display.copy(lane = laneOfRelays(transport.receivedViaRelays(incoming.id), transport.circleRelays()))
+        val at = now()
+        if (message.disappearsAt != null && message.disappearsAt <= at) return false
         lock.withStateLock {
-            val at = now()
             if (message.sentAt < at - CHAT_RETENTION_SECONDS) return false
             if (!chatSeen.add(message.id)) return false
             val times = chatSenderTimes.getOrPut(message.device) { mutableListOf() }

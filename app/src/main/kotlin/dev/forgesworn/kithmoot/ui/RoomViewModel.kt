@@ -1362,16 +1362,22 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
+    private val transferScheduler = dev.forgesworn.kithmoot.session.TransferScheduler(maxConcurrent = 2)
+
+    fun currentParticipants(): List<dev.forgesworn.kithmoot.session.Participant> =
+        session?.participants?.value.orEmpty()
+
     internal fun supportPreview(journey: DiagnosticJourney): SupportReport {
         val symptom = requireNotNull(journey.symptom)
         val state = _room.value
         val live = session
+        val sendSummary = live?.sendTracer?.redactedSummary()
         if (symptom != DiagnosticSymptom.CALL || live == null || state.roomId.isEmpty() ||
             journey.target.room != state.roomId || live.room.roomId != state.roomId) {
-            return SupportReport.create(symptom, journey.findings)
+            return SupportReport.create(symptom, journey.findings, sendSummary = sendSummary)
         }
         return SupportReport.create(symptom, journey.findings, live.relaysReachable(),
-            state.micElsewhere, state.listeningHere, engine?.callDiagnostics().orEmpty())
+            state.micElsewhere, state.listeningHere, engine?.callDiagnostics().orEmpty(), sendSummary = sendSummary)
     }
 
     internal fun canSendSupportReport() = networkPolicy.allowsNostr && !AccountWriteHold.process.isHeld
@@ -10454,11 +10460,13 @@ class RoomViewModel @JvmOverloads constructor(
             anonymousRoom = false
         }
         if (!keepEntry) releaseTorOnlyEntry()
+        transferScheduler.cancelAll()
         sessionScope?.coroutineContext?.get(Job)?.cancel()
         sessionScope = null
     }
 
     override fun onCleared() {
+        transferScheduler.cancelAll()
         savedRoomObservation.close()
         closeWorkspaceActivity()
         stopRoomSharing()
@@ -13704,7 +13712,13 @@ class RoomViewModel @JvmOverloads constructor(
         val base = dev.forgesworn.kithmoot.protocol.listedBaseOf(nodes, attachment.url, attachment.sha256) ?: return null
         val files = groupFiles?.takeIf { it.roomId == _room.value.roomId }
             ?: throw dev.forgesworn.kithmoot.session.GroupStorageException(dev.forgesworn.kithmoot.session.GroupStorageReason.ABSENT)
-        return files.storage.get(attachment.sha256, prefer = base, maxBytes = dev.forgesworn.kithmoot.session.MAX_IMAGE_ENVELOPE_BYTES.toLong())
+        return transferScheduler.schedule(
+            id = "group-blob:${files.roomId}:${attachment.sha256}",
+            roomId = files.roomId,
+            kind = dev.forgesworn.kithmoot.session.TransferKind.DOWNLOAD,
+        ) {
+            files.storage.get(attachment.sha256, prefer = base, maxBytes = dev.forgesworn.kithmoot.session.MAX_IMAGE_ENVELOPE_BYTES.toLong())
+        }
     }
 
     /**
@@ -13743,7 +13757,13 @@ class RoomViewModel @JvmOverloads constructor(
         val base = dev.forgesworn.kithmoot.protocol.listedBaseOf(nodes, attachment.url, attachment.sha256) ?: return false
         val files = groupFiles?.takeIf { it.roomId == _room.value.roomId }
             ?: throw dev.forgesworn.kithmoot.session.GroupStorageException(dev.forgesworn.kithmoot.session.GroupStorageReason.ABSENT)
-        files.storage.getToFile(attachment.sha256, prefer = base, maxBytes = limit, destination = destination)
+        transferScheduler.schedule(
+            id = "group-file:${files.roomId}:${attachment.sha256}:${destination.absolutePath}",
+            roomId = files.roomId,
+            kind = dev.forgesworn.kithmoot.session.TransferKind.DOWNLOAD,
+        ) {
+            files.storage.getToFile(attachment.sha256, prefer = base, maxBytes = limit, destination = destination)
+        }
         return true
     }
 
