@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "roomId": "abababababababababababababababababababababababababababababababab",
+  "authority": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+  "server": "storage.example",
+  "now": 1800000000,
+  "delegationPayload": "kithmoot/v1/storage-delegation:abababababababababababababababababababababababababababababababab:1234567890abcdef1234567890abcdef:storage.example:466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27:3c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1:2c0b7cf95324a07d05398b240174dc0c2be444d96b159aa6c7f7b1e668680991:upload,get,delete:104857600:536870912:86400:1800000000:1800604800",
+  "delegationDigest": "115738af02bede76e7178d1ba29447646373a090b7ab6311e381902325f72cb2",
+  "delegation": {
+    "op": "storage-delegation",
+    "delegationId": "1234567890abcdef1234567890abcdef",
+    "roomId": "abababababababababababababababababababababababababababababababab",
+    "server": "storage.example",
+    "keeper": "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
+    "owner": "3c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1",
+    "contact": "2c0b7cf95324a07d05398b240174dc0c2be444d96b159aa6c7f7b1e668680991",
+    "scopes": [
+      "upload",
+      "get",
+      "delete"
+    ],
+    "maxDeviceBytes": "104857600",
+    "maxRoomBytes": "536870912",
+    "maxGrantSeconds": 86400,
+    "issuedAt": 1800000000,
+    "expiresAt": 1800604800,
+    "sig": "dc6f67c891e2a0df509e554eb6f2c35d376e6e292bc7e5bbb9331f34f62d997ad06aa35df372886b61c21abd0ba53b15fddccaf6dd4a0dba9d6e1d6a20c7fe81"
+  },
+  "deviceProofPayload": "kithmoot/v1/storage-device-proof:abababababababababababababababababababababababababababababababab:1234567890abcdef1234567890abcdef:storage.example:2c0b7cf95324a07d05398b240174dc0c2be444d96b159aa6c7f7b1e668680991:9ac20335eb38768d2052be1dbbc3c8f6178407458e51e6b4ad22f1d91758895b:1800000000:1800003600",
+  "deviceProofDigest": "87391396fa659cc2e9f7b91aea9a82588fb95391b17525574d84d1c9be49e19a",
+  "deviceProof": {
+    "op": "storage-device-proof",
+    "delegationId": "1234567890abcdef1234567890abcdef",
+    "roomId": "abababababababababababababababababababababababababababababababab",
+    "server": "storage.example",
+    "contact": "2c0b7cf95324a07d05398b240174dc0c2be444d96b159aa6c7f7b1e668680991",
+    "device": "9ac20335eb38768d2052be1dbbc3c8f6178407458e51e6b4ad22f1d91758895b",
+    "issuedAt": 1800000000,
+    "expiresAt": 1800003600,
+    "sig": "16e7905c35b2c37aa46e1d9ae7dc37fd2db8c4d9ed03b2028261433d4181560ea574da457ed4a65a2f453416f585cc69bdec621b77932696db01a38a0bea31d8"
+  },
+  "revocationPayload": "kithmoot/v1/storage-delegation-revoke:abababababababababababababababababababababababababababababababab:storage.example:466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27:1234567890abcdef1234567890abcdef:9ac20335eb38768d2052be1dbbc3c8f6178407458e51e6b4ad22f1d91758895b:device-removed:1800000060",
+  "revocationDigest": "fe8b6ed804839fcba755707803a44df4cce62294ee37c059fecd57722fae2812",
+  "revocation": {
+    "op": "storage-delegation-revoke",
+    "roomId": "abababababababababababababababababababababababababababababababab",
+    "server": "storage.example",
+    "delegationId": "1234567890abcdef1234567890abcdef",
+    "keeper": "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
+    "device": "9ac20335eb38768d2052be1dbbc3c8f6178407458e51e6b4ad22f1d91758895b",
+    "reason": "device-removed",
+    "revokedAt": 1800000060,
+    "sig": "4efa194c644051910666692250b9fb855df339627070fda6206aa72c4e867e656f167588024f6133c04130f735165e103b20500fe5f3874d3b349613698f10ab"
+  }
+}

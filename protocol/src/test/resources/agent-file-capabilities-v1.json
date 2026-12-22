@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "nowSeconds": 1800000000,
+  "staleAfterSeconds": 3600,
+  "cases": [
+    {
+      "name": "exact-match-supported",
+      "file": { "name": "notes.txt", "type": "text/plain; charset=utf-8", "size": 1024 },
+      "agent": {
+        "participant": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "Tally",
+        "present": true,
+        "capabilities": { "accepts": ["text/plain", "image/*"], "maxBytes": 5242880, "updatedAt": 1799999900 }
+      },
+      "expected": { "support": "supported", "reason": "matches-type" }
+    },
+    {
+      "name": "wildcard-match-supported",
+      "file": { "name": "photo.webp", "type": "image/webp", "size": 204800 },
+      "agent": {
+        "participant": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "Tally",
+        "present": true,
+        "capabilities": { "accepts": ["text/plain", "image/*"], "maxBytes": 5242880, "updatedAt": 1799999900 }
+      },
+      "expected": { "support": "supported", "reason": "matches-type" }
+    },
+    {
+      "name": "unsupported-mime-type",
+      "file": { "name": "deck.pdf", "type": "application/pdf", "size": 50000 },
+      "agent": {
+        "participant": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "Tally",
+        "present": true,
+        "capabilities": { "accepts": ["text/plain", "image/*"], "maxBytes": 5242880, "updatedAt": 1799999900 }
+      },
+      "expected": { "support": "unsupported", "reason": "unsupported-type" }
+    },
+    {
+      "name": "exceeds-declared-max-bytes",
+      "file": { "name": "large.png", "type": "image/png", "size": 10485760 },
+      "agent": {
+        "participant": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "Tally",
+        "present": true,
+        "capabilities": { "accepts": ["image/*"], "maxBytes": 5242880, "updatedAt": 1799999900 }
+      },
+      "expected": { "support": "unsupported", "reason": "exceeds-size" }
+    },
+    {
+      "name": "empty-accepts-unsupported",
+      "file": { "name": "hello.txt", "type": "text/plain", "size": 12 },
+      "agent": {
+        "participant": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "name": "TextOnly",
+        "present": true,
+        "capabilities": { "accepts": [], "updatedAt": 1799999950 }
+      },
+      "expected": { "support": "unsupported", "reason": "no-declared-types" }
+    },
+    {
+      "name": "missing-capabilities-unknown",
+      "file": { "name": "hello.txt", "type": "text/plain", "size": 12 },
+      "agent": {
+        "participant": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "name": "LegacyBot",
+        "present": true
+      },
+      "expected": { "support": "unknown", "reason": "capabilities-missing" }
+    },
+    {
+      "name": "stale-capabilities-unknown",
+      "file": { "name": "hello.txt", "type": "text/plain", "size": 12 },
+      "agent": {
+        "participant": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "name": "StaleBot",
+        "present": true,
+        "capabilities": { "accepts": ["text/plain"], "updatedAt": 1799990000 }
+      },
+      "expected": { "support": "unknown", "reason": "capabilities-stale" }
+    },
+    {
+      "name": "absent-agent-unknown",
+      "file": { "name": "hello.txt", "type": "text/plain", "size": 12 },
+      "agent": {
+        "participant": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "name": "OfflineBot",
+        "present": false,
+        "capabilities": { "accepts": ["text/plain"], "updatedAt": 1799999900 }
+      },
+      "expected": { "support": "unknown", "reason": "agent-absent" }
+    },
+    {
+      "name": "unknown-file-type",
+      "file": { "name": "archive.bin", "size": 100 },
+      "agent": {
+        "participant": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "Tally",
+        "present": true,
+        "capabilities": { "accepts": ["text/plain", "image/*"], "updatedAt": 1799999900 }
+      },
+      "expected": { "support": "unknown", "reason": "unknown-file-type" }
+    }
+  ]
+}
