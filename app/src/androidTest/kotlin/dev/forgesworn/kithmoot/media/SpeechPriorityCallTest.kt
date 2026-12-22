@@ -79,7 +79,7 @@ class SpeechPriorityCallTest {
             }
             assertNull(sender.speechPause.value)
             impaired.set(true)
-            withTimeout(15_000) { sender.speechPause.first { it == SpeechPause.CONNECTION } }
+            withTimeout(15_000) { sender.speechPause.first { it?.reason == SpeechPause.CONNECTION } }
             delay(2_000)
             val before = counters()
             // Outlast the six-second dead-slot report and a refresh of the
@@ -93,7 +93,14 @@ class SpeechPriorityCallTest {
             withTimeout(10_000) { while (counters().second <= paused.second) delay(200) }
             assertTrue(sender.localMedia.micMuted)
             sender.localMedia.setMicrophoneMuted(false)
-            withTimeout(10_000) { sender.speechPause.first { it == SpeechPause.CONNECTION } }
+            withTimeout(10_000) { sender.speechPause.first { it?.reason == SpeechPause.CONNECTION } }
+            impaired.set(false)
+            withTimeout(65_000) { sender.speechPause.first { it == null } }
+            val automatic = counters()
+            withTimeout(10_000) { while (counters().second <= automatic.second) delay(200) }
+            assertSame(camera, sender.localMedia.localCameraTrack)
+            impaired.set(true)
+            withTimeout(15_000) { sender.speechPause.first { it?.reason == SpeechPause.CONNECTION } }
             sender.showCameraAnyway()
             withTimeout(10_000) { sender.speechPause.first { it == null } }
             val restored = counters()

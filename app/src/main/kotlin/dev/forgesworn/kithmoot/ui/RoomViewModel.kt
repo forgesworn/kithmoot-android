@@ -885,6 +885,7 @@ data class RoomState(
     val micMuted: Boolean = false,
     val cameraOn: Boolean = false,
     val speechPause: dev.forgesworn.kithmoot.media.SpeechPause? = null,
+    val speechPauseRecipients: List<String?> = emptyList(),
     val screenOn: Boolean = false,
     /** The room's authority has the call in meeting mode: only its speakers
      *  can talk or show video. See protocol/Meeting.kt. */
@@ -9717,8 +9718,15 @@ class RoomViewModel @JvmOverloads constructor(
             launch { media.fleetwingNotice.collect { note -> _room.update { if (session === live) it.copy(fleetwingNotice = note) else it } } }
             launch { media.connections.collect { connections -> _room.update { if (session === live) it.copy(mediaConnections = connections) else it } } }
             launch {
-                media.speechPause.collect { pause ->
-                    _room.update { if (session === live && engine === media) it.copy(speechPause = pause) else it }
+                combine(media.speechPause, live.participants) { notice, people ->
+                    val recipients = notice?.devices.orEmpty().map { device ->
+                        people.firstOrNull { person -> person.devices.any { it.device == device } }?.participant
+                    }
+                    notice?.reason to recipients.distinct()
+                }.distinctUntilChanged().collect { (pause, recipients) ->
+                    _room.update {
+                        if (session === live && engine === media) it.copy(speechPause = pause, speechPauseRecipients = recipients) else it
+                    }
                 }
             }
             launch { dev.forgesworn.kithmoot.ui.room.stuckLinks(media.connections).collect { stuck -> _room.update { if (session === live) it.copy(mediaStuck = stuck) else it } } }
