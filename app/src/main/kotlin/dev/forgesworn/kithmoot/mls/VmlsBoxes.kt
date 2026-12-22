@@ -176,7 +176,11 @@ data class VmlsInvitationDetails(
 data class ExperimentalInvitationTarget(val persona: String, val device: String, val rendezvous: String, val leafHome: String,
     val expiresAt: Long, val joinCode: String? = null)
 
+data class ChatMoveReview(val session: String, val destination: String, val members: List<VmlsMemberView>)
+
 interface VmlsBoxes {
+    /** A fresh read under the foreground witness. Never infer a destination from a room name. */
+    suspend fun chatMoveReview(persona: String, session: String): ChatMoveReview? = null
     /** Read afresh for one selected paired home; never exports a device or rendezvous secret. */
     suspend fun publicInvitationDetails(persona: String, home: String, routeId: String, current: () -> Boolean): VmlsInvitationDetails =
         error("Invitation details unavailable.")

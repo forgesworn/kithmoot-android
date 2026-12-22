@@ -13,6 +13,26 @@ import org.junit.Test
 import java.util.Base64
 
 class BoxStatusTest {
+    @Test fun masterOnlyRequiresExplicitMinimalProfile() {
+        val secret = ByteArray(32) { 2 }
+        val master = Events.sign(secret, 30640, 100L, emptyList(), "").pubkey
+        val node = "ab".repeat(32)
+        val bare = listOf(listOf("d", node), listOf("p", node, "", "node"),
+            listOf("p", master, "", "master"), listOf("role", "box"), listOf("status", "active"))
+        val profile = listOf("profile", "master-1")
+        val minimal = bare + listOf(profile)
+        fun valid(tags: List<List<String>>) =
+            BoxStatuses.readClaim(Events.sign(secret, 30640, 100L, tags, ""), 100L) is BoxClaimResult.Ok
+        assertTrue(valid(minimal))
+        assertFalse(valid(bare))
+        for (extra in listOf(profile, listOf("name", "extra"), listOf("p", "cd".repeat(32), "", "stash"))) {
+            assertFalse(valid(minimal + listOf(extra)))
+        }
+        assertFalse(valid(bare + listOf(profile + "extra")))
+        assertFalse(valid(bare + listOf(listOf("profile", "unknown"))))
+        assertFalse(valid(minimal.map { if (it.first() == "status") listOf("status", "retired") else it }))
+    }
+
     private val vectors: JsonObject by lazy {
         val stream = requireNotNull(javaClass.getResourceAsStream("/box-discovery.json"))
         Json.parseToJsonElement(stream.bufferedReader().use { it.readText() }).jsonObject

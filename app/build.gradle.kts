@@ -51,12 +51,11 @@ val verifyLinkBridgePrepared by tasks.registering {
 }
 
 // Product selection is independent of the debug-only development switches.
-val invitationProfile = providers.gradleProperty("kithmoot.invitationProfile").orNull ?: "disabled"
+val invitationProfile = providers.gradleProperty("kithmoot.invitationProfile").orNull ?: "admin2"
 require(invitationProfile in setOf("disabled", "admin2")) {
     "kithmoot.invitationProfile must be disabled or admin2"
 }
-val selectedAccountNetwork = providers.gradleProperty("kithmoot.accountNetworkDefault").orNull
-val accountNetworkDefault = selectedAccountNetwork ?: "nostr"
+val accountNetworkDefault = providers.gradleProperty("kithmoot.accountNetworkDefault").orNull ?: "nostr"
 require(accountNetworkDefault in setOf("nostr", "private-invitations")) {
     "kithmoot.accountNetworkDefault must be nostr or private-invitations"
 }
@@ -74,9 +73,6 @@ if (labMetadataObserver) gradle.taskGraph.whenReady {
         "Lab metadata observer cannot build release tasks."
     }
 }
-require(invitationProfile != "admin2" || selectedAccountNetwork != null) {
-    "Admin2 requires an explicit kithmoot.accountNetworkDefault."
-}
 require(invitationProfile != "admin2" || (!adminInvitationBundle && !invitationPreview)) {
     "Admin2 product profile excludes both local development switches."
 }
@@ -84,6 +80,12 @@ if (adminInvitationBundle) {
     require(invitationPreview) { "Admin2 bundle requires explicit experimental invitation development opt-in." }
     gradle.taskGraph.whenReady {
         require(allTasks.none { it.project == project && it.name.contains("Release", ignoreCase = true) }) { "Local Admin2 development bundle cannot build release tasks." }
+    }
+}
+// Legacy builds exist only to reproduce upgrades in debug fixtures.
+if (invitationProfile == "disabled") gradle.taskGraph.whenReady {
+    require(allTasks.none { it.project == project && it.name.contains("Release", ignoreCase = true) }) {
+        "Private groups are required in release builds."
     }
 }
 // This trial keeps the reviewed bundle and its Kotlin binding mandatory.
@@ -113,7 +115,7 @@ val verifyTrialLibraries by tasks.registering(Exec::class) {
     commandLine("python3", rootProject.file("scripts/verify-openmls-trial.py"))
 }
 
-// Only an explicit product selection consumes the hosted Admin2 bundle.
+// Product builds include the pinned Admin2 engine. The device setting controls activation.
 // Debug trials still use the original binding and their own debug-only JNI.
 val admin2ProductBundle = invitationProfile == "admin2" && !trialOpenMls
 val vmlsFfiDirectory = layout.buildDirectory.dir(when {
@@ -197,8 +199,8 @@ android {
         minSdk = 33
         targetSdk = 35
         // Remain newer than the 0.6.3 rendezvous candidate (code 26).
-        versionCode = 286
-        versionName = "0.6.263"
+        versionCode = 287
+        versionName = "0.6.264"
 
         buildConfigField("String", "ACCOUNT_NETWORK_DEFAULT", "\"$accountNetworkDefault\"")
         buildConfigField("String", "INVITATION_PROFILE", "\"$invitationProfile\"")
@@ -292,7 +294,7 @@ android {
     sourceSets.getByName("main").java.srcDir(layout.buildDirectory.dir("link-bridge/kotlin"))
     sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("link-bridge/jniLibs"))
     // The reviewed VMLS engine bundle (vennel's vmls-ffi, P3-03b), unpacked
-    // the same way into build/vmls-ffi after its archive and manifest are
+    // the same way into the selected bundle directory after its archive and manifest are
     // verified. Every build carries it (shipped after vennel's D1 review), and
     // CI checks that the release APK has the library, for arm64 only.
     sourceSets.getByName("main").java.srcDir(vmlsFfiDirectory.map { it.dir("kotlin") })

@@ -211,7 +211,19 @@ interface LinkTransportSocket {
  * downloading the private release artefact, while a prepared production build
  * gets the same generated API and JNI library that the verifier approved.
  */
-class ReflectiveLinkTransportRuntime : LinkTransportRuntime {
+class ReflectiveLinkTransportRuntime(private val access: LinkDeviceAccess? = null) : LinkTransportRuntime {
+    companion object {
+        private fun admittedMethod(companion: Class<*>) = companion.methods.singleOrNull {
+            it.name == "startAdmitted" && it.parameterCount == 3 &&
+                it.parameterTypes[1] == String::class.java && it.parameterTypes[2] == ByteArray::class.java
+        }
+
+        fun supportsAdmission(): Boolean = try {
+            val owner = Class.forName("dev.forgesworn.link.ffi.LinkEngine", false, ReflectiveLinkTransportRuntime::class.java.classLoader)
+            admittedMethod(owner.getField("Companion").type) != null
+        } catch (_: ReflectiveOperationException) { false } catch (_: LinkageError) { false }
+    }
+
     override fun start(state: LinkTransportState): LinkTransportSession {
         val engineClass = load("LinkEngine")
         val routeClass = load("LinkRoute")
@@ -220,12 +232,16 @@ class ReflectiveLinkTransportRuntime : LinkTransportRuntime {
             route.routeId, route.card.copyOf(), route.pairedRouteSecret.copyOf(),
             route.cardSerial.toLong(), route.cardVerifiedAt.toLong(),
         ) }
-        val config = configClass.constructors.single().newInstance(state.transportSeed.copyOf(), emptyList<String>(), false, routes)
+        fun config(relays: List<String>) = configClass.constructors.single().newInstance(state.transportSeed.copyOf(), relays, false, routes)
         val companion = requireNotNull(engineClass.getField("Companion").get(null))
-        // A person approves the signed card through Bothy pairing. The pinned
-        // cards carry the WSS destinations for both new and recovered routes.
-        val constructor = companion.javaClass.methods.single { it.name == "startFromSignedCards" && it.parameterCount == 1 }
-        val engine = requireNotNull(invokeReflected(constructor, companion, config))
+        fun ordinary(): Any {
+            val method = companion.javaClass.methods.single { it.name == "startFromSignedCards" && it.parameterCount == 1 }
+            return requireNotNull(invokeReflected(method, companion, config(emptyList())))
+        }
+        val engine = if (access == null) ordinary() else access.start(::ordinary) { relay, key ->
+            val method = checkNotNull(admittedMethod(companion.javaClass)) { "Update the Link bridge for device access." }
+            requireNotNull(invokeReflected(method, companion, config(listOf(relay)), relay, key))
+        }
         return ReflectiveLinkTransportSession(engine, routeClass)
     }
 

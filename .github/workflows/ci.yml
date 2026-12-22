@@ -67,8 +67,8 @@ jobs:
 
       - name: Prepare the reviewed VMLS engine bundle
         run: |
-          scripts/fetch-vmls-ffi.sh build/vmls-ffi-android.zip
-          python3 scripts/prepare-vmls-ffi.py build/vmls-ffi-android.zip
+          scripts/fetch-vmls-ffi.sh --admin2 build/vmls-admin2-ffi-android.zip
+          python3 scripts/prepare-vmls-ffi.py --admin2 build/vmls-admin2-ffi-android.zip
           scripts/fetch-spry-relay.sh build/spry-relay-android.tar.gz
           python3 scripts/prepare-spry-relay.py build/spry-relay-android.tar.gz
 
@@ -220,8 +220,8 @@ jobs:
 
       - name: Prepare the reviewed VMLS engine bundle
         run: |
-          scripts/fetch-vmls-ffi.sh build/vmls-ffi-android.zip
-          python3 scripts/prepare-vmls-ffi.py build/vmls-ffi-android.zip
+          scripts/fetch-vmls-ffi.sh --admin2 build/vmls-admin2-ffi-android.zip
+          python3 scripts/prepare-vmls-ffi.py --admin2 build/vmls-admin2-ffi-android.zip
           scripts/fetch-spry-relay.sh build/spry-relay-android.tar.gz
           python3 scripts/prepare-spry-relay.py build/spry-relay-android.tar.gz
 
@@ -291,10 +291,8 @@ jobs:
             fi
             for abi in $abis; do
               unzip -Z1 "$apk" | grep -Fx "lib/$abi/liblink_ffi.so"
-              # The VMLS engine ships in every build after vennel's D1 review
-              # (an automated model review; see vennel
-              # docs/gate/2026-10-07-d1-review.md), so both variants carry it.
-              unzip -Z1 "$apk" | grep -Fx "lib/$abi/libvmls_ffi.so"
+              # A library with the old profile has the same name.
+              unzip -p "$apk" "lib/$abi/libvmls_ffi.so" | cmp - "app/build/vmls-admin2-ffi/jniLibs/$abi/libvmls_ffi.so"
               # The built-in call relay's library (A3), in every build.
               unzip -Z1 "$apk" | grep -Fx "lib/$abi/libspry_relay.so"
               unzip -Z1 "$apk" | grep -Fx "lib/$abi/libkithmoot_fleetwing.so"

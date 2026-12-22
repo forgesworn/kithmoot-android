@@ -42,6 +42,7 @@ internal fun ConnectionsPage(
                 if (admin2ProductSelected) "Use your Bothy home for private invitations and device recovery. Turning this off keeps your local history." else VMLS_PREVIEW_SUMMARY, checked = on, onCheckedChange = onVmlsPreview)
             if (on && admin2ProductSelected) {
                 PrivateGroupRows(onRestoreWitness, onVmlsBoxes)
+                LinkDeviceAccessRow()
             }
         }
     }

@@ -4,9 +4,9 @@ KithMoot consumes ForgeSworn Link as a reviewed binary hand-off. It does not
 rebuild Link, copy JNI libraries into the repository, or accept an unpinned
 release name.
 
-The current hand-off is Link commit `61299b4e53284be569c76b2d2c9de92dcba4600f`,
-published as the permanent prerelease `android-ffi-61299b4`, with archive SHA-256
-`0d33af4dc4dbfe05effd0679836b8d60fa85d4c382b00f48f2a8e7c3b37c7f20`.
+The current hand-off is Link commit `f4c37bb5946bbf736e2bf3c28ac76840895dd66c`,
+published as the permanent prerelease `android-ffi-f4c37bb`, with archive SHA-256
+`4cccd7e2d05d8349a5a8abdeffa377f415adf1e51d34f80d67badf95dedcc699`.
 Its manifest pins the two shipped ABIs and the generated UniFFI Kotlin binding
 individually.
 
@@ -46,3 +46,21 @@ The generated directory is an input to Android packaging: Kotlin sources come
 from `kotlin/`, while `jniLibs/` contributes exactly `arm64-v8a` and `x86_64`.
 The relay and cadence transports both depend on this preparation step before
 they load `dev.forgesworn.link.ffi`.
+
+## Device access for a private relay
+
+The pinned package includes the device access constructor
+`LinkEngine.startAdmitted(config, approvedRelay, grant)`. Verify both ABI
+libraries and the Kotlin binding before updating the archive and checksums.
+
+In a compatible build, open **Settings → Relays → Private groups → Private
+Link relay**. Use the operator’s WSS address and an individual device grant.
+The phone seals both in a dedicated Android Keystore-backed store. The route
+and witness engines use the same device setting. Existing connections need
+an app restart. Other homes may become unreachable.
+
+With a saved grant, an unreadable record, missing constructor or rejected
+connection must stop that attempt. Restoring ordinary relay selection
+requires explicitly removing the grant. Revoke the old grant at the relay
+as well. Check the mailbox and restore witness on a disposable deployment
+before enrolling a personal device.

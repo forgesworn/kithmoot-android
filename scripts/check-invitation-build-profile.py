@@ -36,7 +36,7 @@ class BuildProfileMatrix(unittest.TestCase):
             "EXPERIMENTAL_INVITATION_MLS": legacy, "EXPERIMENTAL_ADMIN_INVITATION_MLS": admin}
 
     def test_default_and_selected_release_fields(self):
-        default = self.fields()
+        default = self.fields(profile="admin2")
         self.run_case(expected_fields={"debug": default, "release": default})
         for network in ("private-invitations", "nostr"):
             selected = self.fields(profile="admin2", network=network)
@@ -44,9 +44,12 @@ class BuildProfileMatrix(unittest.TestCase):
                 expected_fields={"debug": selected, "release": selected})
 
     def test_development_paths_and_release_guard(self):
-        self.run_case(("kithmoot.experimentalInvitationMls=true",),
-            expected_fields={"debug": self.fields(legacy="true"), "release": self.fields()})
-        local = ("kithmoot.experimentalInvitationMls=true", "kithmoot.adminInvitationBundle=true")
+        legacy = ("kithmoot.invitationProfile=disabled",)
+        self.run_case(legacy, expected_fields={"debug": self.fields()})
+        self.run_case(legacy, release_graph=True, refusal="Private groups are required in release builds.")
+        self.run_case(legacy + ("kithmoot.experimentalInvitationMls=true",),
+            expected_fields={"debug": self.fields(legacy="true")})
+        local = legacy + ("kithmoot.experimentalInvitationMls=true", "kithmoot.adminInvitationBundle=true")
         self.run_case(local, expected_fields={"debug": self.fields(legacy="true", admin="true")})
         self.run_case(local, release_graph=True, refusal="Local Admin2 development bundle cannot build release tasks.")
 
@@ -68,13 +71,12 @@ class BuildProfileMatrix(unittest.TestCase):
         trial_error = "Admin2 lab and trial builds require private-invitations."
         cases = [
             (("kithmoot.invitationProfile=Admin2",), profile_error),
-            (("kithmoot.invitationProfile=admin2",), "Admin2 requires an explicit kithmoot.accountNetworkDefault."),
             (ordinary + ("kithmoot.experimentalInvitationMls=true",), product_error),
             (ordinary + ("kithmoot.adminInvitationBundle=true",), product_error),
             (ordinary + ("kithmoot.labMetadataObserver=true",), trial_error),
             (ordinary + ("kithmoot.trialOpenMls=true", "kithmoot.mlsTestBuild=true"), trial_error),
             (("kithmoot.accountNetworkDefault=unknown",), "kithmoot.accountNetworkDefault must be nostr or private-invitations"),
-            (("kithmoot.adminInvitationBundle=true",), "Admin2 bundle requires explicit experimental invitation development opt-in."),
+            (("kithmoot.invitationProfile=disabled", "kithmoot.adminInvitationBundle=true"), "Admin2 bundle requires explicit experimental invitation development opt-in."),
             (("kithmoot.experimentalInvitationMls=yes",), "kithmoot.experimentalInvitationMls must be true or false"),
             (("kithmoot.adminInvitationBundle=TRUE",), "kithmoot.adminInvitationBundle must be true or false"),
             (selected + ("kithmoot.experimentalInvitationMls=true",), product_error),

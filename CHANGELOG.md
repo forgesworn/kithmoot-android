@@ -1,3 +1,9 @@
+## 0.6.264 (21 December 2026)
+
+- Turn on Private groups (MLS) in Settings → Relays. The setting starts off. Each device needs its own pairing with a home and restore witness.
+- For a private Link relay, save the grant issued for this device. This restricts new Link connections to that relay on any network. Other homes may stop working.
+- Move chat to MLS in Room details opens a verified private group for new text on this device. Check the group and the keeper code first. Earlier messages, files and calls stay in the original room. Other devices can still post there until they move.
+
 ## 0.6.263 (21 December 2026)
 
 - Warn locally when a join request, private-chat invitation or new messaging key uses a name or NIP-05 address matching or resembling one of your authorised local contacts (including confusable characters, invisible or direction marks, and small spelling changes), while keeping genuine namesakes distinct and never merging identities or granting access on similarity alone.

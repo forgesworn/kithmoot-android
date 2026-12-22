@@ -40,15 +40,9 @@ done
 scripts/fetch-link-bridge.sh build/link-ffi-android.zip
 python3 scripts/prepare-link-bridge.py build/link-ffi-android.zip
 
-# The VMLS engine ships in the release too, so its reviewed bundle is fetched
-# and verified the same way. When KITHMOOT_INVITATION_PROFILE=admin2, prepare
-# the pinned Admin2 bundle too.
-scripts/fetch-vmls-ffi.sh build/vmls-ffi-android.zip
-python3 scripts/prepare-vmls-ffi.py build/vmls-ffi-android.zip
-if [[ "${KITHMOOT_INVITATION_PROFILE:-disabled}" == "admin2" ]]; then
-  scripts/fetch-vmls-ffi.sh --admin2 build/vmls-admin2-ffi-android.zip
-  python3 scripts/prepare-vmls-ffi.py --admin2 build/vmls-admin2-ffi-android.zip
-fi
+# Every release uses the reviewed Private groups engine.
+scripts/fetch-vmls-ffi.sh --admin2 build/vmls-admin2-ffi-android.zip
+python3 scripts/prepare-vmls-ffi.py --admin2 build/vmls-admin2-ffi-android.zip
 # The built-in call relay's library, fetched and verified the same way.
 scripts/fetch-spry-relay.sh build/spry-relay-android.tar.gz
 python3 scripts/prepare-spry-relay.py build/spry-relay-android.tar.gz
