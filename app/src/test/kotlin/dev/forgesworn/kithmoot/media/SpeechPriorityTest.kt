@@ -27,6 +27,79 @@ class SpeechPriorityTest {
         assertTrue(poll(7).isEmpty())
     }
 
+    @Test fun recoversOnlyTheAffectedCameraAfterFreshHealthySpeech() {
+        poll(0)
+        poll(1, audio(1, lost = 6))
+        assertEquals(SpeechLimit.LOW, policy.limit("A"))
+        assertNull(policy.limit("B"))
+        for (i in 2..6) assertEquals(mapOf("A" to SpeechPause.CONNECTION), poll(i, audio(i, lost = 12)))
+        assertTrue(poll(7, audio(7, lost = 12)).isEmpty())
+        assertEquals(SpeechLimit.LOW, policy.limit("A"))
+        for (i in 8..12) poll(i, audio(i, lost = 12))
+        assertEquals(SpeechLimit.MEDIUM, policy.limit("A"))
+        for (i in 13..17) poll(i, audio(i, lost = 12))
+        assertNull(policy.limit("A"))
+        assertNull(policy.limit("B"))
+    }
+
+    @Test fun failedTrialStopsImmediatelyAndDoublesTheCleanWindow() {
+        poll(0)
+        poll(1, audio(1, lost = 6))
+        for (i in 2..7) poll(i, audio(i, lost = 12))
+        assertEquals(SpeechLimit.LOW, policy.limit("A"))
+        for (i in 8..17) assertEquals(SpeechPause.CONNECTION, poll(i, audio(i, lost = 18))["A"])
+        assertTrue(poll(18, audio(18, lost = 18)).isEmpty())
+        assertEquals(SpeechLimit.LOW, policy.limit("A"))
+    }
+
+    @Test fun relapseAsTheNormalBudgetReturnsStillCountsAsAFailedTrial() {
+        poll(0)
+        poll(1, audio(1, lost = 6))
+        for (i in 2..17) poll(i, audio(i, lost = 12))
+        assertNull(policy.limit("A"))
+        assertEquals(SpeechPause.CONNECTION, poll(18, audio(18, lost = 18))["A"])
+    }
+
+    @Test fun neitherShortIntervalsNorALinkReplacementCanRestoreTheCameraEarly() {
+        poll(0)
+        poll(1, audio(1, lost = 6))
+        poll(2, audio(2, lost = 12))
+        for (i in 3..10) {
+            val timestamp = 4_000L + (i - 2) * 500L
+            assertEquals(SpeechPause.CONNECTION, poll(i, audio(i, lost = 12, at = timestamp))["A"])
+        }
+        val newOwners = mapOf("A" to Any())
+        for (i in 11..15) {
+            assertEquals(SpeechPause.CONNECTION, policy.sample(i * 2_000L, newOwners, mapOf("A" to audio(i)), true)["A"])
+        }
+        assertTrue(policy.sample(32_000L, newOwners, mapOf("A" to audio(16)), true).isEmpty())
+        assertEquals(SpeechLimit.LOW, policy.limit("A"))
+    }
+
+    @Test fun staleRepeatedMissingAndResetReportsCannotRestoreVideo() {
+        poll(0)
+        poll(1, audio(1, lost = 6))
+        for (i in 2..6) poll(i, audio(i, lost = 12))
+        for (i in 7..11) assertEquals(SpeechPause.CONNECTION, poll(i, audio(i, lost = 12, at = 12_000))["A"])
+        for (i in 12..16) assertEquals(SpeechPause.CONNECTION, poll(i, audio(i, lost = 12))["A"])
+        poll(17, audio(17).copy(loss = null))
+        for (i in 18..22) assertEquals(SpeechPause.CONNECTION, poll(i, audio(i, lost = 12))["A"])
+        for (i in 23..27) assertEquals(SpeechPause.CONNECTION, poll(i, audio(i, lost = 1))["A"])
+        assertTrue(poll(28, audio(28, lost = 1)).isEmpty())
+    }
+
+    @Test fun sharedUplinkRestartsOneCameraAtATime() {
+        for (i in 0..2) {
+            val hot = audio(i, video = i * 30_000L)
+            poll(i, hot, hot)
+        }
+        for (i in 3..6) assertEquals(2, poll(i).size)
+        for (i in 7..11) assertEquals(mapOf("B" to SpeechPause.UPLINK), poll(i))
+        assertEquals(SpeechLimit.LOW, policy.limit("A"))
+        assertTrue(poll(12).isEmpty())
+        assertEquals(SpeechLimit.LOW, policy.limit("B"))
+    }
+
     @Test fun staleInvalidAndReplacedCountersCannotCombine() {
         poll(0)
         poll(1, audio(1, lost = 5))

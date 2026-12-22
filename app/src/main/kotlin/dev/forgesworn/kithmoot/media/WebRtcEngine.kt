@@ -440,7 +440,7 @@ class WebRtcEngine(
     }
 
     private val callActivity = MutableStateFlow(true)
-    private val _speechPause = MutableStateFlow<SpeechPause?>(null)
+    private val _speechPause = MutableStateFlow<SpeechNotice?>(null)
     internal val speechPause = _speechPause.asStateFlow()
     @Volatile private var speechEnabled = true
     @Volatile private var priority: SpeechPriority? = SpeechPriority()
@@ -760,12 +760,16 @@ class WebRtcEngine(
                     runCatching { audience(it.device) }.getOrDefault(false) }.associate { it.device to it.speechGeneration }
                 val sending = tracks != null && localMedia.speechTracks === tracks && localMedia.appVisibility.value
                 val paused = current?.sample(now, owners, reports.orEmpty(), sending).orEmpty()
-                var reason: SpeechPause? = null
+                val applied = mutableMapOf<String, SpeechPause>()
                 for (peer in sampling + retiring.snapshot().map { it.second }) {
                     val pause = paused[peer.device]
-                    if (peer.setCameraPaused(pause != null) && pause != null) reason = pause
+                    val limit = if (sending && pause == null) current?.limit(peer.device) else null
+                    if (peer.setSpeechCamera(SpeechCamera(pause != null, limit)) && pause != null) applied[peer.device] = pause
                 }
-                if (callActive && current === priority) _speechPause.value = reason
+                if (callActive && current === priority) {
+                    val reason = if (SpeechPause.UPLINK in applied.values) SpeechPause.UPLINK else applied.values.firstOrNull()
+                    _speechPause.value = reason?.let { SpeechNotice(it, applied.keys.toSet()) }
+                }
                 previous = tracks
                 policy = current
                 nextSample = now + HEALTH_SAMPLE_MS
@@ -1607,7 +1611,7 @@ class WebRtcEngine(
                 // whether a repeated offer would be answered the same way.
                 localMedia = { runCatching { senders.keys.toSet() }.getOrNull() },
                 cameraBitrate = { rung.maxBitrateBps },
-                cameraActive = { !cameraPaused },
+                speechCamera = { speechCamera },
             )
             handle.fleetwing = cipher
             this.handle = handle
@@ -1963,14 +1967,14 @@ class WebRtcEngine(
 
         // The policy may survive a mute. Never retain a disposed link through it.
         val speechGeneration = Any()
-        @Volatile private var cameraPaused = false
+        @Volatile private var speechCamera = SpeechCamera()
         var pendingCameraChange = false
             private set
 
-        fun setCameraPaused(paused: Boolean): Boolean {
-            if (cameraPaused == paused && !pendingCameraChange) return true
-            cameraPaused = paused
-            pendingCameraChange = !capCamera(rung.maxBitrateBps) && (paused || localMedia.localCameraTrack != null)
+        fun setSpeechCamera(camera: SpeechCamera): Boolean {
+            if (speechCamera == camera && !pendingCameraChange) return true
+            speechCamera = camera
+            pendingCameraChange = !capCamera(rung.maxBitrateBps) && (camera.paused || localMedia.localCameraTrack != null)
             return !pendingCameraChange
         }
 
