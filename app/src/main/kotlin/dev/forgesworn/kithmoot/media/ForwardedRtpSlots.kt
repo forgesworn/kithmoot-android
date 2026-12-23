@@ -308,6 +308,13 @@ internal class ForwardedRtpSlots(
             room.retiredRtpReferences())
     }
 
+    /** Plan on the call executor. A stale UI choice may be rejected
+     * without ending audio. Applying it still checks this live generation. */
+    fun cameraPage(index: Int, size: Int, pin: String? = null): ForwardedCameraPage {
+        val approved = authorised { check(media != null); lines }
+        return forwardedCameraPage(approved, index, size, pin)
+    }
+
     /** Read only the admitted room on the call executor. Stop the old
      * source and sinks on a handover before applying local volume choices.
      * Share sound still requires separate consent and an active screen. */

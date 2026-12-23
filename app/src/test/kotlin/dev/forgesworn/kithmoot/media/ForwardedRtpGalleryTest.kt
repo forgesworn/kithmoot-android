@@ -6,6 +6,37 @@ class ForwardedRtpGalleryTest {
     private val gallery = ForwardedRtpGallery()
     private val cameras = (1..9).map { "camera$it" }
     private val audible = (1..33).map { "mid$it" }.toSet()
+    @Test fun pageThroughThirtyOneOtherPublishersWithTwoSharesAndAnOptionalPin() {
+        val lines = (0..31).flatMap { i ->
+            fun slot(role: String) = ForwardedRtpLine("$role$i", "$role$i", "device$i", role, i == 0)
+            listOf(slot("mic"), slot("camera")) +
+                if (i in 1..2) listOf(slot("screen-audio"), slot("screen")) else emptyList()
+        }
+        val remote = (1..31).map { "camera$it" }
+        for (size in listOf(1, 4, 9)) {
+            val count = forwardedCameraPage(lines, 0, size).count
+            assertEquals((31 + size - 1) / size, count)
+            assertEquals(remote, (0 until count).flatMap { forwardedCameraPage(lines, it, size).ids })
+            val pin = remote.last()
+            val pages = forwardedCameraPage(lines, 0, size, pin).count
+            val visible = (0 until pages).flatMap {
+                val page = forwardedCameraPage(lines, it, size, pin)
+                assertTrue(page.ids.size <= size)
+                assertEquals(pin, page.ids.first())
+                gallery.page(page.ids).drop(1)
+            }
+            assertEquals(if (size == 1) emptyList() else remote.dropLast(1), visible)
+            assertFails { forwardedCameraPage(lines, pages, size, pin) }
+        }
+        for (pin in listOf("mic1", "camera0", "screen1", "screen-audio2", "old")) {
+            assertFails { forwardedCameraPage(lines, 0, 4, pin) }
+        }
+        for (size in listOf(0, 10)) assertFails { forwardedCameraPage(lines, 0, size) }
+        assertFails { forwardedCameraPage(lines, -1, 4) }
+        assertFails { forwardedCameraPage(lines + lines, 0, 4) }
+        assertEquals(emptyList(), forwardedCameraPage(emptyList(), 0, 4).ids)
+    }
+
     @Test fun diagnosticsCanRefreshWithoutAdvancingTheCameraController() {
         val line = ForwardedRtpLine("speaker", "a", "peer", "mic", false)
         val mids = setOf(line.mid)

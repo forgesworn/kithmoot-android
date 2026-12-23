@@ -402,10 +402,16 @@ class ForwardedRtpEmulatorTest {
             suspend fun generate(n: Int) {
                 repeat(n) { picture.send(tick); tick += 3; delay(100) }
             }
+            fun gallery(index: Int, size: Int, pin: String? = null): Map<String, VideoSink> {
+                val page = slots.cameraPage(index, size, pin)
+                return (page.ids + screens).associateWith(sinks::getValue)
+            }
             if (beforeRemoval) {
                 val choice = checkNotNull(slots.syncRoomMedia(localTracks,
-                    gains = sound.associateWith { 0.5 }, video = sinks))
-                check(choice.label == approval.label && choice.ids.toSet() == cameras.toSet())
+                    gains = sound.associateWith { 0.5 }, video = gallery(0, 4)))
+                check(choice.label == approval.label && choice.ids == cameras && choice.sequence == 1L)
+                val firstPage = JSONObject().put("seq", choice.sequence).put("ids", JSONArray(choice.ids))
+                check(exchange(firstPage.toString()).getBoolean("selected"))
                 generate(22)
                 val start = slots.frameCounts()
                 val prior = decoded.mapValues { it.value.get() }
@@ -425,8 +431,14 @@ class ForwardedRtpEmulatorTest {
                 check(session.removedParticipants().contains(plan.members.last().participant))
                 return approval
             }
+            // Keep the second camera pinned through the pressure test.
+            val pinned = gallery(0, 2, cameras.last())
             for (phase in 0..2) {
-                val page = if (phase == 1) sinks - cameras.first() else sinks
+                val page = when (phase) {
+                    0 -> gallery(0, 2)
+                    1 -> gallery(1, 1)
+                    else -> pinned
+                }
                 val choice = checkNotNull(slots.syncRoomMedia(localTracks,
                     gains = sound.associateWith { 0.5 }, video = page))
                 check(choice.label == approval.label)
@@ -513,7 +525,7 @@ class ForwardedRtpEmulatorTest {
                 update.put("progress", JSONArray(reports))
                 last = feedback.counters
                 if (feedback.changed) {
-                    val choice = slots.syncRoomMedia(localTracks, gains = sound.associateWith { 0.5 }, video = sinks)
+                    val choice = slots.syncRoomMedia(localTracks, gains = sound.associateWith { 0.5 }, video = pinned)
                     if (choice != null) {
                         check(choice.label == approval.label)
                         update.put("seq", choice.sequence).put("ids", JSONArray(choice.ids))
@@ -558,7 +570,7 @@ class ForwardedRtpEmulatorTest {
             check(roomRoles().presentations.getValue(screens.first()) != original)
             check(slots.audioFeedback().counters.keys == expected && decoded.getValue(screens.first()).get() == baseline.first())
             charts.getValue(screens.first()).reset(fresh)
-            slots.syncRoomMedia(localTracks, gains = sound.associateWith { 0.5 }, video = sinks)
+            slots.syncRoomMedia(localTracks, gains = sound.associateWith { 0.5 }, video = pinned)
             val initialFeedback = slots.audioFeedback().counters
             val beforeReplace = screens.map { decoded.getValue(it).get() }
             generate(18)
@@ -602,7 +614,7 @@ class ForwardedRtpEmulatorTest {
             // A claim by itself cannot restore a previously detached source.
             generate(3)
             check(slots.frameCounts().getValue(mic) == still.getValue(mic) && slots.audioFeedback().counters.isEmpty())
-            slots.syncRoomMedia(localTracks, gains = sound.associateWith { 0.5 }, video = sinks)
+            slots.syncRoomMedia(localTracks, gains = sound.associateWith { 0.5 }, video = pinned)
             generate(11)
             val resumed = slots.frameCounts().getValue(mic) - still.getValue(mic)
             check(resumed > 0L && slots.audioFeedback().counters.keys == sound.toSet())
@@ -782,7 +794,12 @@ class ForwardedRtpEmulatorTest {
             fun select(i: Int, page: Boolean) = checkNotNull(slots[i].syncMedia(tracks[i], true, true,
                 gains = (microphones - microphones[i]).associateWith { 0.5 },
                 video = if (page) sinks[i] - hidden else sinks[i]))
-            for (i in slots.indices) check(select(i, false).ids.size == 2)
+            val selected = JSONArray()
+            for (i in slots.indices) {
+                val choice = select(i, false)
+                check(choice.label == active[i].label && choice.ids.size == 2 && choice.sequence == 1L)
+                selected.put(JSONObject().put("seq", choice.sequence).put("ids", JSONArray(choice.ids)))
+            }
             var tick = 0
             suspend fun frames(n: Int) {
                 repeat(n) {
@@ -794,6 +811,7 @@ class ForwardedRtpEmulatorTest {
             val phases = JSONArray()
             for (phase in 0..4) {
                 val message = JSONObject().put("phase", phase)
+                if (phase == 0) message.put("initial", selected)
                 if (phase >= 3) {
                     // Same physical recording source and screen, only the
                     // first speaker's microphone claim is withdrawn.

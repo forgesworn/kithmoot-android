@@ -1,5 +1,27 @@
 package dev.forgesworn.kithmoot.media
 
+import dev.forgesworn.kithmoot.session.Roles
+
+/** Local page in the signed publication order. Only ids are passed to
+ * the existing pressure controller. The pin and page stay on the device. */
+internal class ForwardedCameraPage(val count: Int, val ids: List<String>)
+
+internal fun forwardedCameraPage(
+    lines: List<ForwardedRtpLine>, index: Int, size: Int, pin: String? = null,
+): ForwardedCameraPage {
+    require(size in 1..9)
+    val remote = lines.filter { !it.send && it.role == Roles.CAMERA }.map { it.id }
+    require(remote.size <= 31 && remote.distinct().size == remote.size)
+    require(pin == null || pin in remote)
+    val fixed = listOfNotNull(pin)
+    val rest = if (pin == null) remote else remote - pin
+    val width = size - fixed.size
+    // A one-tile pinned view is a spotlight until the viewer unpins.
+    val count = if (width == 0) 1 else maxOf(1, (rest.size + width - 1) / width)
+    require(index in 0 until count)
+    return ForwardedCameraPage(count, fixed + rest.drop(index * width).take(width))
+}
+
 /** The operator only needs a per-generation label, sequence and ordered
  * camera publication ids. Never forward local speech or receiver stats. */
 internal class ForwardedCameraSelection(val label: String, val sequence: Long, val ids: List<String>)
