@@ -45,6 +45,40 @@ class RtpAdmissionTest {
         }
     }
 
+    @Test fun signedRequestsDeclareOnlyTheLocalJoinAndProposedTracksToTheKeeper() {
+        val secret = ByteArray(32) { 85 }
+        val device = dev.forgesworn.kithmoot.crypto.Schnorr.publicKeyHex(secret)
+        val tracks = plan.members.first().tracks
+        val state = presence(plan).copy(devices = mapOf(device to presence(plan).devices.getValue(local)))
+        fun request(values: Map<String, String> = tracks, current: RtpPresence = state, serial: Long = plan.serial) =
+            requestRtpSlots(node, current, plan.operator, serial, plan.nonce, values, secret, now)
+        val event = request()
+        assertFalse(event.content.contains(device))
+        assertNull(unwrapSignal(event, authority, node.room, now))
+        fun read(key: ByteArray, at: Long = now) =
+            readSignalPayload(event, key, node.room, at, SIGNAL_MAX_AGE_SECONDS) { inner, body -> inner.pubkey to body }
+        assertNull(read(secret))
+        assertNull(read(authority, now + SIGNAL_MAX_AGE_SECONDS + 1))
+        val (signer, body) = read(authority)!!
+        assertEquals(device, signer)
+        assertEquals(9, body.size)
+        assertEquals("fleetwing-ready-v1", body.string("type"))
+        assertEquals(node.event.id, body.string("nodeId"))
+        assertEquals(plan.nonce, body.string("nonce"))
+        assertEquals(plan.serial, body.number("serial"))
+        assertEquals(plan.call, body.string("call"))
+        val endpoint = body.getValue("endpoint").jsonObject
+        assertEquals(device, endpoint.string("device"))
+        assertEquals("signed-rtp-v1", endpoint.string("profile"))
+        assertEquals(state.devices.getValue(device).join, endpoint.string("join"))
+        assertEquals(tracks, endpoint.getValue("tracks").jsonObject.mapValues { it.value.jsonPrimitive.content })
+        assertThrows(IllegalArgumentException::class.java) { request(current = state.copy(devices = emptyMap())) }
+        assertThrows(IllegalArgumentException::class.java) { request(current = state.copy(epoch = -1)) }
+        assertThrows(IllegalArgumentException::class.java) { request(serial = 0) }
+        assertThrows(IllegalArgumentException::class.java) { request(mapOf("screen-audio" to plan.nonce)) }
+        assertThrows(IllegalArgumentException::class.java) { request(mapOf("camera" to plan.nonce, "mic" to plan.nonce)) }
+    }
+
     @Test fun browserApprovalIsPrivateFreshAndNeverAnOrdinarySignal() {
         val fixture = javaClass.getResourceAsStream("/forwarded-rtp-decision.json")!!
             .bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }

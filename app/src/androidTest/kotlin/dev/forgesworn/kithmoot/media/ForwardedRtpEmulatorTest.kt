@@ -244,13 +244,12 @@ class ForwardedRtpEmulatorTest {
         val presence = rooms.join(exchange)
         val key = rooms.keys.single()
         val me = Schnorr.publicKeyHex(key)
-        val mine = presence.devices.getValue(me)
         val mic = id()
         val camera = id()
-        val request = JSONObject().put("device", me).put("participant", mine.participant)
-            .put("join", mine.join).put("sid", mine.sid).put("profile", "signed-rtp-v1")
-            .put("tracks", JSONObject().put(Roles.MIC, mic).put(Roles.CAMERA, camera))
-        check(exchange(JSONObject().put("member", request).toString()).getBoolean("approved"))
+        val tracks = mapOf(Roles.MIC to mic, Roles.CAMERA to camera)
+        val challenge = config.getString("challenge")
+        rooms.publish(listOf(requestRtpSlots(node, presence, config.getString("operator"), 1L, challenge, tracks, key)))
+        check(exchange(JSONObject().put("requested", true).toString()).getBoolean("approved"))
         val pending = PendingRtpGrants(me) { rooms.sessions.single().signedRtpPresence() }
         val decision = withTimeout(15_000) {
             var accepted: RtpDecision? = null
@@ -263,7 +262,7 @@ class ForwardedRtpEmulatorTest {
         }
         val plan = decision.plan
         check(plan.members.size == 3 && plan.members.last().device == me)
-        check(plan.members.last().tracks == mapOf(Roles.MIC to mic, Roles.CAMERA to camera))
+        check(plan.nonce == challenge && plan.serial == 1L && plan.members.last().tracks == tracks)
         val remote = plan.members.take(2)
         val roles = listOf(Roles.MIC, Roles.CAMERA, Roles.SCREEN_AUDIO, Roles.SCREEN)
         val order = remote.flatMap { m -> roles.map { m.tracks.getValue(it) } } + listOf(mic, camera)

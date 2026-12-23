@@ -31,6 +31,17 @@ object RtpAdmission {
     internal val order = listOf("mic", "camera", "screen", "screen-audio")
     private val sid = Regex("[0-9a-f]{8}")
     private val signature = Regex("[0-9a-f]{128}")
+
+    internal fun checkEndpoint(m: RtpEndpoint, operator: String, publications: MutableSet<String>) {
+        require(NodeWire.key.matches(m.device) && m.device != operator &&
+            NodeWire.key.matches(m.participant) && m.participant != operator && sid.matches(m.sid) &&
+            NodeWire.operation.matches(m.join) && m.profile == "signed-rtp-v1")
+        require(m.tracks.size in 1..4 && m.tracks.all { (role, id) ->
+            role in order && NodeWire.operation.matches(id) && publications.add(id)
+        })
+        require("screen-audio" !in m.tracks || "screen" in m.tracks)
+    }
+
     private fun digest(node: NodeRoomRecord, plan: RtpPlan, issued: Long, expires: Long, now: Long): String {
         require(NodeWire.integer(issued) && NodeWire.integer(expires) && NodeWire.integer(now) &&
             issued <= now + 30 && expires > issued && expires - issued <= 300 && expires > now)
@@ -45,13 +56,8 @@ object RtpAdmission {
         var presenters = 0
         val rows = buildJsonArray {
             for (m in plan.members.sortedBy { it.device }) {
-                require(NodeWire.key.matches(m.device) && devices.add(m.device) && m.device != plan.operator &&
-                    NodeWire.key.matches(m.participant) && m.participant != plan.operator && sid.matches(m.sid) &&
-                    NodeWire.operation.matches(m.join) && m.profile == "signed-rtp-v1")
-                require(m.tracks.size in 1..4 && m.tracks.all { (role, id) ->
-                    role in order && NodeWire.operation.matches(id) && publications.add(id)
-                })
-                require("screen-audio" !in m.tracks || "screen" in m.tracks)
+                require(devices.add(m.device))
+                checkEndpoint(m, plan.operator, publications)
                 if ("screen" in m.tracks) require(++presenters <= 2)
                 add(buildJsonArray {
                     add(m.device); add(m.participant); add(m.sid); add(m.join); add(m.profile)
