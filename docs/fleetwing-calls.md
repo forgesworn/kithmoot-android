@@ -933,3 +933,62 @@ counters stayed flat for 1,123 ms. While the Android port was pending,
 Presenter quiet reached 909 ms and Android was confirmed at 1,987 ms.
 Neither this repeat nor the controlled drop in 45 explains the lost
 route observation in 42. These tests remain on one host.
+
+### Listener-selected camera pages
+
+The signed Android trial uses the local publication order for camera
+pages. It excludes the phone's own camera, keeps authorised shares
+outside the camera budget and accepts a pin only from current remote
+camera ids. A one-tile pinned view shows that camera alone. Pinning
+keeps it first when sound pressure reduces the allowed page size.
+The operator receives temporary camera ids and a sequence on the
+approved connection. The layout and pin stay local.
+
+[Mixed attempt 48](evidence/forwarded-rtp-guest-recovery-20261223.json)
+failed the initial progress check before removal. The exact missing
+stream was unknown. The probe now reports counters for that interval
+and requests missing first pictures up to three times during the same
+warm-up. Attempt 49 requested the second camera once. All five remote
+pictures and all 12 signed streams progressed. After removal the
+second camera stayed pinned. When one camera was allowed, the first
+received zero packets on this listener while the pinned one advanced.
+Both screens stayed at 1,280 pixels wide. Presenter quiet reached
+781 ms. Attempt 50 timed out at initial relay confirmation before the
+deliberate picture interruption. Attempt 51 was deferred for host load.
+
+[Native attempts 16 and 17](evidence/forwarded-rtp-emulator-20261223.json)
+used three Android peers on one M1 emulator. The process stopped before
+opening the control connection in 16. In 17 all three confirmed relay
+pairs and exercised five phases. Active pictures advanced by at least
+31 decoded frames per interval. The hidden picture had zero signed or
+decoded frames. The first microphone stopped and restarted while
+the same screen kept moving. All 30 directions retired. This emulator
+trial cannot establish microphone audibility, human readability,
+device thermals or sustained GrapheneOS capacity.
+
+[Mixed attempt 54](evidence/forwarded-rtp-guest-recovery-20261223.json)
+observed ten accepted signalling logins when nine were expected by the
+replacement grant exchange. The fixture stopped. The total cannot
+identify the extra connection. Later trials count accepted sign-ins
+separately for each of the four positions before and after removal.
+
+In 55 the second camera had 40 authenticated frames and no decoded
+picture. Both shares progressed. The listener now requests missing
+first pictures for selected cameras alongside both approved shares.
+The controller permits at most three requests during the existing
+warm-up. In replacement feedback, indices 0 and 1 are the screens
+and 2 and 3 are the selected cameras. Initial guest feedback uses
+the three cameras followed by both screens.
+
+Attempt 56 withheld the second camera and share until Android
+requested them at 418 ms. Both other pictures and the four remote
+sound paths advanced. All pictures subsequently decoded 38 frames
+each. Attempt 57 introduced no loss. At 414 ms Android requested only
+the second camera, which had received five packets. All four pictures
+subsequently decoded 40 frames each. Both runs confirmed the Android
+relay pair throughout the three measurement windows, retained only
+the pinned camera at a budget of one and ended with 3, 3, 1 and 2
+sign-ins at the four positions. Quiet between presenters during
+withdrawal reached 728 ms in 56 and 1,832 ms in 57. Neither count
+describes sound heard at a physical phone. The earlier extra login
+and the variability in recovery remain unexplained.
