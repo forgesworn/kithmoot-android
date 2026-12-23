@@ -412,17 +412,28 @@ class ForwardedRtpEmulatorTest {
                 check(choice.label == approval.label && choice.ids == cameras && choice.sequence == 1L)
                 val firstPage = JSONObject().put("seq", choice.sequence).put("ids", JSONArray(choice.ids))
                 check(exchange(firstPage.toString()).getBoolean("selected"))
-                generate(22)
+                // A first keyframe may precede attachment. Bound feedback
+                // to three requests without extending the warm-up frame count.
+                val pictures = cameras + screens
+                repeat(3) {
+                    generate(4)
+                    val missing = pictures.indices.filter { decoded.getValue(pictures[it]).get() == 0 }
+                    if (missing.isNotEmpty() && slots.reception().relayConfirmed) {
+                        val request = JSONObject().put("missingInitial", JSONArray(missing))
+                        check(exchange(request.toString()).getBoolean("requested"))
+                    }
+                }
+                generate(10)
                 val start = slots.frameCounts()
                 val prior = decoded.mapValues { it.value.get() }
                 generate(18)
                 val signed = slots.frameCounts().mapValues { (name, n) -> n - start.getValue(name) }
                 val visible = decoded.mapValues { (name, n) -> n.get() - prior.getValue(name) }
-                check(signed.size == 12 && signed.values.all { it > 0 } && visible.size == 5 && visible.values.all { it > 0 })
-                check(slots.reception().relayConfirmed && slots.audioFeedback().counters.keys == sound.toSet())
                 val observation = JSONObject().put("signed", JSONArray(order.map(signed::getValue)))
                     .put("decoded", JSONArray((cameras + screens).map(visible::getValue))).put("sounds", sound.size)
+                check(slots.reception().relayConfirmed && slots.audioFeedback().counters.keys == sound.toSet())
                 check(exchange(observation.toString()).getBoolean("removing"))
+                check(signed.size == 12 && signed.values.all { it > 0 } && visible.size == 5 && visible.values.all { it > 0 })
                 // Leave the live call alone. The authenticated epoch change
                 // must retire the peer, transforms, sources and presentations.
                 withTimeout(12_000) { watcher.join() }
