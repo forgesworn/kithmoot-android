@@ -200,10 +200,29 @@ and the authenticated codec prefix. The frame binding uses the domain
 `kithmoot/forwarded/fleetwing/rtp/v1`. The additional authenticated data is
 `kithmoot/forwarded/rtp/v1/<role>/` followed by that prefix.
 
-The caller still needs a trusted source of operator approval, a current
-membership watcher, signalling, capture, playout and renewal. The class
-does not establish its own permission to contact a service. No live
-Android forwarding or physical GrapheneOS acceptance is claimed.
+The trial now requires a keeper signature on the exact node, room, call,
+epoch, relay operator, device joins, track IDs, roles and generation.
+`SignedRtpCall` checks the current roster on admission and recheck. A
+higher signed serial for the current call and epoch retires the old
+generation even if its replacement cannot start. An unchanged plan can
+receive a longer permit. The permit lasts at most five minutes. Expiry
+uses both wall and elapsed time.
+
+`ForwardedRtpSlots` additionally requires a live node call lease. The
+earlier of the two deadlines causes a recheck on the call executor.
+The native peer makes a complete relay-only offer. Before applying an
+answer the client checks the operator signature over the plan digest,
+a generation-specific routing label and the exact offer and answer.
+The label lets the operator route without receiving the device key or
+join token. The browser and JVM tests share the signed test vector
+`protocol/src/test/resources/forwarded-rtp-admission.json`.
+
+`RoomSession.signedRtpCall()` provides a view of current admission for
+the trial. An owner still needs to deliver the signed plan privately,
+recheck immediately on membership or access changes, handle signalling,
+capture and playout, refresh the lease and retire all media on failure.
+The ordinary call path never invokes this trial. No live Android
+forwarding or physical GrapheneOS acceptance is claimed.
 
 ### Reproduce the checks
 
@@ -211,7 +230,7 @@ Use JDK 21 and the prepared dependencies described above.
 
 ```sh
 ./gradlew :protocol:test
-./gradlew :app:testDebugUnitTest --tests '*Fleetwing*' --tests '*NodeCallLease*'
+./gradlew :app:testDebugUnitTest --tests '*Fleetwing*' --tests '*NodeCallLease*' --tests '*ForwardedRtp*' --tests '*MediaRoster*'
 cargo test --locked --manifest-path fleetwing/Cargo.toml
 cargo test --locked --manifest-path fleetwing/Cargo.toml --release signed_audio_receiver_load -- --ignored --nocapture
 scripts/build-fleetwing-receiver-check.sh
