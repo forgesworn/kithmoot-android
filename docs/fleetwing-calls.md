@@ -675,3 +675,17 @@ the browsers. The local microphone was muted at the test audio device.
 This run did not move the claims during playback. Nine of 18 mixed
 attempts have passed, with eight setup errors and one media failure.
 The debug packages built and 801 protocol and 73 focused app tests passed.
+
+[Attempt 19](evidence/forwarded-rtp-mixed-20261223.json) exercised live
+handover on Android 9aa4a42b with web aec69217. Releasing the monitor
+left microphone transmission running. After releasing the microphone
+and draining packets, both other clients received seven camera packets
+and zero microphone packets. Android still received 36 packets on each
+of its four audio tracks. Claiming both roles again left local audio off
+until the fixture explicitly reapplied the capture and playback choices.
+Both other clients then received 55 microphone packets. The emulator
+audio device remained muted throughout. This verifies packet routing
+and local controls with a synthetic source. It cannot establish audibility
+or human consent in the ordinary app. Minimum chart overlap was 95.4%
+on Android and 97.7% on the browsers. Ten mixed attempts passed, eight
+failed during setup and one failed during media.
