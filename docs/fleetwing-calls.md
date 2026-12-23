@@ -714,3 +714,29 @@ The debug app and test packages built. All 801 protocol tests and 74
 focused application tests passed. Eleven mixed runs passed, eight failed
 in setup and one failed during media. These runs do not establish physical
 microphone capture, listening or GrapheneOS acceptance.
+
+### Ending and restarting a presentation
+
+[Attempts 21 to 25](evidence/forwarded-rtp-mixed-20261223.json) added
+a desktop stop and restart with another presenter still sharing. In 21
+both presentations stopped advancing under load. In 22 the diagnostic
+snapshot lacked the returning audio counter. Attempt 23 failed to
+obtain an emulator Wi-Fi route. In 24 the replacement chart overlapped
+the pointer probe. We kept all four failures. The app now takes fresh
+audio snapshots independently of the slower camera adjustment timer.
+The fixture keeps text outside the pointer area.
+
+Attempt 25 used Android 87513f7f, web 32832609 and a fresh API 35
+emulator on the M4. Android cleared the withdrawn share in 64 ms and
+the browser in 71 ms. The operator received no further picture or sound
+packets from it in the 480 ms observation. The other share advanced by
+nine frames. After an explicit restart, all four incoming audio signals
+advanced. Android received 19 HD frames of the new chart, with 96.8%
+overlap and 15 pointer positions. The second share advanced 22 frames.
+Omitting 41 audio packets earlier in this call had reduced the receiver
+from two cameras to one and then zero. Both returned one at a time.
+
+All 801 protocol and 77 focused application tests passed. Across the 25
+mixed attempts, 12 passed, nine failed in setup, two during media and
+two in measurement. The disposable emulator was removed. This leaves
+physical GrapheneOS playback and capture unverified.
