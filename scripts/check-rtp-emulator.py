@@ -87,6 +87,8 @@ def main():
             if env.get("RTP_WIFI_ONLY") == "1":
                 # Only on the fresh AVD verified above. Keep one interface
                 # throughout gathering to isolate a cold-boot network change.
+                # The boot property can precede the phone service used by svc.
+                adb("shell", 'until service check phone 2>/dev/null | grep -q ": found"; do sleep 1; done', timeout=40)
                 adb("shell", "svc", "data", "disable")
                 adb("shell", 'until ip -4 route get 10.0.2.2 2>/dev/null | grep -q "dev wlan"; do sleep 1; done', timeout=40)
             # On a cold boot sys.boot_completed can precede the virtual NIC.
