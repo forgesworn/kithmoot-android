@@ -2,6 +2,10 @@ package dev.forgesworn.kithmoot.media
 
 import dev.forgesworn.kithmoot.account.LocalSigner
 import dev.forgesworn.kithmoot.crypto.hexToBytes
+import dev.forgesworn.kithmoot.node.NodeAccess
+import dev.forgesworn.kithmoot.node.NodeClient
+import dev.forgesworn.kithmoot.node.NodeTurnLogin
+import dev.forgesworn.kithmoot.node.nodeFixtureHttp
 import dev.forgesworn.kithmoot.node.NodeDoor
 import dev.forgesworn.kithmoot.node.NodeRoomTransport
 import dev.forgesworn.kithmoot.protocol.*
@@ -27,6 +31,8 @@ internal class RtpProbeRooms(
     private val call = config.getString("call")
     private val identities = List(if (config.optBoolean("mixed")) 1 else 3) { PrimaryIdentity.create(room.roomId, now + 600, now) }
     val keys = identities.map { it.deviceSecretKey }
+    var pairedLogin: NodeTurnLogin? = null
+        private set
     private val links = mutableListOf<NodeRoomTransport>()
     val sessions = mutableListOf<RoomSession>()
     private val inboxes = List(identities.size) { Channel<NostrEvent>(16) }
@@ -34,7 +40,23 @@ internal class RtpProbeRooms(
     suspend fun join(exchange: (String) -> JSONObject): RtpPresence {
         check(room.roomId == node.room)
         val devices = identities.map { it.devicePubkey }
-        val port = exchange(JSONObject().put("devices", JSONArray(devices)).toString()).getInt("signalPort")
+        val admission = exchange(JSONObject().put("devices", JSONArray(devices)).toString())
+        if (config.optBoolean("paired")) {
+            check(config.optBoolean("mixed") && node.origin == "https://node.example" && !config.has("logins"))
+            val tlsPort = admission.getInt("tlsPort").also { check(it in 1024..65535) }
+            val http = nodeFixtureHttp(admission.getString("certificate"), tlsPort)
+            try {
+                val signer = LocalSigner(keys.single())
+                val client = NodeClient(http)
+                val access = client.access(node, admission.getString("grantId"), signer)
+                check(access is NodeAccess.Active)
+                pairedLogin = client.turn(node, access, signer).also { check(it.accessExpiresAt == node.endsAt) }
+            } finally {
+                http.connectionPool.evictAll()
+                http.dispatcher.executorService.shutdown()
+            }
+        }
+        val port = admission.getInt("signalPort")
         check(port in 1024..65535)
         val web = OkHttpRelaySockets()
         val sockets = RelaySocketFactory { url, listener ->

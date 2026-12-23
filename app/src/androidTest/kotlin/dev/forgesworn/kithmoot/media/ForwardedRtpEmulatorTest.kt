@@ -183,7 +183,7 @@ class ForwardedRtpEmulatorTest {
         val at = System.currentTimeMillis() / 1000
         val node = checkNotNull(NodeRooms.read(Json.parseToJsonElement(config.getJSONObject("event").toString()),
             at, config.getString("authority")))
-        check(node.origin == "https://forwarded.example")
+        check(node.origin == if (config.optBoolean("paired")) "https://node.example" else "https://forwarded.example")
         RtpProbeRooms(node, config, at).use { rooms ->
             if (config.optBoolean("mixed")) mixed(factories.first(), config, exchange, at, node, rooms)
             else inRoom(factories, config, exchange, at, node, rooms)
@@ -274,11 +274,15 @@ class ForwardedRtpEmulatorTest {
         rooms.sessions.single().claimTogether(setOf(Roles.MIC, Roles.MONITOR))
         val calls = rooms.sessions.single().signedRtpCall()
         val approval = calls.open(plan, decision.permit, config.getString("operator"))
-        val login = config.getJSONArray("logins").getJSONObject(0)
-        val user = login.getString("username")
         val lease = NodeCallLease(node, me, { true })
-        lease.install(NodeTurnLogin(node.turnUrls, user, login.getString("credential"),
-            user.substringBefore(':').toLong(), at + 3600))
+        if (config.optBoolean("paired")) {
+            lease.install(requireNotNull(rooms.pairedLogin))
+        } else {
+            val login = config.getJSONArray("logins").getJSONObject(0)
+            val user = login.getString("username")
+            lease.install(NodeTurnLogin(node.turnUrls, user, login.getString("credential"),
+                user.substringBefore(':').toLong(), at + 3600))
+        }
         val slots = ForwardedRtpSlots(approval, node, lease) { ms, fn ->
             val job = launch { delay(ms); fn() }
             AutoCloseable { job.cancel() }

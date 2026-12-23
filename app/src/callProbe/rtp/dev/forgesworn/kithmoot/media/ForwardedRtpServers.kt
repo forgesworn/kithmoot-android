@@ -9,7 +9,7 @@ internal fun forwardedRtpServers(servers: List<PeerConnection.IceServer>): List<
     check(Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")
     val server = servers.single()
     val url = server.urls.single()
-    require(Regex("""turn:forwarded\.example:[0-9]{4,5}\?transport=udp""").matches(url))
-    return listOf(PeerConnection.IceServer.builder(url.replace("forwarded.example", "10.0.2.2"))
+    require(Regex("""turn:(?:forwarded|node)\.example:[0-9]{4,5}\?transport=udp""").matches(url))
+    return listOf(PeerConnection.IceServer.builder("turn:10.0.2.2:" + url.substringAfterLast(':'))
         .setUsername(server.username).setPassword(server.password).createIceServer())
 }
