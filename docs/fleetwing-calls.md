@@ -143,3 +143,26 @@ The test does not exercise real speech, camera capture, Android screen
 capture permission, long sessions, VPN handover, restrictive TCP-only
 networks or multi-party capacity. Test those separately before relying on
 the feature for a group call.
+
+## Forwarded media compatibility test
+
+The experimental forwarded profile uses a different frame layout from
+ordinary WebRTC calls. It signs the entire compressed sample with its
+routing and timing metadata. The ordinary call setting above still
+selects the WebRTC path.
+
+`protocol/src/test/resources/forwarded-fleetwing.txt` is a byte-for-byte
+copy of KithMoot web's `test/fixtures/forwarded-fleetwing.txt`. The web
+wire notes describe the public test inputs. Each row contains a role,
+binding, public verification key, signed frame and captured KRF2 packet.
+
+- Run `./gradlew :protocol:test --tests '*ForwardedAudienceTest'` to
+  reconstruct the 32-device audience in reverse order, check the
+  binding, open the outer envelope and compare the signed frame.
+- Run `cargo test --manifest-path fleetwing/Cargo.toml --locked` to
+  reproduce those signed frames with the pinned native library, verify
+  each sample, and check timestamp and replay rejection.
+
+These are JVM and host Rust tests with synthetic samples. Live grant
+delivery, fragmentation, forwarding, playback and physical GrapheneOS
+acceptance remain open for this profile.
