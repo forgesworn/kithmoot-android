@@ -511,7 +511,25 @@ class ForwardedRtpEmulatorTest {
             generate(11)
             val resumed = slots.frameCounts().getValue(mic) - still.getValue(mic)
             check(resumed > 0L && slots.audioFeedback().counters.keys == sound.toSet())
-            check(exchange(JSONObject().put("resumedFrames", resumed).toString()).getBoolean("recorded"))
+            val guestRemovalRequest = exchange(JSONObject().put("resumedFrames", resumed).toString())
+            check(guestRemovalRequest.getBoolean("recorded"))
+            if (guestRemovalRequest.optBoolean("liveWithdrawal")) {
+                // Leave the generated sources and sinks attached. Neither the test nor
+                // the operator stops media to make a withdrawn allocation look quiet.
+                check(config.optBoolean("paired") && lease.permitted())
+                generate(8)
+                val tracks = sound + cameras + screens
+                val before = slots.frameCounts()
+                check(tracks.all { before.getValue(it) > 0 })
+                val watching = exchange(JSONObject().put("watching", true).toString())
+                check(watching.getBoolean("ready"))
+                generate(12)
+                val after = slots.frameCounts()
+                val advanced = tracks.count { after.getValue(it) > before.getValue(it) }
+                check(advanced == 0 && lease.permitted())
+                val blocked = JSONObject().put("incomingAdvanced", advanced).put("incomingTracks", tracks.size)
+                check(exchange(blocked.toString()).getBoolean("recorded"))
+            }
             session.setCall(null)
             withTimeout(2500) { watcher.join() }
             check(!approval.current())
