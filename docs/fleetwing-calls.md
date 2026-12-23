@@ -581,3 +581,28 @@ Attempt 14 used the same pair of revisions on the M1. The instrumented
 process reported a crash and no control socket arrived in the 25-second
 startup window. The crash log category counts did not identify a cause.
 This attempt contributed no media evidence.
+
+### Packet observations on the Android receiver
+
+Attempt 15 on the M4 used Android 4c1d3eda with web f7a4be2c. The
+instrumented process reached the test socket in 2,402 ms. The startup
+deadline is now 45 seconds. The media checks kept the same thresholds.
+The operator confirmed all three pairs at the end of each page and
+Android confirmed its relay pair before and after each native sample.
+
+The incoming packet deltas in the evidence file list the four audio
+inputs, two cameras and two screens, with the desktop before the browser
+in each pair. The receiver matches a single native input to the approved
+slot. Missing rows, changed receivers and reset counters yield no delta.
+Every selected input advanced. The hidden camera had no usable delta,
+zero signed and decoded frames, and zero operator copies in that phase.
+The Android observation intervals were 3,854, 3,267 and 3,233 ms. The
+operator measurements include warm-up and cover longer intervals.
+
+The lowest chart overlap was 95.4% on Android and 98.5% in the browsers.
+With 40 dropped microphone packets the first four intervals each reported
+ten missing. Android reduced camera subscriptions at 2,047 and 4,082 ms
+and restored them at 9,157 and 14,238 ms. All four audio signals advanced.
+No real microphone, speech intelligibility, physical GrapheneOS playback
+or independent network was tested. The isolated build passed 799 JVM
+protocol tests and 71 focused application tests.
