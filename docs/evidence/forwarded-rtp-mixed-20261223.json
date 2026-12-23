@@ -4270,6 +4270,14 @@
           ]
         }
       ]
+    },
+    {
+      "attempt": 10,
+      "android": "380814d6",
+      "web": "0dfe92ab",
+      "emulatorMobileDataDisabled": true,
+      "outcome": "setup error",
+      "reason": "Native instrumentation crashed at startup before call setup. Coordinator timed out during cleanup. The isolated test presenter and its profile needed separate cleanup."
     }
   ]
 }

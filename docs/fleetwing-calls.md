@@ -503,3 +503,18 @@ again at 28,020 ms. The test applies loss until the zero camera request.
 The longer delay increased the number of omitted packets. This passing
 check should not be used as a target response time. The subsequent
 4,805 ms includes restored camera checks and withdrawal.
+
+After attempt 9, the receiver counts sustained loss of audio packets
+alongside concealment. Three or more missing packets representing at
+least 5% of the interval count as pressure. Both signals in one sample
+count once. Two successive impaired intervals trigger a reduction.
+Attempt 10 began with the emulator on simulated Wi-Fi only. The
+instrumentation crashed at startup before the call and the coordinator
+timed out. The presenter and its temporary profile required separate
+cleanup. There is no measurement of the new behaviour in that attempt.
+
+The runner now puts browser profiles under its temporary directory,
+starts the coordinator in a separate process group and terminates that
+group on timeout. It counts selected crash indicators without printing
+the device logs. Local subprocess checks covered a successful exit, a
+nonzero exit and a timeout.

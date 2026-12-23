@@ -5,6 +5,7 @@ import os
 import platform
 from pathlib import Path
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -13,6 +14,30 @@ import tempfile
 
 def run(*args, timeout=60, **options):
     return subprocess.run(args, check=True, timeout=timeout, text=True, **options)
+
+
+def run_probe(runner, web, env, directory, timeout=170):
+    # Keep the browser profiles inside this run's disposable directory.
+    # The private process group excludes the caller, emulator and adb server.
+    with subprocess.Popen(["node", runner], cwd=web, env=dict(env, TMPDIR=directory),
+                          start_new_session=True) as child:
+        try:
+            status = child.wait(timeout=timeout)
+        except BaseException:
+            # The process group is unique while its leader has yet to be
+            # reaped. Never signal its old PID after wait() returned.
+            if child.returncode is None:
+                try:
+                    os.killpg(child.pid, signal.SIGTERM)
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+                except ProcessLookupError:
+                    pass
+            raise
+        if status:
+            raise subprocess.CalledProcessError(status, child.args)
 
 
 def free_port():
@@ -50,7 +75,7 @@ def main():
         if json.loads((apk.parent / "output-metadata.json").read_text())["applicationId"] != expected:
             raise RuntimeError("Expected the callProbe build")
     # A separate directory keeps the local user's AVDs and snapshots intact.
-    with tempfile.TemporaryDirectory(prefix="kithmoot-rtp-") as directory:
+    with tempfile.TemporaryDirectory(prefix="km-rtp-", dir="/tmp") as directory:
         env = dict(os.environ, ANDROID_AVD_HOME=directory, ANDROID_SERIAL=serial,
                    E2E_SPRY_RELAY_BINARY=str(relay), PATH=str(home / "platform-tools") + os.pathsep + os.environ["PATH"])
         def adb(*args, timeout=45):
@@ -112,10 +137,14 @@ def main():
                         "validated": "VALIDATED" in state}
             print("Initial network", network_status(), flush=True)
             try:
-                run("node", runner, cwd=web, env=env, timeout=170)
-            except subprocess.CalledProcessError:
+                run_probe(runner, web, env, directory)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 # Count categories only. Never echo native logs, SDP or addresses.
                 print("Final network", network_status(), flush=True)
+                crashes = adb("logcat", "-d", "-b", "crash").lower()
+                print("Emulator crash indicators", {kind: crashes.count(kind) for kind in
+                      ("fatal exception", "outofmemoryerror", "nosuchmethoderror", "unsatisfiedlinkerror",
+                       "fatal signal", "sigabrt", "sigsegv", "securityexception")}, flush=True)
                 output = adb("logcat", "-d", "-s", "libjingle", "org.webrtc.Logging", "WebRTC")
                 print("WebRTC log indicators", {kind: output.lower().count(kind) for kind in
                       ("allocate error", "unreachable", "stun timeout", "failed to create", "permission denied",
