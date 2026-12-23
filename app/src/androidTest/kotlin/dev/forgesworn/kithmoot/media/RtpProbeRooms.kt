@@ -68,7 +68,7 @@ internal class RtpProbeRooms(
             val link = NodeRoomTransport.create(node, LocalSigner(keys[i]), NodeDoor.ROOM, sockets, scope)
             links.add(link)
             val session = RoomSession(room, identity, link, scope,
-                timing = SessionTiming(announceJitterMs = 0), nodeRoom = node, authority = node.authority,
+                timing = SessionTiming(announceJitterMs = 0), nodeRoom = node, authority = node.authority, ends = node.endsAt,
                 requireFleetwing = true, epochSettleMs = 0)
             sessions.add(session)
             link.start()
