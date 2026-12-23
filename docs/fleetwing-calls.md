@@ -540,3 +540,27 @@ approval. An installer double counts 68 slots for that listener and
 checks that all are subsequently retired. Duplicate and stale envelopes
 are refused. The full protocol suite passed 799 tests. No codecs, actual
 pictures, native decoder load or network capacity were measured here.
+
+### Delayed approval during a three-client call
+
+Attempt 11 stopped while unpacking the isolated runner on the M4, before
+starting any clients. Attempt 12 used Android 44e2d65d and web 67dcec62
+on that host. It ran a fresh API 35 emulator with simulated mobile data
+off, packaged Electron and Chromium. Both senders' sealed grants reached
+the Android listener before its decision. It buffered two grants, then
+the three endpoints established relay pairs and exchanged ten tracks.
+The lowest chart overlaps were 95.5% on Android and 97.6% in the browsers.
+
+The operator omitted 40 desktop microphone packets for Android. The
+receiver reported 8, 12, 10 and 10 missing packets in the first four
+intervals. It requested one camera at 2,063 ms and zero at 4,112 ms.
+Loss injection then stopped. It requested one camera again at 9,204 ms
+and both at 14,316 ms. Both charts kept moving and all four audio
+energy counters rose each interval. The following 3,159 ms included
+restored camera checks and withdrawal. All 30 operator transceivers
+were cleared and the disposable AVD was removed.
+
+These times come from generated media on one computer. Attempt 9 used
+a different machine and an earlier receiver. The comparison cannot
+isolate the effect of the changed pressure rule. Android transmitted
+a muted microphone. Physical GrapheneOS speech and reading remain open.
