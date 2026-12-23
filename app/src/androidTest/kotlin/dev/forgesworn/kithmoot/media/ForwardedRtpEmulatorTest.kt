@@ -62,15 +62,15 @@ class ForwardedRtpEmulatorTest {
 
     private class Connection : PeerConnection.Observer {
         val gathered = CompletableDeferred<Unit>()
-        private val firstRelay = CompletableDeferred<Unit>()
         private val attempts = AtomicInteger()
-        suspend fun settled(): JSONObject {
+        suspend fun settled(slots: ForwardedRtpSlots): Pair<JSONObject, Result<String>> {
             gathered.await()
             val start = SystemClock.elapsedRealtime()
             val initial = relays.get()
-            if (initial == 0) withTimeoutOrNull(3500L) { firstRelay.await() }
+            val offer = runCatching { slots.initialOffer() }
+            currentCoroutineContext().ensureActive()
             return summary().put("first", initial).put("completions", attempts.get())
-                .put("waitMs", SystemClock.elapsedRealtime() - start)
+                .put("waitMs", SystemClock.elapsedRealtime() - start) to offer
         }
         val connected = CompletableDeferred<Unit>()
         override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
@@ -93,7 +93,6 @@ class ForwardedRtpEmulatorTest {
         override fun onIceCandidate(candidate: IceCandidate?) {
             if (candidate?.sdp?.contains(" typ relay") == true) {
                 relays.incrementAndGet()
-                firstRelay.complete(Unit)
             }
             else other.incrementAndGet()
         }
@@ -288,14 +287,16 @@ class ForwardedRtpEmulatorTest {
             val local = Description()
             slots.open(factory, connection, order, local)
             withTimeout(18_000) { local.done.await(); connection.gathered.await() }
-            val gathering = JSONObject().put("gathered", connection.settled()).put("network", NetworkCounts.snapshot())
+            val (observed, offer) = connection.settled(slots)
+            val gathering = JSONObject().put("gathered", observed).put("network", NetworkCounts.snapshot())
             check(exchange(gathering.toString()).getBoolean("recorded"))
             val info = JSONObject().put("digest", approval.binding)
-                .put("label", approval.label).put("sdp", slots.offer())
+                .put("label", approval.label).put("sdp", offer.getOrThrow())
             val reply = exchange(info.toString())
             val observer = Description()
             slots.answer(reply.getJSONObject("answer").getString("sdp"), reply.getString("proof"), observer)
             withTimeout(18_000) { observer.done.await(); connection.connected.await(); slots.verifyRoute() }
+            check(exchange(JSONObject().put("verified", true).toString()).getBoolean("confirmed"))
             val cameras = remote.map { it.tracks.getValue(Roles.CAMERA) }
             val screens = remote.map { it.tracks.getValue(Roles.SCREEN) }
             val sound = remote.flatMap { listOf(it.tracks.getValue(Roles.MIC), it.tracks.getValue(Roles.SCREEN_AUDIO)) }
@@ -425,11 +426,12 @@ class ForwardedRtpEmulatorTest {
                     observers[i].gathered.await()
                 }
             }
-            val gathering = JSONObject().put("gathered", JSONArray(observers.map { async { it.settled() } }.awaitAll()))
+            val settled = observers.mapIndexed { i, observer -> async { observer.settled(slots[i]) } }.awaitAll()
+            val gathering = JSONObject().put("gathered", JSONArray(settled.map { it.first }))
                 .put("network", NetworkCounts.snapshot())
             check(exchange(gathering.toString()).getBoolean("recorded"))
             for (i in slots.indices)
-                offers.put(JSONObject().put("digest", active[i].binding).put("sdp", slots[i].offer()))
+                offers.put(JSONObject().put("digest", active[i].binding).put("sdp", settled[i].second.getOrThrow()))
             val answers = exchange(JSONObject().put("sources", sources).put("offers", offers).toString()).getJSONArray("answers")
             val remote = slots.mapIndexed { i, slot ->
                 val result = answers.getJSONObject(i)
@@ -443,6 +445,7 @@ class ForwardedRtpEmulatorTest {
                 }
             }
 
+            check(exchange(JSONObject().put("verified", true).toString()).getBoolean("confirmed"))
             val tracks = members.indices.map { i ->
                 val factory = factories[i]
                 val source = factory.createAudioSource(MediaConstraints()).also { audioSources.add(it) }

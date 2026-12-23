@@ -193,9 +193,29 @@ internal class ForwardedRtpSlots(
         return sdp
     }
 
+    /** Call once after setting the local offer and the first COMPLETE
+     * notification. No media can start during gathering or on a timeout. */
+    suspend fun initialOffer(): String {
+        try {
+            val ready = initialForwardedOffer {
+                authorised {
+                    val peer = checkNotNull(connection)
+                    check(!verified && media == null && peer.remoteDescription == null)
+                    val local = checkNotNull(peer.localDescription)
+                    check(local.type == SessionDescription.Type.OFFER)
+                    local.description.takeIf { peer.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE }
+                }
+            }
+            return offer().also { check(it == ready) }
+        } catch (failure: Throwable) {
+            close()
+            throw failure
+        }
+    }
+
     /** Non-trickle offer. Neither a remote call id nor a forwarded SDP
      * selects the local device, the approved publications or the keys. */
-    fun offer(): String = authorised {
+    private fun offer(): String = authorised {
         val peer = checkNotNull(connection)
         check(!verified && peer.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE)
         val local = checkNotNull(peer.localDescription)

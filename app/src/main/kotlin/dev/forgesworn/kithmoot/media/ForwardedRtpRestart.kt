@@ -26,6 +26,37 @@ internal fun relayDescription(sdp: String): Boolean {
     return seen
 }
 
+/** After Android first reports COMPLETE the network list can still be
+ * empty. Wait for the complete relay description to stop changing before
+ * sending a non-trickle offer. A forbidden candidate is never retryable. */
+internal suspend fun initialForwardedOffer(readComplete: () -> String?): String {
+    return withTimeout(4_000L) {
+        var previous: String? = null
+        var stable = 0
+        var late = false
+        while (true) {
+            val sdp = readComplete()
+            if (sdp == null || sdp.lineSequence().none { it.trim().startsWith("a=candidate:", ignoreCase = true) }) {
+                late = true
+                previous = null
+                stable = 0
+            } else {
+                require(relayDescription(sdp))
+                if (sdp == previous) {
+                    stable++
+                    if (stable >= (if (late) 10 else 4)) break
+                } else {
+                    if (previous != null) late = true
+                    previous = sdp
+                    stable = 0
+                }
+            }
+            delay(50L)
+        }
+        checkNotNull(previous)
+    }
+}
+
 /** Attribute order can differ in a browser's copy. Keep each media
  * section separate, including its MID, direction and certificate. */
 private fun mediaBinding(sdp: String): List<List<String>> {

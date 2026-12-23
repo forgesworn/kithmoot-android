@@ -11,6 +11,48 @@ class ForwardedRtpRestartTest {
         "a=candidate:1 1 udp 10 192.0.2.1 12345 typ relay\r\n"
     private val fresh = first.replace("before", "after").replace("12345", "54321")
 
+    @Test fun anEmptyFirstGatherCanAcquireALateRelayBeforeSigning() = runTest {
+        var reads = 0
+        val sdp = initialForwardedOffer {
+            when (++reads) {
+                1, 2 -> first.substringBefore("a=candidate")
+                3 -> null
+                4, 5 -> first
+                else -> fresh
+            }
+        }
+        assertEquals(fresh, sdp)
+        assertEquals(16, reads)
+    }
+
+    @Test fun aDirectCandidateEndsTheWaitImmediately() = runTest {
+        var reads = 0
+        assertFailsWith<IllegalArgumentException> {
+            initialForwardedOffer {
+                if (++reads == 2) first.replace("typ relay", "typ host") else first
+            }
+        }
+        assertEquals(2, reads)
+    }
+
+    @Test fun noNetworkAndChangingDescriptionsHaveABoundedLifetime() = runTest {
+        assertFailsWith<kotlinx.coroutines.TimeoutCancellationException> {
+            initialForwardedOffer { first.substringBefore("a=candidate") }
+        }
+        var flip = false
+        assertFailsWith<kotlinx.coroutines.TimeoutCancellationException> {
+            initialForwardedOffer { flip = !flip; if (flip) first else fresh }
+        }
+    }
+
+    @Test fun anAuthorityChangeStopsGatheringBeforeDelivery() = runTest {
+        var reads = 0
+        assertFailsWith<IllegalStateException> {
+            initialForwardedOffer { check(++reads < 3); first }
+        }
+        assertEquals(3, reads)
+    }
+
     @Test fun requiresAFreshBundledRelayAndToleratesBrowserAttributeOrdering() {
         assertTrue(sameRtpTransport(first, fresh.replace("a=mid:0\r\na=recvonly", "a=recvonly\r\na=mid:0")))
         assertFalse(sameRtpTransport(first, first))
