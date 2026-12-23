@@ -6,6 +6,23 @@ class ForwardedRtpGalleryTest {
     private val gallery = ForwardedRtpGallery()
     private val cameras = (1..9).map { "camera$it" }
     private val audible = (1..33).map { "mid$it" }.toSet()
+    @Test fun diagnosticsCanRefreshWithoutAdvancingTheCameraController() {
+        val line = ForwardedRtpLine("speaker", "a", "peer", "mic", false)
+        val mids = setOf(line.mid)
+        fun read(t: Long): Boolean {
+            val stats = listOf(CallRouteStat("rx", "inbound-rtp", mapOf(
+                "mid" to line.mid, "kind" to "audio", "totalSamplesReceived" to t * 48,
+                "concealedSamples" to t * 6, "totalAudioEnergy" to t.toDouble(),
+            )))
+            val changed = gallery.sample(t, mids, stats)
+            assertEquals(t.toDouble(), gallery.countersFor(listOf(line), mids).getValue(line.id).energy)
+            return changed
+        }
+        for (t in 1000L..2700L step 100L) assertFalse(read(t))
+        assertTrue(read(2800))
+        assertEquals(1, gallery.page(listOf("x", "y")).size)
+    }
+
     private var time = 0L
     private var loss = 0L
     private fun tick(
@@ -152,6 +169,12 @@ class ForwardedRtpGalleryTest {
         assertNull(counts.getValue("share").energy)
         assertTrue(gallery.countersFor(lines, emptySet()).isEmpty())
         gallery.sample(2000, mids, stats + stats.first())
+        assertEquals(setOf("share"), gallery.countersFor(lines, mids).keys)
+        assertFalse(gallery.sample(2050, mids, stats))
+        assertEquals(counts.keys, gallery.countersFor(lines, mids).keys)
+        assertFalse(gallery.sample(2100, mids, emptyList()))
+        assertTrue(gallery.countersFor(lines, mids).isEmpty())
+        assertFalse(gallery.sample(2150, mids, stats + stats.first()))
         assertEquals(setOf("share"), gallery.countersFor(lines, mids).keys)
     }
 }

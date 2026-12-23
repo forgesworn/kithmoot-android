@@ -21,6 +21,9 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
     private class Window(val total: Double, val lost: Double, val packetPressure: Boolean) {
         val pressure get() = packetPressure || (lost >= 3 * 960 && lost * 20 >= total)
     }
+    // Reports describe this read, even when UI changes arrive between
+    // the one-second observations used for camera pressure.
+    private var latest = emptyMap<String, ForwardedSoundCounter>()
     private var previous = emptyMap<String, ForwardedSoundCounter>()
     private var bad = 0
     private val recovery = ArrayDeque<Window>()
@@ -60,30 +63,39 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
     fun countersFor(lines: List<ForwardedRtpLine>, audible: Set<String>): Map<String, ForwardedSoundCounter> =
         buildMap {
             for (line in lines) if (!line.send && !line.video && line.mid in audible)
-                previous[line.mid]?.let { put(line.id, it) }
+                latest[line.mid]?.let { put(line.id, it) }
         }
 
     /** Supply the mids of the sounds this listener currently plays. A gap,
      * unknown stream, restarted counter or incomplete sample cannot restore
      * cameras. A valid loss measurement still counts during a partial report. */
     fun sample(nowMs: Long, audible: Set<String>, stats: List<CallRouteStat>): Boolean {
+        val rows = stats.filter { it.type == "inbound-rtp" && it.members["isRemote"] != true &&
+            (it.members["kind"] ?: it.members["mediaType"]) == "audio" }.groupBy { it.members["mid"] }
+        val fresh = buildMap {
+            for (mid in audible) rows[mid]?.singleOrNull()?.let(::counters)?.let { put(mid, it) }
+        }
+        latest = fresh
         last?.let { at ->
-            if (nowMs - at in 0L..899L) return false
+            if (nowMs - at in 0L..899L) {
+                // Never bridge a temporary withdrawal or receiver change
+                // into a run of clean windows. Do not count an extra tick.
+                if (fresh.keys != audible || fresh.keys != previous.keys ||
+                    fresh.any { (mid, value) -> value.receiver != previous[mid]?.receiver }) {
+                    previous = previous.filter { (mid, value) -> fresh[mid]?.receiver == value.receiver }
+                    reset()
+                }
+                return false
+            }
             if (nowMs - at !in 900L..2500L) {
                 previous = emptyMap()
                 reset()
             }
         }
         last = nowMs
-        val rows = stats.filter { it.type == "inbound-rtp" && it.members["isRemote"] != true &&
-            (it.members["kind"] ?: it.members["mediaType"]) == "audio" }.groupBy { it.members["mid"] }
-        val fresh = mutableMapOf<String, ForwardedSoundCounter>()
         val windows = mutableListOf<Window>()
-        for (mid in audible) {
-            val row = rows[mid]?.singleOrNull() ?: continue
-            val count = counters(row) ?: continue
-            fresh[mid] = count
-            val old = previous[mid]?.takeIf { it.receiver == row.id } ?: continue
+        for ((mid, count) in fresh) {
+            val old = previous[mid]?.takeIf { it.receiver == count.receiver } ?: continue
             val total = count.total - old.total
             val lost = count.lost - old.lost
             if (total <= 0 || lost !in 0.0..total) continue
