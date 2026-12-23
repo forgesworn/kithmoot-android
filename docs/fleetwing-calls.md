@@ -756,3 +756,39 @@ Across 26 attempts, 13 passed, nine failed in setup, two during media
 and two in measurement. The protocol suite passed 801 tests and the
 selected app suite passed 157. The API 35 emulator was removed. These
 generated sources do not establish physical GrapheneOS acceptance.
+
+### Room-approved guest login with a paired node
+
+[Mixed attempts 27 to 29](evidence/forwarded-rtp-mixed-node-20261223.json)
+use the same emulator script and disposable packaged presenters. Set
+RTP_PAIRED_NODE=1, RTP_ANDROID_MIXED=1, RTP_WIFI_ONLY=1 and
+RTP_DELAY_APPROVAL=1. In addition to the existing local dependencies,
+set E2E_NODE_SPRY_BINARY to a paired spry-node executable (tested with
+8ada8c2) and E2E_NODE_SHELTER_BINARY to a local wok-roomd executable.
+Build the matching web library. The controller expects the paired
+node check in web revision 33e912f5 or later. Run one test at a time.
+
+The controller supplies the test invitation and the guest's grant ID.
+The emulator signs its own requests for access and TURN credentials
+using NodeClient and a test-only certificate for the node TLS front.
+The event socket uses a local adapter to that front. Only the isolated
+callProbe variant on an emulator maps the signed test TURN host to the
+development machine. The operator receives separate TURN-only logins.
+
+In 27 the session correctly rejected the missing meeting end. The probe
+now passes the signed room deadline. Attempts 28 and 29 on M4 passed.
+Android gathered two relay candidates and zero other candidates in
+each run. The two reported gathering errors are retained. In 29 the
+controller omitted 40 packets to the native listener. It reduced its
+two cameras to one and then zero, and restored them in steps. A stopped
+presentation cleared in 70 ms on Android and 65 ms on the browser.
+The second presentation advanced ten frames while the first was off.
+The replacement had 96.8% chart overlap and 15 pointer positions on
+Android. Releasing the microphone produced no outbound microphone
+packets while the camera and all four incoming sounds continued.
+
+In 29 the controller withdrew the signed grant after the call retired.
+Android verified removal and received HTTP 403 when it requested
+another login using the previous grant. Live removal during Android
+playback, a physical GrapheneOS call and an ordinary room remain open.
+All three disposable emulators were torn down.
