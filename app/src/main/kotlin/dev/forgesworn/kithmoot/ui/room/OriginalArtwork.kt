@@ -32,5 +32,17 @@ fun originalArtworkDrawable(slug: String): Int = when (slug) {
     "donkey-sideeye" -> R.drawable.km_donkey_sideeye
     "donkey-facepalm" -> R.drawable.km_donkey_facepalm
     "donkey-bitcoin" -> R.drawable.km_donkey_bitcoin
+    "on-mute" -> R.drawable.km_on_mute
+    "breaking-up" -> R.drawable.km_breaking_up
+    "hear-you" -> R.drawable.km_hear_you
+    "sharing-screen" -> R.drawable.km_sharing_screen
+    "take-notes" -> R.drawable.km_take_notes
+    "kettle" -> R.drawable.km_kettle
+    "back-five" -> R.drawable.km_back_five
+    "sending-hugs" -> R.drawable.km_sending_hugs
+    "rabbit-brb" -> R.drawable.km_rabbit_brb
+    "badger-clap" -> R.drawable.km_badger_clap
+    "coffee-nap" -> R.drawable.km_coffee_nap
+    "spider-peek" -> R.drawable.km_spider_peek
     else -> error("Unknown original artwork")
 }

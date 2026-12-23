@@ -462,5 +462,188 @@
       "bytes": 3313210,
       "sha256": "9299201cd31b10a520a18cd408c4a3f6cbe4858c5819ba5a8951884eb0796626"
     }
+  },
+  {
+    "slug": "on-mute",
+    "title": "You're on mute",
+    "keywords": "donkey thecryptodonkey mic microphone muted unmute silence",
+    "caption": "YOU’RE ON MUTE",
+    "animated": true,
+    "inline": false,
+    "animationPreview": "on-mute.png",
+    "png": {
+      "bytes": 52606,
+      "sha256": "89c9c32a85a1f5a86ca8b9ea59a57f9e485f28c76888edc0f26be1a9d6f152ec"
+    },
+    "gif": {
+      "bytes": 742838,
+      "sha256": "eb8bf69152231e30a0e16aa0926171c0deb0d2be8adaf05eb84d45cdac7122a5"
+    }
+  },
+  {
+    "slug": "breaking-up",
+    "title": "You're breaking up",
+    "keywords": "reception signal poor audio wifi breaking up connection",
+    "caption": "BREAKING UP",
+    "animated": false,
+    "inline": false,
+    "animationPreview": "breaking-up.png",
+    "png": {
+      "bytes": 23809,
+      "sha256": "31294aa714e2141acd5c12da14f892a61dfeffd27599cc789908c093c05835e2"
+    },
+    "gif": null
+  },
+  {
+    "slug": "hear-you",
+    "title": "We can hear you now",
+    "keywords": "sound audio microphone fixed hear loud clear",
+    "caption": "LOUD & CLEAR",
+    "animated": false,
+    "inline": false,
+    "animationPreview": "hear-you.png",
+    "png": {
+      "bytes": 32593,
+      "sha256": "cdba5218265d73f535c4003c2c3110e9a58128169b62010b6a1d91387565bd7f"
+    },
+    "gif": null
+  },
+  {
+    "slug": "sharing-screen",
+    "title": "Still sharing your screen",
+    "keywords": "screen share presentation reminder stop",
+    "caption": "STILL SHARING",
+    "animated": false,
+    "inline": false,
+    "animationPreview": "sharing-screen.png",
+    "png": {
+      "bytes": 23437,
+      "sha256": "27965df75223079ed94605de8f236f7e10eda65fa2ea0646fd44da341b6fa9a5"
+    },
+    "gif": null
+  },
+  {
+    "slug": "take-notes",
+    "title": "I'll take notes",
+    "keywords": "pencil write minutes meeting notes",
+    "caption": "I’LL TAKE NOTES",
+    "animated": false,
+    "inline": false,
+    "animationPreview": "take-notes.png",
+    "png": {
+      "bytes": 35065,
+      "sha256": "0a41b7353751f86b30319fce7448e248a58766b016d0f38291c0aeb1ce1f43d3"
+    },
+    "gif": null
+  },
+  {
+    "slug": "kettle",
+    "title": "Kettle's on",
+    "keywords": "tea cuppa coffee break kettle brew",
+    "caption": "KETTLE’S ON",
+    "animated": false,
+    "inline": false,
+    "animationPreview": "kettle.png",
+    "png": {
+      "bytes": 31895,
+      "sha256": "ebf967676550339bb16b24df582b8f4c181708e0e4c1e5ac2b201a7f917e85a7"
+    },
+    "gif": null
+  },
+  {
+    "slug": "back-five",
+    "title": "Back in five",
+    "keywords": "five minutes timer clock break brb",
+    "caption": "BACK IN FIVE",
+    "animated": false,
+    "inline": false,
+    "animationPreview": "back-five.png",
+    "png": {
+      "bytes": 30990,
+      "sha256": "c518004aaf74d7d249ad483cb12520acb93884fe265950218fded51edea1b6bc"
+    },
+    "gif": null
+  },
+  {
+    "slug": "sending-hugs",
+    "title": "Sending hugs",
+    "keywords": "love heart warm comfort support hugs",
+    "caption": "SENDING HUGS",
+    "animated": false,
+    "inline": false,
+    "animationPreview": "sending-hugs.png",
+    "png": {
+      "bytes": 53004,
+      "sha256": "88dc71cc0c8515f7af446a14392c0a29fbc021aa123ab1d53fd72a7ddf6a022f"
+    },
+    "gif": null
+  },
+  {
+    "slug": "rabbit-brb",
+    "title": "Back in a tick",
+    "keywords": "white rabbit scout return brb mug tea",
+    "caption": "BACK IN A TICK",
+    "animated": true,
+    "inline": false,
+    "animationPreview": "rabbit-brb.png",
+    "png": {
+      "bytes": 43364,
+      "sha256": "aa83f5188302d72dfb4104355fc1d3537e48fab73e5c328d7075cd1ad95fdb5c"
+    },
+    "gif": {
+      "bytes": 572755,
+      "sha256": "33c2201bcf07eeee507f3c2e1573afe4e9fc6a7ffe5c9f48de0bbf97979d605e"
+    }
+  },
+  {
+    "slug": "badger-clap",
+    "title": "Proper applause",
+    "keywords": "badger clap applause proud well done bravo",
+    "caption": "BRAVO!",
+    "animated": true,
+    "inline": false,
+    "animationPreview": "badger-clap.png",
+    "png": {
+      "bytes": 39358,
+      "sha256": "5e34d37b1e9adb9db6fe39f0a8c9616e047e4c4ac2506506905a05d8ea3f77e7"
+    },
+    "gif": {
+      "bytes": 562366,
+      "sha256": "524bff55c84b5623f38e7a057193647c4db6c9d0231f4e12669fc50c440eb90e"
+    }
+  },
+  {
+    "slug": "coffee-nap",
+    "title": "Coffee goblin nap",
+    "keywords": "sleepy goblin coffee laptop wake nap tired",
+    "caption": "I’M AWAKE!",
+    "animated": true,
+    "inline": false,
+    "animationPreview": "coffee-nap.png",
+    "png": {
+      "bytes": 47322,
+      "sha256": "ac817f667e3d8cbe9e8f53e77135611dc8622c971da0b99906afe0774446de0e"
+    },
+    "gif": {
+      "bytes": 638599,
+      "sha256": "d59ed7c1845039ca1a58f326f4dedd0c2de362a38ffc5151b03de4f2a5b341aa"
+    }
+  },
+  {
+    "slug": "spider-peek",
+    "title": "Curious spider",
+    "keywords": "jumping spider little leap peek curious watching eyes",
+    "caption": "JUST LOOKING",
+    "animated": true,
+    "inline": false,
+    "animationPreview": "spider-peek.png",
+    "png": {
+      "bytes": 29580,
+      "sha256": "23a42664f10a0619ee58bca66050f700d1b131642d0a6869894e0aec83b10cc7"
+    },
+    "gif": {
+      "bytes": 501237,
+      "sha256": "f32161405d598fbde7ee9a461c2f0eb2d5e5adf3791b3aba22b8ba4012129b16"
+    }
   }
 ]

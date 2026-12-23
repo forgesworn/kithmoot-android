@@ -1,3 +1,9 @@
+## 0.6.267 (23 December 2026)
+
+- Type :brb for Back soon or start a name with a colon to find emoji, stickers and GIFs. Choosing artwork adds it to the draft for you to send.
+- Pin favourite emoji as quick reactions in Artwork options. A single emoji can also suggest matching artwork.
+- Browse Emoji 18, more Pride hearts, 12 new stickers and five new animated GIFs. Searches stay on this device.
+
 ## 0.6.266 (22 December 2026)
 
 - Protect ordinary room key delivery, invitations and epoch rekeys against harvest-now, decrypt-later attacks with hybrid FIPS 203 ML-KEM-768 + NIP-44 (`pq1:`) encryption while staying compatible with legacy peers.

@@ -38,7 +38,7 @@ class FamiliarEmojiTest {
     }
     @Test fun `all bundled ForgeMoji images match their source-pinned byte lengths and digests`() {
         val manifest = Json.parseToJsonElement(File("src/main/assets/emoji/manifest.json").readText()).jsonObject
-        assertEquals("0.2.2", manifest.getValue("source").jsonObject.getValue("version").jsonPrimitive.content)
+        assertEquals("0.3.0", manifest.getValue("source").jsonObject.getValue("version").jsonPrimitive.content)
         assertEquals(FAMILIAR_ART.size, manifest.getValue("definitions").jsonArray.size)
         val artwork = manifest.getValue("artwork").jsonArray
         assertEquals(FAMILIAR_ART.size + FAMILIAR_ART.count { it.toneable } * (HUMAN_SKIN_TONES.size - 1), artwork.size)
@@ -55,7 +55,7 @@ class FamiliarEmojiTest {
         val manifest = Json.parseToJsonElement(File("src/main/assets/emoji/room-art.json").readText()).jsonObject
         val icons = manifest.getValue("icons").jsonArray
         assertEquals(ROOM_ART.map { it.emoji }, icons.map { it.jsonObject.getValue("emoji").jsonPrimitive.content })
-        for ((section, count) in listOf(EmojiSection.RABBIT_HOLE to 8, EmojiSection.AVAILABILITY to 10, EmojiSection.NEURODIVERSITY to 51, EmojiSection.PRIDE to 32)) {
+        for ((section, count) in listOf(EmojiSection.RABBIT_HOLE to 8, EmojiSection.AVAILABILITY to 10, EmojiSection.NEURODIVERSITY to 51, EmojiSection.PRIDE to 49)) {
             val choices = emojiPickerEntries(section, "", 0, false)
             assertEquals(count, choices.size)
             assertTrue(choices.all { (code, _) -> EmojiCatalog.accepts(code) && familiarArtworkDrawable(code) != null })

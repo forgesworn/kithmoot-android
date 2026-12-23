@@ -39,6 +39,10 @@ internal fun visibleRecentEmoji(values: List<String>, memberPack: Boolean): List
         (familiarEmojiTitle(value) != null || !EmojiCatalog.name(value).orEmpty().contains("flag", true)) }
     .distinct().take(24)
 
+internal fun quickReactions(favourites: List<String>, member: Boolean, tone: Int): List<String> =
+    (visibleRecentEmoji(favourites, member) + REACTION_EMOJIS.map { emojiForSkinTone(it, tone) })
+        .distinct().take(REACTION_EMOJIS.size)
+
 @Composable
 internal fun ArtworkTray(
     onClose: () -> Unit,
@@ -57,6 +61,8 @@ internal fun ArtworkTray(
 ) {
     var tab by rememberSaveable { mutableStateOf(initialTab) }
     var section by rememberSaveable { mutableStateOf(EmojiSection.FAMILIAR) }
+    var editingStars by rememberSaveable { mutableStateOf(false) }
+    var favouritesOpen by rememberSaveable { mutableStateOf(false) }
     var recentOpen by rememberSaveable { mutableStateOf(false) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -69,6 +75,7 @@ internal fun ArtworkTray(
     val context = LocalContext.current
     val preferences = remember { context.getSharedPreferences("local-artwork-recents", android.content.Context.MODE_PRIVATE) }
     var recents by remember { mutableStateOf(preferences.getString("emoji", "")!!.split('|')) }
+    var favourites by remember { mutableStateOf(preferences.getString("favourites", "")!!.split('|').filter { it.isNotBlank() }) }
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
     val searchFocus = remember { FocusRequester() }
@@ -100,7 +107,7 @@ internal fun ArtworkTray(
                 if (reactionsOnly) Text("React with emoji", Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.titleSmall)
                 else Row(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly) {
                     ArtworkTab.entries.forEach { option ->
-                        TextButton(onClick = { tab = option; preview = null }, enabled = option == ArtworkTab.EMOJI || mediaEnabled,
+                        TextButton(onClick = { tab = option; preview = null; editingStars = false; status = "" }, enabled = option == ArtworkTab.EMOJI || mediaEnabled,
                             modifier = Modifier.semantics { selected = tab == option },
                             colors = ButtonDefaults.textButtonColors(containerColor = if (tab == option) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)) {
                             Text(option.title)
@@ -111,6 +118,11 @@ internal fun ArtworkTray(
                 Box {
                     IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, "Artwork options") }
                     DropdownMenu(menuOpen, { menuOpen = false }) {
+                        if (tab == ArtworkTab.EMOJI) DropdownMenuItem(text = { Text(if (editingStars) "Finish editing favourites" else "Edit favourites") }, onClick = {
+                            menuOpen = false
+                            editingStars = !editingStars
+                            status = ""
+                        })
                         DropdownMenuItem(text = { Text("Unlock Nostr packs") }, enabled = !unlocking, onClick = {
                             menuOpen = false; unlocking = true; status = "Confirm this account in your signer…"
                             scope.launch {
@@ -130,9 +142,10 @@ internal fun ArtworkTray(
             else if (!searchOpen && tab == ArtworkTab.EMOJI) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FilterChip(recentOpen, { recentOpen = true }, label = { Text("Recent") })
+                        FilterChip(recentOpen, { recentOpen = true; favouritesOpen = false }, label = { Text("Recent") })
+                        FilterChip(favouritesOpen, { favouritesOpen = true; recentOpen = false }, label = { Text("Favourites") })
                         EmojiSection.entries.filter { it != EmojiSection.MEMBER || member }.forEach { option ->
-                            FilterChip(!recentOpen && section == option, { recentOpen = false; section = option }, label = { Text(option.title) })
+                            FilterChip(!recentOpen && !favouritesOpen && section == option, { recentOpen = false; favouritesOpen = false; section = option }, label = { Text(option.title) })
                         }
                     }
                     Box {
@@ -145,19 +158,35 @@ internal fun ArtworkTray(
             }
             if (status.isNotEmpty()) Text(status, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.labelSmall)
             if (tab == ArtworkTab.EMOJI) {
-                val choices = if (recentOpen && query.isBlank()) visibleRecentEmoji(recents, member).map { it to "" }
+                if (editingStars) Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Tap to pin or unpin quick reactions", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                    TextButton(onClick = { editingStars = false; status = "" }) { Text("Done") }
+                }
+                val choices = if (favouritesOpen && query.isBlank()) visibleRecentEmoji(favourites, member).map { it to "" }
+                    else if (recentOpen && query.isBlank()) visibleRecentEmoji(recents, member).map { it to "" }
                     else emojiPickerEntries(section, query, skinTone, member)
-                if (choices.isEmpty()) Text(if (recentOpen && query.isBlank()) "Your recently used emoji appear here." else "No matching emoji.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
-                val named = section != EmojiSection.UNICODE || query.isNotBlank() || recentOpen
+                if (choices.isEmpty()) Text(if (favouritesOpen && query.isBlank()) "Choose Edit favourites in Artwork options to pin quick reactions." else if (recentOpen && query.isBlank()) "Your recently used emoji appear here." else "No matching emoji.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
+                val named = section != EmojiSection.UNICODE || query.isNotBlank() || recentOpen || favouritesOpen
                 LazyVerticalGrid(GridCells.Adaptive(if (named) 76.dp else 48.dp), Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(4.dp)) {
                     items(choices, key = { it.first }) { (emoji, words) ->
                         Column(Modifier.heightIn(min = if (named) 74.dp else 48.dp).clickable {
+                            if (editingStars) {
+                                favourites = if (emoji in favourites) favourites - emoji
+                                    else (listOf(emoji) + favourites).take(REACTION_EMOJIS.size)
+                                preferences.edit().putString("favourites", favourites.joinToString("|")).apply()
+                                return@clickable
+                            }
                             chooseEmoji(emoji)
                             recents = (listOf(emoji) + recents).distinct().take(24)
                             preferences.edit().putString("emoji", recents.joinToString("|")).apply()
-                        }.padding(4.dp).semantics { contentDescription = emojiPickerDescription(emoji, words) },
+                        }.padding(4.dp).semantics { contentDescription = emojiPickerDescription(emoji, words)
+                            if (editingStars) selected = emoji in favourites
+                        },
                             horizontalAlignment = Alignment.CenterHorizontally) {
-                            PackEmoji(emoji, Modifier.size(36.dp))
+                            Box {
+                                PackEmoji(emoji, Modifier.size(36.dp))
+                                if (editingStars && emoji in favourites) Text("★", Modifier.align(Alignment.TopEnd), color = MaterialTheme.colorScheme.primary)
+                            }
                             if (named && (familiarArtworkDrawable(emoji) != null || isOriginalEmoji(emoji) || isCultEmoji(emoji))) {
                                 emojiDisplayName(emoji)?.let { name ->
                                     Text(name.substringBefore(" ("), style = MaterialTheme.typography.labelSmall,

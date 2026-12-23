@@ -1,3 +1,11 @@
+## 0.6.267 (290) — Emoji shortcuts and favourite reactions
+
+Type :brb for Back soon or start a name with a colon to find emoji, stickers and GIFs. Choosing artwork adds it to the draft for you to send.
+
+Pin favourite emoji as quick reactions in Artwork options. A single emoji can also suggest matching artwork.
+
+Browse Emoji 18, more Pride hearts, 12 new stickers and five new animated GIFs. Searches stay on this device.
+
 ## 0.6.266 (289) — Post-quantum protection for ordinary rooms
 
 Ordinary rooms now use hybrid FIPS 203 ML-KEM-768 and NIP-44 encryption (`pq1:`) for key delivery, room invitations and epoch rekeys so new room secrets resist harvest-now, decrypt-later attacks while staying interoperable with legacy peers.
