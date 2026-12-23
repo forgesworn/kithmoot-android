@@ -4,17 +4,21 @@ package dev.forgesworn.kithmoot.media
  * camera publication ids. Never forward local speech or receiver stats. */
 internal class ForwardedCameraSelection(val label: String, val sequence: Long, val ids: List<String>)
 
+/** Receiver counters stay on this device. Never infer audible speech
+ * from the presence of packets alone. A changed receiver resets deltas. */
+internal class ForwardedSoundCounter(val receiver: String, val total: Double, val lost: Double, val energy: Double?)
+internal class ForwardedAudioFeedback(val changed: Boolean, val counters: Map<String, ForwardedSoundCounter>)
+
 /** One listener, one approved generation. Match the WebRTC gallery's
  * 48 kHz concealed sample policy. Keep both screens and all audio outside
  * this budget. A single troubled speaker can reduce the whole page. */
 internal class ForwardedRtpGallery(private val limit: Int = 9) {
     init { require(limit in 1..9) }
 
-    private class Counters(val id: String, val total: Double, val lost: Double)
     private class Window(val total: Double, val lost: Double) {
         val pressure get() = lost >= 3 * 960 && lost * 20 >= total
     }
-    private var previous = emptyMap<String, Counters>()
+    private var previous = emptyMap<String, ForwardedSoundCounter>()
     private var bad = 0
     private val recovery = ArrayDeque<Window>()
     private var budget = limit
@@ -39,14 +43,21 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
         recovery.clear()
     }
 
-    private fun counters(stat: CallRouteStat): Counters? {
+    private fun counters(stat: CallRouteStat): ForwardedSoundCounter? {
         fun sample(key: String) = (stat.members[key] as? Number)?.toDouble()?.takeIf {
             it.isFinite() && it in 0.0..9_007_199_254_740_991.0 && it % 1.0 == 0.0
         }
         val total = sample("totalSamplesReceived") ?: return null
         val lost = sample("concealedSamples") ?: return null
-        return if (lost > total) null else Counters(stat.id, total, lost)
+        val energy = (stat.members["totalAudioEnergy"] as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
+        return if (lost > total) null else ForwardedSoundCounter(stat.id, total, lost, energy)
     }
+
+    fun countersFor(lines: List<ForwardedRtpLine>, audible: Set<String>): Map<String, ForwardedSoundCounter> =
+        buildMap {
+            for (line in lines) if (!line.send && !line.video && line.mid in audible)
+                previous[line.mid]?.let { put(line.id, it) }
+        }
 
     /** Supply the mids of the sounds this listener currently plays. A gap,
      * unknown stream, restarted counter or incomplete sample cannot restore
@@ -62,13 +73,13 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
         last = nowMs
         val rows = stats.filter { it.type == "inbound-rtp" && it.members["isRemote"] != true &&
             (it.members["kind"] ?: it.members["mediaType"]) == "audio" }.groupBy { it.members["mid"] }
-        val fresh = mutableMapOf<String, Counters>()
+        val fresh = mutableMapOf<String, ForwardedSoundCounter>()
         val windows = mutableListOf<Window>()
         for (mid in audible) {
             val row = rows[mid]?.singleOrNull() ?: continue
             val count = counters(row) ?: continue
             fresh[mid] = count
-            val old = previous[mid]?.takeIf { it.id == row.id } ?: continue
+            val old = previous[mid]?.takeIf { it.receiver == row.id } ?: continue
             val total = count.total - old.total
             val lost = count.lost - old.lost
             if (total > 0 && lost in 0.0..total) windows.add(Window(total, lost))

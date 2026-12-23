@@ -340,6 +340,53 @@ class ForwardedRtpEmulatorTest {
                 check(sound.all { delta.getValue(it) > 0 } && page.keys.all { frames.getValue(it) > 0 })
                 if (phase == 1) check(frames.getValue(cameras.first()) == 0 && delta.getValue(cameras.first()) == 0L)
             }
+            // Only affect the first incoming microphone at this one
+            // listener. The controller never dictates a reduced page.
+            var last = slots.audioFeedback().counters
+            check(exchange(JSONObject().put("impaired", true).toString()).getBoolean("ready"))
+            var restored = false
+            var quietPage = false
+            for (second in 1..26) {
+                val before = slots.frameCounts()
+                val pictures = screens.map { decoded.getValue(it).get() }
+                generate(10)
+                val after = slots.frameCounts()
+                val update = JSONObject().put("second", second)
+                    .put("sound", JSONArray(sound.map { after.getValue(it) - before.getValue(it) }))
+                    .put("slides", JSONArray(screens.mapIndexed { i, id -> decoded.getValue(id).get() - pictures[i] }))
+                val feedback = slots.audioFeedback()
+                val reports = sound.map { id ->
+                    val prior = last[id]
+                    val current = feedback.counters[id]
+                    val row = JSONObject()
+                    if (current != null && prior != null && current.receiver == prior.receiver) {
+                        row.put("samples", current.total - prior.total)
+                        row.put("concealed", current.lost - prior.lost)
+                        if (current.energy != null && prior.energy != null)
+                            row.put("signal", current.energy!! > prior.energy!!)
+                    }
+                    row
+                }
+                update.put("progress", JSONArray(reports))
+                last = feedback.counters
+                if (feedback.changed) {
+                    val choice = slots.syncMedia(localTracks, true, true, gains = sound.associateWith { 0.5 }, video = sinks)
+                    if (choice != null) {
+                        check(choice.label == approval.label)
+                        update.put("seq", choice.sequence).put("ids", JSONArray(choice.ids))
+                        if (choice.ids.isEmpty()) quietPage = true
+                        if (quietPage && choice.ids.size == 2) restored = true
+                    }
+                }
+                val receipt = exchange(JSONObject().put("feedback", update).toString())
+                check(receipt.getBoolean("recorded"))
+                if (restored) break
+            }
+            check(restored)
+            generate(18)
+            val seen = decoded.mapValues { it.value.get() }
+            generate(12)
+            check(decoded.all { (id, n) -> n.get() > seen.getValue(id) })
             rooms.sessions.single().setCall(null)
             withTimeout(2500) { watcher.join() }
             check(!approval.current())

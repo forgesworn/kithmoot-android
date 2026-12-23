@@ -92,4 +92,26 @@ class ForwardedRtpGalleryTest {
         assertFails { gallery.page(listOf("alias", "alias")) }
         assertFails { gallery.selection("current-label", cameras) }
     }
+
+    @Test fun feedbackOnlyIncludesMonitoredInboundSoundAndRequiresOneMatchingReport() {
+        val lines = listOf(
+            ForwardedRtpLine("speaker", "a", "peer", "mic", false),
+            ForwardedRtpLine("share", "b", "peer", "screen-audio", false),
+            ForwardedRtpLine("out", "c", "self", "mic", true),
+            ForwardedRtpLine("camera", "d", "peer", "camera", false),
+        )
+        val mids = lines.map { it.mid }.toSet()
+        val stats = mids.map { mid -> CallRouteStat("rx-$mid", "inbound-rtp", mapOf(
+            "mid" to mid, "kind" to "audio", "totalSamplesReceived" to 48000L,
+            "concealedSamples" to 960L, "totalAudioEnergy" to if (mid == "a") 0.1 else Double.NaN,
+        )) }
+        gallery.sample(1000, mids, stats)
+        val counts = gallery.countersFor(lines, mids)
+        assertEquals(setOf("speaker", "share"), counts.keys)
+        assertEquals(0.1, counts.getValue("speaker").energy)
+        assertNull(counts.getValue("share").energy)
+        assertTrue(gallery.countersFor(lines, emptySet()).isEmpty())
+        gallery.sample(2000, mids, stats + stats.first())
+        assertEquals(setOf("share"), gallery.countersFor(lines, mids).keys)
+    }
 }

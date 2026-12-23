@@ -153,9 +153,10 @@ internal class ForwardedRtpMedia(
         return gallery.selection(label, page)
     }
 
-    fun pressure(nowMs: Long, stats: List<CallRouteStat>): Boolean {
+    fun feedback(nowMs: Long, stats: List<CallRouteStat>): ForwardedAudioFeedback {
         check(!closed)
-        return gallery.sample(nowMs, audible, stats)
+        val changed = gallery.sample(nowMs, audible, stats)
+        return ForwardedAudioFeedback(changed, gallery.countersFor(lines, audible))
     }
 
     override fun close() {

@@ -283,12 +283,12 @@ internal class ForwardedRtpSlots(
 
     /** Sample once per second. On a change reapply the latest local choices
      * with syncMedia. No captured source or old choice crosses the suspension. */
-    suspend fun cameraBudgetChanged(): Boolean {
+    suspend fun audioFeedback(): ForwardedAudioFeedback {
         val peer = authorised { checkNotNull(connection).also { check(media != null) } }
         val stats = kotlinx.coroutines.withTimeoutOrNull(1_000L) { forwardedStats(peer) }.orEmpty()
         return authorised {
             check(connection === peer)
-            checkNotNull(media).pressure(System.nanoTime() / 1_000_000, stats)
+            checkNotNull(media).feedback(System.nanoTime() / 1_000_000, stats)
         }
     }
 
