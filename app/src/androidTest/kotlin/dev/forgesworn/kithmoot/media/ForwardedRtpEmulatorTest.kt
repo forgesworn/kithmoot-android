@@ -32,14 +32,18 @@ class ForwardedRtpEmulatorTest {
     private object NetworkCounts : Loggable {
         private val tags = listOf("turnport", "turn port", "allocate", "error", "failure", "failed", "timeout",
             "skipping", "ignored", "no network", "network changed", "networkmonitor", "unreachable",
+            "machine has no networks", "network manager has started", "trying to connect to turn server",
+            "attempt to start allocation without", "incompatible", "ignored, allocation failed",
+            "network list", "turn_port", "invalid", "bind", "create port", "no available",
+            "failed to create", "port allocation", "network manager", "unable to", "interface",
             "permission denied", "candidate pair", "gathering", "network cost", "no usable", "no valid")
         private val totals = java.util.concurrent.ConcurrentHashMap<String, AtomicInteger>()
-        private val site = Regex("""(?:^|\()([a-z_]{2,45}\.cc:\d{1,5})\)""")
+        private val site = Regex("""(?:^|\()([a-z_]{2,45}\.cc(?::\d{1,5})?)\b""")
         override fun onLogMessage(message: String, level: Logging.Severity, tag: String) {
             for (term in tags) if (message.contains(term, ignoreCase = true))
                 totals.getOrPut(term) { AtomicInteger() }.incrementAndGet()
             if (level == Logging.Severity.LS_WARNING || level == Logging.Severity.LS_ERROR) {
-                val name = site.find(message)?.groupValues?.get(1) ?: level.name
+                val name = site.find(message)?.groupValues?.get(1) ?: site.find(tag)?.groupValues?.get(1) ?: level.name
                 totals.getOrPut(name) { AtomicInteger() }.incrementAndGet()
             }
         }
@@ -58,9 +62,22 @@ class ForwardedRtpEmulatorTest {
 
     private class Connection : PeerConnection.Observer {
         val gathered = CompletableDeferred<Unit>()
+        private val firstRelay = CompletableDeferred<Unit>()
+        private val attempts = AtomicInteger()
+        suspend fun settled(): JSONObject {
+            gathered.await()
+            val start = SystemClock.elapsedRealtime()
+            val initial = relays.get()
+            if (initial == 0) withTimeoutOrNull(3500L) { firstRelay.await() }
+            return summary().put("first", initial).put("completions", attempts.get())
+                .put("waitMs", SystemClock.elapsedRealtime() - start)
+        }
         val connected = CompletableDeferred<Unit>()
         override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
-            if (state == PeerConnection.IceGatheringState.COMPLETE) gathered.complete(Unit)
+            if (state == PeerConnection.IceGatheringState.COMPLETE) {
+                attempts.incrementAndGet()
+                gathered.complete(Unit)
+            }
         }
         override fun onConnectionChange(state: PeerConnection.PeerConnectionState?) {
             if (state == PeerConnection.PeerConnectionState.CONNECTED) connected.complete(Unit)
@@ -74,7 +91,10 @@ class ForwardedRtpEmulatorTest {
         private val other = AtomicInteger()
         private val errors = java.util.concurrent.ConcurrentLinkedQueue<Int>()
         override fun onIceCandidate(candidate: IceCandidate?) {
-            if (candidate?.sdp?.contains(" typ relay") == true) relays.incrementAndGet()
+            if (candidate?.sdp?.contains(" typ relay") == true) {
+                relays.incrementAndGet()
+                firstRelay.complete(Unit)
+            }
             else other.incrementAndGet()
         }
         override fun onIceCandidateError(event: IceCandidateErrorEvent?) {
@@ -171,6 +191,51 @@ class ForwardedRtpEmulatorTest {
         }
     }
 
+    /** Compare only the generated test chart. Expected pixels come from
+     * the original presenter canvas, before compression. Store only counts. */
+    private class Chart {
+        private val score = AtomicInteger(-1)
+        private val frames = AtomicInteger()
+        private val columns = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+        @Volatile private var expected: String? = null
+
+        fun reset(reference: String) {
+            require(reference.length == 600 * 24 && reference.all { it == '0' || it == '1' })
+            expected = reference
+            score.set(-1)
+            frames.set(0)
+            columns.clear()
+        }
+
+        fun observe(frame: VideoFrame) {
+            val ref = expected ?: return
+            if (frame.rotation != 0 || frame.rotatedWidth != 1280 || frame.rotatedHeight != 720) return
+            val image = frame.buffer.toI420() ?: return
+            try {
+                val stride = image.strideY
+                val luma = image.dataY
+                var common = 0
+                var union = 0
+                for (y in 0 until 24) for (x in 0 until 600) {
+                    val dark = (luma.get((72 + y) * stride + x + 20).toInt() and 255) < 141
+                    val ink = ref[y * 600 + x] == '1'
+                    if (dark && ink) common++
+                    if (dark || ink) union++
+                }
+                // The pointer is a red bar to the right of the text.
+                val left = (660..1248).firstOrNull { x ->
+                    (luma.get(250 * stride + x).toInt() and 255) < 170
+                }
+                if (left != null) columns.add(left / 12)
+                score.set(if (union > 0) 1000 * common / union else 0)
+                frames.incrementAndGet()
+            } finally { image.release() }
+        }
+
+        fun sample() = JSONObject().put("overlapPermille", score.get())
+            .put("pointerPositions", columns.size).put("hdFrames", frames.get())
+    }
+
     /** The web and packaged desktop participants publish both screen shares.
      * Their grants and this endpoint's leave travel on the real room socket. */
     private suspend fun CoroutineScope.mixed(
@@ -223,7 +288,7 @@ class ForwardedRtpEmulatorTest {
             val local = Description()
             slots.open(factory, connection, order, local)
             withTimeout(18_000) { local.done.await(); connection.gathered.await() }
-            val gathering = JSONObject().put("gathered", connection.summary()).put("network", NetworkCounts.snapshot())
+            val gathering = JSONObject().put("gathered", connection.settled()).put("network", NetworkCounts.snapshot())
             check(exchange(gathering.toString()).getBoolean("recorded"))
             val info = JSONObject().put("digest", approval.binding)
                 .put("label", approval.label).put("sdp", slots.offer())
@@ -235,10 +300,12 @@ class ForwardedRtpEmulatorTest {
             val screens = remote.map { it.tracks.getValue(Roles.SCREEN) }
             val sound = remote.flatMap { listOf(it.tracks.getValue(Roles.MIC), it.tracks.getValue(Roles.SCREEN_AUDIO)) }
             val decoded = (cameras + screens).associateWith { AtomicInteger() }
+            val charts = screens.associateWith { Chart() }
             val width = screens.associateWith { AtomicInteger() }
             val sinks = decoded.mapValues { (id, count) -> VideoSink { frame ->
                 count.incrementAndGet()
                 width[id]?.set(frame.rotatedWidth)
+                charts[id]?.observe(frame)
             } }
             val localTracks = listOf(LocalTrack(audio, Roles.MIC, microphoneOn = true), LocalTrack(picture.track, Roles.CAMERA))
             var tick = 0
@@ -251,8 +318,11 @@ class ForwardedRtpEmulatorTest {
                     gains = sound.associateWith { 0.5 }, video = page))
                 check(choice.label == approval.label)
                 val message = JSONObject().put("phase", phase).put("ids", JSONArray(choice.ids)).put("seq", choice.sequence)
-                check(exchange(message.toString()).getBoolean("ready"))
+                val ready = exchange(message.toString())
+                check(ready.getBoolean("ready"))
                 generate(18)
+                val references = ready.getJSONArray("charts")
+                screens.forEachIndexed { i, id -> charts.getValue(id).reset(references.getString(i)) }
                 val start = slots.frameCounts()
                 val initial = decoded.mapValues { it.value.get() }
                 generate(32)
@@ -262,6 +332,7 @@ class ForwardedRtpEmulatorTest {
                     .put("audioFrames", JSONArray(sound.map(delta::getValue)))
                     .put("signedVideo", JSONArray((cameras + screens).map(delta::getValue)))
                     .put("decodedVideo", JSONArray((cameras + screens).map(frames::getValue)))
+                    .put("charts", JSONArray(screens.map { charts.getValue(it).sample() }))
                     .put("screenWidths", JSONArray(screens.map { width.getValue(it).get() }))
                     .put("outAudio", delta.getValue(mic)).put("outVideo", delta.getValue(camera))
                 check(exchange(JSONObject().put("sample", result).toString()).getBoolean("recorded"))
@@ -354,7 +425,7 @@ class ForwardedRtpEmulatorTest {
                     observers[i].gathered.await()
                 }
             }
-            val gathering = JSONObject().put("gathered", JSONArray(observers.map { it.summary() }))
+            val gathering = JSONObject().put("gathered", JSONArray(observers.map { async { it.settled() } }.awaitAll()))
                 .put("network", NetworkCounts.snapshot())
             check(exchange(gathering.toString()).getBoolean("recorded"))
             for (i in slots.indices)

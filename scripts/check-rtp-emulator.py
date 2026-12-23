@@ -84,6 +84,11 @@ def main():
                 raise RuntimeError("Refusing any other device")
             verified = True
             adb("shell", 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done', timeout=120)
+            if env.get("RTP_WIFI_ONLY") == "1":
+                # Only on the fresh AVD verified above. Keep one interface
+                # throughout gathering to isolate a cold-boot network change.
+                adb("shell", "svc", "data", "disable")
+                adb("shell", 'until ip -4 route get 10.0.2.2 2>/dev/null | grep -q "dev wlan"; do sleep 1; done', timeout=40)
             # On a cold boot sys.boot_completed can precede the virtual NIC.
             adb("shell", 'until ip -4 route get 10.0.2.2 2>/dev/null | grep -q "src 10.0.2."; do sleep 1; done', timeout=40)
             print("Booted isolated", abi, "API", adb("shell", "getprop", "ro.build.version.sdk"), flush=True)
