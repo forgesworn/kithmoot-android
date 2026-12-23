@@ -1,0 +1,110 @@
+package dev.forgesworn.kithmoot.media
+
+import dev.forgesworn.kithmoot.account.LocalSigner
+import dev.forgesworn.kithmoot.crypto.hexToBytes
+import dev.forgesworn.kithmoot.node.NodeDoor
+import dev.forgesworn.kithmoot.node.NodeRoomTransport
+import dev.forgesworn.kithmoot.protocol.*
+import dev.forgesworn.kithmoot.relay.Filter
+import dev.forgesworn.kithmoot.relay.OkHttpRelaySockets
+import dev.forgesworn.kithmoot.relay.RelaySocketFactory
+import dev.forgesworn.kithmoot.session.PrimaryIdentity
+import dev.forgesworn.kithmoot.session.RoomSession
+import dev.forgesworn.kithmoot.session.SessionTiming
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collect
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Each peer owns an independent node socket, room session and device key.
+ * The only substituted address is the emulator's loopback host. */
+internal class RtpProbeRooms(
+    private val node: NodeRoomRecord, private val config: JSONObject, private val now: Long,
+) : AutoCloseable {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val room = deriveRoom(config.getString("invitation").hexToBytes())
+    private val call = config.getString("call")
+    private val identities = List(3) { PrimaryIdentity.create(room.roomId, now + 600, now) }
+    val keys = identities.map { it.deviceSecretKey }
+    private val links = mutableListOf<NodeRoomTransport>()
+    val sessions = mutableListOf<RoomSession>()
+    private val inboxes = List(3) { Channel<NostrEvent>(16) }
+
+    suspend fun join(exchange: (String) -> JSONObject): RtpPresence {
+        check(room.roomId == node.room)
+        val devices = identities.map { it.devicePubkey }
+        val port = exchange(JSONObject().put("devices", JSONArray(devices)).toString()).getInt("signalPort")
+        check(port in 1024..65535)
+        val web = OkHttpRelaySockets()
+        val sockets = RelaySocketFactory { url, listener ->
+            check(url == node.relay)
+            web.open("ws://10.0.2.2:$port", listener)
+        }
+        val listening = identities.map { CompletableDeferred<Unit>() }
+        for ((i, identity) in identities.withIndex()) {
+            val link = NodeRoomTransport.create(node, LocalSigner(keys[i]), NodeDoor.ROOM, sockets, scope)
+            links.add(link)
+            val session = RoomSession(room, identity, link, scope,
+                timing = SessionTiming(announceJitterMs = 0), nodeRoom = node, authority = node.authority,
+                requireFleetwing = true, epochSettleMs = 0)
+            sessions.add(session)
+            link.start()
+        }
+        withTimeout(20_000) {
+            for ((i, link) in links.withIndex()) {
+                check(link.awaitReady())
+                val filters = listOf(Filter(kinds = listOf(KIND_SIGNAL_WRAP), tags = mapOf("#p" to listOf(devices[i]))))
+                scope.launch {
+                    link.subscribeReplayed(filters) { listening[i].complete(Unit) }.collect { inboxes[i].send(it) }
+                }
+                sessions[i].join()
+            }
+            listening.awaitAll()
+            sessions.forEach { it.setCall(CallMembership(call, now)) }
+        }
+        return roster(3)
+    }
+
+    private suspend fun roster(count: Int): RtpPresence = withTimeout(15_000) {
+        var result: RtpPresence? = null
+        while (result == null) {
+            val views = sessions.take(count).map { it.signedRtpPresence() }
+            val first = views.first()
+            if (first?.call == call && first.devices.size == count && views.all { it == first }) result = first
+            else delay(50)
+        }
+        checkNotNull(result)
+    }
+
+    suspend fun approvals(wraps: List<NostrEvent>): List<NostrEvent> = withTimeout(10_000) {
+        for (event in wraps) check(links.first().publishConfirmed(event, 4000))
+        inboxes.map { it.receive() }.also { actual -> check(actual.map { it.id } == wraps.map { it.id }) }
+    }
+
+    suspend fun grants(events: List<Map<String, NostrEvent>>, slots: List<ForwardedRtpSlots>) = withTimeout(12_000) {
+        for ((i, sent) in events.withIndex()) {
+            for ((recipient, event) in sent) {
+                val target = identities.indexOfFirst { it.devicePubkey == recipient }
+                check(target >= 0 && target != i)
+                check(links[i].publishConfirmed(event, 4000))
+                val received = inboxes[target].receive()
+                check(received.id == event.id && slots[target].receive(received, keys[target], identities[i].devicePubkey))
+            }
+        }
+    }
+
+    suspend fun depart() {
+        sessions.last().setCall(null)
+        check(sessions.last().signedRtpPresence() == null)
+        roster(2)
+    }
+
+    override fun close() {
+        sessions.forEach { it.leave() }
+        links.forEach { it.close() }
+        scope.cancel()
+        inboxes.forEach { it.cancel() }
+        keys.forEach { it.fill(0) }
+    }
+}

@@ -1768,28 +1768,30 @@ class RoomSession(
 
     /** Explicit trial entry only. The session owns the node and current
      * admission view. A signed call plan cannot manufacture either one. */
-    internal fun signedRtpCall(): SignedRtpCall {
-        val node = checkNotNull(nodeRoom)
-        fun current(): RtpPresence? = lock.withStateLock {
-            val on = call ?: return@withStateLock null
-            val self = callJoin ?: return@withStateLock null
-            if (!joined || !requireFleetwing || !CALL_PROFILE_2_ENABLED || heldForMove ||
-                !recordingAdmissionCurrent() || _epochState.value !is RoomEpochState.Active ||
-                identity.participant in removedParticipants) return@withStateLock null
-            val devices = mutableMapOf(identity.devicePubkey to RtpPresence.Join(identity.participant, rosterSessionId, self))
-            for (entry in roster.values) {
-                if (entry.device == identity.devicePubkey || entry.left || entry.call?.id != on.id) continue
-                val sid = entry.sid ?: return@withStateLock null
-                val join = entry.callJoin ?: return@withStateLock null
-                if (entry.agent || entry.fleetwing != 1 || entry.callProfile != CALL_PROFILE_2 ||
-                    !heardRecentlyLocked(entry) || entry.participant in removedParticipants ||
-                    credentialExpiresAt(entry.credential) <= now() || blockedParticipant(entry.participant) ||
-                    devices.containsKey(entry.device)) return@withStateLock null
-                devices[entry.device] = RtpPresence.Join(entry.participant, sid, join)
-            }
-            RtpPresence(room.roomId, activeEpoch.epoch.toLong(), on.id, devices)
+    internal fun signedRtpCall(): SignedRtpCall =
+        SignedRtpCall(checkNotNull(nodeRoom), identity.devicePubkey, ::signedRtpPresence)
+
+    /** Share one authenticated view between keeper requests and ongoing
+     * membership checks. No caller supplies a session or join identifier. */
+    internal fun signedRtpPresence(): RtpPresence? = lock.withStateLock {
+        if (nodeRoom == null) return@withStateLock null
+        val on = call ?: return@withStateLock null
+        val self = callJoin ?: return@withStateLock null
+        if (!joined || !requireFleetwing || !CALL_PROFILE_2_ENABLED || heldForMove ||
+            !recordingAdmissionCurrent() || _epochState.value !is RoomEpochState.Active ||
+            identity.participant in removedParticipants) return@withStateLock null
+        val devices = mutableMapOf(identity.devicePubkey to RtpPresence.Join(identity.participant, rosterSessionId, self))
+        for (entry in roster.values) {
+            if (entry.device == identity.devicePubkey || entry.left || entry.call?.id != on.id) continue
+            val sid = entry.sid ?: return@withStateLock null
+            val join = entry.callJoin ?: return@withStateLock null
+            if (entry.agent || entry.fleetwing != 1 || entry.callProfile != CALL_PROFILE_2 ||
+                !heardRecentlyLocked(entry) || entry.participant in removedParticipants ||
+                credentialExpiresAt(entry.credential) <= now() || blockedParticipant(entry.participant) ||
+                devices.containsKey(entry.device)) return@withStateLock null
+            devices[entry.device] = RtpPresence.Join(entry.participant, sid, join)
         }
-        return SignedRtpCall(node, identity.devicePubkey, ::current)
+        RtpPresence(room.roomId, activeEpoch.epoch.toLong(), on.id, devices)
     }
 
     internal fun broadcastGuest(meeting: StateFlow<MeetingSnapshot>, visible: () -> Boolean): RoomBroadcastGuest? {

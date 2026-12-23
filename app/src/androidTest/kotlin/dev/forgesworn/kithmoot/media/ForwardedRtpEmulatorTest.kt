@@ -23,7 +23,7 @@ import org.webrtc.audio.JavaAudioDeviceModule
 /** Three synthetic participants on one disposable emulator. The local
  * keeper signs the synthetic roster. A separate operator receives opaque
  * publications and offers. No private keys leave the emulator.
- * Permission and membership are fixtures. The JNI transforms, peer, TURN,
+ * The test keeper owns a synthetic room. The JNI transforms, peer, TURN,
  * signed negotiation and receiving sinks are the actual trial code. */
 class ForwardedRtpEmulatorTest {
     private fun id(n: Int = 16) = Entropy.bytes(n).toHex()
@@ -145,11 +145,23 @@ class ForwardedRtpEmulatorTest {
         val node = checkNotNull(NodeRooms.read(Json.parseToJsonElement(config.getJSONObject("event").toString()),
             at, config.getString("authority")))
         check(node.origin == "https://forwarded.example")
-        val keys = List(3) { Entropy.bytes(32) }
+        RtpProbeRooms(node, config, at).use { rooms ->
+            inRoom(factories, config, exchange, at, node, rooms)
+        }
+    }
+
+    private suspend fun CoroutineScope.inRoom(
+        factories: List<PeerConnectionFactory>, config: JSONObject, exchange: (String) -> JSONObject,
+        at: Long, node: NodeRoomRecord, rooms: RtpProbeRooms,
+    ) {
+        val presence = rooms.join(exchange)
+        val keys = rooms.keys
         val members = keys.mapIndexed { i, key ->
             val roles = mutableListOf(Roles.MIC, Roles.CAMERA)
             if (i < 2) roles.addAll(listOf(Roles.SCREEN_AUDIO, Roles.SCREEN))
-            RtpEndpoint(Schnorr.publicKeyHex(key), id(32), id(4), id(), "signed-rtp-v1", roles.associateWith { id() })
+            val device = Schnorr.publicKeyHex(key)
+            val live = presence.devices.getValue(device)
+            RtpEndpoint(device, live.participant, live.sid, live.join, "signed-rtp-v1", roles.associateWith { id() })
         }
         val request = JSONArray(members.map { member ->
             JSONObject().put("device", member.device).put("participant", member.participant).put("sid", member.sid)
@@ -157,20 +169,19 @@ class ForwardedRtpEmulatorTest {
         })
         val wraps = exchange(JSONObject().put("members", request).toString()).getJSONArray("wraps")
         check(wraps.length() == members.size)
+        val delivered = rooms.approvals(keys.indices.map { i ->
+            NostrEvent.fromJson(Json.parseToJsonElement(wraps.getJSONObject(i).toString()))
+        })
         val decisions = keys.mapIndexed { i, secret ->
-            val wrap = NostrEvent.fromJson(Json.parseToJsonElement(wraps.getJSONObject(i).toString()))
+            val wrap = delivered[i]
             check(readRtpDecision(node, wrap, keys[(i + 1) % keys.size]) == null)
             checkNotNull(readRtpDecision(node, wrap, secret)).also { approved ->
-                check(approved.plan.members == members && approved.plan.room == node.room && approved.plan.epoch == 1L)
+                check(approved.plan.members == members && approved.plan.room == node.room && approved.plan.epoch == presence.epoch)
                 check(approved.plan.call == config.getString("call") && approved.plan.operator == config.getString("operator"))
             }
         }
         check(decisions.map { it.digest }.distinct().size == 1)
-        val plan = decisions.first().plan
-        var presence: RtpPresence? = RtpPresence(node.room, 1, plan.call, members.associate {
-            it.device to RtpPresence.Join(it.participant, it.sid, it.join)
-        })
-        val calls = members.map { SignedRtpCall(node, it.device, { presence }) }
+        val calls = rooms.sessions.map { it.signedRtpCall() }
         val slots = mutableListOf<ForwardedRtpSlots>()
         val pictures = mutableListOf<Picture>()
         val mics = mutableListOf<AudioTrack>()
@@ -199,8 +210,7 @@ class ForwardedRtpEmulatorTest {
                 approved
             }
             val encrypted = slots.mapIndexed { i, slot -> slot.publish(keys[i]) }
-            for (i in slots.indices) for (j in slots.indices) if (j != i)
-                check(slots[i].receive(encrypted[j].getValue(members[i].device), keys[i], members[j].device))
+            rooms.grants(encrypted, slots)
             val observers = slots.map { Connection() }
             val local = slots.mapIndexed { i, slot ->
                 Description().also { slot.open(factories[i], observers[i], order, it) }
@@ -327,7 +337,7 @@ class ForwardedRtpEmulatorTest {
                 }
                 phases.put(result)
             }
-            presence = null
+            rooms.depart()
             for (slot in slots) {
                 check(runCatching { slot.recheck() }.isFailure)
                 check(runCatching { slot.syncMedia(emptyList(), false, false) }.isFailure)
@@ -341,7 +351,6 @@ class ForwardedRtpEmulatorTest {
             pictures.forEach { it.close() }
             mics.forEach { it.dispose() }
             audioSources.forEach { it.dispose() }
-            keys.forEach { it.fill(0) }
         }
     }
 }
