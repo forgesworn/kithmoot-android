@@ -461,3 +461,29 @@ least 95.5% on Android and 98.4% on the browsers. All three sessions
 retired in 275 ms. Android-only attempt 15 passed all five phases
 and retired in 242 ms. No run establishes human reading, audibility,
 production route availability or the cause of a real call failure.
+
+### Automatic Android gallery response
+
+The mixed exercise now drops one in five packets of the desktop
+microphone on its way to Android, then stops the loss once Android
+requests zero cameras. This applies only to the disposable fixture.
+Android decides which cameras to request from its own receiver counters.
+Unselected inputs, outgoing tracks and ambiguous stats rows are excluded.
+The test sends synthetic observations to its private coordinator.
+The operator sees only the changing camera selection and test commands.
+
+Attempt 6 timed out before the Android candidate summary. Its log
+cannot distinguish waiting for the grants from preparing an offer
+or gathering. Attempt 7 used `RTP_WIFI_ONLY=1` on the disposable AVD.
+It passed with 45 deliberately omitted packets. The requested camera
+count went from two to one, then zero, one and two. The final selection
+came after 15,342 ms. The other camera recipients continued, both
+screens produced at least 12 pictures per measured interval and the
+four Android audio energy counters increased in every interval. The
+four incoming sounds are two generated microphones and both shares.
+The first microphone showed concealment in five intervals. Both
+cameras decoded again after restoration.
+
+The final 4,244 ms in this test includes 30 generated frame intervals,
+the restored camera check and client withdrawal. It is not a standalone
+departure measurement. This test does not measure intelligibility.

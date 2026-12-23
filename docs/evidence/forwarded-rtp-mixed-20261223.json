@@ -18,7 +18,8 @@
     "Phase 0 includes both remote cameras. Android hides the desktop camera in phase 1 and restores it in phase 2. Both screens and all audio remain selected.",
     "Copies are packets at the operator for each ordered publication to desktop, browser and Android. Browser signed frames and visible pictures are deltas over the phase. Browser tone checks use a level at the sample end.",
     "Android measures frame deltas after generating 18 local camera frames, while generating a further 32 at nominal 100 ms intervals. Android charts use thresholded luma on the first text row and distinct pointer columns during this interval. Browser charts use the green channel. Both record foreground intersection over union in thousandths.",
-    "Withdrawal timing starts at the final sample acknowledgement and ends when the Android client reports withdrawal and both browser contexts have retired. It includes signalling and native disposal."
+    "Withdrawal timing starts at the final sample acknowledgement and ends when the Android client reports withdrawal and both browser contexts have retired. It includes signalling and native disposal.",
+    "From attempt 6 the host omits one in five packets on the first incoming microphone only for Android. Android measures the native stats on its four audio inputs in order, desktop mic and share sound, browser mic and share sound. Signal indicates rising total audio energy. Only publication ids and sequence reach the operator for page selection. Recovery and retirement includes 30 generated camera ticks after the last selection."
   ],
   "limits": "Generated media only. No proof of audible Android speech, manual reading, real capture, independent devices or ordinary app behaviour.",
   "trials": [
@@ -1379,6 +1380,1292 @@
           "overlap": [
             988,
             985
+          ]
+        }
+      ]
+    },
+    {
+      "attempt": 6,
+      "android": "7c6a4b4a",
+      "web": "c871a9c0",
+      "emulatorMobileDataDisabled": false,
+      "outcome": "setup error",
+      "reason": "Native timeout before sending the candidate summary. Cannot distinguish receiving the grants from the first offer or ICE wait. No media sample."
+    },
+    {
+      "attempt": 7,
+      "android": "7c6a4b4a",
+      "web": "c871a9c0",
+      "emulatorMobileDataDisabled": true,
+      "candidateCheck": {
+        "gathered": {
+          "relays": 1,
+          "other": 0,
+          "errors": [],
+          "first": 0,
+          "completions": 1,
+          "waitMs": 839
+        },
+        "network": {
+          "ignored": 4,
+          "basic_port_allocator.cc": 1,
+          "network cost": 5,
+          "failed": 1,
+          "network manager has started": 1,
+          "error": 1,
+          "gathering": 7,
+          "timeout": 1,
+          "no network": 1,
+          "webrtc_video_engine.cc": 1,
+          "trying to connect to turn server": 1,
+          "incompatible": 1,
+          "input_volume_stats_reporter.cc": 6,
+          "allocate": 11,
+          "turn_port": 1,
+          "machine has no networks": 1,
+          "unable to": 1,
+          "LS_WARNING": 7,
+          "network manager": 1,
+          "stun_port.cc": 1
+        }
+      },
+      "outcome": "pass",
+      "fixture": "Android, packaged Electron and Chromium",
+      "chromium": "151.0.7922.34",
+      "electron": "44.9.3",
+      "authenticatedDevices": 3,
+      "roomLogins": 5,
+      "gathered": {
+        "relays": 1,
+        "other": 0,
+        "errors": [],
+        "first": 0,
+        "completions": 1,
+        "waitMs": 839
+      },
+      "publications": 10,
+      "relayPairs": 3,
+      "recoveryAndRetirementMs": 4244,
+      "cleared": 30,
+      "pressure": {
+        "updates": [
+          1,
+          0,
+          1,
+          2
+        ],
+        "reports": [
+          {
+            "second": 1,
+            "atMs": 1047,
+            "page": 2,
+            "signed": [
+              42,
+              51,
+              52,
+              51
+            ],
+            "progress": [
+              {
+                "samples": 53280,
+                "concealed": 7174,
+                "signal": true
+              },
+              {
+                "samples": 53280,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 53280,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 53280,
+                "concealed": 0,
+                "signal": true
+              }
+            ],
+            "slides": [
+              12,
+              12
+            ],
+            "androidCameraPackets": [
+              12,
+              12
+            ],
+            "otherCameraPackets": [
+              12,
+              12
+            ]
+          },
+          {
+            "second": 2,
+            "atMs": 2153,
+            "page": 2,
+            "signed": [
+              42,
+              53,
+              52,
+              53
+            ],
+            "progress": [
+              {
+                "samples": 50400,
+                "concealed": 9605,
+                "signal": true
+              },
+              {
+                "samples": 50400,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 51360,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 52320,
+                "concealed": 0,
+                "signal": true
+              }
+            ],
+            "slides": [
+              14,
+              13
+            ],
+            "androidCameraPackets": [
+              14,
+              14
+            ],
+            "otherCameraPackets": [
+              14,
+              14
+            ]
+          },
+          {
+            "second": 3,
+            "atMs": 3273,
+            "page": 1,
+            "signed": [
+              44,
+              54,
+              54,
+              54
+            ],
+            "progress": [
+              {
+                "samples": 56640,
+                "concealed": 11526,
+                "signal": true
+              },
+              {
+                "samples": 56640,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 55680,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 54720,
+                "concealed": 0,
+                "signal": true
+              }
+            ],
+            "slides": [
+              13,
+              13
+            ],
+            "androidCameraPackets": [
+              13,
+              0
+            ],
+            "otherCameraPackets": [
+              13,
+              13
+            ]
+          },
+          {
+            "second": 4,
+            "atMs": 4530,
+            "page": 1,
+            "signed": [
+              38,
+              48,
+              48,
+              49
+            ],
+            "progress": [
+              {
+                "samples": 48960,
+                "concealed": 9604,
+                "signal": true
+              },
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              }
+            ],
+            "slides": [
+              13,
+              13
+            ],
+            "androidCameraPackets": [
+              17,
+              0
+            ],
+            "otherCameraPackets": [
+              17,
+              16
+            ]
+          },
+          {
+            "second": 5,
+            "atMs": 5744,
+            "page": 0,
+            "signed": [
+              58,
+              59,
+              58,
+              59
+            ],
+            "progress": [
+              {
+                "samples": 67680,
+                "concealed": 4742,
+                "signal": true
+              },
+              {
+                "samples": 67680,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 67680,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 67680,
+                "concealed": 0,
+                "signal": true
+              }
+            ],
+            "slides": [
+              14,
+              14
+            ],
+            "androidCameraPackets": [
+              0,
+              0
+            ],
+            "otherCameraPackets": [
+              14,
+              14
+            ]
+          },
+          {
+            "second": 6,
+            "atMs": 6770,
+            "page": 0,
+            "signed": [
+              52,
+              52,
+              51,
+              52
+            ],
+            "progress": [
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              }
+            ],
+            "slides": [
+              13,
+              13
+            ],
+            "androidCameraPackets": [
+              0,
+              0
+            ],
+            "otherCameraPackets": [
+              12,
+              12
+            ]
+          },
+          {
+            "second": 7,
+            "atMs": 7800,
+            "page": 0,
+            "signed": [
+              51,
+              51,
+              51,
+              51
+            ],
+            "progress": [
+              {
+                "samples": 52320,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 52320,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 52320,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 52320,
+                "concealed": 0,
+                "signal": true
+              }
+            ],
+            "slides": [
+              12,
+              12
+            ],
+            "androidCameraPackets": [
+              0,
+              0
+            ],
+            "otherCameraPackets": [
+              14,
+              14
+            ]
+          },
+          {
+            "second": 8,
+            "atMs": 8838,
+            "page": 0,
+            "signed": [
+              51,
+              51,
+              51,
+              51
+            ],
+            "progress": [
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              }
+            ],
+            "slides": [
+              13,
+              13
+            ],
+            "androidCameraPackets": [
+              0,
+              0
+            ],
+            "otherCameraPackets": [
+              12,
+              12
+            ]
+          },
+          {
+            "second": 9,
+            "atMs": 9886,
+            "page": 0,
+            "signed": [
+              51,
+              51,
+              51,
+              51
+            ],
+            "progress": [
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              }
+            ],
+            "slides": [
+              12,
+              12
+            ],
+            "androidCameraPackets": [
+              0,
+              0
+            ],
+            "otherCameraPackets": [
+              13,
+              13
+            ]
+          },
+          {
+            "second": 10,
+            "atMs": 10946,
+            "page": 1,
+            "signed": [
+              50,
+              51,
+              50,
+              51
+            ],
+            "progress": [
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              }
+            ],
+            "slides": [
+              13,
+              12
+            ],
+            "androidCameraPackets": [
+              15,
+              0
+            ],
+            "otherCameraPackets": [
+              15,
+              12
+            ]
+          },
+          {
+            "second": 11,
+            "atMs": 12075,
+            "page": 1,
+            "signed": [
+              54,
+              53,
+              54,
+              53
+            ],
+            "progress": [
+              {
+                "samples": 53280,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 53280,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 53280,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 53280,
+                "concealed": 0,
+                "signal": true
+              }
+            ],
+            "slides": [
+              13,
+              13
+            ],
+            "androidCameraPackets": [
+              15,
+              0
+            ],
+            "otherCameraPackets": [
+              15,
+              14
+            ]
+          },
+          {
+            "second": 12,
+            "atMs": 13203,
+            "page": 1,
+            "signed": [
+              50,
+              51,
+              50,
+              51
+            ],
+            "progress": [
+              {
+                "samples": 58560,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 58560,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 58560,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 58560,
+                "concealed": 0,
+                "signal": true
+              }
+            ],
+            "slides": [
+              12,
+              12
+            ],
+            "androidCameraPackets": [
+              13,
+              0
+            ],
+            "otherCameraPackets": [
+              13,
+              13
+            ]
+          },
+          {
+            "second": 13,
+            "atMs": 14246,
+            "page": 1,
+            "signed": [
+              50,
+              50,
+              49,
+              50
+            ],
+            "progress": [
+              {
+                "samples": 47040,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 47040,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 47040,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 47040,
+                "concealed": 0,
+                "signal": true
+              }
+            ],
+            "slides": [
+              12,
+              13
+            ],
+            "androidCameraPackets": [
+              14,
+              0
+            ],
+            "otherCameraPackets": [
+              14,
+              13
+            ]
+          },
+          {
+            "second": 14,
+            "atMs": 15342,
+            "page": 1,
+            "signed": [
+              56,
+              56,
+              56,
+              56
+            ],
+            "progress": [
+              {
+                "samples": 48960,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 54240,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 54240,
+                "concealed": 0,
+                "signal": true
+              },
+              {
+                "samples": 54240,
+                "concealed": 0,
+                "signal": true
+              }
+            ],
+            "slides": [
+              12,
+              12
+            ],
+            "androidCameraPackets": [
+              13,
+              0
+            ],
+            "otherCameraPackets": [
+              13,
+              13
+            ]
+          }
+        ],
+        "omitted": 45
+      },
+      "samples": [
+        {
+          "sample": {
+            "phase": 0,
+            "audioFrames": [
+              171,
+              171,
+              171,
+              171
+            ],
+            "signedVideo": [
+              42,
+              42,
+              42,
+              42
+            ],
+            "decodedVideo": [
+              41,
+              41,
+              42,
+              41
+            ],
+            "charts": [
+              {
+                "overlapPermille": 969,
+                "pointerPositions": 32,
+                "hdFrames": 42
+              },
+              {
+                "overlapPermille": 957,
+                "pointerPositions": 31,
+                "hdFrames": 41
+              }
+            ],
+            "screenWidths": [
+              1280,
+              1280
+            ],
+            "outAudio": 172,
+            "outVideo": 32
+          },
+          "copies": [
+            [
+              0,
+              296,
+              296
+            ],
+            [
+              0,
+              74,
+              74
+            ],
+            [
+              0,
+              296,
+              296
+            ],
+            [
+              0,
+              283,
+              283
+            ],
+            [
+              296,
+              0,
+              296
+            ],
+            [
+              74,
+              0,
+              74
+            ],
+            [
+              296,
+              0,
+              296
+            ],
+            [
+              254,
+              0,
+              254
+            ],
+            [
+              297,
+              297,
+              0
+            ],
+            [
+              53,
+              53,
+              0
+            ]
+          ],
+          "browsers": [
+            {
+              "relay": true,
+              "remote": [
+                {
+                  "j": 4,
+                  "signed": 295,
+                  "rejected": 0,
+                  "audible": true,
+                  "generatedTone": true
+                },
+                {
+                  "j": 5,
+                  "signed": 71,
+                  "rejected": 0,
+                  "pictures": 70,
+                  "width": 320
+                },
+                {
+                  "j": 6,
+                  "signed": 295,
+                  "rejected": 0,
+                  "audible": true,
+                  "generatedTone": true
+                },
+                {
+                  "j": 7,
+                  "signed": 72,
+                  "rejected": 0,
+                  "pictures": 72,
+                  "width": 1280
+                },
+                {
+                  "j": 8,
+                  "signed": 297,
+                  "rejected": 0,
+                  "audible": false,
+                  "generatedTone": false
+                },
+                {
+                  "j": 9,
+                  "signed": 50,
+                  "rejected": 0,
+                  "pictures": 49,
+                  "width": 320
+                }
+              ]
+            },
+            {
+              "relay": true,
+              "remote": [
+                {
+                  "j": 0,
+                  "signed": 295,
+                  "rejected": 0,
+                  "audible": true,
+                  "generatedTone": true
+                },
+                {
+                  "j": 1,
+                  "signed": 71,
+                  "rejected": 0,
+                  "pictures": 71,
+                  "width": 320
+                },
+                {
+                  "j": 2,
+                  "signed": 295,
+                  "rejected": 0,
+                  "audible": true,
+                  "generatedTone": true
+                },
+                {
+                  "j": 3,
+                  "signed": 71,
+                  "rejected": 0,
+                  "pictures": 70,
+                  "width": 1280
+                },
+                {
+                  "j": 8,
+                  "signed": 297,
+                  "rejected": 0,
+                  "audible": false,
+                  "generatedTone": false
+                },
+                {
+                  "j": 9,
+                  "signed": 50,
+                  "rejected": 0,
+                  "pictures": 49,
+                  "width": 320
+                }
+              ]
+            }
+          ],
+          "overlap": [
+            982,
+            979
+          ]
+        },
+        {
+          "sample": {
+            "phase": 1,
+            "audioFrames": [
+              180,
+              179,
+              180,
+              179
+            ],
+            "signedVideo": [
+              0,
+              43,
+              44,
+              44
+            ],
+            "decodedVideo": [
+              0,
+              43,
+              42,
+              42
+            ],
+            "charts": [
+              {
+                "overlapPermille": 970,
+                "pointerPositions": 32,
+                "hdFrames": 43
+              },
+              {
+                "overlapPermille": 956,
+                "pointerPositions": 31,
+                "hdFrames": 42
+              }
+            ],
+            "screenWidths": [
+              1280,
+              1280
+            ],
+            "outAudio": 179,
+            "outVideo": 32
+          },
+          "copies": [
+            [
+              0,
+              277,
+              277
+            ],
+            [
+              0,
+              72,
+              0
+            ],
+            [
+              0,
+              277,
+              277
+            ],
+            [
+              0,
+              110,
+              110
+            ],
+            [
+              277,
+              0,
+              277
+            ],
+            [
+              68,
+              0,
+              68
+            ],
+            [
+              277,
+              0,
+              277
+            ],
+            [
+              103,
+              0,
+              103
+            ],
+            [
+              277,
+              277,
+              0
+            ],
+            [
+              50,
+              50,
+              0
+            ]
+          ],
+          "browsers": [
+            {
+              "relay": true,
+              "remote": [
+                {
+                  "j": 4,
+                  "signed": 276,
+                  "rejected": 0,
+                  "audible": true,
+                  "generatedTone": true
+                },
+                {
+                  "j": 5,
+                  "signed": 67,
+                  "rejected": 0,
+                  "pictures": 66,
+                  "width": 320
+                },
+                {
+                  "j": 6,
+                  "signed": 277,
+                  "rejected": 0,
+                  "audible": true,
+                  "generatedTone": true
+                },
+                {
+                  "j": 7,
+                  "signed": 67,
+                  "rejected": 0,
+                  "pictures": 67,
+                  "width": 1280
+                },
+                {
+                  "j": 8,
+                  "signed": 277,
+                  "rejected": 0,
+                  "audible": false,
+                  "generatedTone": false
+                },
+                {
+                  "j": 9,
+                  "signed": 50,
+                  "rejected": 0,
+                  "pictures": 50,
+                  "width": 320
+                }
+              ]
+            },
+            {
+              "relay": true,
+              "remote": [
+                {
+                  "j": 0,
+                  "signed": 276,
+                  "rejected": 0,
+                  "audible": true,
+                  "generatedTone": true
+                },
+                {
+                  "j": 1,
+                  "signed": 67,
+                  "rejected": 0,
+                  "pictures": 67,
+                  "width": 320
+                },
+                {
+                  "j": 2,
+                  "signed": 277,
+                  "rejected": 0,
+                  "audible": true,
+                  "generatedTone": true
+                },
+                {
+                  "j": 3,
+                  "signed": 67,
+                  "rejected": 0,
+                  "pictures": 66,
+                  "width": 1280
+                },
+                {
+                  "j": 8,
+                  "signed": 277,
+                  "rejected": 0,
+                  "audible": false,
+                  "generatedTone": false
+                },
+                {
+                  "j": 9,
+                  "signed": 50,
+                  "rejected": 0,
+                  "pictures": 50,
+                  "width": 320
+                }
+              ]
+            }
+          ],
+          "overlap": [
+            983,
+            983
+          ]
+        },
+        {
+          "sample": {
+            "phase": 2,
+            "audioFrames": [
+              172,
+              171,
+              172,
+              171
+            ],
+            "signedVideo": [
+              41,
+              40,
+              41,
+              41
+            ],
+            "decodedVideo": [
+              41,
+              41,
+              41,
+              41
+            ],
+            "charts": [
+              {
+                "overlapPermille": 970,
+                "pointerPositions": 32,
+                "hdFrames": 41
+              },
+              {
+                "overlapPermille": 956,
+                "pointerPositions": 33,
+                "hdFrames": 41
+              }
+            ],
+            "screenWidths": [
+              1280,
+              1280
+            ],
+            "outAudio": 171,
+            "outVideo": 32
+          },
+          "copies": [
+            [
+              0,
+              269,
+              269
+            ],
+            [
+              0,
+              69,
+              69
+            ],
+            [
+              0,
+              269,
+              269
+            ],
+            [
+              0,
+              80,
+              80
+            ],
+            [
+              269,
+              0,
+              269
+            ],
+            [
+              64,
+              0,
+              64
+            ],
+            [
+              269,
+              0,
+              269
+            ],
+            [
+              76,
+              0,
+              76
+            ],
+            [
+              267,
+              267,
+              0
+            ],
+            [
+              50,
+              50,
+              0
+            ]
+          ],
+          "browsers": [
+            {
+              "relay": true,
+              "remote": [
+                {
+                  "j": 4,
+                  "signed": 269,
+                  "rejected": 0,
+                  "audible": true,
+                  "generatedTone": true
+                },
+                {
+                  "j": 5,
+                  "signed": 64,
+                  "rejected": 0,
+                  "pictures": 64,
+                  "width": 320
+                },
+                {
+                  "j": 6,
+                  "signed": 268,
+                  "rejected": 0,
+                  "audible": true,
+                  "generatedTone": true
+                },
+                {
+                  "j": 7,
+                  "signed": 63,
+                  "rejected": 0,
+                  "pictures": 64,
+                  "width": 1280
+                },
+                {
+                  "j": 8,
+                  "signed": 266,
+                  "rejected": 0,
+                  "audible": false,
+                  "generatedTone": false
+                },
+                {
+                  "j": 9,
+                  "signed": 50,
+                  "rejected": 0,
+                  "pictures": 50,
+                  "width": 320
+                }
+              ]
+            },
+            {
+              "relay": true,
+              "remote": [
+                {
+                  "j": 0,
+                  "signed": 268,
+                  "rejected": 0,
+                  "audible": true,
+                  "generatedTone": true
+                },
+                {
+                  "j": 1,
+                  "signed": 64,
+                  "rejected": 0,
+                  "pictures": 61,
+                  "width": 320
+                },
+                {
+                  "j": 2,
+                  "signed": 268,
+                  "rejected": 0,
+                  "audible": true,
+                  "generatedTone": true
+                },
+                {
+                  "j": 3,
+                  "signed": 64,
+                  "rejected": 0,
+                  "pictures": 64,
+                  "width": 1280
+                },
+                {
+                  "j": 8,
+                  "signed": 266,
+                  "rejected": 0,
+                  "audible": false,
+                  "generatedTone": false
+                },
+                {
+                  "j": 9,
+                  "signed": 50,
+                  "rejected": 0,
+                  "pictures": 50,
+                  "width": 320
+                }
+              ]
+            }
+          ],
+          "overlap": [
+            984,
+            984
           ]
         }
       ]
