@@ -652,3 +652,26 @@ was muted throughout. Across 17 attempts there are eight passes, eight
 setup failures and one media failure. The latest debug builds, 801
 protocol tests and 71 focused app tests passed. Physical listening,
 capture and behaviour in the ordinary app are still unverified.
+
+### Room microphone and playback claims
+
+The signed trial now checks the live local join and monitor claim before
+applying playback gains. It excludes other devices of this account. For
+each remote participant only the microphone claim holder with one live
+microphone advert can be heard. Presentation sound requires both the
+screen and its audio from the same device. The presence track reference
+is independent of the private publication identifier. The room watcher
+can disable playback and withdraw the microphone without a UI update.
+Only a fresh local media application can re-enable them.
+
+[Attempt 18](evidence/forwarded-rtp-mixed-20261223.json) on the M1 passed
+with Android bad5b567 and web 3b86cd96. A disposable Android API 35
+emulator requested the two roles. The desktop and browser presenters
+advertised their generated tracks. The Android client received four
+sounds with increasing audio energy. With 41 microphone packets omitted,
+the selected camera count fell to zero by 5,119 ms and returned to two
+by 14,301 ms. Minimum chart overlap was 95.8% on Android and 98.0% in
+the browsers. The local microphone was muted at the test audio device.
+This run did not move the claims during playback. Nine of 18 mixed
+attempts have passed, with eight setup errors and one media failure.
+The debug packages built and 801 protocol and 73 focused app tests passed.
