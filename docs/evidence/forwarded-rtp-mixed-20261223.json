@@ -1,6 +1,6 @@
 {
   "date": "2026-12-23",
-  "fixture": "One host per attempt. M1 through attempt 10, M4 from attempt 11. Fresh arm64 API 35 emulator, packaged macOS Electron test presenter and Chromium presenter. Local authenticated node signalling and local Spry TURN over UDP. One separate operator.",
+  "fixture": "One host per attempt. M1 through attempt 10, M4 for attempts 11 to 13, M1 for attempt 14. Fresh arm64 API 35 emulator, packaged macOS Electron test presenter and Chromium presenter. Local authenticated node signalling and local Spry TURN over UDP. One separate operator.",
   "order": [
     "desktop mic",
     "desktop camera",
@@ -5680,6 +5680,252 @@
           ]
         }
       ]
+    },
+    {
+      "attempt": 13,
+      "android": "44e2d65d",
+      "web": "0d939ab9",
+      "emulatorMobileDataDisabled": true,
+      "host": "M4",
+      "candidateCheck": {
+        "gathered": {
+          "relays": 1,
+          "other": 0,
+          "errors": [],
+          "first": 1,
+          "completions": 1,
+          "waitMs": 223
+        },
+        "network": {
+          "ignored": 4,
+          "basic_port_allocator.cc": 1,
+          "network cost": 5,
+          "failed": 1,
+          "network manager has started": 1,
+          "error": 1,
+          "gathering": 6,
+          "timeout": 1,
+          "no network": 1,
+          "webrtc_video_engine.cc": 1,
+          "trying to connect to turn server": 1,
+          "incompatible": 1,
+          "input_volume_stats_reporter.cc": 6,
+          "allocate": 11,
+          "turn_port": 1,
+          "machine has no networks": 1,
+          "unable to": 1,
+          "LS_WARNING": 7,
+          "network manager": 1,
+          "stun_port.cc": 1
+        }
+      },
+      "outcome": "media failure",
+      "progress": "mixed page 0",
+      "samples": [
+        {
+          "sample": {
+            "phase": 0,
+            "audioFrames": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "signedVideo": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "decodedVideo": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "charts": [
+              {
+                "overlapPermille": -1,
+                "pointerPositions": 0,
+                "hdFrames": 0
+              },
+              {
+                "overlapPermille": -1,
+                "pointerPositions": 0,
+                "hdFrames": 0
+              }
+            ],
+            "screenWidths": [
+              1280,
+              1280
+            ],
+            "outAudio": 41,
+            "outVideo": 25
+          },
+          "copies": [
+            [
+              0,
+              1086,
+              1086
+            ],
+            [
+              0,
+              271,
+              271
+            ],
+            [
+              0,
+              1085,
+              1085
+            ],
+            [
+              0,
+              346,
+              346
+            ],
+            [
+              1086,
+              0,
+              1086
+            ],
+            [
+              268,
+              0,
+              268
+            ],
+            [
+              1086,
+              0,
+              1086
+            ],
+            [
+              345,
+              0,
+              345
+            ],
+            [
+              34,
+              34,
+              0
+            ],
+            [
+              5,
+              5,
+              0
+            ]
+          ],
+          "browsers": [
+            {
+              "relay": true,
+              "remote": [
+                {
+                  "j": 4,
+                  "signed": 766,
+                  "rejected": 0,
+                  "audible": false,
+                  "generatedTone": true
+                },
+                {
+                  "j": 5,
+                  "signed": 184,
+                  "rejected": 0,
+                  "pictures": 132,
+                  "width": 320
+                },
+                {
+                  "j": 6,
+                  "signed": 766,
+                  "rejected": 0,
+                  "audible": false,
+                  "generatedTone": true
+                },
+                {
+                  "j": 7,
+                  "signed": 83,
+                  "rejected": 0,
+                  "pictures": 62,
+                  "width": 1280
+                },
+                {
+                  "j": 8,
+                  "signed": 34,
+                  "rejected": 0,
+                  "audible": false,
+                  "generatedTone": false
+                },
+                {
+                  "j": 9,
+                  "signed": 5,
+                  "rejected": 0,
+                  "pictures": 4,
+                  "width": 320
+                }
+              ]
+            },
+            {
+              "relay": true,
+              "remote": [
+                {
+                  "j": 0,
+                  "signed": 758,
+                  "rejected": 0,
+                  "audible": false,
+                  "generatedTone": true
+                },
+                {
+                  "j": 1,
+                  "signed": 181,
+                  "rejected": 0,
+                  "pictures": 143,
+                  "width": 320
+                },
+                {
+                  "j": 2,
+                  "signed": 757,
+                  "rejected": 0,
+                  "audible": false,
+                  "generatedTone": true
+                },
+                {
+                  "j": 3,
+                  "signed": 83,
+                  "rejected": 0,
+                  "pictures": 59,
+                  "width": 1280
+                },
+                {
+                  "j": 8,
+                  "signed": 34,
+                  "rejected": 0,
+                  "audible": false,
+                  "generatedTone": false
+                },
+                {
+                  "j": 9,
+                  "signed": 5,
+                  "rejected": 0,
+                  "pictures": 4,
+                  "width": 320
+                }
+              ]
+            }
+          ],
+          "overlap": [
+            980,
+            981
+          ]
+        }
+      ],
+      "reason": "First Android observation had no received audio frames, signed video or decoded video. Operator recorded attempted copies for all requested inputs. No evidence that the packets reached the device. Test stopped before further pages."
+    },
+    {
+      "attempt": 14,
+      "android": "44e2d65d",
+      "web": "0d939ab9",
+      "emulatorMobileDataDisabled": true,
+      "host": "M1",
+      "outcome": "setup error",
+      "reason": "Native instrumentation reported a process crash. The control connection timed out before the probe reached the room. No incoming media sample."
     }
   ]
 }

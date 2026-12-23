@@ -564,3 +564,20 @@ These times come from generated media on one computer. Attempt 9 used
 a different machine and an earlier receiver. The comparison cannot
 isolate the effect of the changed pressure rule. Android transmitted
 a muted microphone. Physical GrapheneOS speech and reading remain open.
+
+### Failed repeats with the revised operator
+
+Attempt 13 used Android 44e2d65d and web 0d939ab9 on the M4. The
+operator attempted to copy all eight remote inputs to the emulator.
+In the first measured interval Android counted zero accepted audio
+frames on all four inputs, zero signed video and zero decoded pictures.
+Two previously measured screen widths of 1280 did not establish
+progress. Browser presenters counted 34 incoming audio frames and
+five camera frames each from Android over their wider observation.
+The two browser chart scores were 98.0% and 98.1%. The test stopped at
+the Android chart check. Operator copy counts cannot establish receipt.
+
+Attempt 14 used the same pair of revisions on the M1. The instrumented
+process reported a crash and no control socket arrived in the 25-second
+startup window. The crash log category counts did not identify a cause.
+This attempt contributed no media evidence.
