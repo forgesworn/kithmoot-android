@@ -153,6 +153,37 @@ internal class ForwardedRtpMedia(
         return gallery.selection(label, page)
     }
 
+    /** A roster notification can withdraw an old role without waiting
+     * for the UI. Only the next explicit capture and gain snapshot may
+     * start a microphone or attach a newly eligible listener. */
+    fun restrictAudio(roles: ForwardedRtpAudio) {
+        check(!closed)
+        val mic = lines.singleOrNull { it.send && it.role == Roles.MIC }
+            ?.takeIf { !roles.microphoneOwner && it.id in publishing }
+        val removed = lines.filter { !it.send && !it.video && it.mid in audible &&
+            (!roles.monitorOwner || it.id !in roles.audible) }
+        if (mic == null && removed.isEmpty()) return
+        if (mic != null) {
+            allowPublication(mic.id, false)
+            peer.setAudioRecording(false)
+            recording = false
+        }
+        val remaining = audible - removed.map { it.mid }.toSet()
+        if (playing && remaining.isEmpty()) {
+            peer.setAudioPlayout(false)
+            playing = false
+        }
+        val live = peer.transceivers
+        if (mic != null) {
+            val sender = live.single { it.mid == mic.mid }.sender
+            sender.requireSending(false)
+            check(sender.setTrack(null, false))
+            publishing.remove(mic.id)
+        }
+        for (line in removed) (live.single { it.mid == line.mid }.receiver.track() as AudioTrack).requireEnabled(false)
+        audible = remaining
+    }
+
     fun feedback(nowMs: Long, stats: List<CallRouteStat>): ForwardedAudioFeedback {
         check(!closed)
         val changed = gallery.sample(nowMs, audible, stats)

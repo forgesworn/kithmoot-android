@@ -269,6 +269,9 @@ class ForwardedRtpEmulatorTest {
         val remote = plan.members.take(2)
         val roles = listOf(Roles.MIC, Roles.CAMERA, Roles.SCREEN_AUDIO, Roles.SCREEN)
         val order = remote.flatMap { m -> roles.map { m.tracks.getValue(it) } } + listOf(mic, camera)
+        // The muted test recorder still supplies real signed transport.
+        // The two desktop clients decide which remote sounds to play.
+        rooms.sessions.single().claimTogether(setOf(Roles.MIC, Roles.MONITOR))
         val calls = rooms.sessions.single().signedRtpCall()
         val approval = calls.open(plan, decision.permit, config.getString("operator"))
         val login = config.getJSONArray("logins").getJSONObject(0)
@@ -328,7 +331,7 @@ class ForwardedRtpEmulatorTest {
             }
             for (phase in 0..2) {
                 val page = if (phase == 1) sinks - cameras.first() else sinks
-                val choice = checkNotNull(slots.syncMedia(localTracks, true, true,
+                val choice = checkNotNull(slots.syncRoomMedia(localTracks,
                     gains = sound.associateWith { 0.5 }, video = page))
                 check(choice.label == approval.label)
                 val message = JSONObject().put("phase", phase).put("ids", JSONArray(choice.ids)).put("seq", choice.sequence)
@@ -396,7 +399,7 @@ class ForwardedRtpEmulatorTest {
                 update.put("progress", JSONArray(reports))
                 last = feedback.counters
                 if (feedback.changed) {
-                    val choice = slots.syncMedia(localTracks, true, true, gains = sound.associateWith { 0.5 }, video = sinks)
+                    val choice = slots.syncRoomMedia(localTracks, gains = sound.associateWith { 0.5 }, video = sinks)
                     if (choice != null) {
                         check(choice.label == approval.label)
                         update.put("seq", choice.sequence).put("ids", JSONArray(choice.ids))

@@ -1,0 +1,62 @@
+package dev.forgesworn.kithmoot.media
+
+import dev.forgesworn.kithmoot.protocol.CallMembership
+import dev.forgesworn.kithmoot.protocol.NostrEvent
+import dev.forgesworn.kithmoot.protocol.RosterEntry
+import dev.forgesworn.kithmoot.protocol.RtpPresence
+import dev.forgesworn.kithmoot.protocol.TrackRef
+import dev.forgesworn.kithmoot.session.Roles
+import dev.forgesworn.kithmoot.session.groupByParticipant
+import kotlin.test.*
+
+class ForwardedRtpAudioTest {
+    private val credential = NostrEvent(1, 1L, emptyList(), "", "", "", "")
+    private val devices = listOf("self-phone", "self-computer", "guest-phone", "guest-computer")
+    private val current = RtpPresence("room", 1L, "call", devices.associateWith {
+        RtpPresence.Join(it.substringBefore('-'), "session-$it", "join-$it")
+    })
+    private val approved = devices.associateWith {
+        if (it.endsWith("computer")) mapOf(Roles.MIC to it, Roles.SCREEN to "$it-video", Roles.SCREEN_AUDIO to "$it-sound")
+        else mapOf(Roles.MIC to it)
+    }
+    private fun roster() = current.devices.map { (device, member) ->
+        val role = if (device.endsWith("phone")) Roles.MIC else Roles.MONITOR
+        RosterEntry(member.participant, device, credential, updatedAt = 1L,
+            tracks = listOf(TrackRef("voice", Roles.MIC), TrackRef("slides", Roles.SCREEN), TrackRef("music", Roles.SCREEN_AUDIO)),
+            claims = mapOf(role to 1L), call = CallMembership("call", 1L), sid = member.sid, callJoin = member.join)
+    }.toMutableList()
+
+    private fun read(rows: List<RosterEntry>, local: String = "self-computer") =
+        forwardedRtpAudio(local, current, approved, groupByParticipant(rows))
+
+    @Test fun separateOwnershipAndRemoteHandover() {
+        val rows = roster()
+        val phone = read(rows, "self-phone")
+        assertTrue(phone.microphoneOwner)
+        assertFalse(phone.monitorOwner)
+        assertTrue(phone.audible.isEmpty())
+        val computer = read(rows)
+        assertFalse(computer.microphoneOwner)
+        assertTrue(computer.monitorOwner)
+        assertEquals(setOf("guest-phone", "guest-computer-sound"), computer.audible)
+        rows[2] = rows[2].copy(tracks = listOf(TrackRef("voice", Roles.MIC, muted = true)))
+        assertEquals(setOf("guest-computer-sound"), read(rows).audible)
+        rows[3] = rows[3].copy(claims = mapOf(Roles.MIC to 2L))
+        assertEquals(setOf("guest-computer", "guest-computer-sound"), read(rows).audible)
+        rows[3] = rows[3].copy(tracks = rows[3].tracks.filterNot { it.role == Roles.SCREEN })
+        assertEquals(setOf("guest-computer"), read(rows).audible)
+        rows[0] = rows[0].copy(claims = mapOf(Roles.MIC to 1L, Roles.MONITOR to 2L))
+        assertTrue(read(rows).audible.isEmpty())
+        assertEquals(setOf("guest-computer"), read(rows, "self-phone").audible)
+    }
+
+    @Test fun noPlaybackFromAmbiguousOrReplacedDevice() {
+        val rows = roster()
+        rows[2] = rows[2].copy(tracks = rows[2].tracks + TrackRef("other", Roles.MIC, muted = true))
+        assertEquals(setOf("guest-computer-sound"), read(rows).audible)
+        rows[2] = rows[2].copy(callJoin = "replacement")
+        assertFails { read(rows) }
+        assertFails { read(rows, "self-phone") }
+        assertFails { read(roster().dropLast(1)) }
+    }
+}

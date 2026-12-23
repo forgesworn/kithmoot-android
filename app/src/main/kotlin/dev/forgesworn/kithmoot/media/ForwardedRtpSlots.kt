@@ -52,6 +52,8 @@ internal class ForwardedRtpSlots(
     private val group = ForwardedRtpGroup(audience, admission.tracks, ::install)
     private var deadline: AutoCloseable? = null
     private var watcher: Job? = null
+    private var watchedRoom: RoomSession? = null
+    private var followAudioRoles = false
 
     init {
         require(admission.nodeId == node.event.id)
@@ -65,6 +67,7 @@ internal class ForwardedRtpSlots(
      * A route owner must close immediately on losing operator control. */
     fun watchRoom(scope: CoroutineScope, room: RoomSession): Job = authorised {
         require(room.nodeRoom?.event?.id == node.event.id && room.identity.devicePubkey == audience.local)
+        watchedRoom = room
         watch(scope, merge(room.mediaRoster.map { Unit }, room.participants.map { Unit },
             room.epochState.map { Unit }, room.movedOn.map { Unit }, room.credentialExpiry.map { Unit }))
     }
@@ -76,7 +79,10 @@ internal class ForwardedRtpSlots(
             try {
                 val elapsed = flow { while (true) { delay(1000L); emit(Unit) } }
                 merge(changes, elapsed).collect {
-                    if (!closed) runCatching { recheck() }.onFailure { close() }
+                    if (!closed) runCatching {
+                        recheck()
+                        if (followAudioRoles) checkNotNull(media).restrictAudio(roomAudio())
+                    }.onFailure { close() }
                 }
             } finally { close() }
         }
@@ -265,6 +271,26 @@ internal class ForwardedRtpSlots(
         }
     }
 
+    private fun roomAudio(): ForwardedRtpAudio {
+        val room = checkNotNull(watchedRoom)
+        val current = checkNotNull(room.signedRtpPresence())
+        check(admission.admits(room.identity.devicePubkey, current))
+        return forwardedRtpAudio(audience.local, current, admission.tracks, room.participants.value)
+    }
+
+    /** Read only the admitted room on the call executor. Stop the old
+     * source and sinks on a handover before applying local volume choices.
+     * Share sound still requires separate consent and an active screen. */
+    fun syncRoomMedia(
+        captures: List<LocalTrack>, shareSound: Boolean = false, gains: Map<String, Double> = emptyMap(),
+        video: Map<String, VideoSink> = emptyMap(), camera: SpeechCamera = SpeechCamera(),
+    ) = authorised {
+        val roles = roomAudio()
+        followAudioRoles = true
+        syncMedia(captures, roles.microphoneOwner, roles.monitorOwner, shareSound,
+            gains.filterKeys { it in roles.audible }, video, camera)
+    }
+
     /** Run immediately on capture, claim, gallery and mute changes. Empty
      * maps withhold all remote sound and pictures. Keys are publication ids.
      * Send a returned selection to the pinned operator for this generation.
@@ -343,6 +369,7 @@ internal class ForwardedRtpSlots(
         closed = true
         watcher?.cancel()
         watcher = null
+        watchedRoom = null
         rotating = null
         val peer = connection
         connection = null

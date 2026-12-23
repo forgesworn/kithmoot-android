@@ -190,7 +190,8 @@ class SignedRtpCall(
             close()
             return false
         }
-        internal fun admits(device: String, snapshot: RtpPresence): Boolean =
+        /** The room audio controller must use this exact device and generation. */
+        fun admits(device: String, snapshot: RtpPresence): Boolean =
             device == local && snapshot == expected && current()
 
         fun renew(permit: RtpPermit): Boolean {
