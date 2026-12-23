@@ -792,3 +792,23 @@ Android verified removal and received HTTP 403 when it requested
 another login using the previous grant. Live removal during Android
 playback, a physical GrapheneOS call and an ordinary room remain open.
 All three disposable emulators were torn down.
+
+### Withdrawal with media still attached
+
+Add RTP_LIVE_WITHDRAWAL=1 to the paired mixed test above using web
+9e52f800 and Android f15661ed. In [attempt 30](evidence/forwarded-rtp-mixed-node-20261223.json)
+the controller withdrew the Android grant while all three devices were
+on the call. The operator continued trying to send all eight incoming
+tracks. No sender, sink or local lease was deliberately detached for
+the measurement.
+
+After eight 100 ms ticks to drain traffic, the operator counted 312
+packet forwarding attempts towards Android in 1,216 ms. None of the
+eight Android incoming frame counters advanced. At the operator all
+eight browser and desktop input counters advanced. Neither Android
+input counter advanced. The local lease was still within its deadline.
+Android then verified the signed removal and received HTTP 403 when
+it tried to renew. This measures relay enforcement after the drain
+period. It gives no precise cutoff time. The controller ended the
+remaining test call explicitly. Replacing the group keys while those
+two clients carry on speaking needs a separate test.

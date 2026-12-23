@@ -4,7 +4,8 @@
   "method": [
     "Each attempt used one host, generated media, a local paired node and private Spry relay, Chromium, packaged Electron and an API 35 arm64 emulator.",
     "The native guest signs requests against the node TLS front with a fixture certificate. Room events use a local WebSocket adapter to this front. The two browser signers use a local request adapter.",
-    "The test controller delivers the room secret and signs the plan. It withdraws the native grant after the media session retires. The test does not establish Android revocation during active playback.",
+    "The test controller delivers the room secret and signs the plan. Attempts 28 and 29 withdraw the native grant after the media session retires.",
+    "The live trial withdraws the Android relay grant while the operator is still forwarding. Android keeps its sources and sinks attached, waits eight ticks and measures the next twelve ticks. The browsers explicitly end the remaining call after the check. This does not establish continuing-member rekey or automatic group recovery.",
     "The native renewal refusal check was added after attempt 28. Timings use milliseconds. Physical GrapheneOS, public Internet and ordinary product rooms remain unverified."
   ],
   "trials": [
@@ -470,6 +471,266 @@
             },
             {
               "overlapPermille": 963,
+              "pointerPositions": 31,
+              "hdFrames": 40
+            }
+          ],
+          "screenWidths": [
+            1280,
+            1280
+          ]
+        }
+      ]
+    },
+    {
+      "attempt": 30,
+      "host": "M4",
+      "web": "9e52f800",
+      "android": "f15661ed",
+      "outcome": "passed",
+      "chromium": "151.0.7922.34",
+      "electron": "44.9.3",
+      "pairedNode": {
+        "nodeEvents": true,
+        "privateBinding": true,
+        "turnOnlyOperator": true,
+        "memberLogins": 2,
+        "operatorLogins": 3,
+        "removals": 1,
+        "readmissions": 0,
+        "nativeVerified": 1,
+        "liveWithdrawal": {
+          "elapsedMs": 1216,
+          "incomingTracks": 8,
+          "incomingAdvanced": 0,
+          "input": [
+            60,
+            15,
+            61,
+            24,
+            61,
+            15,
+            60,
+            16,
+            0,
+            0
+          ],
+          "attempted": [
+            60,
+            15,
+            61,
+            24,
+            61,
+            15,
+            60,
+            16
+          ]
+        },
+        "nativeRenewalRefused": 403
+      },
+      "delayed": true,
+      "buffered": 2,
+      "authenticatedDevices": 3,
+      "roomLogins": 5,
+      "gathered": {
+        "relays": 2,
+        "other": 0,
+        "errors": [
+          3,
+          3
+        ],
+        "first": 0,
+        "completions": 1,
+        "waitMs": 640
+      },
+      "publications": 10,
+      "relayPairs": 3,
+      "cleared": 30,
+      "roles": {
+        "mutedFrames": 0,
+        "microphonePackets": [
+          0,
+          0
+        ],
+        "cameraPackets": [
+          7,
+          7
+        ],
+        "incomingSound": [
+          35,
+          35,
+          35,
+          35
+        ],
+        "adverts": [
+          "live",
+          "muted",
+          "live"
+        ],
+        "resumedFrames": 55,
+        "resumedPackets": [
+          55,
+          55
+        ]
+      },
+      "presentation": {
+        "browserDetachMs": 62,
+        "observed": {
+          "detachMs": 68,
+          "pictures": [
+            0,
+            10
+          ],
+          "sound": [
+            41,
+            40,
+            41
+          ]
+        },
+        "stoppedPackets": [
+          0,
+          0
+        ],
+        "browserScore": 0.92,
+        "markerMs": 97,
+        "replacement": {
+          "cleared": [
+            1,
+            0
+          ],
+          "pictures": [
+            19,
+            22
+          ],
+          "charts": [
+            {
+              "overlapPermille": 968,
+              "pointerPositions": 15,
+              "hdFrames": 19
+            },
+            {
+              "overlapPermille": 959,
+              "pointerPositions": 49,
+              "hdFrames": 290
+            }
+          ],
+          "signals": [
+            true,
+            true,
+            true,
+            true
+          ]
+        }
+      },
+      "pressure": {
+        "updates": [
+          1,
+          0,
+          1,
+          2
+        ],
+        "omitted": 42
+      },
+      "pages": [
+        {
+          "phase": 0,
+          "durationMs": 3236,
+          "relayConfirmed": [
+            true,
+            true
+          ],
+          "audioFrames": [
+            162,
+            162,
+            162,
+            162
+          ],
+          "decodedVideo": [
+            39,
+            39,
+            39,
+            39
+          ],
+          "charts": [
+            {
+              "overlapPermille": 975,
+              "pointerPositions": 30,
+              "hdFrames": 39
+            },
+            {
+              "overlapPermille": 959,
+              "pointerPositions": 30,
+              "hdFrames": 39
+            }
+          ],
+          "screenWidths": [
+            1280,
+            1280
+          ]
+        },
+        {
+          "phase": 1,
+          "durationMs": 3243,
+          "relayConfirmed": [
+            true,
+            true
+          ],
+          "audioFrames": [
+            160,
+            161,
+            162,
+            161
+          ],
+          "decodedVideo": [
+            0,
+            38,
+            39,
+            38
+          ],
+          "charts": [
+            {
+              "overlapPermille": 973,
+              "pointerPositions": 28,
+              "hdFrames": 39
+            },
+            {
+              "overlapPermille": 959,
+              "pointerPositions": 28,
+              "hdFrames": 38
+            }
+          ],
+          "screenWidths": [
+            1280,
+            1280
+          ]
+        },
+        {
+          "phase": 2,
+          "durationMs": 3230,
+          "relayConfirmed": [
+            true,
+            true
+          ],
+          "audioFrames": [
+            160,
+            162,
+            159,
+            160
+          ],
+          "decodedVideo": [
+            39,
+            39,
+            40,
+            40
+          ],
+          "charts": [
+            {
+              "overlapPermille": 973,
+              "pointerPositions": 31,
+              "hdFrames": 40
+            },
+            {
+              "overlapPermille": 959,
               "pointerPositions": 31,
               "hdFrames": 40
             }
