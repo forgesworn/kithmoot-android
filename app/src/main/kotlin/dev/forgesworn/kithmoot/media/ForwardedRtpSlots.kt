@@ -4,6 +4,7 @@ import dev.forgesworn.kithmoot.protocol.SignedRtpCall
 import dev.forgesworn.kithmoot.protocol.ForwardedRtpGroup
 import dev.forgesworn.kithmoot.protocol.NodeRoomRecord
 import dev.forgesworn.kithmoot.protocol.NostrEvent
+import kotlinx.coroutines.withTimeout
 import org.webrtc.CryptoOptions
 import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
@@ -11,6 +12,7 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.VideoSink
 
 /** Isolated trial only. One connection per approved generation. The room
  * controller owns admission, operator pinning, signalling, capture and
@@ -28,6 +30,9 @@ internal class ForwardedRtpSlots(
     private var connection: PeerConnection? = null
     private var closed = false
     private var verified = false
+    private var order = emptyList<String>()
+    private var lines = emptyList<ForwardedRtpLine>()
+    private var media: ForwardedRtpMedia? = null
     private lateinit var bound: NodeCallLease.Allocation
     private var rotating: NodeCallLease.Allocation? = null
     private val audience = admission.audience
@@ -121,7 +126,11 @@ internal class ForwardedRtpSlots(
             val codecs = FleetwingCodecs(factory)
             val peer = checkNotNull(factory.createPeerConnection(configuration(servers), observer))
             connection = peer
-            for (id in order) {
+            // Reserved audio slots can start the device before negotiation.
+            peer.setAudioRecording(false)
+            peer.setAudioPlayout(false)
+            this.order = order.toList()
+            for (id in this.order) {
                 val slot = active.getValue(id)
                 val kind = if (slot.video) MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO else MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO
                 val direction = if (slot.send) RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
@@ -154,16 +163,60 @@ internal class ForwardedRtpSlots(
     fun answer(sdp: String, proof: String, observer: SdpObserver) = authorised {
         val local = offer()
         check(admission.authenticate(local, relaySdp(sdp), proof))
+        lines = forwardedRtpLayout(admission.tracks, audience.local, order, local, sdp)
         verified = true
         checkNotNull(connection).setRemoteDescription(observer, SessionDescription(SessionDescription.Type.ANSWER, sdp))
     }
 
-    /** Only the peer with the signed answer may be used for capture. */
-    fun readyPeer(): PeerConnection = authorised {
+    private fun connected(): PeerConnection {
         val peer = checkNotNull(connection)
         check(verified && peer.remoteDescription?.type == SessionDescription.Type.ANSWER &&
-            peer.signalingState() == PeerConnection.SignalingState.STABLE)
-        peer
+            peer.signalingState() == PeerConnection.SignalingState.STABLE &&
+            peer.connectionState() == PeerConnection.PeerConnectionState.CONNECTED)
+        return peer
+    }
+
+    /** Call after setRemoteDescription succeeds and the peer connects.
+     * A proof never authorises capture or playout by itself. No raw peer
+     * or receiver wrapper escapes the signed generation. */
+    suspend fun verifyRoute() {
+        try {
+            val peer = authorised { connected().also { check(media == null && rotating == null) } }
+            val selected = withTimeout(2_500L) { selectedForwardedCandidate(peer) }
+            authorised {
+                check(connected() === peer && media == null && rotating == null)
+                check(selected != null && selected.type == "relay")
+                check(selected.ufrag == null || selected.ufrag == localUfrag(peer.localDescription?.description))
+                media = ForwardedRtpMedia(peer, lines, admission.ownDevices, admission.label)
+            }
+        } catch (failure: Throwable) {
+            close()
+            throw failure
+        }
+    }
+
+    /** Run immediately on capture, claim, gallery and mute changes. Empty
+     * maps withhold all remote sound and pictures. Keys are publication ids.
+     * Send a returned selection to the pinned operator for this generation.
+     * Any control channel failure must withdraw the entire trial. */
+    fun syncMedia(
+        captures: List<LocalTrack>, microphoneOwner: Boolean, monitorOwner: Boolean,
+        shareSound: Boolean = false, gains: Map<String, Double> = emptyMap(),
+        video: Map<String, VideoSink> = emptyMap(), camera: SpeechCamera = SpeechCamera(),
+    ) = authorised {
+        check(connection?.connectionState() == PeerConnection.PeerConnectionState.CONNECTED)
+        checkNotNull(media).apply(captures, microphoneOwner, monitorOwner, shareSound, gains, video, camera)
+    }
+
+    /** Sample once per second. On a change reapply the latest local choices
+     * with syncMedia. No captured source or old choice crosses the suspension. */
+    suspend fun cameraBudgetChanged(): Boolean {
+        val peer = authorised { checkNotNull(connection).also { check(media != null) } }
+        val stats = kotlinx.coroutines.withTimeoutOrNull(1_000L) { forwardedStats(peer) }.orEmpty()
+        return authorised {
+            check(connection === peer)
+            checkNotNull(media).pressure(System.nanoTime() / 1_000_000, stats)
+        }
     }
 
     /** Called just after the node installs a scheduled login. Keep the
@@ -171,7 +224,7 @@ internal class ForwardedRtpSlots(
      * A different route, failed exchange or unavailable proof ends the trial. */
     suspend fun rotateLogin(exchange: suspend (String) -> ForwardedRtpAnswer) {
         try {
-            check(!closed && verified && rotating == null && admission.current())
+            check(!closed && verified && media != null && rotating == null && admission.current())
             val peer = checkNotNull(connection)
             val next = lease.allocation()
             val fresh = next.servers.single()
@@ -208,7 +261,12 @@ internal class ForwardedRtpSlots(
         try {
             try { deadline?.close() } finally { admission.close() }
         } finally {
-            try { group.close() } finally { peer?.dispose() }
+            try {
+                try { group.close() } finally { media?.close() }
+            } finally {
+                media = null
+                peer?.dispose()
+            }
         }
     }
 }

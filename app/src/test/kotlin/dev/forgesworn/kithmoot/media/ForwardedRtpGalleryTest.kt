@@ -1,0 +1,95 @@
+package dev.forgesworn.kithmoot.media
+
+import kotlin.test.*
+
+class ForwardedRtpGalleryTest {
+    private val gallery = ForwardedRtpGallery()
+    private val cameras = (1..9).map { "camera$it" }
+    private val audible = (1..33).map { "mid$it" }.toSet()
+    private var time = 0L
+    private var loss = 0L
+    private fun tick(
+        lost: Long = 0, missing: String? = null, elapsed: Long = 1000,
+        mutate: (CallRouteStat) -> CallRouteStat = { it },
+    ): Boolean {
+        time += elapsed
+        loss += lost
+        val rows = audible.filter { it != missing }.map { mid ->
+            val stat = CallRouteStat("stream-$mid", "inbound-rtp", mapOf(
+                "mid" to mid, "kind" to "audio", "totalSamplesReceived" to time * 48,
+                "concealedSamples" to if (mid == "mid31") loss else 0L,
+            ))
+            if (mid == "mid1") mutate(stat) else stat
+        }
+        return gallery.sample(time, audible, rows)
+    }
+    private fun reduce() {
+        assertFalse(tick())
+        assertFalse(tick(2880))
+        assertTrue(tick(2880))
+        assertEquals(listOf("camera1"), gallery.page(cameras))
+    }
+
+    @Test fun oneTroubledOffPageSpeakerReducesThenRestoresCamerasIndividually() {
+        assertEquals(cameras, gallery.page(cameras))
+        reduce()
+        assertFalse(tick(2880))
+        assertTrue(tick(2880))
+        assertTrue(gallery.page(cameras).isEmpty())
+        for (count in 1..9) {
+            repeat(4) { assertFalse(tick()) }
+            assertTrue(tick())
+            assertEquals(cameras.take(count), gallery.page(cameras))
+        }
+        repeat(5) { assertFalse(tick()) }
+    }
+
+    @Test fun missingSourcesDoNotMaskAnAudibleProblemOrRestorePictures() {
+        assertFalse(tick())
+        assertFalse(tick(3000, missing = "mid1"))
+        assertTrue(tick(3000, missing = "mid1"))
+        repeat(7) { assertFalse(tick(missing = "mid1")) }
+        assertEquals(1, gallery.page(cameras).size)
+        assertFalse(tick())
+        repeat(4) { assertFalse(tick()) }
+        assertTrue(tick())
+        assertEquals(2, gallery.page(cameras).size)
+    }
+
+    @Test fun aggregateRecoveryAllowsOccasionalLossButRepeatedOrRestartedCountersCannotRestore() {
+        reduce()
+        repeat(4) { assertFalse(tick()) }
+        assertFalse(tick(elapsed = 0))
+        assertFalse(tick { it.copy(id = "other") })
+        repeat(5) { assertFalse(tick()) }
+        assertFalse(tick(elapsed = 7000))
+        repeat(4) { assertFalse(tick(960)) }
+        assertTrue(tick(960))
+        assertEquals(2, gallery.page(cameras).size)
+    }
+
+    @Test fun idleNegativeAndFractionalCountersAreNotHealthEvidence() {
+        reduce()
+        for (count in listOf(0.0, -1.0, 0.5, Double.POSITIVE_INFINITY, Double.NaN)) {
+            repeat(6) {
+                assertFalse(tick { it.copy(members = it.members + ("totalSamplesReceived" to count)) })
+            }
+        }
+        assertEquals(1, gallery.page(cameras).size)
+    }
+
+    @Test fun subscriptionsUseOnlyTheCurrentPageAndIncreaseOncePerChange() {
+        val selected = gallery.selection("current-label", gallery.page(cameras))!!
+        assertEquals("current-label", selected.label)
+        assertEquals(1L, selected.sequence)
+        assertNull(gallery.selection("current-label", cameras))
+        reduce()
+        val pinned = listOf("pinned", "next")
+        val change = gallery.selection("current-label", gallery.page(pinned))!!
+        assertEquals(2L, change.sequence)
+        assertEquals(listOf("pinned"), change.ids)
+        assertFails { gallery.page(cameras + "ten") }
+        assertFails { gallery.page(listOf("alias", "alias")) }
+        assertFails { gallery.selection("current-label", cameras) }
+    }
+}

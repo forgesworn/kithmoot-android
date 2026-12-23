@@ -1,0 +1,99 @@
+package dev.forgesworn.kithmoot.media
+
+/** The operator only needs a per-generation label, sequence and ordered
+ * camera publication ids. Never forward local speech or receiver stats. */
+internal class ForwardedCameraSelection(val label: String, val sequence: Long, val ids: List<String>)
+
+/** One listener, one approved generation. Match the WebRTC gallery's
+ * 48 kHz concealed sample policy. Keep both screens and all audio outside
+ * this budget. A single troubled speaker can reduce the whole page. */
+internal class ForwardedRtpGallery(private val limit: Int = 9) {
+    init { require(limit in 1..9) }
+
+    private class Counters(val id: String, val total: Double, val lost: Double)
+    private class Window(val total: Double, val lost: Double) {
+        val pressure get() = lost >= 3 * 960 && lost * 20 >= total
+    }
+    private var previous = emptyMap<String, Counters>()
+    private var bad = 0
+    private val recovery = ArrayDeque<Window>()
+    private var budget = limit
+    private var last: Long? = null
+    private var sequence = 0L
+    private var visible: List<String>? = null
+
+    fun page(ids: List<String>): List<String> {
+        require(ids.size <= limit && ids.distinct().size == ids.size)
+        return ids.take(budget)
+    }
+
+    fun selection(label: String, page: List<String>): ForwardedCameraSelection? {
+        if (visible == page) return null
+        require(page.size <= budget && page.distinct().size == page.size)
+        visible = page.toList()
+        return ForwardedCameraSelection(label, ++sequence, page.toList())
+    }
+
+    private fun reset() {
+        bad = 0
+        recovery.clear()
+    }
+
+    private fun counters(stat: CallRouteStat): Counters? {
+        fun sample(key: String) = (stat.members[key] as? Number)?.toDouble()?.takeIf {
+            it.isFinite() && it in 0.0..9_007_199_254_740_991.0 && it % 1.0 == 0.0
+        }
+        val total = sample("totalSamplesReceived") ?: return null
+        val lost = sample("concealedSamples") ?: return null
+        return if (lost > total) null else Counters(stat.id, total, lost)
+    }
+
+    /** Supply the mids of the sounds this listener currently plays. A gap,
+     * unknown stream, restarted counter or incomplete sample cannot restore
+     * cameras. A valid loss measurement still counts during a partial report. */
+    fun sample(nowMs: Long, audible: Set<String>, stats: List<CallRouteStat>): Boolean {
+        last?.let { at ->
+            if (nowMs - at in 0L..899L) return false
+            if (nowMs - at !in 900L..2500L) {
+                previous = emptyMap()
+                reset()
+            }
+        }
+        last = nowMs
+        val rows = stats.filter { it.type == "inbound-rtp" && it.members["isRemote"] != true &&
+            (it.members["kind"] ?: it.members["mediaType"]) == "audio" }.groupBy { it.members["mid"] }
+        val fresh = mutableMapOf<String, Counters>()
+        val windows = mutableListOf<Window>()
+        for (mid in audible) {
+            val row = rows[mid]?.singleOrNull() ?: continue
+            val count = counters(row) ?: continue
+            fresh[mid] = count
+            val old = previous[mid]?.takeIf { it.id == row.id } ?: continue
+            val total = count.total - old.total
+            val lost = count.lost - old.lost
+            if (total > 0 && lost in 0.0..total) windows.add(Window(total, lost))
+        }
+        val complete = audible.isNotEmpty() && audible == previous.keys && windows.size == audible.size
+        previous = fresh
+        val worst = windows.maxWithOrNull(compareBy<Window>({ it.pressure }, { it.lost / it.total }))
+        if (worst == null || (!complete && !worst.pressure)) {
+            reset()
+            return false
+        }
+        bad = if (worst.pressure) bad + 1 else 0
+        if (complete && budget < limit && worst.total > worst.lost) {
+            recovery.addLast(worst)
+            if (recovery.size > 5) recovery.removeFirst()
+        } else recovery.clear()
+        val next = when {
+            bad >= 2 -> if (budget > 1) 1 else 0
+            !worst.pressure && recovery.size == 5 && recovery.sumOf { it.lost } * 50 <= recovery.sumOf { it.total } ->
+                minOf(limit, budget + 1)
+            else -> budget
+        }
+        if (next == budget) return false
+        budget = next
+        reset()
+        return true
+    }
+}

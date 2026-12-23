@@ -169,6 +169,8 @@ class SignedRtpCall(
         }
         val audience = ForwardedAudience(plan.room, plan.call, plan.epoch, digest.take(32),
             plan.members.map { ForwardedAudience.Member(it.device, it.join) }, local, ForwardedAudience.Profile.RTP)
+        /** Never play one's own microphone back through a sibling device. */
+        val ownDevices get() = plan.members.filter { it.participant == join.participant }.map { it.device }.toSet()
         val tracks get() = plan.members.associate { it.device to it.tracks.toMap() }
         var expiresAt = expires
             private set

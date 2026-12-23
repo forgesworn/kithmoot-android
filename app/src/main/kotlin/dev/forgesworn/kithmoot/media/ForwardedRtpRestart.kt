@@ -66,14 +66,16 @@ private suspend fun setDescription(action: (SdpObserver) -> Unit) = suspendCance
     })
 }
 
-private suspend fun selectedCandidate(peer: PeerConnection): SelectedLocal? = suspendCancellableCoroutine { wait ->
+internal suspend fun forwardedStats(peer: PeerConnection): List<CallRouteStat> = suspendCancellableCoroutine { wait ->
     peer.getStats { report ->
         val result = runCatching {
-            selectedLocal(report.statsMap.values.map { CallRouteStat(it.id, it.type, it.members) })
-        }.getOrNull()
+            report.statsMap.values.map { CallRouteStat(it.id, it.type, it.members) }
+        }.getOrDefault(emptyList())
         if (wait.isActive) wait.resume(result)
     }
 }
+
+internal suspend fun selectedForwardedCandidate(peer: PeerConnection) = forwardedRelayPair(forwardedStats(peer))
 
 /** Keep the native peer on the call dispatcher. The decision and proof
  * logic below can be exercised without camera or microphone access. */
@@ -106,7 +108,7 @@ internal class NativeRtpRestart(
     override suspend fun apply(answer: String) {
         setDescription { peer.setRemoteDescription(it, SessionDescription(SessionDescription.Type.ANSWER, answer)) }
     }
-    override suspend fun selected() = selectedCandidate(peer)
+    override suspend fun selected() = selectedForwardedCandidate(peer)
 }
 
 /** Run on the serial call dispatcher. Every suspension can coincide with

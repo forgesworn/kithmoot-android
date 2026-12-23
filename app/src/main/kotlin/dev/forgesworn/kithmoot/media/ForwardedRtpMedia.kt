@@ -1,0 +1,141 @@
+package dev.forgesworn.kithmoot.media
+
+import dev.forgesworn.kithmoot.session.Roles
+import org.webrtc.AudioTrack
+import org.webrtc.MediaStreamTrack
+import org.webrtc.PeerConnection
+import org.webrtc.RtpTransceiver
+import org.webrtc.VideoSink
+import org.webrtc.VideoTrack
+
+/** Serial call dispatcher only. Borrow local tracks. Own independent
+ * references for displayed receivers, never a WebRTC transceiver wrapper. */
+internal class ForwardedRtpMedia(
+    private val peer: PeerConnection,
+    private val lines: List<ForwardedRtpLine>,
+    private val ownDevices: Set<String>,
+    private val label: String,
+) : AutoCloseable {
+    private val publishing = mutableMapOf<String, MediaStreamTrack>()
+    private val displays = mutableMapOf<String, Display>()
+    private val gallery = ForwardedRtpGallery()
+    private val cameras = lines.filter { !it.send && it.role == Roles.CAMERA }.map { it.id }.toSet()
+    private var audible = emptySet<String>()
+    private var playing = false
+    private var recording = false
+    private var closed = false
+
+    private class Display(val track: RetainedVideoTrack, val sink: VideoSink) : AutoCloseable {
+        override fun close() {
+            try { track.removeSink(sink) } finally { track.dispose() }
+        }
+    }
+
+    /** Only an authenticated offer/answer and selected relay pair can
+     * reach this method. Re-read exactly one snapshot per update. */
+    fun apply(
+        captures: List<LocalTrack>, microphoneOwner: Boolean, monitorOwner: Boolean, shareSound: Boolean,
+        gains: Map<String, Double>, video: Map<String, VideoSink>, camera: SpeechCamera,
+    ): ForwardedCameraSelection? {
+        check(!closed)
+        val permitted = forwardedMedia(lines, ownDevices, captures.map {
+            ForwardedSource(it.track, it.role, it.muted, it.microphoneOn, it.microphoneMuted)
+        }, microphoneOwner, monitorOwner, shareSound, gains, video)
+        // Input order puts the pinned or current speaker first. Only
+        // the approved cameras on this page can survive the reduction.
+        val page = gallery.page(permitted.video.keys.filter { it in cameras })
+        val chosen = ForwardedMedia(permitted.outgoing, permitted.gains,
+            permitted.video.filterKeys { it !in cameras || it in page })
+        val live = peer.transceivers
+        val byMid = live.associateBy { it.mid }
+        check(live.size == lines.size && byMid.size == live.size)
+        val slots = lines.map { line ->
+            val slot = byMid.getValue(line.mid)
+            val kind = if (line.video) MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO else MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO
+            val direction = if (line.send) RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
+                else RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+            check(slot.mediaType == kind && slot.direction == direction && slot.currentDirection == direction)
+            line to slot
+        }
+
+        // Remove the old role and sinks before attaching their replacements.
+        // A screen replacing the mic may use the very same capture object.
+        val audioChanges = lines.any { it.send && !it.video && publishing[it.id] !== chosen.outgoing[it.id] }
+        if (recording && audioChanges) {
+            peer.setAudioRecording(false)
+            recording = false
+        }
+        if (playing && chosen.gains.isEmpty()) {
+            peer.setAudioPlayout(false)
+            playing = false
+        }
+        for ((line, slot) in slots) {
+            if (line.send) {
+                if (publishing[line.id] !== chosen.outgoing[line.id] && publishing.remove(line.id) != null)
+                    check(slot.sender.setTrack(null, false))
+            } else if (line.video) {
+                val old = displays[line.id] ?: continue
+                val track = slot.receiver.track() as VideoTrack
+                if (chosen.video[line.id] !== old.sink || !old.track.refersTo(track))
+                    displays.remove(line.id)?.close()
+            } else if (line.id !in chosen.gains) {
+                check((slot.receiver.track() as AudioTrack).setEnabled(false))
+            }
+        }
+        for ((line, slot) in slots) {
+            if (line.send) {
+                val track = chosen.outgoing[line.id] ?: continue
+                check(if (line.video) track is VideoTrack else track is AudioTrack)
+                check(track.state() == MediaStreamTrack.State.LIVE && track.enabled())
+                if (publishing[line.id] !== track) {
+                    check(slot.sender.setTrack(track, false))
+                    publishing[line.id] = track
+                }
+                if (line.role == Roles.CAMERA) {
+                    val recipients = lines.map { it.device }.distinct().size - 1
+                    check(capSender(slot.sender, VideoLadder.rungFor(recipients).maxBitrateBps, camera))
+                }
+            } else if (line.video) {
+                val track = slot.receiver.track() as VideoTrack
+                val sink = chosen.video[line.id]
+                track.setShouldReceive(sink != null)
+                if (sink == null || line.id in displays) continue
+                val display = Display(RetainedVideoTrack.retain(track, track.id()), sink)
+                displays[line.id] = display
+                display.track.addSink(sink)
+            } else {
+                val gain = chosen.gains[line.id] ?: continue
+                val track = slot.receiver.track() as AudioTrack
+                track.setVolume(gain)
+                check(track.setEnabled(true))
+            }
+        }
+        if (!recording && lines.any { it.send && !it.video && it.id in publishing }) {
+            peer.setAudioRecording(true)
+            recording = true
+        }
+        if (!playing && chosen.gains.isNotEmpty()) {
+            peer.setAudioPlayout(true)
+            playing = true
+        }
+        audible = lines.filter { it.id in chosen.gains }.map { it.mid }.toSet()
+        return gallery.selection(label, page)
+    }
+
+    fun pressure(nowMs: Long, stats: List<CallRouteStat>): Boolean {
+        check(!closed)
+        return gallery.sample(nowMs, audible, stats)
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        runCatching { peer.setAudioRecording(false) }
+        runCatching { peer.setAudioPlayout(false) }
+        for (display in displays.values) runCatching { display.close() }
+        displays.clear()
+        publishing.clear()
+        // The owning generation immediately disposes the peer. Never dispose
+        // the local sources, which can still be held by the capture owner.
+    }
+}

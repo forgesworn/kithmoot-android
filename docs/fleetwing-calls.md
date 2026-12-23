@@ -228,7 +228,37 @@ keys. It exercises the Kotlin reader with an envelope generated on web.
 `RoomSession.signedRtpCall()` provides a view of current admission for
 the trial. An owner still needs to deliver the signed plan privately,
 recheck immediately on membership or access changes, handle signalling,
-capture and playout, refresh the lease and retire all media on failure.
+explicit capture consent and device claims, refresh the lease and retire
+all media on failure.
+
+The trial disables native audio recording and playout before adding any
+transceivers. It checks one ordered bundle, media kind, unique identifiers
+and complementary directions against the approved slots before applying
+the signed answer. Once connected, call `verifyRoute` on the serial call
+dispatcher. It requires a succeeded pair with relay candidates at both
+ends. Missing or ambiguous selection retires the trial.
+
+Use `syncMedia` on the same dispatcher whenever a role, source, mute,
+gallery page or sound choice changes. Only pass explicitly consented
+local tracks. A microphone also needs the current claim. Remote sound
+needs the monitor claim and explicit per-publication gains. Sibling
+devices never supply audio to this device. The current Android recorder
+can mix the microphone and presentation. The trial withholds that mix
+and requires a separate consent for presentation sound with the
+microphone off. A caller must stop outgoing sound before changing the
+input mix. Independent simultaneous microphone and presentation sound
+from this Android source remains open.
+
+Video sinks use publication ids from the current approval. Provide up
+to nine cameras in priority order and up to two presentations. Sample
+`cameraBudgetChanged` once a second and, on a change, repeat `syncMedia`
+with the latest choices. Two consecutive impaired observations reduce
+the camera budget to one, then zero if the problem continues. Recovery
+adds one camera after five healthy samples. An incomplete report cannot
+restore traffic. Send returned camera selections to the approved operator
+in sequence. The control connection and enforcement on a real Android
+call still need integration. The JVM checks cover policy and generated
+layouts, including 68 slots at 32 devices. They measure no media capacity.
 
 For a scheduled refresh, the experimental controller must call
 `ForwardedRtpSlots.rotateLogin` on the serial call dispatcher immediately

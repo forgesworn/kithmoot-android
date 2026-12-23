@@ -91,6 +91,24 @@ class ForwardedRtpSlotsTest {
         assertNull(tick)
     }
 
+    @Test fun roleClaimsCannotPlayOrPublishBeforePeerVerification() {
+        login()
+        val slots = slots()
+        assertFailsWith<IllegalStateException> {
+            slots.syncMedia(emptyList(), microphoneOwner = true, monitorOwner = true)
+        }
+        assertFalse(decision.current())
+        assertNull(tick)
+    }
+
+    @Test fun leaseAloneCannotAuthoriseCapture() = kotlinx.coroutines.test.runTest {
+        login()
+        val slots = slots()
+        assertFailsWith<IllegalStateException> { slots.verifyRoute() }
+        assertFalse(decision.current())
+        assertNull(tick)
+    }
+
     @Test fun cannotRotateAnUnverifiedPeer() = kotlinx.coroutines.test.runTest {
         login()
         val slots = slots()

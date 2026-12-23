@@ -1,0 +1,140 @@
+package dev.forgesworn.kithmoot.media
+
+import dev.forgesworn.kithmoot.session.Roles
+
+/** Device and role come from the keeper-approved generation. A media id
+ * only identifies an already bound transceiver within this connection. */
+internal class ForwardedRtpLine(
+    val id: String, val mid: String, val device: String, val role: String, val send: Boolean,
+) {
+    val video = role == Roles.CAMERA || role == Roles.SCREEN
+}
+
+private class RtpDescriptionLine(val mid: String, val kind: String, val direction: String)
+
+private fun descriptionLines(sdp: String): List<RtpDescriptionLine> {
+    require(relayDescription(sdp))
+    val sections = mutableListOf(mutableListOf<String>())
+    for (line in sdp.lineSequence()) {
+        if (line.startsWith("m=")) {
+            require(sections.size <= 68)
+            sections.add(mutableListOf())
+        }
+        sections.last().add(line)
+    }
+    val directions = setOf("a=sendonly", "a=recvonly", "a=inactive", "a=sendrecv")
+    val session = sections.first()
+    require(session.none { it in directions || it.startsWith("a=mid:") })
+    val bundle = session.single { it.startsWith("a=group:BUNDLE ") }.trim().split(Regex("\\s+")).drop(1)
+    val lines = sections.drop(1).map { section ->
+        val media = section.first().split(' ', limit = 4)
+        require(media.size == 4 && media[1].toInt() in 1..65535 && media[2] == "UDP/TLS/RTP/SAVPF")
+        require(section.none { it.startsWith("a=group:") })
+        val mid = section.single { it.startsWith("a=mid:") }.substringAfter(':')
+        require(mid.isNotEmpty() && mid.length <= 64 && mid.none(Char::isWhitespace))
+        RtpDescriptionLine(mid, media[0].removePrefix("m="), section.single { it in directions }.removePrefix("a="))
+    }
+    require(bundle.size == bundle.toSet().size && bundle == lines.map { it.mid })
+    return lines
+}
+
+/** Reject reordered, missing, duplicate, extra or bidirectional slots
+ * before handing the operator's answer to native WebRTC. */
+internal fun forwardedRtpLayout(
+    approved: Map<String, Map<String, String>>, local: String, order: List<String>,
+    offer: String, answer: String,
+): List<ForwardedRtpLine> {
+    require(local in approved && approved.size in 2..32)
+    val tracks = buildMap {
+        for ((device, roles) in approved) for ((role, id) in roles) {
+            require(role in setOf(Roles.MIC, Roles.CAMERA, Roles.SCREEN, Roles.SCREEN_AUDIO))
+            require(put(id, device to role) == null)
+        }
+    }
+    require(order.size in 2..68 && order.size == tracks.size && order.toSet() == tracks.keys)
+    val offered = descriptionLines(offer)
+    val answered = descriptionLines(answer)
+    require(offered.size == order.size && answered.size == order.size)
+    return order.mapIndexed { i, id ->
+        val (device, role) = tracks.getValue(id)
+        val a = offered[i]
+        val b = answered[i]
+        val line = ForwardedRtpLine(id, a.mid, device, role, device == local)
+        require(a.mid == b.mid && a.kind == b.kind && a.kind == if (line.video) "video" else "audio")
+        require(a.direction == if (line.send) "sendonly" else "recvonly")
+        require(b.direction == if (line.send) "recvonly" else "sendonly")
+        line
+    }
+}
+
+/** Only a succeeded, unambiguous relay pair in both directions is evidence
+ * for this trial. The mesh also supports other policies and is unchanged. */
+internal fun forwardedRelayPair(stats: List<CallRouteStat>): SelectedLocal? {
+    val transports = stats.filter { it.type == "transport" && it.members["selectedCandidatePairId"] is String }
+    val selected = stats.filter { it.type == "candidate-pair" && it.members["selected"] == true }
+    val pair = if (transports.isEmpty()) selected.singleOrNull() ?: return null else {
+        val id = transports.singleOrNull()?.members?.get("selectedCandidatePairId") ?: return null
+        if (selected.any { it.id != id }) return null
+        stats.singleOrNull { it.id == id && it.type == "candidate-pair" } ?: return null
+    }
+    if (pair.members["state"] != "succeeded") return null
+    fun relay(side: String): CallRouteStat? {
+        val id = pair.members[side + "CandidateId"] as? String ?: return null
+        return stats.singleOrNull { it.type == "$side-candidate" && it.id == id }
+            ?.takeIf { it.members["candidateType"] == "relay" }
+    }
+    val local = relay("local") ?: return null
+    relay("remote") ?: return null
+    return SelectedLocal("relay", local.members["usernameFragment"] as? String)
+}
+
+/** Capture is owned separately by the local media controller. */
+internal class ForwardedSource<T : Any>(
+    val track: T, val role: String, val muted: Boolean = false,
+    val microphoneOn: Boolean = false, val microphoneMuted: Boolean = false,
+)
+
+internal class ForwardedMedia<T : Any, V : Any>(
+    val outgoing: Map<String, T>, val gains: Map<String, Double>, val video: Map<String, V>,
+)
+
+/** Callers pass only explicitly enabled captures and the current role
+ * claims. Gallery paging never changes speaker or presentation rights. */
+internal fun <T : Any, V : Any> forwardedMedia(
+    lines: List<ForwardedRtpLine>, ownDevices: Set<String>,
+    captures: List<ForwardedSource<T>>, microphoneOwner: Boolean, monitorOwner: Boolean,
+    shareSound: Boolean, gains: Map<String, Double>, video: Map<String, V>,
+): ForwardedMedia<T, V> {
+    val outgoing = lines.filter { it.send }.associateBy { it.role }
+    val incoming = lines.filterNot { it.send }.associateBy { it.id }
+    require(captures.distinctBy { it.role }.size == captures.size)
+    require(captures.distinctBy { it.track }.size == captures.size)
+    val shared = captures.any { it.role == Roles.SCREEN && !it.muted } && Roles.SCREEN in outgoing
+    val audio = captures.filter { it.role == Roles.MIC || it.role == Roles.SCREEN_AUDIO }
+    // LocalMedia currently uses one Android recording path. A mix must
+    // never follow a share, even when the microphone is presently muted.
+    require(audio.size <= 1)
+    val enabled = buildMap {
+        for (source in captures) {
+            val id = outgoing[source.role]?.id ?: continue
+            if (source.muted) continue
+            when (source.role) {
+                Roles.MIC -> if (!microphoneOwner || !source.microphoneOn || source.microphoneMuted) continue
+                Roles.SCREEN_AUDIO -> if (!shared || !shareSound || source.microphoneOn) continue
+            }
+            put(id, source.track)
+        }
+    }
+    val audible = buildMap {
+        for ((id, gain) in gains) {
+            val line = requireNotNull(incoming[id])
+            require(!line.video && gain in 0.0..1.0)
+            if (monitorOwner && line.device !in ownDevices && gain > 0) put(id, gain)
+        }
+    }
+    require(video.values.distinct().size == video.size)
+    require(video.keys.all { incoming[it]?.video == true })
+    require(video.keys.count { incoming.getValue(it).role == Roles.CAMERA } <= 9)
+    require(video.keys.count { incoming.getValue(it).role == Roles.SCREEN } <= 2)
+    return ForwardedMedia(enabled, audible, video.toMap())
+}

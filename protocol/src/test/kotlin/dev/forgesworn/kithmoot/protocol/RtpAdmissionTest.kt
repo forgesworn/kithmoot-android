@@ -62,6 +62,15 @@ class RtpAdmissionTest {
         assertNull(readRtpDecision(node, wrap.copy(content = wrap.content.dropLast(1)), secret, now))
     }
 
+    @Test fun siblingDevicesFollowTheSignedParticipantAcrossDifferentJoins() {
+        val sibling = plan.members[1].copy(participant = plan.members.first().participant)
+        val audience = plan.copy(members = listOf(plan.members.first(), sibling) + plan.members.drop(2))
+        val call = SignedRtpCall(node, local, { presence(audience) }, { now * 1000 })
+        val active = call.open(audience, issue(audience), audience.operator)
+        assertEquals(setOf(local, sibling.device), active.ownDevices)
+        call.close()
+    }
+
     @Test fun browserOperatorProofAuthenticatesOnlyThisOfferAnswerAndEndpoint() {
         val exchange = vector.getValue("exchange").jsonObject
         val offer = exchange.string("offer")
