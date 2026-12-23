@@ -326,11 +326,17 @@ class ForwardedRtpEmulatorTest {
             val decoded = (cameras + screens).associateWith { AtomicInteger() }
             val charts = screens.associateWith { Chart() }
             val width = screens.associateWith { AtomicInteger() }
-            val sinks = decoded.mapValues { (id, count) -> VideoSink { frame ->
-                count.incrementAndGet()
-                width[id]?.set(frame.rotatedWidth)
-                charts[id]?.observe(frame)
-            } }
+            val cleared = screens.associateWith { AtomicInteger() }
+            val sinks = decoded.mapValues { (id, count) ->
+                object : ForwardedPresentationSink {
+                    override fun onFrame(frame: VideoFrame) {
+                        count.incrementAndGet()
+                        width[id]?.set(frame.rotatedWidth)
+                        charts[id]?.observe(frame)
+                    }
+                    override fun clearPresentation() { cleared[id]?.incrementAndGet() }
+                }
+            }
             val localTracks = listOf(LocalTrack(audio, Roles.MIC, microphoneOn = true), LocalTrack(picture.track, Roles.CAMERA))
             var tick = 0
             suspend fun generate(n: Int) {
@@ -423,6 +429,51 @@ class ForwardedRtpEmulatorTest {
             val seen = decoded.mapValues { it.value.get() }
             generate(12)
             check(decoded.all { (id, n) -> n.get() > seen.getValue(id) })
+            // Only the presenter gets a stop command. Let the room watcher
+            // clear the surface and withdraw sound before any UI refresh.
+            fun roomRoles() = forwardedRtpAudio(session.identity.devicePubkey, presence,
+                approval.tracks, session.participants.value)
+            val original = roomRoles().presentations.getValue(screens.first())
+            check(cleared.values.all { it.get() == 0 })
+            check(exchange(JSONObject().put("observing", true).toString()).getBoolean("observe"))
+            val started = System.nanoTime()
+            val expected = sound.toSet() - sound[1]
+            withTimeout(4000) {
+                while (cleared.getValue(screens.first()).get() == 0 || slots.audioFeedback().counters.keys != expected) delay(20)
+            }
+            val detachMs = (System.nanoTime() - started) / 1_000_000
+            check(screens.first() !in roomRoles().presentations)
+            val baseline = screens.map { decoded.getValue(it).get() }
+            val prior = slots.frameCounts()
+            generate(8)
+            val continued = slots.frameCounts()
+            val frames = screens.mapIndexed { i, id -> decoded.getValue(id).get() - baseline[i] }
+            check(frames.first() == 0 && frames.last() > 0 && cleared.getValue(screens.last()).get() == 0)
+            check(expected.all { continued.getValue(it) > prior.getValue(it) })
+            val withdrawal = JSONObject().put("detachMs", detachMs).put("pictures", JSONArray(frames))
+                .put("sound", JSONArray(expected.map { continued.getValue(it) - prior.getValue(it) }))
+            val fresh = exchange(JSONObject().put("observed", withdrawal).toString()).getString("chart")
+            withTimeout(4000) {
+                while (roomRoles().audible != sound.toSet()) delay(20)
+            }
+            check(roomRoles().presentations.getValue(screens.first()) != original)
+            check(slots.audioFeedback().counters.keys == expected && decoded.getValue(screens.first()).get() == baseline.first())
+            charts.getValue(screens.first()).reset(fresh)
+            slots.syncRoomMedia(localTracks, gains = sound.associateWith { 0.5 }, video = sinks)
+            val initialFeedback = slots.audioFeedback().counters
+            val beforeReplace = screens.map { decoded.getValue(it).get() }
+            generate(18)
+            val recovered = slots.audioFeedback().counters
+            val signals = sound.map { id ->
+                val a = initialFeedback.getValue(id)
+                val b = recovered.getValue(id)
+                a.receiver == b.receiver && checkNotNull(b.energy) > checkNotNull(a.energy)
+            }
+            val replacement = JSONObject().put("cleared", JSONArray(screens.map { cleared.getValue(it).get() }))
+                .put("pictures", JSONArray(screens.mapIndexed { i, id -> decoded.getValue(id).get() - beforeReplace[i] }))
+                .put("charts", JSONArray(screens.map { charts.getValue(it).sample() }))
+                .put("signals", JSONArray(signals))
+            check(exchange(JSONObject().put("replacement", replacement).toString()).getBoolean("recorded"))
             // Withdraw the two claims in turn. The watcher must enforce
             // both changes with no UI sync and no withdrawal of the camera.
             check(slots.audioFeedback().counters.keys == sound.toSet())

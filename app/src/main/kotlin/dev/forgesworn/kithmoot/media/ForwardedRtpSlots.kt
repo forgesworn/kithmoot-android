@@ -7,6 +7,7 @@ import dev.forgesworn.kithmoot.protocol.ForwardedRtpGroup
 import dev.forgesworn.kithmoot.protocol.NodeRoomRecord
 import dev.forgesworn.kithmoot.protocol.NostrEvent
 import dev.forgesworn.kithmoot.session.RoomSession
+import dev.forgesworn.kithmoot.session.Roles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -55,13 +56,18 @@ internal class ForwardedRtpSlots(
     private var deadline: AutoCloseable? = null
     private var watcher: Job? = null
     private var watchedRoom: RoomSession? = null
-    private var followAudioRoles = false
-    private val references = admission.tracks.getValue(audience.local).mapValues { Entropy.bytes(16).toHex() }
+    private var followRoomRoles = false
+    private val references = admission.tracks.getValue(audience.local).mapValuesTo(mutableMapOf()) { Entropy.bytes(16).toHex() }
+    private var presentationVersion = 0L
     private var advertised: Set<String>? = null
 
     private fun updatePresence() {
-        val live = checkNotNull(media).sendingRoles()
-        if (live == advertised) return
+        val current = checkNotNull(media)
+        val live = current.sendingRoles()
+        if (presentationVersion != current.presentationVersion) {
+            references[Roles.SCREEN] = Entropy.bytes(16).toHex()
+            presentationVersion = current.presentationVersion
+        } else if (live == advertised) return
         checkNotNull(watchedRoom).setSignedRtpTracks(admission, forwardedRtpAdverts(references, live))
         advertised = live
     }
@@ -92,8 +98,8 @@ internal class ForwardedRtpSlots(
                 merge(changes, elapsed).collect {
                     if (!closed) runCatching {
                         recheck()
-                        if (followAudioRoles) {
-                            checkNotNull(media).restrictAudio(roomAudio())
+                        if (followRoomRoles) {
+                            checkNotNull(media).restrict(roomRoles())
                             updatePresence()
                         }
                     }.onFailure { close() }
@@ -285,7 +291,7 @@ internal class ForwardedRtpSlots(
         }
     }
 
-    private fun roomAudio(): ForwardedRtpAudio {
+    private fun roomRoles(): ForwardedRtpAudio {
         val room = checkNotNull(watchedRoom)
         val current = checkNotNull(room.signedRtpPresence())
         check(admission.admits(room.identity.devicePubkey, current))
@@ -299,10 +305,11 @@ internal class ForwardedRtpSlots(
         captures: List<LocalTrack>, shareSound: Boolean = false, gains: Map<String, Double> = emptyMap(),
         video: Map<String, VideoSink> = emptyMap(), camera: SpeechCamera = SpeechCamera(),
     ) = authorised {
-        val roles = roomAudio()
-        followAudioRoles = true
-        syncMedia(captures, roles.microphoneOwner, roles.monitorOwner, shareSound,
-            gains.filterKeys { it in roles.audible }, video, camera).also { updatePresence() }
+        val roles = roomRoles()
+        followRoomRoles = true
+        check(connection?.connectionState() == PeerConnection.PeerConnectionState.CONNECTED)
+        checkNotNull(media).apply(captures, roles.microphoneOwner, roles.monitorOwner, shareSound,
+            gains.filterKeys { it in roles.audible }, video, camera, roles).also { updatePresence() }
     }
 
     /** Run immediately on capture, claim, gallery and mute changes. Empty
@@ -315,6 +322,7 @@ internal class ForwardedRtpSlots(
         video: Map<String, VideoSink> = emptyMap(), camera: SpeechCamera = SpeechCamera(),
     ) = authorised {
         check(connection?.connectionState() == PeerConnection.PeerConnectionState.CONNECTED)
+        check(!followRoomRoles) // A watched room may never bypass its live role checks.
         checkNotNull(media).apply(captures, microphoneOwner, monitorOwner, shareSound, gains, video, camera)
     }
 

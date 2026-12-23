@@ -9,6 +9,12 @@ import org.webrtc.RtpTransceiver
 import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 
+/** Detaching a WebRTC sink leaves the previous picture on some surfaces.
+ * The renderer must also discard pending frames before blanking the tile. */
+internal interface ForwardedPresentationSink : VideoSink {
+    fun clearPresentation()
+}
+
 /** Serial call dispatcher only. Borrow local tracks. Own independent
  * references for displayed receivers, never a WebRTC transceiver wrapper. */
 internal class ForwardedRtpMedia(
@@ -20,6 +26,9 @@ internal class ForwardedRtpMedia(
 ) : AutoCloseable {
     private val publishing = mutableMapOf<String, MediaStreamTrack>()
     fun sendingRoles(): Set<String> = lines.filter { it.send && it.id in publishing }.map { it.role }.toSet()
+    var presentationVersion = 0L
+        private set
+    private var presentations = emptyMap<String, String>()
     private val displays = mutableMapOf<String, Display>()
     private val gallery = ForwardedRtpGallery()
     private val cameras = lines.filter { !it.send && it.role == Roles.CAMERA }.map { it.id }.toSet()
@@ -30,7 +39,9 @@ internal class ForwardedRtpMedia(
 
     private class Display(val track: RetainedVideoTrack, val sink: VideoSink) : AutoCloseable {
         override fun close() {
-            try { track.removeSink(sink) } finally { track.dispose() }
+            try { track.removeSink(sink) } finally {
+                try { track.dispose() } finally { (sink as? ForwardedPresentationSink)?.clearPresentation() }
+            }
         }
     }
 
@@ -59,6 +70,7 @@ internal class ForwardedRtpMedia(
     fun apply(
         captures: List<LocalTrack>, microphoneOwner: Boolean, monitorOwner: Boolean, shareSound: Boolean,
         gains: Map<String, Double>, video: Map<String, VideoSink>, camera: SpeechCamera,
+        room: ForwardedRtpAudio? = null,
     ): ForwardedCameraSelection? {
         check(!closed)
         val permitted = forwardedMedia(lines, ownDevices, captures.map {
@@ -67,8 +79,12 @@ internal class ForwardedRtpMedia(
         // Input order puts the pinned or current speaker first. Only
         // the approved cameras on this page can survive the reduction.
         val page = gallery.page(permitted.video.keys.filter { it in cameras })
+        if (room != null) {
+            restrict(room)
+            require(permitted.video.all { (id, sink) -> id in cameras || sink is ForwardedPresentationSink })
+        }
         val chosen = ForwardedMedia(permitted.outgoing, permitted.gains,
-            permitted.video.filterKeys { it !in cameras || it in page })
+            permitted.video.filterKeys { if (it in cameras) it in page else room == null || it in room.presentations })
         val live = peer.transceivers
         val byMid = live.associateBy { it.mid }
         check(live.size == lines.size && byMid.size == live.size)
@@ -121,6 +137,7 @@ internal class ForwardedRtpMedia(
                 if (publishing[line.id] !== track) {
                     check(slot.sender.setTrack(track, false))
                     publishing[line.id] = track
+                    if (line.role == Roles.SCREEN) presentationVersion++
                 }
                 allowPublication(line.id, line.role != Roles.CAMERA || !camera.paused)
                 if (line.role == Roles.CAMERA) {
@@ -151,19 +168,22 @@ internal class ForwardedRtpMedia(
             playing = true
         }
         audible = lines.filter { it.id in chosen.gains }.map { it.mid }.toSet()
+        presentations = room?.presentations.orEmpty()
         return gallery.selection(label, page)
     }
 
     /** A roster notification can withdraw an old role without waiting
      * for the UI. Only the next explicit capture and gain snapshot may
      * start a microphone or attach a newly eligible listener. */
-    fun restrictAudio(roles: ForwardedRtpAudio) {
+    fun restrict(roles: ForwardedRtpAudio) {
         check(!closed)
         val mic = lines.singleOrNull { it.send && it.role == Roles.MIC }
             ?.takeIf { !roles.microphoneOwner && it.id in publishing }
+        fun changed(id: String) = presentations[id] != roles.presentations[id]
         val removed = lines.filter { !it.send && !it.video && it.mid in audible &&
-            (!roles.monitorOwner || it.id !in roles.audible) }
-        if (mic == null && removed.isEmpty()) return
+            (!roles.monitorOwner || it.id !in roles.audible || changed(it.id)) }
+        val stopped = lines.filter { it.role == Roles.SCREEN && it.id in displays && changed(it.id) }
+        if (mic == null && removed.isEmpty() && stopped.isEmpty()) return
         if (mic != null) {
             allowPublication(mic.id, false)
             peer.setAudioRecording(false)
@@ -183,6 +203,10 @@ internal class ForwardedRtpMedia(
         }
         for (line in removed) (live.single { it.mid == line.mid }.receiver.track() as AudioTrack).requireEnabled(false)
         audible = remaining
+        for (line in stopped) {
+            (live.single { it.mid == line.mid }.receiver.track() as VideoTrack).setShouldReceive(false)
+            displays.remove(line.id)?.close()
+        }
     }
 
     fun feedback(nowMs: Long, stats: List<CallRouteStat>): ForwardedAudioFeedback {

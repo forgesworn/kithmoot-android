@@ -21,6 +21,9 @@ internal fun forwardedRtpAdverts(references: Map<String, String>, live: Set<Stri
 
 internal class ForwardedRtpAudio(
     val microphoneOwner: Boolean, val monitorOwner: Boolean, val audible: Set<String>,
+    // Keyed by the approved video and optional sound publications. Both
+    // follow the same presentation even when the listener hides the video.
+    val presentations: Map<String, String>,
 )
 
 /** Local narrowing only. Presence track IDs are unrelated to the private
@@ -35,18 +38,25 @@ internal fun forwardedRtpAudio(
     val owner = byAccount.getValue(mine)
     val monitor = owner.monitorDevice == local
     val audible = mutableSetOf<String>()
+    val presentations = mutableMapOf<String, String>()
     for ((device, member) in current.devices) {
         val person = byAccount.getValue(member.participant)
         val entry = person.devices.single { it.device == device }
         require(!person.agent && !entry.left && entry.participant == member.participant &&
             person.call?.id == current.call && entry.call?.id == current.call &&
             entry.sid == member.sid && entry.callJoin == member.join)
-        if (member.participant == mine || !monitor) continue
+        if (device == local) continue
         val tracks = approved.getValue(device)
-        fun live(role: String) = entry.tracks.singleOrNull { it.role == role }?.let { it.muted != true } == true
-        if (person.micDevice == device && live(Roles.MIC)) tracks[Roles.MIC]?.let { audible.add(it) }
-        if (Roles.SCREEN in tracks && live(Roles.SCREEN) && live(Roles.SCREEN_AUDIO))
-            tracks[Roles.SCREEN_AUDIO]?.let { audible.add(it) }
+        fun live(role: String) = entry.tracks.singleOrNull { it.role == role }
+            ?.takeIf { it.muted != true && it.trackId.isNotBlank() }?.trackId
+        val screen = live(Roles.SCREEN)?.takeIf { Roles.SCREEN in tracks }
+        if (screen != null) presentations[tracks.getValue(Roles.SCREEN)] = screen
+        if (member.participant == mine || !monitor) continue
+        if (person.micDevice == device && live(Roles.MIC) != null) tracks[Roles.MIC]?.let { audible.add(it) }
+        if (screen != null && live(Roles.SCREEN_AUDIO) != null) tracks[Roles.SCREEN_AUDIO]?.let {
+            audible.add(it)
+            presentations[it] = screen
+        }
     }
-    return ForwardedRtpAudio(owner.micDevice == local && Roles.MIC in approved.getValue(local), monitor, audible)
+    return ForwardedRtpAudio(owner.micDevice == local && Roles.MIC in approved.getValue(local), monitor, audible, presentations)
 }

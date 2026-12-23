@@ -61,6 +61,29 @@ class ForwardedRtpAudioTest {
         assertEquals(setOf("guest-computer"), read(rows, "self-phone").audible)
     }
 
+    @Test fun pictureSurvivesMonitorChangesAndSoundFollowsThePresentation() {
+        val rows = roster()
+        val phone = read(rows, "self-phone")
+        assertEquals(mapOf("self-computer-video" to "slides", "guest-computer-video" to "slides"), phone.presentations)
+        assertTrue(phone.audible.isEmpty())
+        val guest = setOf("guest-computer-video", "guest-computer-sound")
+        assertEquals(guest.associateWith { "slides" }, read(rows).presentations)
+        rows[3] = rows[3].copy(tracks = rows[3].tracks.filterNot { it.role == Roles.SCREEN } + TrackRef("new", Roles.SCREEN))
+        assertEquals(guest.associateWith { "new" }, read(rows).presentations)
+        rows[3] = rows[3].copy(tracks = rows[3].tracks.filterNot { it.role == Roles.SCREEN_AUDIO })
+        assertEquals(mapOf("guest-computer-video" to "new"), read(rows).presentations)
+    }
+
+    @Test fun ambiguousMutedOrEmptyScreenWithdrawsBothRoles() {
+        for (advert in listOf(listOf(TrackRef("", Roles.SCREEN)), listOf(TrackRef("one", Roles.SCREEN, true)),
+                listOf(TrackRef("one", Roles.SCREEN), TrackRef("two", Roles.SCREEN, true)), emptyList())) {
+            val rows = roster()
+            rows[3] = rows[3].copy(tracks = rows[3].tracks.filterNot { it.role == Roles.SCREEN } + advert)
+            assertTrue(read(rows).presentations.isEmpty())
+            assertEquals(setOf("guest-phone"), read(rows).audible)
+        }
+    }
+
     @Test fun noPlaybackFromAmbiguousOrReplacedDevice() {
         val rows = roster()
         rows[2] = rows[2].copy(tracks = rows[2].tracks + TrackRef("other", Roles.MIC, muted = true))
