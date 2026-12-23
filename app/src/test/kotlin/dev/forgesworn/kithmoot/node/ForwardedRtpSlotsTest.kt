@@ -4,9 +4,14 @@ import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.media.ForwardedRtpSlots
 import dev.forgesworn.kithmoot.media.NodeCallLease
 import dev.forgesworn.kithmoot.protocol.*
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 /** No native camera or PeerConnection needed for the admission boundary. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class ForwardedRtpSlotsTest {
     private val at = 1_900_000_000L
     private var wall = at
@@ -33,6 +38,43 @@ class ForwardedRtpSlotsTest {
     }
     private fun login() = lease.install(NodeTurnLogin(node.turnUrls,
         "${at + 120}:${"ab".repeat(12)}", "a".repeat(27) + "=", at + 120, at + 3600))
+
+    @Test fun roomChangeStopsTheGroupWithoutAnExplicitMediaOrStatsUpdate() = runTest {
+        login()
+        val signals = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        val owner = slots().watch(backgroundScope, signals)
+        runCurrent()
+        signals.emit(Unit)
+        runCurrent()
+        assertTrue(owner.isActive)
+        presence = presence!!.copy(devices = presence!!.devices - key(5))
+        signals.emit(Unit)
+        runCurrent()
+        assertTrue(owner.isCompleted)
+        assertNull(tick)
+        assertFalse(decision.current())
+    }
+
+    @Test fun aSilentPresenceExpiryDoesNotWaitForThePermitDeadline() = runTest {
+        login()
+        val owner = slots().watch(backgroundScope, MutableSharedFlow())
+        runCurrent()
+        presence = null
+        advanceTimeBy(1000)
+        runCurrent()
+        assertTrue(owner.isCompleted)
+        assertNull(tick)
+        assertFalse(decision.current())
+    }
+
+    @Test fun cancellingRoomObservationAlsoRetiresTheGroup() = runTest {
+        login()
+        val owner = slots().watch(backgroundScope, MutableSharedFlow())
+        owner.cancel()
+        runCurrent()
+        assertNull(tick)
+        assertFalse(decision.current())
+    }
 
     @Test fun accessExpiryClosesTheGroupEvenAfterTheKeeperRenews() {
         login()

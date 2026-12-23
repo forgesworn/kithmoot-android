@@ -95,14 +95,25 @@ def main():
                 installed.append(expected)
             adb("shell", "pm", "grant", package, "android.permission.RECORD_AUDIO")
             granted = True
+            # Compare network state on cold starts without recording addresses.
+            def network_status():
+                route = adb("shell", "ip -4 route get 10.0.2.2")
+                state = adb("shell", "dumpsys", "connectivity")
+                return {"wifiRoute": "dev wlan" in route, "mobileRoute": "dev rmnet" in route,
+                        "activeNetwork": "Active default network: none" not in state and
+                                         "Active default network:" in state,
+                        "validated": "VALIDATED" in state}
+            print("Initial network", network_status(), flush=True)
             try:
                 run("node", runner, cwd=web, env=env, timeout=170)
             except subprocess.CalledProcessError:
                 # Count categories only. Never echo native logs, SDP or addresses.
-                output = adb("logcat", "-d", "-t", "2000", "-s", "libjingle", "org.webrtc.Logging")
+                print("Final network", network_status(), flush=True)
+                output = adb("logcat", "-d", "-s", "libjingle", "org.webrtc.Logging", "WebRTC")
                 print("WebRTC log indicators", {kind: output.lower().count(kind) for kind in
                       ("allocate error", "unreachable", "stun timeout", "failed to create", "permission denied",
-                       "network is down", "network changed", "turnport", "failed to send")}, flush=True)
+                       "network is down", "network changed", "turnport", "failed to send", "networkmonitor",
+                       "network available", "network lost", "no networks", "no route", "allocation failed")}, flush=True)
                 raise
         finally:
             try:

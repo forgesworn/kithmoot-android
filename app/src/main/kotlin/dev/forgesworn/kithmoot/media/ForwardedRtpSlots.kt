@@ -4,6 +4,18 @@ import dev.forgesworn.kithmoot.protocol.SignedRtpCall
 import dev.forgesworn.kithmoot.protocol.ForwardedRtpGroup
 import dev.forgesworn.kithmoot.protocol.NodeRoomRecord
 import dev.forgesworn.kithmoot.protocol.NostrEvent
+import dev.forgesworn.kithmoot.session.RoomSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.webrtc.CryptoOptions
 import org.webrtc.MediaStreamTrack
@@ -39,11 +51,37 @@ internal class ForwardedRtpSlots(
     private val audience = admission.audience
     private val group = ForwardedRtpGroup(audience, admission.tracks, ::install)
     private var deadline: AutoCloseable? = null
+    private var watcher: Job? = null
 
     init {
         require(admission.nodeId == node.event.id)
         admission.onRetire(::close)
         recheck()
+    }
+
+    /** Attach on the serial call scope before exchanging grants. Room
+     * changes wake the owner even when no UI or stats sampler is running.
+     * The clock also catches access and presence ageing without an event.
+     * A route owner must close immediately on losing operator control. */
+    fun watchRoom(scope: CoroutineScope, room: RoomSession): Job = authorised {
+        require(room.nodeRoom?.event?.id == node.event.id && room.identity.devicePubkey == audience.local)
+        watch(scope, merge(room.mediaRoster.map { Unit }, room.participants.map { Unit },
+            room.epochState.map { Unit }, room.movedOn.map { Unit }, room.credentialExpiry.map { Unit }))
+    }
+
+    internal fun watch(scope: CoroutineScope, changes: Flow<Unit>): Job {
+        check(scope.isActive && !closed && watcher == null)
+        recheck()
+        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val elapsed = flow { while (true) { delay(1000L); emit(Unit) } }
+                merge(changes, elapsed).collect {
+                    if (!closed) runCatching { recheck() }.onFailure { close() }
+                }
+            } finally { close() }
+        }
+        watcher = job
+        return job
     }
 
     /** Call immediately on a room, access, route or roster notification.
@@ -269,6 +307,8 @@ internal class ForwardedRtpSlots(
     override fun close() {
         if (closed) return
         closed = true
+        watcher?.cancel()
+        watcher = null
         rotating = null
         val peer = connection
         connection = null

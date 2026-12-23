@@ -209,6 +209,7 @@ class ForwardedRtpEmulatorTest {
                 sources.put(list)
                 approved
             }
+            val watchers = slots.mapIndexed { i, slot -> slot.watchRoom(this, rooms.sessions[i]) }
             val encrypted = slots.mapIndexed { i, slot -> slot.publish(keys[i]) }
             rooms.grants(encrypted, slots)
             val observers = slots.map { Connection() }
@@ -337,13 +338,15 @@ class ForwardedRtpEmulatorTest {
                 }
                 phases.put(result)
             }
+            val leaving = SystemClock.elapsedRealtime()
             rooms.depart()
+            withTimeout(2500L) { watchers.joinAll() }
+            val retiredMs = SystemClock.elapsedRealtime() - leaving
             for (slot in slots) {
-                check(runCatching { slot.recheck() }.isFailure)
                 check(runCatching { slot.syncMedia(emptyList(), false, false) }.isFailure)
             }
             check(active.none { it.current() })
-            check(exchange(JSONObject().put("retired", slots.size).put("phases", phases.length()).toString())
+            check(exchange(JSONObject().put("retired", slots.size).put("retiredMs", retiredMs).put("phases", phases.length()).toString())
                 .getBoolean("complete"))
         } finally {
             slots.forEach { it.close() }
