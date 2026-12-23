@@ -245,7 +245,8 @@ class ForwardedRtpEmulatorTest {
         val calls = rooms.sessions.single().signedRtpCall()
         try {
             val remain = config.optBoolean("remain")
-            val previous = mixedGroup(factory, config, exchange, at, node, rooms, calls, first, remain)
+            val retiredScreens = mutableSetOf<String>()
+            val previous = mixedGroup(factory, config, exchange, at, node, rooms, calls, first, remain, retiredScreens)
             if (remain) {
                 val active = checkNotNull(previous)
                 val current = rooms.afterRemoval()
@@ -253,7 +254,7 @@ class ForwardedRtpEmulatorTest {
                 check(!active.current() && active.binding.isNotEmpty())
                 val recovery = rooms.sessions.single().resumeSignedRtp(active) { setOf(Roles.MIC, Roles.CAMERA) }
                 try {
-                    check(mixedGroup(factory, config, exchange, at, node, rooms, calls, current, false, recovery) == null)
+                    check(mixedGroup(factory, config, exchange, at, node, rooms, calls, current, false, retiredScreens, recovery) == null)
                 } finally { recovery.close() }
             } else check(previous == null)
         } finally { calls.close() }
@@ -262,7 +263,7 @@ class ForwardedRtpEmulatorTest {
     private suspend fun CoroutineScope.mixedGroup(
         factory: PeerConnectionFactory, config: JSONObject, exchange: (String) -> JSONObject,
         at: Long, node: NodeRoomRecord, rooms: RtpProbeRooms, calls: SignedRtpCall, presence: RtpPresence,
-        beforeRemoval: Boolean, recovery: RtpRemoval? = null,
+        beforeRemoval: Boolean, retiredScreens: MutableSet<String>, recovery: RtpRemoval? = null,
     ): SignedRtpCall.Active? {
         val key = rooms.keys.single()
         val me = Schnorr.publicKeyHex(key)
@@ -347,13 +348,23 @@ class ForwardedRtpEmulatorTest {
             val cameras = remote.map { it.tracks.getValue(Roles.CAMERA) }
             val screens = remote.mapNotNull { it.tracks[Roles.SCREEN] }
             val sound = remote.flatMap { listOfNotNull(it.tracks.getValue(Roles.MIC), it.tracks[Roles.SCREEN_AUDIO]) }
-            // Both presenters start with muted declarations. Apply local
-            // gains only after all four real native senders are advertised.
+            // The same joins can still have adverts from the retired
+            // presentation. Require fresh references for both new shares.
             val session = rooms.sessions.single()
-            withTimeout(6000) {
-                while (forwardedRtpAudio(session.identity.devicePubkey, presence,
-                    approval.tracks, session.participants.value).audible != sound.toSet()) delay(25)
+            fun roomRoles() = forwardedRtpAudio(session.identity.devicePubkey, presence,
+                approval.tracks, session.participants.value)
+            var sawRetired = false
+            val startedWith = withTimeout(6000) {
+                var roles = roomRoles()
+                while (roles.audible != sound.toSet() || roles.presentations.values.any { it in retiredScreens }) {
+                    if (roles.presentations.values.any { it in retiredScreens }) sawRetired = true
+                    delay(25)
+                    roles = roomRoles()
+                }
+                screens.map(roles.presentations::getValue)
             }
+            check(startedWith.distinct().size == 2)
+            if (beforeRemoval) retiredScreens.addAll(startedWith)
             val decoded = (cameras + screens).associateWith { AtomicInteger() }
             val charts = screens.associateWith { Chart() }
             val width = screens.associateWith { AtomicInteger() }
@@ -427,6 +438,10 @@ class ForwardedRtpEmulatorTest {
                     .put("decodedVideo", JSONArray((cameras + screens).map(frames::getValue)))
                     .put("charts", JSONArray(screens.map { charts.getValue(it).sample() }))
                     .put("screenWidths", JSONArray(screens.map { width.getValue(it).get() }))
+                    .put("sawRetired", sawRetired)
+                    .put("initialScreenFrames", JSONArray(screens.map(initial::getValue)))
+                    .put("screenClears", JSONArray(screens.map { cleared.getValue(it).get() }))
+                    .put("sameScreens", screens.map { roomRoles().presentations[it] } == startedWith)
                     .put("outAudio", delta.getValue(mic)).put("outVideo", delta.getValue(camera))
                 check(exchange(JSONObject().put("sample", result).toString()).getBoolean("recorded"))
                 check(sound.all { delta.getValue(it) > 0 } && page.keys.all { frames.getValue(it) > 0 })
@@ -485,8 +500,6 @@ class ForwardedRtpEmulatorTest {
             check(decoded.all { (id, n) -> n.get() > seen.getValue(id) })
             // Only the presenter gets a stop command. Let the room watcher
             // clear the surface and withdraw sound before any UI refresh.
-            fun roomRoles() = forwardedRtpAudio(session.identity.devicePubkey, presence,
-                approval.tracks, session.participants.value)
             val original = roomRoles().presentations.getValue(screens.first())
             check(cleared.values.all { it.get() == 0 })
             check(exchange(JSONObject().put("observing", true).toString()).getBoolean("observe"))
