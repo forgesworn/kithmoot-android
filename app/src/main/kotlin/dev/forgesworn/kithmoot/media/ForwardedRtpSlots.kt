@@ -1,5 +1,7 @@
 package dev.forgesworn.kithmoot.media
 
+import dev.forgesworn.kithmoot.crypto.Entropy
+import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.protocol.SignedRtpCall
 import dev.forgesworn.kithmoot.protocol.ForwardedRtpGroup
 import dev.forgesworn.kithmoot.protocol.NodeRoomRecord
@@ -54,6 +56,15 @@ internal class ForwardedRtpSlots(
     private var watcher: Job? = null
     private var watchedRoom: RoomSession? = null
     private var followAudioRoles = false
+    private val references = admission.tracks.getValue(audience.local).mapValues { Entropy.bytes(16).toHex() }
+    private var advertised: Set<String>? = null
+
+    private fun updatePresence() {
+        val live = checkNotNull(media).sendingRoles()
+        if (live == advertised) return
+        checkNotNull(watchedRoom).setSignedRtpTracks(admission, forwardedRtpAdverts(references, live))
+        advertised = live
+    }
 
     init {
         require(admission.nodeId == node.event.id)
@@ -81,7 +92,10 @@ internal class ForwardedRtpSlots(
                 merge(changes, elapsed).collect {
                     if (!closed) runCatching {
                         recheck()
-                        if (followAudioRoles) checkNotNull(media).restrictAudio(roomAudio())
+                        if (followAudioRoles) {
+                            checkNotNull(media).restrictAudio(roomAudio())
+                            updatePresence()
+                        }
                     }.onFailure { close() }
                 }
             } finally { close() }
@@ -288,7 +302,7 @@ internal class ForwardedRtpSlots(
         val roles = roomAudio()
         followAudioRoles = true
         syncMedia(captures, roles.microphoneOwner, roles.monitorOwner, shareSound,
-            gains.filterKeys { it in roles.audible }, video, camera)
+            gains.filterKeys { it in roles.audible }, video, camera).also { updatePresence() }
     }
 
     /** Run immediately on capture, claim, gallery and mute changes. Empty
@@ -369,6 +383,7 @@ internal class ForwardedRtpSlots(
         closed = true
         watcher?.cancel()
         watcher = null
+        val room = watchedRoom
         watchedRoom = null
         rotating = null
         val peer = connection
@@ -381,7 +396,7 @@ internal class ForwardedRtpSlots(
                 try { group.close() } finally { media?.close() }
             } finally {
                 media = null
-                peer?.dispose()
+                try { peer?.dispose() } finally { room?.clearSignedRtpTracks(admission) }
             }
         }
     }

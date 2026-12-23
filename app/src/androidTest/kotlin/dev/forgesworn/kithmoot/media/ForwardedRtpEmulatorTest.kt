@@ -316,6 +316,13 @@ class ForwardedRtpEmulatorTest {
             val cameras = remote.map { it.tracks.getValue(Roles.CAMERA) }
             val screens = remote.map { it.tracks.getValue(Roles.SCREEN) }
             val sound = remote.flatMap { listOf(it.tracks.getValue(Roles.MIC), it.tracks.getValue(Roles.SCREEN_AUDIO)) }
+            // Both presenters start with muted declarations. Apply local
+            // gains only after all four real native senders are advertised.
+            val session = rooms.sessions.single()
+            withTimeout(6000) {
+                while (forwardedRtpAudio(session.identity.devicePubkey, presence,
+                    approval.tracks, session.participants.value).audible != sound.toSet()) delay(25)
+            }
             val decoded = (cameras + screens).associateWith { AtomicInteger() }
             val charts = screens.associateWith { Chart() }
             val width = screens.associateWith { AtomicInteger() }
@@ -418,7 +425,6 @@ class ForwardedRtpEmulatorTest {
             check(decoded.all { (id, n) -> n.get() > seen.getValue(id) })
             // Withdraw the two claims in turn. The watcher must enforce
             // both changes with no UI sync and no withdrawal of the camera.
-            val session = rooms.sessions.single()
             check(slots.audioFeedback().counters.keys == sound.toSet())
             session.release(Roles.MONITOR)
             withTimeout(2500) {

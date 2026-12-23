@@ -19,6 +19,7 @@ internal class ForwardedRtpMedia(
     private val allowPublication: (String, Boolean) -> Unit,
 ) : AutoCloseable {
     private val publishing = mutableMapOf<String, MediaStreamTrack>()
+    fun sendingRoles(): Set<String> = lines.filter { it.send && it.id in publishing }.map { it.role }.toSet()
     private val displays = mutableMapOf<String, Display>()
     private val gallery = ForwardedRtpGallery()
     private val cameras = lines.filter { !it.send && it.role == Roles.CAMERA }.map { it.id }.toSet()

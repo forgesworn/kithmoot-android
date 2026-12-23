@@ -29,6 +29,17 @@ class ForwardedRtpAudioTest {
     private fun read(rows: List<RosterEntry>, local: String = "self-computer") =
         forwardedRtpAudio(local, current, approved, groupByParticipant(rows))
 
+    @Test fun roomTracksFollowActualCaptureAndKeepOnlyTheMutedMicrophoneOnStop() {
+        val refs = mapOf(Roles.MIC to "voice", Roles.CAMERA to "face", Roles.SCREEN to "slides", Roles.SCREEN_AUDIO to "music")
+        assertEquals(refs.map { (role, id) -> TrackRef(id, role) }, forwardedRtpAdverts(refs, refs.keys))
+        val muted = TrackRef("voice", Roles.MIC, true)
+        assertEquals(listOf(muted, TrackRef("face", Roles.CAMERA)), forwardedRtpAdverts(refs, setOf(Roles.CAMERA)))
+        assertEquals(listOf(muted), forwardedRtpAdverts(refs, emptySet()))
+        assertEquals(listOf(muted, TrackRef("slides", Roles.SCREEN)), forwardedRtpAdverts(refs, setOf(Roles.SCREEN)))
+        assertFails { forwardedRtpAdverts(refs, setOf(Roles.SCREEN_AUDIO)) }
+        assertFails { forwardedRtpAdverts(emptyMap(), setOf(Roles.MIC)) }
+    }
+
     @Test fun separateOwnershipAndRemoteHandover() {
         val rows = roster()
         val phone = read(rows, "self-phone")

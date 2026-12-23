@@ -719,6 +719,7 @@ class RoomSession(
     @Volatile private var transportBlocked = false
 
     private var tracks: List<TrackRef> = emptyList()
+    private var rtpTrackOwner: SignedRtpCall.Active? = null
     private var claims: Map<String, Long> = emptyMap()
 
     /**
@@ -1342,6 +1343,7 @@ class RoomSession(
             publicationAllowed = false
             clearOutgoingLiveRecordingLocked()
             tracks = emptyList()
+            rtpTrackOwner = null
             claims = emptyMap()
             // A farewell is never on a call. Leaving the room is leaving
             // everything in it. The last device off a call rings it closed,
@@ -1752,7 +1754,13 @@ class RoomSession(
         val bells = lock.withStateLock {
             val previous = call
             val next = membership?.let { CallMembership(it.id.lowercase(), it.since) }
-            if (next?.id != previous?.id) callJoin = next?.let { Entropy.bytes(16).toHex() }
+            if (next?.id != previous?.id) {
+                callJoin = next?.let { Entropy.bytes(16).toHex() }
+                if (rtpTrackOwner != null) {
+                    tracks = emptyList()
+                    rtpTrackOwner = null
+                }
+            }
             call = next
             if (next?.id != previous?.id) {
                 _ringDeclines.value = emptyMap()
@@ -1770,6 +1778,36 @@ class RoomSession(
      * admission view. A signed call plan cannot manufacture either one. */
     internal fun signedRtpCall(): SignedRtpCall =
         SignedRtpCall(checkNotNull(nodeRoom), identity.devicePubkey, ::signedRtpPresence)
+
+    /** Only an exclusive, currently admitted sender can own these adverts.
+     * Check the roster again under the lock without calling media code there.
+     * A retired owner must never clear the next call's tracks. */
+    internal fun setSignedRtpTracks(owner: SignedRtpCall.Active, next: List<TrackRef>) {
+        val expected = checkNotNull(signedRtpPresence())
+        check(owner.nodeId == nodeRoom?.event?.id && owner.admits(identity.devicePubkey, expected))
+        val approved = owner.tracks.getValue(identity.devicePubkey)
+        check(next.map { it.role }.distinct().size == next.size)
+        check(next.all { it.role in approved && it.trackId !in approved.values })
+        lock.withStateLock {
+            check(signedRtpPresence() == expected)
+            check(rtpTrackOwner === owner || (rtpTrackOwner == null && tracks.isEmpty()))
+            rtpTrackOwner = owner
+            tracks = next.toList()
+            refreshRecordingCaptureStateLocked()
+        }
+        announceIfPublishing()
+    }
+
+    internal fun clearSignedRtpTracks(owner: SignedRtpCall.Active) {
+        val changed = lock.withStateLock {
+            if (rtpTrackOwner !== owner) return@withStateLock false
+            rtpTrackOwner = null
+            tracks = emptyList()
+            refreshRecordingCaptureStateLocked()
+            true
+        }
+        if (changed) announceIfPublishing()
+    }
 
     /** Share one authenticated view between keeper requests and ongoing
      * membership checks. No caller supplies a session or join identifier. */
@@ -1984,7 +2022,11 @@ class RoomSession(
      * announcement (`applyEpoch`) and every heartbeat after it carry it.
      */
     fun setTracks(tracks: List<TrackRef>) {
-        lock.withStateLock { this.tracks = tracks; refreshRecordingCaptureStateLocked() }
+        lock.withStateLock {
+            check(rtpTrackOwner == null)
+            this.tracks = tracks
+            refreshRecordingCaptureStateLocked()
+        }
         announceIfPublishing()
     }
 

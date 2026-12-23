@@ -1,8 +1,23 @@
 package dev.forgesworn.kithmoot.media
 
 import dev.forgesworn.kithmoot.protocol.RtpPresence
+import dev.forgesworn.kithmoot.protocol.TrackRef
 import dev.forgesworn.kithmoot.session.Participant
 import dev.forgesworn.kithmoot.session.Roles
+
+/** Stable room references are independent of the signed publication IDs.
+ * Withdraw both presentation adverts on stop. Retain a muted microphone. */
+internal fun forwardedRtpAdverts(references: Map<String, String>, live: Set<String>): List<TrackRef> {
+    require(references.keys.containsAll(live))
+    require(Roles.SCREEN_AUDIO !in live || Roles.SCREEN in live)
+    return references.mapNotNull { (role, id) ->
+        when {
+            role in live -> TrackRef(id, role)
+            role == Roles.MIC -> TrackRef(id, role, true)
+            else -> null
+        }
+    }
+}
 
 internal class ForwardedRtpAudio(
     val microphoneOwner: Boolean, val monitorOwner: Boolean, val audible: Set<String>,
