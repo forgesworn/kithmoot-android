@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Boot a fresh, silent, disposable AVD and run the signed RTP probe once."""
+import json
+import os
+import platform
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+
+
+def run(*args, timeout=60, **options):
+    return subprocess.run(args, check=True, timeout=timeout, text=True, **options)
+
+
+def free_port():
+    for number in range(5560, 5682, 2):
+        try:
+            with socket.socket() as first, socket.socket() as second:
+                first.bind(("127.0.0.1", number))
+                second.bind(("127.0.0.1", number + 1))
+                return number
+        except OSError:
+            continue
+    raise RuntimeError("No disposable emulator port")
+
+
+def main():
+    home = Path(os.environ["ANDROID_HOME"])
+    web = Path(sys.argv[1]).resolve(strict=True)
+    relay = Path(os.environ["E2E_SPRY_RELAY_BINARY"]).resolve(strict=True)
+    runner = web / "test/rtp-android.mjs"
+    if not runner.is_file() or not (web / "dist/src/realtime/rtp-admission.js").is_file():
+        raise RuntimeError("Build the matching web library and supply its repository root")
+    outputs = Path(__file__).resolve().parents[1] / "app/build/outputs/apk"
+    apks = [outputs / "debug/app-debug.apk", outputs / "androidTest/debug/app-debug-androidTest.apk"]
+    if not all(p.is_file() for p in apks):
+        raise RuntimeError("Build both debug probe APKs first")
+    abi = "arm64-v8a" if platform.machine() in ("arm64", "aarch64") else "x86_64"
+    image = "system-images;android-35;google_apis;" + abi
+    if not home.joinpath(*image.split(";")).is_dir():
+        raise RuntimeError("Missing local disposable emulator image")
+    name = "rtp-probe-" + secrets.token_hex(5)
+    port = free_port()
+    serial = "emulator-" + str(port)
+    package = "dev.forgesworn.kithmoot.callprobe"
+    for apk, expected in zip(apks, [package, package + ".test"]):
+        if json.loads((apk.parent / "output-metadata.json").read_text())["applicationId"] != expected:
+            raise RuntimeError("Expected the callProbe build")
+    # A separate directory keeps the local user's AVDs and snapshots intact.
+    with tempfile.TemporaryDirectory(prefix="kithmoot-rtp-") as directory:
+        env = dict(os.environ, ANDROID_AVD_HOME=directory, ANDROID_SERIAL=serial,
+                   E2E_SPRY_RELAY_BINARY=str(relay), PATH=str(home / "platform-tools") + os.pathsep + os.environ["PATH"])
+        def adb(*args, timeout=45):
+            return run("adb", "-s", serial, *args, env=env, timeout=timeout, stdout=subprocess.PIPE).stdout.strip()
+
+        # Reuse only the SDK's system image. The emulator creates blank
+        # writable storage inside the temporary directory, with no snapshots.
+        avd = Path(directory) / (name + ".avd")
+        avd.mkdir()
+        (avd.parent / (name + ".ini")).write_text(f"avd.ini.encoding=UTF-8\npath={avd}\ntarget=android-35\n")
+        arch = "arm64" if abi == "arm64-v8a" else "x86_64"
+        (avd / "config.ini").write_text(
+            f"AvdId={name}\navd.ini.displayname={name}\navd.ini.encoding=UTF-8\n"
+            f"abi.type={abi}\nhw.cpu.arch={arch}\nhw.cpu.ncore=4\nhw.ramSize=2560\n"
+            f"image.sysdir.1=system-images/android-35/google_apis/{abi}/\n"
+            "tag.id=google_apis\ntag.ids=google_apis\ntarget=android-35\nPlayStore.enabled=false\n"
+            "disk.dataPartition.size=4G\nhw.lcd.width=720\nhw.lcd.height=1280\nhw.lcd.density=320\n"
+            "hw.camera.front=none\nhw.camera.back=none\nhw.audioInput=yes\nhw.sdCard=no\n")
+        emulator = None
+        verified = False
+        installed = []
+        granted = False
+        try:
+            emulator = subprocess.Popen([home / "emulator/emulator", "-avd", name, "-port", str(port),
+                                         "-no-snapshot", "-no-window", "-no-boot-anim", "-no-audio",
+                                         "-no-metrics", "-gpu", "swiftshader_indirect", "-memory", "2560"],
+                                        env=env, stdout=subprocess.DEVNULL)
+            adb("wait-for-device", timeout=80)
+            if (emulator.poll() is not None or adb("shell", "getprop", "ro.kernel.qemu") != "1"
+                    or adb("emu", "avd", "name").splitlines()[0] != name):
+                raise RuntimeError("Refusing any other device")
+            verified = True
+            adb("shell", 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done', timeout=120)
+            # On a cold boot sys.boot_completed can precede the virtual NIC.
+            adb("shell", 'until ip -4 route get 10.0.2.2 2>/dev/null | grep -q "src 10.0.2."; do sleep 1; done', timeout=40)
+            print("Booted isolated", abi, "API", adb("shell", "getprop", "ro.build.version.sdk"), flush=True)
+            for path, expected in zip(apks, [package, package + ".test"]):
+                if "Success" not in adb("install", "-t", str(path), timeout=90):
+                    raise RuntimeError("Probe installation failed")
+                if not adb("shell", "pm", "path", expected).startswith("package:"):
+                    raise RuntimeError("Expected a callProbe APK")
+                installed.append(expected)
+            adb("shell", "pm", "grant", package, "android.permission.RECORD_AUDIO")
+            granted = True
+            try:
+                run("node", runner, cwd=web, env=env, timeout=170)
+            except subprocess.CalledProcessError:
+                # Count categories only. Never echo native logs, SDP or addresses.
+                output = adb("logcat", "-d", "-t", "2000", "-s", "libjingle", "org.webrtc.Logging")
+                print("WebRTC log indicators", {kind: output.lower().count(kind) for kind in
+                      ("allocate error", "unreachable", "stun timeout", "failed to create", "permission denied",
+                       "network is down", "network changed", "turnport", "failed to send")}, flush=True)
+                raise
+        finally:
+            try:
+                if verified and emulator.poll() is None:
+                    if granted:
+                        adb("shell", "pm", "revoke", package, "android.permission.RECORD_AUDIO")
+                    for item in reversed(installed):
+                        adb("uninstall", item)
+            finally:
+                if emulator and emulator.poll() is None:
+                    try:
+                        if verified:
+                            adb("emu", "kill", timeout=10)
+                        else:
+                            emulator.terminate()
+                        emulator.wait(timeout=20)
+                    finally:
+                        if emulator.poll() is None:
+                            emulator.kill()
+                            emulator.wait(timeout=10)
+    print("Removed disposable AVD", flush=True)
+
+
+if __name__ == "__main__":
+    main()

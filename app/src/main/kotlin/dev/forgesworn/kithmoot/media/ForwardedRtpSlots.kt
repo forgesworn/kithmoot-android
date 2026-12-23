@@ -9,6 +9,7 @@ import org.webrtc.CryptoOptions
 import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpParameters
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
@@ -108,7 +109,7 @@ internal class ForwardedRtpSlots(
     }
 
     private fun configuration(servers: List<PeerConnection.IceServer>) =
-        PeerConnection.RTCConfiguration(servers).apply {
+        PeerConnection.RTCConfiguration(forwardedRtpServers(servers)).apply {
             cryptoOptions = CryptoOptions.builder().setRequireFrameEncryption(true).createCryptoOptions()
             iceTransportsType = PeerConnection.IceTransportsType.RELAY
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -135,8 +136,12 @@ internal class ForwardedRtpSlots(
                 val kind = if (slot.video) MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO else MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO
                 val direction = if (slot.send) RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
                     else RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+                // Native audio can emit packets for an unbound sender when
+                // another sender starts the shared recorder. No encoding is
+                // authorised by reserving a transceiver or receiving a grant.
+                val encodings = if (slot.send) listOf(RtpParameters.Encoding(null, false, null)) else emptyList()
                 val transceiver = checkNotNull(peer.addTransceiver(kind,
-                    RtpTransceiver.RtpTransceiverInit(direction, emptyList())))
+                    RtpTransceiver.RtpTransceiverInit(direction, emptyList(), encodings)))
                 check(transceiver.mediaType == kind && transceiver.direction == direction)
                 check(transceiver.setCodecPreferences(codecs.forVideo(slot.video)).isSuccess)
                 if (slot.send) transceiver.sender.setFrameEncryptor { slot.handle }
@@ -206,6 +211,13 @@ internal class ForwardedRtpSlots(
     ) = authorised {
         check(connection?.connectionState() == PeerConnection.PeerConnectionState.CONNECTED)
         checkNotNull(media).apply(captures, microphoneOwner, monitorOwner, shareSound, gains, video, camera)
+    }
+
+    /** Signed frame counters for the current generation only. No media or
+     * key material leaves the native transform. */
+    fun frameCounts(): Map<String, Long> = authorised {
+        check(media != null)
+        active.mapValues { (_, slot) -> FleetwingNative.count(slot.handle, slot.send) }
     }
 
     /** Sample once per second. On a change reapply the latest local choices

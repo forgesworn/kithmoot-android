@@ -284,6 +284,10 @@ android {
         }
     }
 
+    // Only the separate debug probe can resolve the reserved test hostname
+    // to the emulator host. Release and ordinary debug use the signed URL.
+    sourceSets.getByName("debug").java.srcDir(if (callProbe) "src/callProbe/rtp" else "src/standard/rtp")
+    sourceSets.getByName("release").java.srcDir("src/standard/rtp")
     if (callProbe) sourceSets.getByName("androidTest").manifest.srcFile("src/callProbe/AndroidManifest.xml")
     sourceSets.getByName("androidTest").assets.srcDir("../protocol/src/test/resources")
     sourceSets.getByName("androidTest").assets.srcDir("src/test/resources/attachments")

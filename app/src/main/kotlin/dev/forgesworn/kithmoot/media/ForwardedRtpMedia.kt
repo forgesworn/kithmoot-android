@@ -4,6 +4,7 @@ import dev.forgesworn.kithmoot.session.Roles
 import org.webrtc.AudioTrack
 import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
+import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
 import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
@@ -28,6 +29,26 @@ internal class ForwardedRtpMedia(
     private class Display(val track: RetainedVideoTrack, val sink: VideoSink) : AutoCloseable {
         override fun close() {
             try { track.removeSink(sink) } finally { track.dispose() }
+        }
+    }
+
+    // Native setEnabled can return false for a no-op. Check the actual
+    // state after a change, including when withdrawing playout permission.
+    private fun AudioTrack.requireEnabled(wanted: Boolean) {
+        if (enabled() != wanted) setEnabled(wanted)
+        check(enabled() == wanted)
+        if (wanted) check(state() == MediaStreamTrack.State.LIVE)
+    }
+
+    /** A missing track alone does not silence a reserved native sender. */
+    private fun RtpSender.requireSending(wanted: Boolean) {
+        val current = parameters
+        check(current.encodings.isNotEmpty())
+        if (current.encodings.any { it.active != wanted }) {
+            current.encodings.forEach { it.active = wanted }
+            check(setParameters(current))
+            val applied = parameters.encodings
+            check(applied.isNotEmpty() && applied.all { it.active == wanted })
         }
     }
 
@@ -71,15 +92,17 @@ internal class ForwardedRtpMedia(
         }
         for ((line, slot) in slots) {
             if (line.send) {
-                if (publishing[line.id] !== chosen.outgoing[line.id] && publishing.remove(line.id) != null)
-                    check(slot.sender.setTrack(null, false))
+                if (line.id !in chosen.outgoing || publishing[line.id] !== chosen.outgoing[line.id]) {
+                    slot.sender.requireSending(false)
+                    if (publishing.remove(line.id) != null) check(slot.sender.setTrack(null, false))
+                }
             } else if (line.video) {
                 val old = displays[line.id] ?: continue
                 val track = slot.receiver.track() as VideoTrack
                 if (chosen.video[line.id] !== old.sink || !old.track.refersTo(track))
                     displays.remove(line.id)?.close()
             } else if (line.id !in chosen.gains) {
-                check((slot.receiver.track() as AudioTrack).setEnabled(false))
+                (slot.receiver.track() as AudioTrack).requireEnabled(false)
             }
         }
         for ((line, slot) in slots) {
@@ -94,7 +117,7 @@ internal class ForwardedRtpMedia(
                 if (line.role == Roles.CAMERA) {
                     val recipients = lines.map { it.device }.distinct().size - 1
                     check(capSender(slot.sender, VideoLadder.rungFor(recipients).maxBitrateBps, camera))
-                }
+                } else slot.sender.requireSending(true)
             } else if (line.video) {
                 val track = slot.receiver.track() as VideoTrack
                 val sink = chosen.video[line.id]
@@ -107,7 +130,7 @@ internal class ForwardedRtpMedia(
                 val gain = chosen.gains[line.id] ?: continue
                 val track = slot.receiver.track() as AudioTrack
                 track.setVolume(gain)
-                check(track.setEnabled(true))
+                track.requireEnabled(true)
             }
         }
         if (!recording && lines.any { it.send && !it.video && it.id in publishing }) {
