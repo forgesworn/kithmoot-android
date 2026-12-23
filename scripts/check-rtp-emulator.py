@@ -131,18 +131,27 @@ def main():
                 adb("shell", 'until service check wifi 2>/dev/null | grep -q ": found"; do sleep 1; done', timeout=40)
                 adb("shell", "svc", "wifi", "enable")
                 adb("shell", "svc", "data", "disable")
-                # A cold image can expose the wifi service before its radio
-                # is usable. Allow one radio restart before any installation.
-                # Never change the interface during media or use mobile data.
-                route = ('for i in $(seq 1 18); do '
-                         'if ip -4 route get 10.0.2.2 2>/dev/null | grep -q "dev wlan"; '
-                         'then echo ready; break; fi; sleep 1; done')
-                if adb("shell", route, timeout=25) != "ready":
-                    print("Retrying disposable Wi-Fi before probe setup", flush=True)
-                    adb("shell", "svc", "wifi", "disable")
-                    adb("shell", "svc", "wifi", "enable")
-                    if adb("shell", route, timeout=25) != "ready":
-                        raise RuntimeError("Disposable emulator has no Wi-Fi route")
+                # The first Wi-Fi route can disappear during installation.
+                # Require three consecutive samples, including immediately
+                # before launch. Allow one radio restart per disposable boot.
+                restarted = False
+                def ensure_wifi():
+                    nonlocal restarted
+                    route = ('n=0; for i in $(seq 1 18); do '
+                             'if ip -4 route get 10.0.2.2 2>/dev/null | grep -q "dev wlan"; '
+                             'then n=$((n+1)); else n=0; fi; '
+                             'if [ "$n" -ge 3 ]; then echo ready; break; fi; sleep 1; done')
+                    if adb("shell", route, timeout=25) == "ready":
+                        return
+                    if not restarted:
+                        restarted = True
+                        print("Retrying disposable Wi-Fi before probe launch", flush=True)
+                        adb("shell", "svc", "wifi", "disable")
+                        adb("shell", "svc", "wifi", "enable")
+                        if adb("shell", route, timeout=25) == "ready":
+                            return
+                    raise RuntimeError("Disposable emulator has no stable Wi-Fi route")
+                ensure_wifi()
             # On a cold boot sys.boot_completed can precede the virtual NIC.
             adb("shell", 'until ip -4 route get 10.0.2.2 2>/dev/null | grep -q "src 10.0.2."; do sleep 1; done', timeout=40)
             print("Booted isolated", abi, "API", adb("shell", "getprop", "ro.build.version.sdk"), flush=True)
@@ -156,13 +165,18 @@ def main():
             granted = True
             # Compare network state on cold starts without recording addresses.
             def network_status():
-                route = adb("shell", "ip -4 route get 10.0.2.2")
+                route = adb("shell", "ip -4 route get 10.0.2.2 2>/dev/null || true")
                 state = adb("shell", "dumpsys", "connectivity")
                 return {"wifiRoute": "dev wlan" in route, "mobileRoute": "dev rmnet" in route,
                         "activeNetwork": "Active default network: none" not in state and
                                          "Active default network:" in state,
                         "validated": "VALIDATED" in state}
-            print("Initial network", network_status(), flush=True)
+            if env.get("RTP_WIFI_ONLY") == "1":
+                ensure_wifi()
+            initial = network_status()
+            print("Initial network", initial, flush=True)
+            if env.get("RTP_WIFI_ONLY") == "1" and not initial["wifiRoute"]:
+                raise RuntimeError("Disposable emulator lost Wi-Fi before launch")
             try:
                 run_probe(runner, web, env, directory)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
