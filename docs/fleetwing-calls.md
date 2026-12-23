@@ -863,3 +863,73 @@ time. Stopping and restarting one presentation left the other active.
 The two measured quiet intervals would interrupt conversation. They
 measure generated sound at the desktop and browser listeners. Physical
 Android playout, independent networks and ordinary rooms remain open.
+
+### Private relay access and late listener recovery
+
+Android keeps the signed node record identifier and device key alongside
+each issued TURN login in memory. An initial login or delayed renewal
+for another room or device cannot be installed even if the private
+relay URLs are identical. These identifiers stay out of the TURN server
+list and the login's printable representation. The node still checks
+the signed grant. A local check alone cannot withdraw a remote allocation.
+
+[Attempts 40 to 43](evidence/forwarded-rtp-guest-recovery-20261223.json)
+used the same four-to-three removal procedure. All continuing devices
+still need the new audience and encrypted grants. The two presenters can
+start on their own new verified routes while Android connects. The
+operator must withhold all traffic in both directions for an unconfirmed
+port. Android rechecks its local offer before signalling, pins the exact
+text and refuses a changed offer or unverified answer. This does not
+establish the cause of the answer refusal in attempt 37.
+
+| Attempt | Presenter start | Longest presenter quiet | Android confirmed | First page |
+| --- | ---: | ---: | ---: | --- |
+| 40 | 2,360 ms | 2,339 ms | 4,192 ms | Both shares, deliberate 1,100 ms hold |
+| 41 | 767 ms | 744 ms | 1,218 ms | Both shares |
+| 42 | 965 ms | 947 ms | 1,724 ms | Second picture missing, last native route unconfirmed |
+| 43 | 840 ms | 813 ms | 1,651 ms | Both shares after three refresh requests each |
+
+In 40 the forwarder copied 72 and 71 microphone packets between presenters
+while the native port awaited confirmation. It sent none to or from that
+port. The initial wait for Android's survivor approval took 1,838 ms.
+The presentation hold therefore cannot explain all of the quiet.
+
+In 42 Android authenticated 39 frames on the second share but displayed
+none. Its final network sample could not confirm the relay pair even
+though the operator still reported relay pairs. Neither a direct route
+nor the reason for the missing picture was established. Attempt 43
+requires affirmative native route samples before and after each page.
+Requests were made during the existing warm-up after sink attachment.
+A successful repeat alone cannot establish why 42 failed.
+
+From attempt 44, Android reports a coarse route status without raw addresses
+or candidate identifiers. The listener can request a fresh picture on
+either presentation while the first screen viewers are attached. It only
+requests missing pictures and makes at most three requests during the
+existing warm-up. The private fixture checks that the operator still
+reports connected relay pairs. This feedback uses the test controller.
+
+Attempt 44 stopped before installation because the disposable Android
+image had no Wi-Fi route. With RTP_DROP_INITIAL_PICTURE=1, attempt 45
+discarded the first 57 packets of the second presentation for Android.
+Android requested only that share at 411 ms. By then the operator had
+copied 50 packets for the other picture and 20 or 21 packets for each
+of the four sounds. Both shares displayed 38 frames in the first
+measurement window. Android confirmed its relay at the beginning and
+end of all three pages. The lowest Android chart overlap was 96.0%.
+Presenter quiet reached 1,080 ms. The guest renewal returned HTTP 403.
+
+Attempt 46 lost its Wi-Fi route after the initial setup check. No call
+started. The runner now requires three consecutive Wi-Fi samples before
+installation and again before launch. It permits at most one restart of
+the disposable radio before launch and none during the call.
+
+Attempt 47 used web 3c827ca3 and Android 32d4e7ac, without deliberately
+holding the second picture. The probe recorded no requests for either
+picture and confirmed its relay at all six checkpoints. Both charts
+displayed 38 frames in the first measurement window. The removed guest's
+counters stayed flat for 1,123 ms. While the Android port was pending,
+25 microphone packets travelled in each direction between presenters.
+Presenter quiet reached 909 ms and Android was confirmed at 1,987 ms.
+Neither this repeat nor the controlled drop in 45 explains the lost
+route observation in 42. These tests remain on one host.
