@@ -276,8 +276,8 @@ after withdrawal, reversion to the previous allocation, cancellation or
 expiry closes the trial. Neither application logs nor diagnostic receipts
 need the SDP, credentials or ICE identities.
 
-The ordinary call path never invokes this trial. No live Android
-forwarding or physical GrapheneOS acceptance is claimed.
+The ordinary call path never invokes this trial. The local instrumentation
+exercises native forwarding. Physical GrapheneOS acceptance remains open.
 
 ### Reproduce the checks
 
@@ -324,3 +324,80 @@ GrapheneOS without Play. This test measures neither
 Opus decoding and mixing nor the cost of simultaneous video, presentation,
 camera capture, transport or playback. Repeat on GrapheneOS without Play
 and measure the combined workload in a sustained call.
+
+### Local native forwarding exercise
+
+Use the matching web checkout with its library built and a local Spry
+executable. Prepare the native dependencies, JDK 21, Android SDK and an
+API 35 Google APIs emulator image for the host architecture. From this
+repository run
+
+```sh
+./gradlew -Pkithmoot.callProbe=true -Pkithmoot.defaultStun= :app:assembleDebug :app:assembleDebugAndroidTest
+export E2E_SPRY_RELAY_BINARY=/absolute/path/to/spry-turn
+python3 scripts/check-rtp-emulator.py /absolute/path/to/kithmoot
+```
+
+The script creates an empty AVD in a separate directory. It checks the
+emulator identifier and AVD name before installing the debug probe and
+its instrumentation. It revokes the test audio permission, uninstalls
+the packages and removes the AVD on exit. Only this debug variant can
+resolve the fixture's signed TURN hostname to the emulator host. Release
+and ordinary debug builds use the approved URLs unchanged.
+
+The test runs three peers in one Android process. Each has its own
+WebRTC factory and native audio device. Device keys stay on the emulator. The web keeper receives
+synthetic joins over a local control socket and returns individually
+encrypted approvals. Each client also tries one wrong recipient key.
+Through attempt 9, clients exchange encrypted publication grants in memory. The
+coordinator sends only routing labels, publication IDs, signed-plan
+digest, SDP and operator logins to the separate forwarding process.
+
+Each peer sends a muted microphone and a generated camera. Two also
+send a generated 320 × 240 screen. The two screen sound positions stay
+empty. The test checks signed frame progress, a distinct luminance range
+at each remote video sink and packet counts at the operator. One viewer
+drops a camera from its page, then restores it. Both screens, the other
+viewer and all microphone subscriptions must continue. Withdrawing the
+first microphone must stop only its two paths, then both must resume.
+A membership change must retire all three clients’ media and prevent
+any later update on the retired generation.
+
+This checks the native code path under artificial conditions. It cannot
+measure audible speech, real screen capture or text legibility. It
+provides no evidence of independent device capacity or GrapheneOS
+acceptance without Play.
+
+### Native results on 23 December 2026
+
+The [emulator ledger](evidence/forwarded-rtp-emulator-20261223.json)
+includes setup and media failures. The first SDK image lookup failed.
+On attempt 2, all routes connected but native audio activation returned
+false. The code now reads the resulting enabled state. Attempts 3 and
+4 stopped at the local relay offer guard. Those runs did not collect
+candidate details, so the cause is unknown.
+
+On attempts 5 and 6 the operator forwarded unexpected RTP. On attempt
+6 it received 284 packets on each reserved screen sound position.
+The recorder was muted. Packet counts cannot establish what those
+packets contained. Native send encodings now start inactive. The owner
+explicitly deactivates a superseded encoding before detaching its track.
+Attempt 7 passed all three gallery phases with zero reserved packets
+from connection to shutdown.
+
+From attempt 8, forwarded Fleetwing send transforms also start dormant,
+even after key installation. The owner withdraws signing before removing
+a source. Signing and withdrawal use the same native lock. The ordinary
+pairwise transform has unchanged initial behaviour. A microphone
+withdrawal test exposed shared recording state in the fixture. With
+one WebRTC factory in attempt 8 all three microphones stopped.
+
+Attempt 9 used separate factories. Each selected exactly one relay
+candidate. In the mute interval after draining, the first microphone
+sent zero packets. The other two sent 208 and 213 packets respectively.
+The ten intended video paths still decoded the expected pattern. All six
+remote microphone paths progressed again after restoring the first mic.
+No reserved audio packets arrived. The clients retired their media and
+the operator checked all 30 transceivers for shutdown and cleared packet
+history. The test observes activity after a warm-up period and does not
+measure the duration of an audible interruption.
