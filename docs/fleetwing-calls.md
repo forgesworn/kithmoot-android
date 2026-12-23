@@ -630,3 +630,25 @@ This does not measure audible phone speech or a physical GrapheneOS call.
 
 The debug app and instrumentation builds succeeded. There were 800
 passing protocol tests and 71 passing focused application tests.
+
+### Signed invitations
+
+The next revision receives the invitation on the current authenticated
+room subscription. Android checks the room keeper, node, operator,
+participant, session, call join, epoch, serial, freshness and requested
+roles. It checks the same membership again before replying. It gets no
+challenge from the instrumentation channel. A duplicate invitation or
+one allowing fewer roles than requested cannot start publication.
+
+Attempt 17 on the M1 passed with Android cbb065b0 and web 7f9913b6.
+The Android API 35 emulator, Chromium and packaged Electron test app
+exchanged invitations, requests, decisions and grants on the room relay.
+The Android client held both early grants for its delayed approval. It
+reported at least 95.6% overlap on the charts and the browsers at least
+98.2%. Following 50 deliberate microphone packet omissions, its selected
+cameras fell to zero by 6,155 ms and returned to two by 17,237 ms.
+All four incoming audio energy counters advanced. The emulator microphone
+was muted throughout. Across 17 attempts there are eight passes, eight
+setup failures and one media failure. The latest debug builds, 801
+protocol tests and 71 focused app tests passed. Physical listening,
+capture and behaviour in the ordinary app are still unverified.
