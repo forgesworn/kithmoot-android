@@ -311,7 +311,7 @@ class ForwardedRtpEmulatorTest {
         } else {
             val login = config.getJSONArray("logins").getJSONObject(0)
             val user = login.getString("username")
-            lease.install(NodeTurnLogin(node.turnUrls, user, login.getString("credential"),
+            lease.install(NodeTurnLogin(node.event.id, me, node.turnUrls, user, login.getString("credential"),
                 user.substringBefore(':').toLong(), at + 3600))
         }
         val slots = ForwardedRtpSlots(approval, node, lease) { ms, fn ->
@@ -678,7 +678,7 @@ class ForwardedRtpEmulatorTest {
                 val login = config.getJSONArray("logins").getJSONObject(i)
                 val username = login.getString("username")
                 val lease = NodeCallLease(node, member.device, { true })
-                lease.install(NodeTurnLogin(node.turnUrls, username, login.getString("credential"),
+                lease.install(NodeTurnLogin(node.event.id, member.device, node.turnUrls, username, login.getString("credential"),
                     username.substringBefore(':').toLong(), at + 3600))
                 slots.add(ForwardedRtpSlots(approved, node, lease) { ms, fn ->
                     val job = launch { delay(ms); fn() }

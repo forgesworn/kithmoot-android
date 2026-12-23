@@ -55,7 +55,21 @@ internal sealed interface NodeAccess {
     data class Closed(val closure: NostrEvent) : NodeAccess
     data object Ended : NodeAccess
 }
-internal class NodeTurnLogin(val urls: List<String>, val username: String, val credential: String, val expiresAt: Long, val accessExpiresAt: Long, val issuedAt: Long? = null) {
+internal class NodeTurnLogin(
+    private val roomEvent: String,
+    private val device: String,
+    val urls: List<String>,
+    val username: String,
+    val credential: String,
+    val expiresAt: Long,
+    val accessExpiresAt: Long,
+    val issuedAt: Long? = null,
+) {
+    // Two rooms on the same node have identical TURN routes. Keep the
+    // verified request context locally, including across a delayed renewal.
+    internal fun belongsTo(node: NodeRoomRecord, pubkey: String) =
+        roomEvent == node.event.id && device == pubkey
+
     // An authenticated node can be slightly ahead of the device. Check the
     // issuer's actual lifetime; NodeCallLease separately caps use at 300s.
     internal fun validLifetime(now: Long): Boolean = expiresAt > now && if (issuedAt == null) expiresAt <= now + 300
@@ -370,7 +384,8 @@ internal class NodeClient(
         val urls = body.getValue("urls").jsonArray.map { require(it is JsonPrimitive && it.isString); it.content }
         val username = NodeEvidence.string(body, "username"); val credential = NodeEvidence.string(body, "credential")
         val expiration = NodeEvidence.number(body, "expiresAt"); val accessEnd = NodeEvidence.number(body, "accessExpiresAt")
-        val login = NodeTurnLogin(urls, username, credential, expiration, accessEnd, body["issuedAt"]?.let { NodeEvidence.number(body, "issuedAt") })
+        val login = NodeTurnLogin(node.event.id, device.pubkey, urls, username, credential, expiration, accessEnd,
+            body["issuedAt"]?.let { NodeEvidence.number(body, "issuedAt") })
         require(urls.size in 1..4 && urls.distinct() == urls && urls.all { it in node.turnUrls }
             && Regex("^[0-9]{1,12}:[a-f0-9]{24}$").matches(username) && Regex("^[A-Za-z0-9+/]{27}=$").matches(credential)
             && login.validLifetime(now()) && username.substringBefore(':').toLong() == expiration

@@ -36,7 +36,7 @@ class ForwardedRtpSlotsTest {
         tick = run
         AutoCloseable { tick = null }
     }
-    private fun login() = lease.install(NodeTurnLogin(node.turnUrls,
+    private fun login() = lease.install(NodeTurnLogin(node.event.id, me, node.turnUrls,
         "${at + 120}:${"ab".repeat(12)}", "a".repeat(27) + "=", at + 120, at + 3600))
 
     @Test fun roomChangeStopsTheGroupWithoutAnExplicitMediaOrStatsUpdate() = runTest {
@@ -109,7 +109,7 @@ class ForwardedRtpSlotsTest {
 
     private fun refresh() {
         wall = at + 30
-        lease.install(NodeTurnLogin(node.turnUrls,
+        lease.install(NodeTurnLogin(node.event.id, me, node.turnUrls,
             "${at + 240}:${"cd".repeat(12)}", "b".repeat(27) + "=", at + 240, at + 3600))
     }
 

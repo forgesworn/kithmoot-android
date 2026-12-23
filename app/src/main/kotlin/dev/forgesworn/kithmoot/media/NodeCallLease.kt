@@ -24,6 +24,7 @@ class NodeCallLease internal constructor(
     private var retryCurrentRoute = false
     @Synchronized internal fun install(login: NodeTurnLogin) {
         check(!closed && allowed())
+        require(login.belongsTo(node, device)) { "TURN login belongs to another room or device" }
         requireNotNull(NodeRooms.read(node.wire, now(), node.authority))
         require(login.urls.size in 1..4 && login.urls.distinct() == login.urls && login.urls.all { it in node.turnUrls }
             && login.validLifetime(now()) && login.accessExpiresAt >= login.expiresAt
