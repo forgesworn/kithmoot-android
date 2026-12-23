@@ -5,6 +5,7 @@ import json
 import os
 import platform
 from pathlib import Path
+import re
 import secrets
 import signal
 import socket
@@ -182,6 +183,13 @@ def main():
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 # Count categories only. Never echo native logs, SDP or addresses.
                 print("Final network", network_status(), flush=True)
+                # The runner can report a process death with no entry in
+                # the crash buffer. Keep numeric exit reasons only.
+                try:
+                    exits = adb("shell", "dumpsys", "activity", "exit-info", package, timeout=10)
+                    print("Probe exit reasons", re.findall(r"\breason=(\d{1,3})\b", exits)[:4], flush=True)
+                except subprocess.SubprocessError:
+                    print("Probe exit reasons unavailable", flush=True)
                 crashes = adb("logcat", "-d", "-b", "crash").lower()
                 print("Emulator crash indicators", {kind: crashes.count(kind) for kind in
                       ("fatal exception", "outofmemoryerror", "nosuchmethoderror", "unsatisfiedlinkerror",
