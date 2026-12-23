@@ -27,6 +27,25 @@ import org.webrtc.audio.JavaAudioDeviceModule
  * signed negotiation and receiving sinks are the actual trial code. */
 class ForwardedRtpEmulatorTest {
     private fun id(n: Int = 16) = Entropy.bytes(n).toHex()
+    /** Only aggregate categories and implementation locations. Never send
+     * raw native messages, addresses, events or application data to the host. */
+    private object NetworkCounts : Loggable {
+        private val tags = listOf("turnport", "turn port", "allocate", "error", "failure", "failed", "timeout",
+            "skipping", "ignored", "no network", "network changed", "networkmonitor", "unreachable",
+            "permission denied", "candidate pair", "gathering", "network cost", "no usable", "no valid")
+        private val totals = java.util.concurrent.ConcurrentHashMap<String, AtomicInteger>()
+        private val site = Regex("""(?:^|\()([a-z_]{2,45}\.cc:\d{1,5})\)""")
+        override fun onLogMessage(message: String, level: Logging.Severity, tag: String) {
+            for (term in tags) if (message.contains(term, ignoreCase = true))
+                totals.getOrPut(term) { AtomicInteger() }.incrementAndGet()
+            if (level == Logging.Severity.LS_WARNING || level == Logging.Severity.LS_ERROR) {
+                val name = site.find(message)?.groupValues?.get(1) ?: level.name
+                totals.getOrPut(name) { AtomicInteger() }.incrementAndGet()
+            }
+        }
+        fun snapshot() = JSONObject(totals.mapValues { it.value.get() })
+    }
+
     private class Description : SdpObserver {
         val done = CompletableDeferred<Unit>()
         override fun onSetSuccess() { done.complete(Unit) }
@@ -98,7 +117,8 @@ class ForwardedRtpEmulatorTest {
         check(Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")
         val token = requireNotNull(args.getString("rtpToken"))
         require(Regex("[0-9a-f]{48}").matches(token))
-        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context)
+            .setInjectableLogger(NetworkCounts, Logging.Severity.LS_INFO).createInitializationOptions())
         // setAudioRecording affects the shared native audio device.
         // Independent participants must own independent devices and factories.
         val devices = mutableListOf<JavaAudioDeviceModule>()
@@ -146,7 +166,118 @@ class ForwardedRtpEmulatorTest {
             at, config.getString("authority")))
         check(node.origin == "https://forwarded.example")
         RtpProbeRooms(node, config, at).use { rooms ->
-            inRoom(factories, config, exchange, at, node, rooms)
+            if (config.optBoolean("mixed")) mixed(factories.first(), config, exchange, at, node, rooms)
+            else inRoom(factories, config, exchange, at, node, rooms)
+        }
+    }
+
+    /** The web and packaged desktop participants publish both screen shares.
+     * Their grants and this endpoint's leave travel on the real room socket. */
+    private suspend fun CoroutineScope.mixed(
+        factory: PeerConnectionFactory, config: JSONObject, exchange: (String) -> JSONObject,
+        at: Long, node: NodeRoomRecord, rooms: RtpProbeRooms,
+    ) {
+        val presence = rooms.join(exchange)
+        val key = rooms.keys.single()
+        val me = Schnorr.publicKeyHex(key)
+        val mine = presence.devices.getValue(me)
+        val mic = id()
+        val camera = id()
+        val request = JSONObject().put("device", me).put("participant", mine.participant)
+            .put("join", mine.join).put("sid", mine.sid).put("profile", "signed-rtp-v1")
+            .put("tracks", JSONObject().put(Roles.MIC, mic).put(Roles.CAMERA, camera))
+        check(exchange(JSONObject().put("member", request).toString()).getBoolean("approved"))
+        val decision = checkNotNull(readRtpDecision(node, rooms.next(), key))
+        val plan = decision.plan
+        check(plan.members.size == 3 && plan.members.last().device == me)
+        check(plan.members.last().tracks == mapOf(Roles.MIC to mic, Roles.CAMERA to camera))
+        val remote = plan.members.take(2)
+        val roles = listOf(Roles.MIC, Roles.CAMERA, Roles.SCREEN_AUDIO, Roles.SCREEN)
+        val order = remote.flatMap { m -> roles.map { m.tracks.getValue(it) } } + listOf(mic, camera)
+        val calls = rooms.sessions.single().signedRtpCall()
+        val approval = calls.open(plan, decision.permit, config.getString("operator"))
+        val login = config.getJSONArray("logins").getJSONObject(0)
+        val user = login.getString("username")
+        val lease = NodeCallLease(node, me, { true })
+        lease.install(NodeTurnLogin(node.turnUrls, user, login.getString("credential"),
+            user.substringBefore(':').toLong(), at + 3600))
+        val slots = ForwardedRtpSlots(approval, node, lease) { ms, fn ->
+            val job = launch { delay(ms); fn() }
+            AutoCloseable { job.cancel() }
+        }
+        val source = factory.createAudioSource(MediaConstraints())
+        val audio = factory.createAudioTrack("native-mic", source)
+        val picture = Picture(factory, 2, Roles.CAMERA)
+        try {
+            val watcher = slots.watchRoom(this, rooms.sessions.single())
+            rooms.publish(slots.publish(key).values)
+            check(exchange(JSONObject().put("published", true).toString()).getBoolean("published"))
+            val remaining = remote.map { it.device }.toMutableSet()
+            repeat(2) {
+                val event = rooms.next()
+                val sender = checkNotNull(remaining.firstOrNull { slots.receive(event, key, it) })
+                check(remaining.remove(sender))
+            }
+            check(remaining.isEmpty())
+            val connection = Connection()
+            val local = Description()
+            slots.open(factory, connection, order, local)
+            withTimeout(18_000) { local.done.await(); connection.gathered.await() }
+            val gathering = JSONObject().put("gathered", connection.summary()).put("network", NetworkCounts.snapshot())
+            check(exchange(gathering.toString()).getBoolean("recorded"))
+            val info = JSONObject().put("digest", approval.binding)
+                .put("label", approval.label).put("sdp", slots.offer())
+            val reply = exchange(info.toString())
+            val observer = Description()
+            slots.answer(reply.getJSONObject("answer").getString("sdp"), reply.getString("proof"), observer)
+            withTimeout(18_000) { observer.done.await(); connection.connected.await(); slots.verifyRoute() }
+            val cameras = remote.map { it.tracks.getValue(Roles.CAMERA) }
+            val screens = remote.map { it.tracks.getValue(Roles.SCREEN) }
+            val sound = remote.flatMap { listOf(it.tracks.getValue(Roles.MIC), it.tracks.getValue(Roles.SCREEN_AUDIO)) }
+            val decoded = (cameras + screens).associateWith { AtomicInteger() }
+            val width = screens.associateWith { AtomicInteger() }
+            val sinks = decoded.mapValues { (id, count) -> VideoSink { frame ->
+                count.incrementAndGet()
+                width[id]?.set(frame.rotatedWidth)
+            } }
+            val localTracks = listOf(LocalTrack(audio, Roles.MIC, microphoneOn = true), LocalTrack(picture.track, Roles.CAMERA))
+            var tick = 0
+            suspend fun generate(n: Int) {
+                repeat(n) { picture.send(tick); tick += 3; delay(100) }
+            }
+            for (phase in 0..2) {
+                val page = if (phase == 1) sinks - cameras.first() else sinks
+                val choice = checkNotNull(slots.syncMedia(localTracks, true, true,
+                    gains = sound.associateWith { 0.5 }, video = page))
+                check(choice.label == approval.label)
+                val message = JSONObject().put("phase", phase).put("ids", JSONArray(choice.ids)).put("seq", choice.sequence)
+                check(exchange(message.toString()).getBoolean("ready"))
+                generate(18)
+                val start = slots.frameCounts()
+                val initial = decoded.mapValues { it.value.get() }
+                generate(32)
+                val delta = slots.frameCounts().mapValues { (id, n) -> n - start.getValue(id) }
+                val frames = decoded.mapValues { (id, n) -> n.get() - initial.getValue(id) }
+                val result = JSONObject().put("phase", phase)
+                    .put("audioFrames", JSONArray(sound.map(delta::getValue)))
+                    .put("signedVideo", JSONArray((cameras + screens).map(delta::getValue)))
+                    .put("decodedVideo", JSONArray((cameras + screens).map(frames::getValue)))
+                    .put("screenWidths", JSONArray(screens.map { width.getValue(it).get() }))
+                    .put("outAudio", delta.getValue(mic)).put("outVideo", delta.getValue(camera))
+                check(exchange(JSONObject().put("sample", result).toString()).getBoolean("recorded"))
+                check(sound.all { delta.getValue(it) > 0 } && page.keys.all { frames.getValue(it) > 0 })
+                if (phase == 1) check(frames.getValue(cameras.first()) == 0 && delta.getValue(cameras.first()) == 0L)
+            }
+            rooms.sessions.single().setCall(null)
+            withTimeout(2500) { watcher.join() }
+            check(!approval.current())
+            check(exchange(JSONObject().put("retired", true).toString()).getBoolean("complete"))
+        } finally {
+            slots.close()
+            calls.close()
+            picture.close()
+            audio.dispose()
+            source.dispose()
         }
     }
 
@@ -224,6 +355,7 @@ class ForwardedRtpEmulatorTest {
                 }
             }
             val gathering = JSONObject().put("gathered", JSONArray(observers.map { it.summary() }))
+                .put("network", NetworkCounts.snapshot())
             check(exchange(gathering.toString()).getBoolean("recorded"))
             for (i in slots.indices)
                 offers.put(JSONObject().put("digest", active[i].binding).put("sdp", slots[i].offer()))

@@ -25,11 +25,11 @@ internal class RtpProbeRooms(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val room = deriveRoom(config.getString("invitation").hexToBytes())
     private val call = config.getString("call")
-    private val identities = List(3) { PrimaryIdentity.create(room.roomId, now + 600, now) }
+    private val identities = List(if (config.optBoolean("mixed")) 1 else 3) { PrimaryIdentity.create(room.roomId, now + 600, now) }
     val keys = identities.map { it.deviceSecretKey }
     private val links = mutableListOf<NodeRoomTransport>()
     val sessions = mutableListOf<RoomSession>()
-    private val inboxes = List(3) { Channel<NostrEvent>(16) }
+    private val inboxes = List(identities.size) { Channel<NostrEvent>(16) }
 
     suspend fun join(exchange: (String) -> JSONObject): RtpPresence {
         check(room.roomId == node.room)
@@ -75,6 +75,12 @@ internal class RtpProbeRooms(
             else delay(50)
         }
         checkNotNull(result)
+    }
+
+    suspend fun next(): NostrEvent = withTimeout(15_000L) { inboxes.single().receive() }
+
+    suspend fun publish(events: Collection<NostrEvent>) {
+        for (event in events) check(links.single().publishConfirmed(event, 4000))
     }
 
     suspend fun approvals(wraps: List<NostrEvent>): List<NostrEvent> = withTimeout(10_000) {
