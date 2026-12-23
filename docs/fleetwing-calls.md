@@ -606,3 +606,27 @@ and restored them at 9,157 and 14,238 ms. All four audio signals advanced.
 No real microphone, speech intelligibility, physical GrapheneOS playback
 or independent network was tested. The isolated build passed 799 JVM
 protocol tests and 71 focused application tests.
+
+### Device requests on the room socket
+
+The mixed trial now uses the pinned node room for the Android device's
+signed, recipient-encrypted request. The local participant, device,
+session and join come from the active room. The request includes the
+room epoch, call, operator pin, serial, challenge and proposed tracks.
+A request cannot open capture. The signed decision must name the same
+challenge, serial and publications. The generic call signal reader
+ignores this message type. The local fixture still controls the challenge
+and supplies the operator pin.
+
+Attempt 16 on the M1 passed with Android 4c9c4521 and web f59be90b.
+The API 35 emulator and both browser engines joined through three
+verified relay pairs. Both early grants were held until approval.
+Minimum generated chart overlap was 95.6% on Android and 98.0% on the
+two browsers. The test omitted 57 packets of the desktop microphone to
+Android only. Android reduced its selected cameras from two to one and
+then zero by 6,904 ms, restoring both by 19,647 ms. All four received
+audio streams reported rising energy. The Android microphone was muted.
+This does not measure audible phone speech or a physical GrapheneOS call.
+
+The debug app and instrumentation builds succeeded. There were 800
+passing protocol tests and 71 passing focused application tests.
