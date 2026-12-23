@@ -291,11 +291,12 @@ internal class ForwardedRtpSlots(
         }
     }
 
-    private fun roomRoles(): ForwardedRtpAudio {
+    internal fun roomRoles(): ForwardedRtpAudio {
         val room = checkNotNull(watchedRoom)
         val current = checkNotNull(room.signedRtpPresence())
         check(admission.admits(room.identity.devicePubkey, current))
-        return forwardedRtpAudio(audience.local, current, admission.tracks, room.participants.value)
+        return forwardedRtpAudio(audience.local, current, admission.tracks, room.participants.value,
+            room.retiredRtpReferences())
     }
 
     /** Read only the admitted room on the call executor. Stop the old

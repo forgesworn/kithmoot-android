@@ -40,6 +40,24 @@ class ForwardedRtpAudioTest {
         assertFails { forwardedRtpAdverts(emptyMap(), setOf(Roles.MIC)) }
     }
 
+    @Test fun removalWaitsForNewReferencesOnEachDeviceWithoutChangingTheRoster() {
+        val rows = roster()
+        val blocked = mapOf("guest-phone" to setOf("voice"), "guest-computer" to setOf("slides", "music"))
+        fun selected() = forwardedRtpAudio("self-computer", current, approved, groupByParticipant(rows), blocked)
+        assertTrue(selected().audible.isEmpty())
+        assertTrue(selected().presentations.isEmpty())
+        assertEquals(2, read(rows).audible.size)
+        rows[3] = rows[3].copy(tracks = listOf(TrackRef("next", Roles.SCREEN), TrackRef("music", Roles.SCREEN_AUDIO)))
+        assertEquals(mapOf("guest-computer-video" to "next"), selected().presentations)
+        assertTrue(selected().audible.isEmpty())
+        rows[2] = rows[2].copy(tracks = listOf(TrackRef("next", Roles.MIC)))
+        rows[3] = rows[3].copy(tracks = listOf(TrackRef("next", Roles.SCREEN), TrackRef("new", Roles.SCREEN_AUDIO)))
+        assertEquals(setOf("guest-phone", "guest-computer-sound"), selected().audible)
+        assertEquals(2, selected().presentations.size)
+        val otherDevice = mapOf("self-phone" to setOf("next", "new"))
+        assertEquals(2, forwardedRtpAudio("self-computer", current, approved, groupByParticipant(rows), otherDevice).audible.size)
+    }
+
     @Test fun separateOwnershipAndRemoteHandover() {
         val rows = roster()
         val phone = read(rows, "self-phone")

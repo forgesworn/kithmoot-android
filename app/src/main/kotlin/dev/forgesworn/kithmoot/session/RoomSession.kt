@@ -720,6 +720,9 @@ class RoomSession(
 
     private var tracks: List<TrackRef> = emptyList()
     private var rtpTrackOwner: SignedRtpCall.Active? = null
+    private var retiredRtpReferences = emptyMap<String, Set<String>>()
+
+    internal fun retiredRtpReferences(): Map<String, Set<String>> = lock.withStateLock { retiredRtpReferences }
     private var claims: Map<String, Long> = emptyMap()
 
     /**
@@ -1344,6 +1347,7 @@ class RoomSession(
             clearOutgoingLiveRecordingLocked()
             tracks = emptyList()
             rtpTrackOwner = null
+            retiredRtpReferences = emptyMap()
             claims = emptyMap()
             // A farewell is never on a call. Leaving the room is leaving
             // everything in it. The last device off a call rings it closed,
@@ -1756,6 +1760,7 @@ class RoomSession(
             val next = membership?.let { CallMembership(it.id.lowercase(), it.since) }
             if (next?.id != previous?.id) {
                 callJoin = next?.let { Entropy.bytes(16).toHex() }
+                retiredRtpReferences = emptyMap()
                 if (rtpTrackOwner != null) {
                     tracks = emptyList()
                     rtpTrackOwner = null
@@ -3740,6 +3745,16 @@ class RoomSession(
             val between = crossed.filter { it.epoch > from.epoch && it.epoch < next.epoch }.distinctBy { it.epoch }
             for (left in listOf(from) + between.map(::deriveEpoch)) keepPastLocked(listOf(left), leftAt[left.epoch] ?: notice.at)
             notice.removed.forEach { removedParticipants += it.lowercase() }
+            // Joins continue, and the old roster can still advertise live
+            // microphones and presentations. A signed replacement uses new
+            // private publications and new room references. Keep this local
+            // to the forwarded adapter and never modify ordinary presence.
+            val continuing = call?.id
+            if (nodeRoom != null && continuing != null && notice.removed.isNotEmpty()) {
+                retiredRtpReferences = roster.values.asSequence().filter {
+                    !it.left && it.call?.id == continuing && it.participant !in removedParticipants
+                }.associate { entry -> entry.device to entry.tracks.map { it.trackId }.toSet() }
+            }
             activeEpoch = next
             notice.removed.forEach { removed ->
                 roster.entries.removeAll { it.value.participant.equals(removed, ignoreCase = true) }

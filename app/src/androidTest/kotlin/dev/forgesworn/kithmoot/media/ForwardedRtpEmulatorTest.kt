@@ -351,16 +351,20 @@ class ForwardedRtpEmulatorTest {
             // The same joins can still have adverts from the retired
             // presentation. Require fresh references for both new shares.
             val session = rooms.sessions.single()
-            fun roomRoles() = forwardedRtpAudio(session.identity.devicePubkey, presence,
-                approval.tracks, session.participants.value)
+            fun roomRoles() = slots.roomRoles()
             var sawRetired = false
             val startedWith = withTimeout(6000) {
-                var roles = roomRoles()
-                while (roles.audible != sound.toSet() || roles.presentations.values.any { it in retiredScreens }) {
-                    if (roles.presentations.values.any { it in retiredScreens }) sawRetired = true
-                    delay(25)
+                var roles: ForwardedRtpAudio
+                do {
+                    val advertised = forwardedRtpAudio(session.identity.devicePubkey, presence,
+                        approval.tracks, session.participants.value)
+                    if (advertised.presentations.values.any { it in retiredScreens }) sawRetired = true
+                    // The adapter alone decides what can play. Keep the
+                    // previous references here only to check its result.
                     roles = roomRoles()
-                }
+                    check(roles.presentations.values.none { it in retiredScreens })
+                    if (roles.audible != sound.toSet()) delay(25)
+                } while (roles.audible != sound.toSet())
                 screens.map(roles.presentations::getValue)
             }
             check(startedWith.distinct().size == 2)

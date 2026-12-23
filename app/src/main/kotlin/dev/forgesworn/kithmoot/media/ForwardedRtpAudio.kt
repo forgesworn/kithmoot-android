@@ -30,6 +30,7 @@ internal class ForwardedRtpAudio(
  * publications. A role change must never add a role to a signed decision. */
 internal fun forwardedRtpAudio(
     local: String, current: RtpPresence, approved: Map<String, Map<String, String>>, people: List<Participant>,
+    retired: Map<String, Set<String>> = emptyMap(),
 ): ForwardedRtpAudio {
     require(approved.keys == current.devices.keys)
     val mine = current.devices.getValue(local).participant
@@ -47,8 +48,9 @@ internal fun forwardedRtpAudio(
             entry.sid == member.sid && entry.callJoin == member.join)
         if (device == local) continue
         val tracks = approved.getValue(device)
+        val previous = retired[device].orEmpty()
         fun live(role: String) = entry.tracks.singleOrNull { it.role == role }
-            ?.takeIf { it.muted != true && it.trackId.isNotBlank() }?.trackId
+            ?.takeIf { it.muted != true && it.trackId.isNotBlank() && it.trackId !in previous }?.trackId
         val screen = live(Roles.SCREEN)?.takeIf { Roles.SCREEN in tracks }
         if (screen != null) presentations[tracks.getValue(Roles.SCREEN)] = screen
         if (member.participant == mine || !monitor) continue
