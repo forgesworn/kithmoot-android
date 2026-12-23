@@ -7,7 +7,8 @@ internal class ForwardedRtpReception(lines: List<ForwardedRtpLine>, stats: List<
         val line: ForwardedRtpLine, val receiver: String, val source: Any?, val packets: Long,
     )
 
-    val relayConfirmed = forwardedRelayPair(stats) != null
+    val pairStatus = inspectForwardedPair(stats).first
+    val relayConfirmed = pairStatus == ForwardedPairStatus.CONFIRMED
     private val inputs: Map<String, Input>
 
     init {

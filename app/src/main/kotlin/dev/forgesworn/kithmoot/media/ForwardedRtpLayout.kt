@@ -67,25 +67,40 @@ internal fun forwardedRtpLayout(
     }
 }
 
+/** Safe to record without candidate identifiers or addresses. */
+internal enum class ForwardedPairStatus {
+    CONFIRMED, NO_SELECTION, CONFLICT, NO_PAIR, UNSETTLED,
+    MISSING_LOCAL, MISSING_REMOTE, UNVERIFIED_LOCAL, UNVERIFIED_REMOTE,
+}
+
 /** Only a succeeded, unambiguous relay pair in both directions is evidence
  * for this trial. The mesh also supports other policies and is unchanged. */
-internal fun forwardedRelayPair(stats: List<CallRouteStat>): SelectedLocal? {
+internal fun forwardedRelayPair(stats: List<CallRouteStat>): SelectedLocal? =
+    inspectForwardedPair(stats).second
+
+internal fun inspectForwardedPair(stats: List<CallRouteStat>): Pair<ForwardedPairStatus, SelectedLocal?> {
     val transports = stats.filter { it.type == "transport" && it.members["selectedCandidatePairId"] is String }
     val selected = stats.filter { it.type == "candidate-pair" && it.members["selected"] == true }
-    val pair = if (transports.isEmpty()) selected.singleOrNull() ?: return null else {
-        val id = transports.singleOrNull()?.members?.get("selectedCandidatePairId") ?: return null
-        if (selected.any { it.id != id }) return null
-        stats.singleOrNull { it.id == id && it.type == "candidate-pair" } ?: return null
+    val pair = if (transports.isEmpty()) {
+        if (selected.isEmpty()) return ForwardedPairStatus.NO_SELECTION to null
+        selected.singleOrNull() ?: return ForwardedPairStatus.CONFLICT to null
+    } else {
+        val id = transports.singleOrNull()?.members?.get("selectedCandidatePairId")
+            ?: return ForwardedPairStatus.CONFLICT to null
+        if (selected.any { it.id != id }) return ForwardedPairStatus.CONFLICT to null
+        stats.singleOrNull { it.id == id && it.type == "candidate-pair" }
+            ?: return ForwardedPairStatus.NO_PAIR to null
     }
-    if (pair.members["state"] != "succeeded") return null
-    fun relay(side: String): CallRouteStat? {
+    if (pair.members["state"] != "succeeded") return ForwardedPairStatus.UNSETTLED to null
+    fun candidate(side: String): CallRouteStat? {
         val id = pair.members[side + "CandidateId"] as? String ?: return null
         return stats.singleOrNull { it.type == "$side-candidate" && it.id == id }
-            ?.takeIf { it.members["candidateType"] == "relay" }
     }
-    val local = relay("local") ?: return null
-    relay("remote") ?: return null
-    return SelectedLocal("relay", local.members["usernameFragment"] as? String)
+    val local = candidate("local") ?: return ForwardedPairStatus.MISSING_LOCAL to null
+    if (local.members["candidateType"] != "relay") return ForwardedPairStatus.UNVERIFIED_LOCAL to null
+    val remote = candidate("remote") ?: return ForwardedPairStatus.MISSING_REMOTE to null
+    if (remote.members["candidateType"] != "relay") return ForwardedPairStatus.UNVERIFIED_REMOTE to null
+    return ForwardedPairStatus.CONFIRMED to SelectedLocal("relay", local.members["usernameFragment"] as? String)
 }
 
 /** Capture is owned separately by the local media controller. */

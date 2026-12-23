@@ -433,7 +433,20 @@ class ForwardedRtpEmulatorTest {
                 val message = JSONObject().put("phase", phase).put("ids", JSONArray(choice.ids)).put("seq", choice.sequence)
                 val ready = exchange(message.toString())
                 check(ready.getBoolean("ready"))
-                generate(18)
+                if (phase == 0 && ready.optBoolean("pictureFeedback")) {
+                    // Request only a missing first picture, after the new
+                    // sinks are attached. Never extend the 18-frame warm-up.
+                    repeat(3) {
+                        generate(4)
+                        val missing = screens.indices.filter { decoded.getValue(screens[it]).get() == 0 }
+                        if (missing.isNotEmpty()) {
+                            check(slots.reception().relayConfirmed)
+                            val request = JSONObject().put("missingPictures", JSONArray(missing))
+                            check(exchange(request.toString()).getBoolean("requested"))
+                        }
+                    }
+                    generate(6)
+                } else generate(18)
                 val references = ready.getJSONArray("charts")
                 screens.forEachIndexed { i, id -> charts.getValue(id).reset(references.getString(i)) }
                 val start = slots.frameCounts()
@@ -448,6 +461,7 @@ class ForwardedRtpEmulatorTest {
                 val result = JSONObject().put("phase", phase)
                     .put("durationMs", durationMs)
                     .put("relayConfirmed", JSONArray(listOf(first.relayConfirmed, end.relayConfirmed)))
+                    .put("pairStatus", JSONArray(listOf(first.pairStatus.name, end.pairStatus.name)))
                     .put("incomingPackets", JSONArray((sound + cameras + screens).map {
                         end.receivedSince(first, it) ?: JSONObject.NULL
                     }))
