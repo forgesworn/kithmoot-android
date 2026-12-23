@@ -419,3 +419,45 @@ passed. The measured time from initiating a local departure to all three
 observers stopping was 1,169 ms. This includes propagation through the
 room and native disposal. It does not measure when the final packet
 left a sender. All 30 operator positions were cleared.
+
+### Mixed native and browser sessions
+
+Use the same script and probe APKs with the web repository's disposable
+packaged Electron fixture. Set `RTP_ELECTRON_BINARY` to that fixture,
+`RTP_ANDROID_MIXED=1` and prepare Chromium for Playwright. Run the
+script from this repository with the matching web checkout as above.
+Use a separate application data directory for every run. The controller
+creates that directory and deletes it when the exercise ends.
+
+The [mixed ledger](evidence/forwarded-rtp-mixed-20261223.json) records
+one Android participant, one packaged Electron test presenter and one
+Chromium presenter on the same host. Both presenters send a 720p chart
+with a moving pointer, presentation sound, camera and microphone. The
+native recorder and speaker are muted. The emulator sends a coloured
+camera pattern. No actual screen or room is captured.
+
+Mixed attempts 1 and 2 ended with zero Android relay candidates. Attempt
+3 completed all three pages. The minimum overlap on the synthetic text
+row was 95.7% for Android and 98.2% for the browsers. Android saw at
+least 28 distinct pointer columns per screen per interval. It received
+no frames on the deselected camera while the other viewer continued.
+All three clients retired within 242 ms of the final acknowledgement.
+
+On attempt 4 WebRTC first reported gathering complete with no network
+interfaces. The first relay arrived 244 ms later. The operator could
+not verify its selected pair and the exercise stopped. This observation
+does not diagnose any earlier zero-candidate failure.
+
+The Android owner now waits for a complete relay offer to remain
+unchanged for at least 200 ms, or 500 ms if the initial description
+was empty or changing. The wait ends after four seconds. Any direct
+candidate in a complete description stops the attempt. After each
+client verifies its selected pair, the fixture checks the independent
+operator before enabling the first sender.
+
+Attempt 5 also had an empty initial gathering. The offer became ready
+after 717 ms. Both ends verified the routes. Text overlap reached at
+least 95.5% on Android and 98.4% on the browsers. All three sessions
+retired in 275 ms. Android-only attempt 15 passed all five phases
+and retired in 242 ms. No run establishes human reading, audibility,
+production route availability or the cause of a real call failure.
