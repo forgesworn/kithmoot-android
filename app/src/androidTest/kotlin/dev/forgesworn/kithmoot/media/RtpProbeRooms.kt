@@ -13,6 +13,7 @@ import dev.forgesworn.kithmoot.protocol.*
 import dev.forgesworn.kithmoot.relay.Filter
 import dev.forgesworn.kithmoot.relay.OkHttpRelaySockets
 import dev.forgesworn.kithmoot.relay.RelaySocketFactory
+import dev.forgesworn.kithmoot.session.EpochGateResult
 import dev.forgesworn.kithmoot.session.PrimaryIdentity
 import dev.forgesworn.kithmoot.session.RoomSession
 import dev.forgesworn.kithmoot.session.SessionTiming
@@ -94,9 +95,19 @@ internal class RtpProbeRooms(
         for ((i, identity) in identities.withIndex()) {
             val link = NodeRoomTransport.create(node, LocalSigner(keys[i]), NodeDoor.ROOM, sockets, scope)
             links.add(link)
+            // Disposable identities have no saved-room vault. Commit only
+            // the one live successor verified and decrypted by RoomSession.
+            var committed: String? = null
             val session = RoomSession(room, identity, link, scope,
                 timing = SessionTiming(announceJitterMs = 0), nodeRoom = node, authority = node.authority, ends = node.endsAt,
-                requireFleetwing = true, epochSettleMs = 0)
+                requireFleetwing = true, epochSettleMs = 0,
+                epochGate = if (!config.optBoolean("remain")) null else { event, notice ->
+                    check(committed == null && notice.epoch == 1 && !notice.closed && !notice.catchUp)
+                    check(notice.secret != null && notice.removed.size == 1 && identity.participant !in notice.removed)
+                    check(peekRekeyEpoch(event, room.roomId, node.authority) == notice.epoch)
+                    committed = event.id
+                    EpochGateResult.COMMITTED
+                })
             sessions.add(session)
             link.start()
         }

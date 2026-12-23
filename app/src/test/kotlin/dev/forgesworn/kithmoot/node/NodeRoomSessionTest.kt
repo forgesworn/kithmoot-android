@@ -23,6 +23,38 @@ class NodeRoomSessionTest {
     private fun TestScope.session(transport: RoomTransport, nodeRoom: NodeRoomRecord = node, probe: Boolean = false, clock: () -> Long = { now }) =
         RoomSession(room, identity(), transport, backgroundScope, timing = Fixtures.QUIET, authority = root.pubkey, now = clock,
             epochSettleMs = 0, nodeRoom = nodeRoom, epochProbe = probe)
+    @Test fun `a signed successor retires forwarded media even without a local epoch committer`(): Unit = runTest {
+        val sockets = FakeSocketFactory()
+        val self = identity()
+        val transport = NodeRoomTransport.create(node, LocalSigner(self.deviceSecretKey), NodeDoor.ROOM, sockets,
+            backgroundScope, now = { now })
+        transport.start(); runCurrent()
+        val socket = sockets.opened.single()
+        socket.open(); runCurrent(); socket.deliverAuth("room"); runCurrent()
+        val auth = NostrEvent.fromJson(Json.parseToJsonElement(socket.authFrames().single()).jsonArray[1])
+        socket.deliverOk(auth.id, true); runCurrent()
+        val live = RoomSession(room, self, transport, backgroundScope, timing = Fixtures.QUIET, authority = root.pubkey,
+            now = { now }, epochSettleMs = 0, nodeRoom = node, requireFleetwing = true)
+        try {
+            live.join(); runCurrent()
+            live.setCall(CallMembership("11".repeat(16), now))
+            val initial = assertNotNull(live.signedRtpPresence())
+            val event = encodeRekeyEvent(room.roomId, root.secretKeyForStorage(), live.epochKeys(),
+                RoomEpoch(1, ByteArray(32) { 42 }), listOf(self.devicePubkey), emptyList(), now)
+            fun deliver(update: NostrEvent) {
+                socket.requestedSubscriptions().forEach { socket.deliverEvent(it, update) }
+                runCurrent()
+            }
+            deliver(event.copy(id = "00".repeat(32), sig = "00".repeat(64)))
+            assertEquals(initial, live.signedRtpPresence())
+            assertNull(live.movedOn.value)
+            deliver(event)
+            assertEquals(1, live.movedOn.value)
+            assertEquals(0, live.epochKeys().epoch)
+            assertNull(live.signedRtpPresence())
+        } finally { live.leave(); transport.close() }
+    }
+
     @Test fun `node media follows device call membership without hiding spectators`(): Unit = runTest {
         var clock = now
         val sockets = FakeSocketFactory()

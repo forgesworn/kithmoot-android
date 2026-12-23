@@ -1827,6 +1827,9 @@ class RoomSession(
         val self = callJoin ?: return@withStateLock null
         if (!joined || !requireFleetwing || !CALL_PROFILE_2_ENABLED || heldForMove ||
             !recordingAdmissionCurrent() || _epochState.value !is RoomEpochState.Active ||
+            // An authenticated successor may still be awaiting storage or
+            // missing a local committer. Neither case permits the old call.
+            rekeyFloor.get() > activeEpoch.epoch || _movedOn.value != null ||
             identity.participant in removedParticipants) return@withStateLock null
         val devices = mutableMapOf(identity.devicePubkey to RtpPresence.Join(identity.participant, rosterSessionId, self))
         for (entry in roster.values) {
