@@ -1714,6 +1714,7 @@ fun KithMootApp(
                             ),
                             artwork = roomState.chatArtwork,
                             onAddArtwork = model::addChatArtwork,
+                            allowShortcutMedia = roomState.nodeHosted?.existingRoom != false,
                             onRemoveArtwork = model::removeChatArtwork,
                             mediaBusy = roomState.mediaBusy,
                             participants = model.currentParticipants(),

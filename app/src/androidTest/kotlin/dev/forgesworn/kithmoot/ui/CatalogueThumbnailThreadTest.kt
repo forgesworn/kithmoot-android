@@ -42,7 +42,7 @@ class CatalogueThumbnailThreadTest {
         (view is ImageView && view.drawable != null) || (view is ViewGroup && view.children.any(::hasDecodedImage))
 
     @Test fun decoded_gif_is_published_and_observer_swapped_on_the_main_thread_every_time() {
-        val gif = searchMediaCatalogue("coffee", false).single()
+        val gif = searchMediaCatalogue("coffee", false).single { it.slug == "coffee" }
         val owner = MainThreadOwner()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { owner.start() }

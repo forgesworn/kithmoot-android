@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.heading
 import dev.forgesworn.kithmoot.ui.theme.kithMoot
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
 import dev.forgesworn.kithmoot.session.PendingChat
@@ -157,6 +158,7 @@ fun ChatPane(
     recordings: ComposerRecordings = ComposerRecordings(),
     artwork: List<ChatArtwork> = emptyList(),
     onAddArtwork: (ChatArtwork) -> Unit = {},
+    allowShortcutMedia: Boolean = true,
     onRemoveArtwork: (Int) -> Unit = {},
     mediaBusy: Boolean = false,
     /** Where files go, the one-time notice and the uploads-off line (kithmoot #527). */
@@ -1076,8 +1078,42 @@ fun ChatPane(
                 )
             } else inspectingDmLookalike = null
         }
+        val mediaAllowed = editingTarget == null && artwork.size < MAX_CHAT_ARTWORK && allowShortcutMedia
+        var hiddenShortcuts by remember(draft.text, draft.selection) { mutableStateOf(false) }
+        val member = memberPackAvailable()
+        val shortcuts = remember(draft, canSend, sending, emojiOpen, hiddenShortcuts, mediaAllowed, member) {
+            if (!canSend || sending || emojiOpen || hiddenShortcuts) null
+            else ChatShortcuts.complete(draft, member, mediaAllowed)
+        }
+        var shortcutIndex by remember(shortcuts) { mutableIntStateOf(0) }
+        fun chooseShortcut(row: ChatShortcut) {
+            if (currentDraft() != draft || shortcuts == null || row !in shortcuts.options || (row.member && !memberPackAvailable())) return
+            val next = shortcuts.insert(draft, row, emojiSkinTone) ?: return
+            replaceDraft(next)
+            if (currentDraft().text == next.text) row.media?.let { onAddArtwork(catalogueArtwork(it)) }
+        }
+        if (shortcuts != null) ChatShortcutRow(shortcuts, emojiSkinTone, shortcutIndex, ::chooseShortcut) { hiddenShortcuts = true }
         ChatComposerRow(draft, inputFocus.requester, canSend, sending, canAddFile, canPost,
-            onEdit = ::replaceDraft, onAddFile = { mediaOpen = !mediaOpen },
+            onShortcutKey = { key ->
+                if (shortcuts == null || draft.composition != null) false else when (key) {
+                    Key.Escape -> { hiddenShortcuts = true; true }
+                    Key.DirectionDown, Key.DirectionUp -> {
+                        shortcutIndex = (shortcutIndex + if (key == Key.DirectionDown) 1 else -1).mod(shortcuts.options.size)
+                        true
+                    }
+                    Key.Tab, Key.Enter -> {
+                        if (key == Key.Enter && shortcuts.passive) false
+                        else { chooseShortcut(shortcuts.options[shortcutIndex]); true }
+                    }
+                    else -> false
+                }
+            },
+            onEdit = { next ->
+                val closing = next.composition == null && next.selection.collapsed && next.text.length == draft.text.length + 1 &&
+                    next.text.getOrNull(next.selection.start - 1) == ':'
+                val match = if (closing) ChatShortcuts.complete(next, memberPackAvailable(), false, true) else null
+                replaceDraft(match?.insert(next, match.options.first(), emojiSkinTone) ?: next)
+            }, onAddFile = { mediaOpen = !mediaOpen },
             onCreatePoll = if (onPoll == null) null else ({
                 inputFocus.leaveField()
                 creatingPoll = true
@@ -1089,6 +1125,10 @@ fun ChatPane(
                 emojiOpen = !emojiOpen
             },
             onSend = ::sendWithLookalikeGuard,
+            onImeSend = {
+                if (shortcuts != null && !shortcuts.passive) chooseShortcut(shortcuts.options[shortcutIndex])
+                else sendWithLookalikeGuard()
+            },
         )
         }
         // Kept messages release the composer at once; only an upload or a wait for a relay lasts long enough to explain.
@@ -1197,8 +1237,9 @@ fun ChatPane(
                     Text(bodyText, style = MaterialTheme.typography.bodyMedium)
                 }
                 if (canSend && resolvedTarget?.retracted != true) FlowRow {
-                    REACTION_EMOJIS.forEach { baseEmoji ->
-                        val emoji = emojiForSkinTone(baseEmoji, emojiSkinTone)
+                    val favourites = context.getSharedPreferences("local-artwork-recents", android.content.Context.MODE_PRIVATE)
+                        .getString("favourites", "").orEmpty().split('|')
+                    quickReactions(favourites, memberPackAvailable(), emojiSkinTone).forEach { emoji ->
                         val active = reactionIndex[refOf(target).key].orEmpty().filter { it.reaction!!.emoji == emoji && it.reaction.active }
                         val selected = active.any { it.participant == selfParticipant }
                         TextButton(onClick = { onReact(target, emoji); reactionTarget = null },
@@ -1315,6 +1356,8 @@ private fun ChatComposerRow(
     sending: Boolean,
     canAddFile: Boolean,
     canPost: Boolean,
+    onImeSend: () -> Unit,
+    onShortcutKey: (Key) -> Boolean,
     onEdit: (TextFieldValue) -> Unit,
     onAddFile: () -> Unit,
     onCreatePoll: (() -> Unit)?,
@@ -1340,14 +1383,17 @@ private fun ChatComposerRow(
             androidx.compose.foundation.text.BasicTextField(
                 value = draft,
                 onValueChange = { if (!sending) onEdit(it) },
-                modifier = Modifier.weight(1f).padding(start = 16.dp, top = 8.dp, bottom = 8.dp).focusRequester(focusRequester),
+                modifier = Modifier.weight(1f).padding(start = 16.dp, top = 8.dp, bottom = 8.dp).focusRequester(focusRequester)
+                    .onPreviewKeyEvent { event ->
+                        event.type == KeyEventType.KeyDown && !event.isShiftPressed && !event.isCtrlPressed && onShortcutKey(event.key)
+                    },
                 enabled = enabled,
                 readOnly = sending,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                 maxLines = 6,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { onSend() }),
+                keyboardActions = KeyboardActions(onSend = { onImeSend() }),
                 decorationBox = { field ->
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (draft.text.isEmpty()) Text(if (LocalBoardChatShown.current) "Message" else "Say something", style = MaterialTheme.typography.bodyLarge,
