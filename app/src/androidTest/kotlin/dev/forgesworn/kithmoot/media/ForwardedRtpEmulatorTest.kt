@@ -459,9 +459,12 @@ class ForwardedRtpEmulatorTest {
                 if (phase == 0 && ready.optBoolean("pictureFeedback")) {
                     // Request only a missing first picture, after the new
                     // sinks are attached. Never extend the 18-frame warm-up.
+                    val pictures = screens + cameras
                     repeat(3) {
                         generate(4)
-                        val missing = screens.indices.filter { decoded.getValue(screens[it]).get() == 0 }
+                        val missing = pictures.indices.filter {
+                            pictures[it] in page && decoded.getValue(pictures[it]).get() == 0
+                        }
                         if (missing.isNotEmpty()) {
                             check(slots.reception().relayConfirmed)
                             val request = JSONObject().put("missingPictures", JSONArray(missing))
