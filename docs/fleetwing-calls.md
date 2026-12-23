@@ -689,3 +689,28 @@ and local controls with a synthetic source. It cannot establish audibility
 or human consent in the ordinary app. Minimum chart overlap was 95.4%
 on Android and 97.7% on the browsers. Ten mixed attempts passed, eight
 failed during setup and one failed during media.
+
+### Capture state in the signed trial
+
+Only the current approved trial can publish its room adverts. Android
+projects the attached native senders onto independent track references.
+A microphone withdrawal keeps a muted reference. A stopped camera,
+screen or share sound loses its advert. Closing the generation clears
+only the tracks it owns. Each update uses the existing room announcement
+path, which is best effort. No new ordinary room mode is enabled.
+
+[Attempt 20](evidence/forwarded-rtp-mixed-20261223.json) on Android
+4fd0e292 and web 6bff71ff used the API 35 emulator and two presenters.
+Android waited for all four remote audio adverts. Both listeners saw
+its microphone go from live to muted and back to live. Each received
+seven camera packets and zero mic packets in the muted period, then
+56 mic packets after explicit restart. Omitting 44 incoming packets
+made Android reduce its two camera subscriptions to one and then zero,
+before restoring both. The two presentation charts reached at least
+95.6% overlap on Android and 97.7% in the browsers. The emulator input
+was muted and the device removed afterwards.
+
+The debug app and test packages built. All 801 protocol tests and 74
+focused application tests passed. Eleven mixed runs passed, eight failed
+in setup and one failed during media. These runs do not establish physical
+microphone capture, listening or GrapheneOS acceptance.
