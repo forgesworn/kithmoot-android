@@ -6,7 +6,10 @@ internal class ForwardedCameraSelection(val label: String, val sequence: Long, v
 
 /** Receiver counters stay on this device. Never infer audible speech
  * from the presence of packets alone. A changed receiver resets deltas. */
-internal class ForwardedSoundCounter(val receiver: String, val total: Double, val lost: Double, val energy: Double?)
+internal class ForwardedSoundCounter(
+    val receiver: String, val total: Double, val lost: Double, val energy: Double?,
+    val packets: Double?, val missing: Double?,
+)
 internal class ForwardedAudioFeedback(val changed: Boolean, val counters: Map<String, ForwardedSoundCounter>)
 
 /** One listener, one approved generation. Match the WebRTC gallery's
@@ -15,8 +18,8 @@ internal class ForwardedAudioFeedback(val changed: Boolean, val counters: Map<St
 internal class ForwardedRtpGallery(private val limit: Int = 9) {
     init { require(limit in 1..9) }
 
-    private class Window(val total: Double, val lost: Double) {
-        val pressure get() = lost >= 3 * 960 && lost * 20 >= total
+    private class Window(val total: Double, val lost: Double, val packetPressure: Boolean) {
+        val pressure get() = packetPressure || (lost >= 3 * 960 && lost * 20 >= total)
     }
     private var previous = emptyMap<String, ForwardedSoundCounter>()
     private var bad = 0
@@ -50,7 +53,8 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
         val total = sample("totalSamplesReceived") ?: return null
         val lost = sample("concealedSamples") ?: return null
         val energy = (stat.members["totalAudioEnergy"] as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
-        return if (lost > total) null else ForwardedSoundCounter(stat.id, total, lost, energy)
+        return if (lost > total) null else ForwardedSoundCounter(stat.id, total, lost, energy,
+            sample("packetsReceived"), sample("packetsLost"))
     }
 
     fun countersFor(lines: List<ForwardedRtpLine>, audible: Set<String>): Map<String, ForwardedSoundCounter> =
@@ -82,7 +86,18 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
             val old = previous[mid]?.takeIf { it.receiver == row.id } ?: continue
             val total = count.total - old.total
             val lost = count.lost - old.lost
-            if (total > 0 && lost in 0.0..total) windows.add(Window(total, lost))
+            if (total <= 0 || lost !in 0.0..total) continue
+            // WebRTC can repair sound even while packets keep going missing.
+            // Count one bad interval, never add loss and concealment together.
+            // Counter resets, negative loss corrections and absent stats cannot
+            // create a second signal. Samples still govern recovery.
+            val packetPressure = if (count.packets != null && old.packets != null &&
+                count.missing != null && old.missing != null) {
+                val received = count.packets - old.packets
+                val missing = count.missing - old.missing
+                received >= 0 && missing >= 3 && missing * 20 >= received + missing
+            } else false
+            windows.add(Window(total, lost, packetPressure))
         }
         val complete = audible.isNotEmpty() && audible == previous.keys && windows.size == audible.size
         previous = fresh
@@ -92,7 +107,7 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
             return false
         }
         bad = if (worst.pressure) bad + 1 else 0
-        if (complete && budget < limit && worst.total > worst.lost) {
+        if (complete && !worst.packetPressure && budget < limit && worst.total > worst.lost) {
             recovery.addLast(worst)
             if (recovery.size > 5) recovery.removeFirst()
         } else recovery.clear()

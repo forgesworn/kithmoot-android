@@ -30,6 +30,46 @@ class ForwardedRtpGalleryTest {
         assertEquals(listOf("camera1"), gallery.page(cameras))
     }
 
+    @Test fun repeatedTransportLossReducesThePageEvenWithNoConcealedSamples() {
+        var good = 0L
+        var dropped = 0L
+        fun report(received: Int, missing: Int): Boolean {
+            good += received
+            dropped += missing
+            return tick { it.copy(members = it.members + mapOf(
+                "packetsReceived" to good, "packetsLost" to dropped,
+            )) }
+        }
+        assertFalse(report(50, 0))
+        repeat(3) { assertFalse(report(28, 2)) }
+        assertFalse(report(40, 10))
+        assertFalse(report(52, -2))
+        assertFalse(report(40, 10))
+        assertTrue(report(40, 10))
+        assertEquals(1, gallery.page(cameras).size)
+        assertFalse(report(40, 10))
+        assertTrue(report(40, 10))
+        assertTrue(gallery.page(cameras).isEmpty())
+        repeat(4) { assertFalse(report(50, 0)) }
+        assertTrue(report(50, 0))
+        assertEquals(1, gallery.page(cameras).size)
+    }
+
+    @Test fun packetCountersAloneCannotProveProgressOrCountConcealmentTwice() {
+        repeat(5) {
+            assertFalse(tick { it.copy(members = it.members + mapOf(
+                "packetsReceived" to time * 47 / 1000, "packetsLost" to time * 2 / 1000,
+                "concealedSamples" to time * 1920 / 1000,
+            )) })
+        }
+        repeat(4) {
+            assertFalse(tick { it.copy(members = it.members - "totalSamplesReceived" + mapOf(
+                "packetsReceived" to time * 40 / 1000, "packetsLost" to time * 10 / 1000,
+            )) })
+        }
+        assertEquals(cameras, gallery.page(cameras))
+    }
+
     @Test fun oneTroubledOffPageSpeakerReducesThenRestoresCamerasIndividually() {
         assertEquals(cameras, gallery.page(cameras))
         reduce()

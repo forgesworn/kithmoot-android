@@ -362,6 +362,10 @@ class ForwardedRtpEmulatorTest {
                     if (current != null && prior != null && current.receiver == prior.receiver) {
                         row.put("samples", current.total - prior.total)
                         row.put("concealed", current.lost - prior.lost)
+                        if (current.packets != null && prior.packets != null)
+                            row.put("received", current.packets - prior.packets)
+                        if (current.missing != null && prior.missing != null)
+                            row.put("missing", current.missing - prior.missing)
                         if (current.energy != null && prior.energy != null)
                             row.put("signal", current.energy!! > prior.energy!!)
                     }
