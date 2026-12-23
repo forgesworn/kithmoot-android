@@ -13,7 +13,7 @@ import kotlin.test.*
 class ChatArtworkTest {
     private val room = Fixtures.room()
     private val owner = Fixtures.primary(room, 1, 2)
-    private val coffee = catalogueArtwork(searchMediaCatalogue("coffee", false).single())
+    private val coffee = catalogueArtwork(searchMediaCatalogue("coffee", false).single { it.slug == "coffee" })
 
     @Test fun `reopened durable outbox retains the exact encrypted reference and cannot erase it through text-only editing`() = runBlocking<Unit> {
         val storage = object : RoomStorage {
@@ -68,7 +68,7 @@ class ChatArtworkTest {
 
     @Test fun `an edit replaces artwork and an edit without artwork removes the original`() {
         val original = ChatMessage("original", owner.participant, owner.devicePubkey, "First", 100, artwork = listOf(coffee))
-        val sticker = catalogueArtwork(searchMediaCatalogue("coffee", true).single())
+        val sticker = catalogueArtwork(searchMediaCatalogue("coffee", true).single { it.slug == "coffee" })
         val edit = original.copy(id = "edit", body = "Second", sentAt = 101, replaces = original.id, artwork = listOf(sticker))
         assertEquals(listOf(sticker), resolveConversation(listOf(original, edit)).stream.single().shown.artwork)
         assertTrue(resolveConversation(listOf(original, edit.copy(artwork = emptyList()))).stream.single().shown.artwork.isEmpty())
