@@ -740,3 +740,19 @@ All 801 protocol and 77 focused application tests passed. Across the 25
 mixed attempts, 12 passed, nine failed in setup, two during media and
 two in measurement. The disposable emulator was removed. This leaves
 physical GrapheneOS playback and capture unverified.
+
+### Relay-only trial with the stock ICE defaults
+
+Attempt 26 on the M4 used b4859150 and e99c3cee with no build override
+for the empty STUN list. Android gathered one relay candidate and no
+other candidates. All three clients used local authenticated Spry.
+Android cleared the stopped share in 71 ms and the browser in 67 ms.
+The other share advanced ten frames. After the restart Android saw all
+four audio markers, 19 HD frames of the replacement and 15 pointer
+positions. With 40 omitted audio packets the camera count fell to one,
+then zero, and returned to two in steps.
+
+Across 26 attempts, 13 passed, nine failed in setup, two during media
+and two in measurement. The protocol suite passed 801 tests and the
+selected app suite passed 157. The API 35 emulator was removed. These
+generated sources do not establish physical GrapheneOS acceptance.
