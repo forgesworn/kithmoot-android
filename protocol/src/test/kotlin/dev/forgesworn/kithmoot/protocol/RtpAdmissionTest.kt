@@ -79,6 +79,44 @@ class RtpAdmissionTest {
         assertThrows(IllegalArgumentException::class.java) { request(mapOf("camera" to plan.nonce, "mic" to plan.nonce)) }
     }
 
+    @Test fun invitationRequiresTheKeeperCurrentJoinPinnedOperatorAndLocalRoleChoice() {
+        val secret = ByteArray(32) { 85 }
+        val device = dev.forgesworn.kithmoot.crypto.Schnorr.publicKeyHex(secret)
+        val mine = presence(plan).devices.getValue(local)
+        val state = presence(plan).copy(devices = mapOf(device to mine))
+        fun make(signer: ByteArray = authority, join: String = mine.join): NostrEvent {
+            val body = buildJsonObject {
+                put("type", "fleetwing-challenge-v1")
+                put("roomId", node.room)
+                put("nodeId", node.event.id)
+                put("call", plan.call)
+                put("epoch", plan.epoch)
+                put("operator", plan.operator)
+                put("serial", plan.serial)
+                put("nonce", plan.nonce)
+                put("participant", mine.participant)
+                put("sid", mine.sid)
+                put("join", join)
+                put("roles", buildJsonArray { add("mic"); add("camera") })
+            }
+            fun bytes(n: Int) = ByteArray(32) { n.toByte() }
+            return wrapSignalPayload(node.room, body, signer, device, bytes(5), now,
+                bytes(6), bytes(7), bytes(8), node.endsAt).wrap
+        }
+        val wrap = make()
+        fun read(event: NostrEvent = wrap, pinned: String = plan.operator, previous: Long = 0,
+                 role: String = "mic", at: Long = now) =
+            readRtpChallenge(node, state, pinned, previous, setOf(role), event, secret, at)
+        assertEquals(RtpChallenge(plan.serial, plan.nonce), read())
+        assertNull(unwrapSignal(wrap, secret, node.room, now))
+        assertNull(read(make(signer = secret)))
+        assertNull(read(make(join = "0".repeat(32))))
+        assertNull(read(previous = plan.serial))
+        assertNull(read(pinned = device))
+        assertNull(read(role = "screen"))
+        assertNull(read(at = now + SIGNAL_MAX_AGE_SECONDS + 1))
+    }
+
     @Test fun browserApprovalIsPrivateFreshAndNeverAnOrdinarySignal() {
         val fixture = javaClass.getResourceAsStream("/forwarded-rtp-decision.json")!!
             .bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }

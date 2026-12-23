@@ -4,6 +4,9 @@ import dev.forgesworn.kithmoot.crypto.Entropy
 import dev.forgesworn.kithmoot.crypto.Schnorr
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 
 /** Request slots from the room keeper on the pinned room socket. No
  * capture or negotiation is authorised by sending this declaration. */
@@ -45,4 +48,39 @@ fun requestRtpSlots(
         wrapSignalPayload(record.room, payload, deviceSecret, record.authority, ephemeral, now,
             Entropy.bytes(32), Entropy.bytes(32), Entropy.bytes(32), record.endsAt).wrap
     } finally { ephemeral.fill(0) }
+}
+
+/** An invitation to declare tracks, never an instruction to start them.
+ * The operator and requested roles come from local policy and controls. */
+data class RtpChallenge(val serial: Long, val nonce: String) {
+    override fun toString() = "RtpChallenge(redacted)"
+}
+
+fun readRtpChallenge(
+    node: NodeRoomRecord, presence: RtpPresence, operator: String, previous: Long, roles: Set<String>,
+    event: NostrEvent, deviceSecret: ByteArray, now: Long = System.currentTimeMillis() / 1000,
+): RtpChallenge? = readSignalPayload(event, deviceSecret, node.room, now, SIGNAL_MAX_AGE_SECONDS) { inner, body ->
+    require(inner.pubkey == node.authority && inner.tags.count { it.firstOrNull() == "p" } == 1 &&
+        inner.tags.count { it.firstOrNull() == "call-id" } == 1)
+    val record = requireNotNull(NodeRooms.read(node.wire, now, node.authority))
+    val me = Schnorr.publicKeyHex(deviceSecret)
+    val mine = presence.devices.getValue(me)
+    fun text(name: String) = body.getValue(name).jsonPrimitive.also { require(it.isString) }.content
+    fun number(name: String) = body.getValue(name).jsonPrimitive.let {
+        require(!it.isString)
+        it.long.also { n -> require(n.toString() == it.content && NodeWire.integer(n)) }
+    }
+    require(body.size == 12 && text("type") == "fleetwing-challenge-v1" &&
+        record.authority == node.authority && record.event.id == node.event.id && text("nodeId") == record.event.id &&
+        record.room == node.room && text("roomId") == record.room && presence.room == record.room &&
+        text("call") == presence.call && number("epoch") == presence.epoch &&
+        text("operator") == operator && NodeWire.key.matches(operator) && operator !in setOf(node.authority, me, mine.participant) &&
+        text("participant") == mine.participant && text("sid") == mine.sid && text("join") == mine.join)
+    val allowed = body.getValue("roles").jsonArray.map { it.jsonPrimitive.also { r -> require(r.isString) }.content }
+    require(allowed.size in 1..4 && allowed.distinct() == allowed && allowed.all { it in RtpAdmission.order } &&
+        ("screen-audio" !in allowed || "screen" in allowed) && roles.isNotEmpty() && allowed.containsAll(roles))
+    val serial = number("serial")
+    val nonce = text("nonce")
+    require(previous >= 0 && serial > previous && NodeWire.operation.matches(nonce))
+    RtpChallenge(serial, nonce)
 }

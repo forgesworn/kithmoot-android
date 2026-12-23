@@ -247,8 +247,11 @@ class ForwardedRtpEmulatorTest {
         val mic = id()
         val camera = id()
         val tracks = mapOf(Roles.MIC to mic, Roles.CAMERA to camera)
-        val challenge = config.getString("challenge")
-        rooms.publish(listOf(requestRtpSlots(node, presence, config.getString("operator"), 1L, challenge, tracks, key)))
+        val operator = config.getString("operator")
+        check(exchange(JSONObject().put("listening", true).toString()).getBoolean("challenged"))
+        val prompt = requireNotNull(readRtpChallenge(node, presence, operator, 0L, tracks.keys, rooms.next(), key))
+        check(prompt.serial == 1L && rooms.sessions.single().signedRtpPresence() == presence)
+        rooms.publish(listOf(requestRtpSlots(node, presence, operator, prompt.serial, prompt.nonce, tracks, key)))
         check(exchange(JSONObject().put("requested", true).toString()).getBoolean("approved"))
         val pending = PendingRtpGrants(me) { rooms.sessions.single().signedRtpPresence() }
         val decision = withTimeout(15_000) {
@@ -262,7 +265,7 @@ class ForwardedRtpEmulatorTest {
         }
         val plan = decision.plan
         check(plan.members.size == 3 && plan.members.last().device == me)
-        check(plan.nonce == challenge && plan.serial == 1L && plan.members.last().tracks == tracks)
+        check(plan.nonce == prompt.nonce && plan.serial == prompt.serial && plan.members.last().tracks == tracks)
         val remote = plan.members.take(2)
         val roles = listOf(Roles.MIC, Roles.CAMERA, Roles.SCREEN_AUDIO, Roles.SCREEN)
         val order = remote.flatMap { m -> roles.map { m.tracks.getValue(it) } } + listOf(mic, camera)
