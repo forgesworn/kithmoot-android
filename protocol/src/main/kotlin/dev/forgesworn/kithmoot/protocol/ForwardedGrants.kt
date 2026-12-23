@@ -12,6 +12,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * membership, permission or join change. No grants go to the mesh. */
 class ForwardedGrants(private val audience: ForwardedAudience) : AutoCloseable {
     private val accepted = mutableMapOf<String, Map<String, String>>()
+    private val publications = mutableSetOf<String>()
     private val pending = mutableMapOf<String, ByteArray>()
     private var closed = false
 
@@ -25,9 +26,25 @@ class ForwardedGrants(private val audience: ForwardedAudience) : AutoCloseable {
         now: Long = System.currentTimeMillis() / 1000,
     ): Boolean {
         if (closed || publisher == audience.local || publisher in accepted || expected.size !in 1..4) return false
+        return acceptFrom(event, recipientSecretKey, mapOf(publisher to expected), now) == publisher
+    }
+
+    /** The outer key is ephemeral. Resolve the sender only after checking
+     * the addressed inner event, against the current approved snapshot. */
+    @Synchronized
+    internal fun acceptFrom(
+        event: NostrEvent,
+        recipientSecretKey: ByteArray,
+        approved: Map<String, Map<String, String>>,
+        now: Long,
+    ): String? {
+        if (closed) return null
         return readSignalPayload(event, recipientSecretKey, audience.room, now, SIGNAL_MAX_AGE_SECONDS) { inner, json ->
             require(Schnorr.publicKeyHex(recipientSecretKey) == audience.local)
-            require(inner.pubkey.normaliseHex() == publisher)
+            val publisher = inner.pubkey.normaliseHex()
+            require(publisher != audience.local && publisher !in accepted)
+            val expected = approved.getValue(publisher)
+            require(expected.size in 1..4)
             require(inner.tags.count { it.firstOrNull() == "call-id" } == 1)
             require(inner.tags.count { it.firstOrNull() == "p" } == 1)
             require(json.keys == setOf("type", "roomId", "grants"))
@@ -39,7 +56,7 @@ class ForwardedGrants(private val audience: ForwardedAudience) : AutoCloseable {
             try {
                 for ((role, value) in records) {
                     val publication = expected.getValue(role)
-                    require(accepted.values.none { publication in it.values })
+                    require(publication !in publications)
                     val record = value.jsonPrimitive
                     require(record.isString && grant.matches(record.content))
                     val binding = audience.binding(publisher, publication, role).toHex()
@@ -47,13 +64,14 @@ class ForwardedGrants(private val audience: ForwardedAudience) : AutoCloseable {
                     staged[publication] = record.content.substring(96).hexToBytes()
                 }
                 accepted[publisher] = expected.toMap()
+                publications.addAll(staged.keys)
                 pending.putAll(staged)
                 staged.clear()
-                true
+                publisher
             } finally {
                 staged.values.forEach { it.fill(0) }
             }
-        } ?: false
+        }
     }
 
     /** Consume each key pair once. A native receiver must copy it before
@@ -72,6 +90,7 @@ class ForwardedGrants(private val audience: ForwardedAudience) : AutoCloseable {
         pending.values.forEach { it.fill(0) }
         pending.clear()
         accepted.clear()
+        publications.clear()
     }
 
     private companion object {

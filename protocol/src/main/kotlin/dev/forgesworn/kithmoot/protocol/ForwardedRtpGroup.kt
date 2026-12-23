@@ -106,6 +106,23 @@ class ForwardedRtpGroup(
     ): Boolean {
         val tracks = plan[publisher] ?: return false
         if (closed || !grants.accept(event, deviceSecret, publisher, tracks, now)) return false
+        return installReceived(publisher, tracks)
+    }
+
+    /** Resolve an unknown sender in one authenticated envelope read. No
+     * publisher hint or trial decryption for each other member is needed. */
+    @Synchronized
+    fun receiveFrom(
+        event: NostrEvent,
+        deviceSecret: ByteArray,
+        now: Long = System.currentTimeMillis() / 1000,
+    ): String? {
+        if (closed) return null
+        val publisher = grants.acceptFrom(event, deviceSecret, plan, now) ?: return null
+        return publisher.takeIf { installReceived(it, plan.getValue(it)) }
+    }
+
+    private fun installReceived(publisher: String, tracks: Map<String, String>): Boolean {
         try {
             for (role in tracks.keys) {
                 check(grants.consume(publisher, role) { pub, keys -> open(publisher, role, pub, keys) })

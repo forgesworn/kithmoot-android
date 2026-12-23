@@ -121,4 +121,51 @@ class ForwardedRtpGroupTest {
         }
         assertTrue(slots.temporary.isEmpty())
     }
+
+    @Test fun authenticatesTheInnerSenderOnceAgainstTheImmutablePlanInAnyDeliveryOrder() {
+        val arrivals = (1..2).map { i ->
+            ForwardedRtpGroup(audience(i), plan, Slots()).use {
+                it.publish(keys[i], 1000).getValue(devices[0])
+            }
+        }
+        val installer = Slots()
+        val mutable = plan.toMutableMap()
+        ForwardedRtpGroup(audience(0), mutable, installer).use { group ->
+            mutable.clear()
+            group.publish(keys[0], 1000)
+            val count = installer.installed.size
+            assertNull(group.receiveFrom(arrivals.last(), keys[3], 1000))
+            assertNull(group.receiveFrom(arrivals.last(), keys[0], 1100))
+            assertNull(group.receiveFrom(arrivals.first().copy(content = ""), keys[0], 1000))
+            assertFalse(group.receive(arrivals.first(), keys[0], devices[2], 1000))
+            assertEquals(count, installer.installed.size)
+            for (i in arrivals.indices.reversed()) {
+                val event = arrivals[i]
+                assertEquals(devices[i + 1], group.receiveFrom(event, keys[0], 1000))
+                assertNull(group.receiveFrom(event, keys[0], 1000))
+                assertFalse(group.receive(event, keys[0], devices[i + 1], 1000))
+            }
+            assertTrue(group.ready())
+            assertEquals(10, installer.installed.size)
+        }
+        installer.checkClosed()
+    }
+
+    @Test fun refusesEarlierOrUnapprovedSendersWithoutConsumingAPlace() {
+        val sent = ForwardedRtpGroup(audience(1), plan, Slots()).use {
+            it.publish(keys[1], 1000).getValue(devices[0])
+        }
+        val changed = roster.filterNot { it.device == devices[1] } +
+            ForwardedAudience.Member(devices[3], "82".repeat(16))
+        val updated = plan - devices[1] + (devices[3] to plan.getValue(devices[1]))
+        val installer = Slots()
+        ForwardedRtpGroup(audience(0, changed), updated, installer).use {
+            assertNull(it.receiveFrom(sent, keys[0], 1000))
+        }
+        ForwardedRtpGroup(audience(0, generation = "42".repeat(16)), plan, installer).use {
+            assertNull(it.receiveFrom(sent, keys[0], 1000))
+        }
+        assertTrue(installer.installed.isEmpty())
+        installer.checkClosed()
+    }
 }

@@ -279,7 +279,7 @@ class ForwardedRtpEmulatorTest {
             val remaining = remote.map { it.device }.toMutableSet()
             repeat(2) {
                 val event = rooms.next()
-                val sender = checkNotNull(remaining.firstOrNull { slots.receive(event, key, it) })
+                val sender = checkNotNull(slots.receiveFrom(event, key))
                 check(remaining.remove(sender))
             }
             check(remaining.isEmpty())

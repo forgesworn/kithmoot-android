@@ -146,6 +146,10 @@ internal class ForwardedRtpSlots(
         group.receive(event, deviceSecret, publisher)
     }
 
+    fun receiveFrom(event: NostrEvent, deviceSecret: ByteArray) = authorised {
+        group.receiveFrom(event, deviceSecret)
+    }
+
     private fun configuration(servers: List<PeerConnection.IceServer>) =
         PeerConnection.RTCConfiguration(forwardedRtpServers(servers)).apply {
             cryptoOptions = CryptoOptions.builder().setRequireFrameEncryption(true).createCryptoOptions()
