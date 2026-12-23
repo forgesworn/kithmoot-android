@@ -416,7 +416,42 @@ class ForwardedRtpEmulatorTest {
             val seen = decoded.mapValues { it.value.get() }
             generate(12)
             check(decoded.all { (id, n) -> n.get() > seen.getValue(id) })
-            rooms.sessions.single().setCall(null)
+            // Withdraw the two claims in turn. The watcher must enforce
+            // both changes with no UI sync and no withdrawal of the camera.
+            val session = rooms.sessions.single()
+            check(slots.audioFeedback().counters.keys == sound.toSet())
+            session.release(Roles.MONITOR)
+            withTimeout(2500) {
+                while (session.localRoles.value.holdsMonitor || slots.audioFeedback().counters.isNotEmpty()) delay(25)
+            }
+            check(session.localRoles.value.holdsMic)
+            val sending = slots.frameCounts()
+            generate(5)
+            check(slots.frameCounts().getValue(mic) > sending.getValue(mic))
+            session.release(Roles.MIC)
+            withTimeout(2500) { while (session.localRoles.value.holdsMic) delay(25) }
+            generate(4)
+            check(exchange(JSONObject().put("released", true).toString()).getBoolean("ready"))
+            val stopped = slots.frameCounts()
+            generate(7)
+            val still = slots.frameCounts()
+            val muted = still.getValue(mic) - stopped.getValue(mic)
+            check(muted == 0L && still.getValue(camera) > stopped.getValue(camera))
+            check(slots.audioFeedback().counters.isEmpty())
+            check(exchange(JSONObject().put("mutedFrames", muted).toString()).getBoolean("recorded"))
+            session.claimTogether(setOf(Roles.MIC, Roles.MONITOR))
+            withTimeout(2500) {
+                while (!session.localRoles.value.holdsMic || !session.localRoles.value.holdsMonitor) delay(25)
+            }
+            // A claim by itself cannot restore a previously detached source.
+            generate(3)
+            check(slots.frameCounts().getValue(mic) == still.getValue(mic) && slots.audioFeedback().counters.isEmpty())
+            slots.syncRoomMedia(localTracks, gains = sound.associateWith { 0.5 }, video = sinks)
+            generate(11)
+            val resumed = slots.frameCounts().getValue(mic) - still.getValue(mic)
+            check(resumed > 0L && slots.audioFeedback().counters.keys == sound.toSet())
+            check(exchange(JSONObject().put("resumedFrames", resumed).toString()).getBoolean("recorded"))
+            session.setCall(null)
             withTimeout(2500) { watcher.join() }
             check(!approval.current())
             check(exchange(JSONObject().put("retired", true).toString()).getBoolean("complete"))
