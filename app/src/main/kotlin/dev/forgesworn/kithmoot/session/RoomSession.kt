@@ -1779,6 +1779,16 @@ class RoomSession(
     internal fun signedRtpCall(): SignedRtpCall =
         SignedRtpCall(checkNotNull(nodeRoom), identity.devicePubkey, ::signedRtpPresence)
 
+    /** The keeper's signed removal must already have reached this room.
+     * Bind to its own device and live permission view throughout recovery. */
+    internal fun resumeSignedRtp(owner: SignedRtpCall.Active, consent: () -> Set<String>) =
+        owner.afterRemoval({ removedParticipants() }) {
+            check(owner.nodeId == nodeRoom?.event?.id)
+            val roles = consent().toSet()
+            check(Roles.MIC !in roles || localRoles.value.holdsMic)
+            roles
+        }
+
     /** Only an exclusive, currently admitted sender can own these adverts.
      * Check the roster again under the lock without calling media code there.
      * A retired owner must never clear the next call's tracks. */

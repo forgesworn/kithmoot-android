@@ -168,7 +168,7 @@ class ForwardedRtpEmulatorTest {
                     return JSONObject(checkNotNull(input.readLine()))
                 }
                 runBlocking {
-                    withTimeout(100_000) { exercise(factories, exchange(token), ::exchange) }
+                    withTimeout(130_000) { exercise(factories, exchange(token), ::exchange) }
                 }
             }
         } finally {
@@ -241,17 +241,43 @@ class ForwardedRtpEmulatorTest {
         factory: PeerConnectionFactory, config: JSONObject, exchange: (String) -> JSONObject,
         at: Long, node: NodeRoomRecord, rooms: RtpProbeRooms,
     ) {
-        val presence = rooms.join(exchange)
+        val first = rooms.join(exchange)
+        val calls = rooms.sessions.single().signedRtpCall()
+        try {
+            val remain = config.optBoolean("remain")
+            val previous = mixedGroup(factory, config, exchange, at, node, rooms, calls, first, remain)
+            if (remain) {
+                val active = checkNotNull(previous)
+                val current = rooms.afterRemoval()
+                check(current.devices == first.devices.filterKeys { it in current.devices } && current.epoch == first.epoch + 1)
+                check(!active.current() && active.binding.isNotEmpty())
+                val recovery = rooms.sessions.single().resumeSignedRtp(active) { setOf(Roles.MIC, Roles.CAMERA) }
+                try {
+                    check(mixedGroup(factory, config, exchange, at, node, rooms, calls, current, false, recovery) == null)
+                } finally { recovery.close() }
+            } else check(previous == null)
+        } finally { calls.close() }
+    }
+
+    private suspend fun CoroutineScope.mixedGroup(
+        factory: PeerConnectionFactory, config: JSONObject, exchange: (String) -> JSONObject,
+        at: Long, node: NodeRoomRecord, rooms: RtpProbeRooms, calls: SignedRtpCall, presence: RtpPresence,
+        beforeRemoval: Boolean, recovery: RtpRemoval? = null,
+    ): SignedRtpCall.Active? {
         val key = rooms.keys.single()
         val me = Schnorr.publicKeyHex(key)
-        val mic = id()
-        val camera = id()
-        val tracks = mapOf(Roles.MIC to mic, Roles.CAMERA to camera)
+        val tracks = mapOf(Roles.MIC to id(), Roles.CAMERA to id())
         val operator = config.getString("operator")
-        check(exchange(JSONObject().put("listening", true).toString()).getBoolean("challenged"))
-        val prompt = requireNotNull(readRtpChallenge(node, presence, operator, 0L, tracks.keys, rooms.next(), key))
-        check(prompt.serial == 1L && rooms.sessions.single().signedRtpPresence() == presence)
-        rooms.publish(listOf(requestRtpSlots(node, presence, operator, prompt.serial, prompt.nonce, tracks, key)))
+        val handshake = JSONObject().put("listening", true).put("continuing", recovery != null)
+        check(exchange(handshake.toString()).getBoolean("challenged"))
+        val invitation = rooms.next()
+        val prompt = if (recovery == null) requireNotNull(
+            readRtpChallenge(node, presence, operator, 0L, tracks.keys, invitation, key)) else null
+        val request = if (recovery != null) recovery.request(invitation, key) else {
+            check(prompt != null && prompt.serial == 1L && rooms.sessions.single().signedRtpPresence() == presence)
+            requestRtpSlots(node, presence, operator, prompt.serial, prompt.nonce, tracks, key)
+        }
+        rooms.publish(listOf(request))
         check(exchange(JSONObject().put("requested", true).toString()).getBoolean("approved"))
         val pending = PendingRtpGrants(me) { rooms.sessions.single().signedRtpPresence() }
         val decision = withTimeout(15_000) {
@@ -264,16 +290,17 @@ class ForwardedRtpEmulatorTest {
             accepted
         }
         val plan = decision.plan
-        check(plan.members.size == 3 && plan.members.last().device == me)
-        check(plan.nonce == prompt.nonce && plan.serial == prompt.serial && plan.members.last().tracks == tracks)
-        val remote = plan.members.take(2)
+        check(plan.members.size == (if (beforeRemoval) 4 else 3) && plan.members[2].device == me)
+        if (prompt != null) check(plan.nonce == prompt.nonce && plan.serial == prompt.serial && plan.members[2].tracks == tracks)
+        val mic = plan.members[2].tracks.getValue(Roles.MIC)
+        val camera = plan.members[2].tracks.getValue(Roles.CAMERA)
+        val remote = plan.members.filter { it.device != me }
         val roles = listOf(Roles.MIC, Roles.CAMERA, Roles.SCREEN_AUDIO, Roles.SCREEN)
-        val order = remote.flatMap { m -> roles.map { m.tracks.getValue(it) } } + listOf(mic, camera)
+        val order = plan.members.flatMap { m -> roles.mapNotNull { m.tracks[it] } }
         // The muted test recorder still supplies real signed transport.
         // The two desktop clients decide which remote sounds to play.
         rooms.sessions.single().claimTogether(setOf(Roles.MIC, Roles.MONITOR))
-        val calls = rooms.sessions.single().signedRtpCall()
-        val approval = calls.open(plan, decision.permit, config.getString("operator"))
+        val approval = recovery?.accept(decision) ?: calls.open(plan, decision.permit, operator)
         val lease = NodeCallLease(node, me, { true })
         if (config.optBoolean("paired")) {
             lease.install(requireNotNull(rooms.pairedLogin))
@@ -318,8 +345,8 @@ class ForwardedRtpEmulatorTest {
             withTimeout(18_000) { observer.done.await(); connection.connected.await(); slots.verifyRoute() }
             check(exchange(JSONObject().put("verified", true).toString()).getBoolean("confirmed"))
             val cameras = remote.map { it.tracks.getValue(Roles.CAMERA) }
-            val screens = remote.map { it.tracks.getValue(Roles.SCREEN) }
-            val sound = remote.flatMap { listOf(it.tracks.getValue(Roles.MIC), it.tracks.getValue(Roles.SCREEN_AUDIO)) }
+            val screens = remote.mapNotNull { it.tracks[Roles.SCREEN] }
+            val sound = remote.flatMap { listOfNotNull(it.tracks.getValue(Roles.MIC), it.tracks[Roles.SCREEN_AUDIO]) }
             // Both presenters start with muted declarations. Apply local
             // gains only after all four real native senders are advertised.
             val session = rooms.sessions.single()
@@ -345,6 +372,29 @@ class ForwardedRtpEmulatorTest {
             var tick = 0
             suspend fun generate(n: Int) {
                 repeat(n) { picture.send(tick); tick += 3; delay(100) }
+            }
+            if (beforeRemoval) {
+                val choice = checkNotNull(slots.syncRoomMedia(localTracks,
+                    gains = sound.associateWith { 0.5 }, video = sinks))
+                check(choice.label == approval.label && choice.ids.toSet() == cameras.toSet())
+                generate(22)
+                val start = slots.frameCounts()
+                val prior = decoded.mapValues { it.value.get() }
+                generate(18)
+                val signed = slots.frameCounts().mapValues { (name, n) -> n - start.getValue(name) }
+                val visible = decoded.mapValues { (name, n) -> n.get() - prior.getValue(name) }
+                check(signed.size == 12 && signed.values.all { it > 0 } && visible.size == 5 && visible.values.all { it > 0 })
+                check(slots.reception().relayConfirmed && slots.audioFeedback().counters.keys == sound.toSet())
+                val observation = JSONObject().put("signed", JSONArray(order.map(signed::getValue)))
+                    .put("decoded", JSONArray((cameras + screens).map(visible::getValue))).put("sounds", sound.size)
+                check(exchange(observation.toString()).getBoolean("removing"))
+                // Leave the live call alone. The authenticated epoch change
+                // must retire the peer, transforms, sources and presentations.
+                withTimeout(12_000) { watcher.join() }
+                check(!approval.current())
+                check(cleared.size == 2 && cleared.values.all { it.get() > 0 })
+                check(session.removedParticipants().contains(plan.members.last().participant))
+                return approval
             }
             for (phase in 0..2) {
                 val page = if (phase == 1) sinks - cameras.first() else sinks
@@ -541,10 +591,11 @@ class ForwardedRtpEmulatorTest {
                 val refusal = rooms.checkWithdrawal()
                 check(exchange(JSONObject().put("refused", refusal).toString()).getBoolean("complete"))
             } else check(retirement.getBoolean("complete"))
+            return null
         } finally {
             pending.close()
             slots.close()
-            calls.close()
+            lease.close()
             picture.close()
             audio.dispose()
             source.dispose()

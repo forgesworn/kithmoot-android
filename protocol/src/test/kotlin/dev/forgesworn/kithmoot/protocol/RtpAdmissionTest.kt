@@ -299,4 +299,117 @@ class RtpAdmissionTest {
         call.close()
         assertEquals(installed, retired)
     }
+
+    private inner class Removal {
+        val secret = ByteArray(32) { 85 }
+        val device = dev.forgesworn.kithmoot.crypto.Schnorr.publicKeyHex(secret)
+        val mine = plan.members.first().copy(device = device)
+        val prior = plan.copy(members = listOf(mine) + plan.members.drop(1))
+        var room = presence(prior)
+        var ns = 0L
+        var wall = now * 1000
+        val call = SignedRtpCall(node, device, { room }, { wall }, { ns })
+        val old = call.open(prior, issue(prior), plan.operator)
+        var removed = setOf(prior.members.last().participant)
+        var roles = setOf("mic")
+        val nonce = "ae".repeat(16)
+        val survivor = prior.members[1].copy(tracks = mapOf("mic" to "ac".repeat(16)))
+        val next = prior.copy(epoch = prior.epoch + 1, serial = prior.serial + 1, nonce = nonce,
+            members = listOf(mine, survivor))
+
+        fun drain() {
+            room = presence(next)
+            assertFalse(old.current())
+        }
+        fun arm() = old.afterRemoval({ removed }, { roles })
+        fun challenge(serial: Long = next.serial): NostrEvent {
+            val body = buildJsonObject {
+                put("type", "fleetwing-challenge-v1")
+                put("roomId", node.room); put("nodeId", node.event.id); put("call", next.call)
+                put("epoch", next.epoch); put("operator", next.operator); put("serial", serial)
+                put("nonce", next.nonce); put("participant", mine.participant)
+                put("sid", mine.sid); put("join", mine.join)
+                put("roles", buildJsonArray { add("mic"); add("camera") })
+            }
+            fun bytes(n: Int) = ByteArray(32) { n.toByte() }
+            return wrapSignalPayload(node.room, body, authority, device, bytes(5), now,
+                bytes(6), bytes(7), bytes(8), node.endsAt).wrap
+        }
+        fun requested(recovery: RtpRemoval): RtpPlan {
+            val event = recovery.request(challenge(), secret)
+            val tracks = readSignalPayload(event, authority, node.room, now, SIGNAL_MAX_AGE_SECONDS) { _, body ->
+                body.getValue("endpoint").jsonObject.getValue("tracks").jsonObject.mapValues { it.value.jsonPrimitive.content }
+            }!!
+            assertEquals(setOf("mic"), tracks.keys)
+            assertFalse(tracks.getValue("mic") in prior.members.flatMap { it.tracks.values })
+            return next.copy(members = listOf(mine.copy(tracks = tracks), survivor))
+        }
+        fun decision(replacement: RtpPlan, lifetime: Long = 240): RtpDecision {
+            val p = RtpAdmission.sign(node, replacement, authority, now, now + lifetime)
+            return RtpDecision(replacement, p, RtpAdmission.verify(node, replacement, p, now))
+        }
+    }
+
+    @Test fun removalRequiresDrainAndFreshLocalChoiceOnTheOriginalJoin() {
+        val f = Removal()
+        assertThrows(IllegalStateException::class.java) { f.arm() }
+        f.drain()
+        val recovery = f.arm()
+        val proposal = f.requested(recovery)
+        assertThrows(IllegalStateException::class.java) { f.arm() }
+        val next = recovery.accept(f.decision(proposal))
+        assertTrue(next.current())
+        assertNotEquals(f.old.binding, next.binding)
+        assertEquals(proposal.members.first().tracks, next.tracks[f.device])
+        assertThrows(IllegalStateException::class.java) { recovery.accept(f.decision(proposal)) }
+        assertTrue(next.current())
+        f.call.close()
+    }
+
+    @Test fun refusesUnrelatedRekeysChangedRolesAndInvalidInvitations() {
+        for (change in listOf("scheduled", "role", "join", "epoch", "closed", "timeout", "wrong serial")) {
+            val f = Removal()
+            f.drain()
+            when (change) {
+                "scheduled" -> f.removed = emptySet()
+                "role" -> f.roles = setOf("screen")
+                "join" -> f.room = f.room.copy(devices = f.room.devices + (f.device to
+                    f.room.devices.getValue(f.device).copy(join = "bc".repeat(16))))
+                "epoch" -> f.room = f.room.copy(epoch = f.room.epoch + 1)
+                "closed" -> f.call.close()
+            }
+            assertThrows(change, RuntimeException::class.java) {
+                val attempt = f.arm()
+                if (change == "timeout") f.ns += 20_000_000_000L
+                attempt.request(f.challenge(f.next.serial + if (change == "wrong serial") 1 else 0), f.secret)
+            }
+            f.call.close()
+        }
+    }
+
+    @Test fun evenSignedReplacementsCannotWidenThePreviousAudienceOrOverrideNewConsent() {
+        for (change in listOf("consent", "expired", "role", "reuse", "order", "join", "nonce", "longer", "roster")) {
+            val f = Removal()
+            f.drain()
+            val attempt = f.arm()
+            val requested = f.requested(attempt)
+            val mine = requested.members.first()
+            val other = requested.members.last()
+            val changed = when (change) {
+                "role" -> requested.copy(members = listOf(mine.copy(tracks = mine.tracks + ("camera" to "be".repeat(16))), other))
+                "reuse" -> requested.copy(members = listOf(mine, other.copy(tracks = f.prior.members.last().tracks)))
+                "order" -> requested.copy(members = requested.members.reversed())
+                "join" -> requested.copy(members = listOf(mine, other.copy(join = "bd".repeat(16))))
+                "nonce" -> requested.copy(nonce = "ad".repeat(16))
+                else -> requested
+            }
+            val decision = f.decision(changed, if (change == "longer") 241 else 240)
+            if (change == "consent") f.roles = emptySet()
+            if (change == "roster") f.removed = f.removed + other.participant
+            if (change == "expired") f.wall += 240_000L
+            assertThrows(change, RuntimeException::class.java) { attempt.accept(decision) }
+            assertThrows(IllegalStateException::class.java) { attempt.accept(decision) }
+            f.call.close()
+        }
+    }
 }

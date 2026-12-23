@@ -34,6 +34,7 @@ internal class RtpProbeRooms(
     val keys = identities.map { it.deviceSecretKey }
     var pairedLogin: NodeTurnLogin? = null
         private set
+    private var refresh: (suspend () -> NodeTurnLogin)? = null
     private var verifyWithdrawal: (suspend () -> Int)? = null
     private val links = mutableListOf<NodeRoomTransport>()
     val sessions = mutableListOf<RoomSession>()
@@ -61,6 +62,13 @@ internal class RtpProbeRooms(
             val access = request { it.access(node, grantId, signer) }
             check(access is NodeAccess.Active)
             pairedLogin = request { it.turn(node, access, signer) }.also { check(it.accessExpiresAt == node.endsAt) }
+            refresh = {
+                val active = request { it.access(node, grantId, signer) }
+                check(active is NodeAccess.Active)
+                request { it.turn(node, active, signer) }.also {
+                    check(it.accessExpiresAt == node.endsAt && it.username != pairedLogin?.username)
+                }
+            }
             verifyWithdrawal = {
                 request { client ->
                     check(client.access(node, grantId, signer) is NodeAccess.Removed)
@@ -104,7 +112,16 @@ internal class RtpProbeRooms(
             listening.awaitAll()
             sessions.forEach { it.setCall(CallMembership(call, now)) }
         }
-        return roster(3)
+        return roster(if (config.optBoolean("remain")) 4 else 3)
+    }
+
+    suspend fun afterRemoval(): RtpPresence {
+        check(config.optBoolean("remain") && config.optBoolean("paired"))
+        val remaining = roster(3)
+        check(remaining.epoch == 1L)
+        pairedLogin = checkNotNull(refresh).invoke()
+        check(remaining == sessions.single().signedRtpPresence())
+        return remaining
     }
 
     private suspend fun roster(count: Int): RtpPresence = withTimeout(15_000) {

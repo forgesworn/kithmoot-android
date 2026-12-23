@@ -202,6 +202,22 @@ class SignedRtpCall(
             until = deadline()
             return current()
         }
+        private var recoveryArmed = false
+
+        /** Only the last drained owner can answer one removal invitation.
+         * A fresh role choice is required even after successful negotiation. */
+        fun afterRemoval(removed: () -> Set<String>, consent: () -> Set<String>): RtpRemoval {
+            fun available() = !closed && !changing && active == null && !recoveryArmed &&
+                serial == plan.serial && remainingMillis() > 0
+            check(available())
+            val next = RtpRemoval(node, local, plan, expiresAt, presence, removed, consent, nowMillis, monotonic,
+                current = { !closed && !changing && active == null && serial == plan.serial && remainingMillis() > 0 },
+                admit = { decision -> open(decision.plan, decision.permit, plan.operator) })
+            check(available())
+            recoveryArmed = true
+            return next
+        }
+
         fun onRetire(action: () -> Unit) {
             check(current() && stop == null)
             stop = action
