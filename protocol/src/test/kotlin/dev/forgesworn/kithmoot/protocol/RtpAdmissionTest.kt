@@ -45,6 +45,23 @@ class RtpAdmissionTest {
         }
     }
 
+    @Test fun browserApprovalIsPrivateFreshAndNeverAnOrdinarySignal() {
+        val fixture = javaClass.getResourceAsStream("/forwarded-rtp-decision.json")!!
+            .bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
+        val wrap = NostrEvent.fromJson(fixture.getValue("wrap"))
+        val secret = ByteArray(32) { 85 }
+        val decision = readRtpDecision(node, wrap, secret, now)!!
+        assertEquals(fixture.string("digest"), decision.digest)
+        assertEquals(plan.members.drop(1), decision.plan.members.drop(1))
+        assertEquals(plan.serial, decision.plan.serial)
+        assertEquals(plan.call, decision.plan.call)
+        assertNull(unwrapSignal(wrap, secret, node.room, now))
+        assertNull(readRtpDecision(node, wrap, ByteArray(32) { 86 }, now))
+        assertNull(readRtpDecision(node, wrap, secret, now + 21))
+        assertNull(readRtpDecision(node.copy(authority = plan.operator), wrap, secret, now))
+        assertNull(readRtpDecision(node, wrap.copy(content = wrap.content.dropLast(1)), secret, now))
+    }
+
     @Test fun browserOperatorProofAuthenticatesOnlyThisOfferAnswerAndEndpoint() {
         val exchange = vector.getValue("exchange").jsonObject
         val offer = exchange.string("offer")

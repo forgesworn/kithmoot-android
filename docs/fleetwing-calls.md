@@ -217,6 +217,14 @@ The label lets the operator route without receiving the device key or
 join token. The browser and JVM tests share the signed test vector
 `protocol/src/test/resources/forwarded-rtp-admission.json`.
 
+`readRtpDecision` opens an individually addressed keeper decision using
+the existing encrypted signalling reader. It checks the inner author,
+recipient, freshness, room, plan and permit before returning the approved
+layout. Pass the result through `SignedRtpCall` for the current join,
+roster, serial and route checks. The ordinary mesh ignores this type.
+The shared `forwarded-rtp-decision.json` fixture uses disposable test
+keys. It exercises the Kotlin reader with an envelope generated on web.
+
 `RoomSession.signedRtpCall()` provides a view of current admission for
 the trial. An owner still needs to deliver the signed plan privately,
 recheck immediately on membership or access changes, handle signalling,

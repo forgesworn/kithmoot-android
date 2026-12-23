@@ -322,7 +322,8 @@ fun unwrapSignal(
     maxAgeSeconds: Long = SIGNAL_MAX_AGE_SECONDS,
 ): UnwrappedSignal? {
     return readSignalPayload(wrap, recipientSecretKey, roomId, now, maxAgeSeconds) { inner, json ->
-        if ("grants" in json || json["type"]?.jsonPrimitive?.content == "fleetwing-grants-v1")
+        if ("grants" in json || "permit" in json ||
+            json["type"]?.jsonPrimitive?.content in setOf("fleetwing-grants-v1", "fleetwing-permit-v1"))
             return@readSignalPayload null
         val body = SignalBody.fromJson(json)
         when {
