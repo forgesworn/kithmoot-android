@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Boot a fresh, silent, disposable AVD and run the signed RTP probe once."""
+from contextlib import contextmanager
 import json
 import os
 import platform
@@ -52,6 +53,17 @@ def free_port():
     raise RuntimeError("No disposable emulator port")
 
 
+@contextmanager
+def disposable_directory():
+    directory = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="km-rtp-", dir="/tmp") as directory:
+            yield directory
+    finally:
+        if directory and not Path(directory).exists():
+            print("Removed disposable AVD", flush=True)
+
+
 def main():
     home = Path(os.environ["ANDROID_HOME"])
     web = Path(sys.argv[1]).resolve(strict=True)
@@ -75,7 +87,7 @@ def main():
         if json.loads((apk.parent / "output-metadata.json").read_text())["applicationId"] != expected:
             raise RuntimeError("Expected the callProbe build")
     # A separate directory keeps the local user's AVDs and snapshots intact.
-    with tempfile.TemporaryDirectory(prefix="km-rtp-", dir="/tmp") as directory:
+    with disposable_directory() as directory:
         env = dict(os.environ, ANDROID_AVD_HOME=directory, ANDROID_SERIAL=serial,
                    E2E_SPRY_RELAY_BINARY=str(relay), PATH=str(home / "platform-tools") + os.pathsep + os.environ["PATH"])
         def adb(*args, timeout=45):
@@ -114,6 +126,10 @@ def main():
                 # throughout gathering to isolate a cold-boot network change.
                 # The boot property can precede the phone service used by svc.
                 adb("shell", 'until service check phone 2>/dev/null | grep -q ": found"; do sleep 1; done', timeout=40)
+                # Some fresh images have no Wi-Fi route when mobile data
+                # is disabled at boot. Explicitly start the virtual radio.
+                adb("shell", 'until service check wifi 2>/dev/null | grep -q ": found"; do sleep 1; done', timeout=40)
+                adb("shell", "svc", "wifi", "enable")
                 adb("shell", "svc", "data", "disable")
                 adb("shell", 'until ip -4 route get 10.0.2.2 2>/dev/null | grep -q "dev wlan"; do sleep 1; done', timeout=40)
             # On a cold boot sys.boot_completed can precede the virtual NIC.
@@ -170,7 +186,6 @@ def main():
                         if emulator.poll() is None:
                             emulator.kill()
                             emulator.wait(timeout=10)
-    print("Removed disposable AVD", flush=True)
 
 
 if __name__ == "__main__":
