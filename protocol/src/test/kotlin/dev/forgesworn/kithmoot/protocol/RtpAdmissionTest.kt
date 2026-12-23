@@ -162,4 +162,69 @@ class RtpAdmissionTest {
         assertFalse(active.current())
         call.close()
     }
+
+    @Test fun opensOneListenerAfterThirtyOneEarlyGrantsAndTwoPresenters() {
+        val keys = List(32) { i -> ByteArray(32) { (50 + i).toByte() } }
+        fun id(n: Int) = n.toString(16).padStart(32, '0')
+        val roles = listOf("mic", "camera", "screen", "screen-audio")
+        val members = keys.mapIndexed { i, key ->
+            val device = dev.forgesworn.kithmoot.crypto.Schnorr.publicKeyHex(key)
+            RtpEndpoint(device, device, id(i + 1).takeLast(8), id(i + 1), "signed-rtp-v1",
+                roles.take(if (i in 1..2) 4 else 2).mapIndexed { j, role -> role to id(100 + i * 4 + j) }.toMap())
+        }
+        val all = plan.copy(members = members)
+        val listener = members.first().device
+        var live: RtpPresence? = presence(all)
+        val call = SignedRtpCall(node, listener, { live }, { now * 1000 })
+        val permit = issue(all)
+        val generation = RtpAdmission.verify(node, all, permit, now).take(32)
+        val rows = members.map { ForwardedAudience.Member(it.device, it.join) }
+        val tracks = members.associate { it.device to it.tracks }
+        var installed = 0
+        var retired = 0
+        // The test double checks installation counts, never media or playout.
+        val installer = ForwardedRtpGroup.Installer { _, send, _, _, record, _ ->
+            if (send) record.fill(42, 80, 112)
+            installed++
+            AutoCloseable { retired++ }
+        }
+        val pending = PendingRtpGrants(listener) { live }
+        val changed = PendingRtpGrants(listener) { live }
+        var envelopes = 0
+        for (i in keys.indices.reversed()) {
+            if (i == 0) continue
+            val sender = ForwardedAudience(all.room, all.call, all.epoch, generation, rows,
+                members[i].device, ForwardedAudience.Profile.RTP)
+            val grants = ForwardedRtpGroup(sender, tracks, installer).use { it.publish(keys[i], now) }
+            envelopes += grants.size
+            val event = grants.getValue(listener)
+            assertFalse(pending.stage(event, keys[i], now))
+            assertFalse(pending.stage(event, keys[0], now + 21))
+            assertTrue(pending.stage(event, keys[0], now))
+            assertFalse(pending.stage(event, keys[0], now))
+            if (i == 1) assertTrue(changed.stage(event, keys[0], now))
+        }
+        assertEquals(31, pending.size)
+        assertEquals(66, installed)
+        assertEquals(installed, retired)
+        val active = call.open(all, permit, all.operator)
+        ForwardedRtpGroup(active.audience, active.tracks, installer).use { target ->
+            envelopes += target.publish(keys[0], now).size
+            assertEquals(992, envelopes)
+            val received = mutableSetOf<String>()
+            pending.drain(active) { event ->
+                assertTrue(received.add(requireNotNull(target.receiveFrom(event, keys[0], now))))
+            }
+            assertEquals(members.drop(1).map { it.device }.toSet(), received)
+            assertTrue(target.ready())
+            assertEquals(68, installed - retired)
+            assertEquals(0, pending.size)
+            assertThrows(IllegalStateException::class.java) { pending.drain(active) { fail() } }
+            live = null
+            assertThrows(IllegalStateException::class.java) { changed.drain(active) { fail() } }
+            assertEquals(0, changed.size)
+        }
+        call.close()
+        assertEquals(installed, retired)
+    }
 }

@@ -518,3 +518,25 @@ starts the coordinator in a separate process group and terminates that
 group on timeout. It counts selected crash indicators without printing
 the device logs. Local subprocess checks covered a successful exit, a
 nonzero exit and a timeout.
+
+### Grant delivery on a busy room socket
+
+The Android receiver now resolves the authenticated inner sender against
+the approved publication map. It no longer needs a decryption attempt
+per possible speaker. The explicit sender check remains available to
+callers that know the publisher in advance.
+
+A listener awaiting its own approval can keep one sealed grant from each
+current remote device. It validates the sender and address, retains only
+the wrapped event and checks for a change in the room snapshot. On
+approval the listener consumes the queue once. The approved group
+independently checks the signature, age, sender, tracks and generation
+before installation.
+
+The JVM test uses 32 device keys with a microphone and camera each and
+two additional presentations with sound. All devices produce a total of
+992 addressed envelopes. One listener receives the other 31 before
+approval. An installer double counts 68 slots for that listener and
+checks that all are subsequently retired. Duplicate and stale envelopes
+are refused. The full protocol suite passed 799 tests. No codecs, actual
+pictures, native decoder load or network capacity were measured here.

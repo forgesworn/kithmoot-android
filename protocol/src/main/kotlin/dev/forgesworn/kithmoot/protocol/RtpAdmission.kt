@@ -184,6 +184,9 @@ class SignedRtpCall(
             close()
             return false
         }
+        internal fun admits(device: String, snapshot: RtpPresence): Boolean =
+            device == local && snapshot == expected && current()
+
         fun renew(permit: RtpPermit): Boolean {
             if (!current() || permit.expires <= expiresAt) return false
             check(RtpAdmission.verify(node, plan, permit, nowMillis() / 1000) == digest)

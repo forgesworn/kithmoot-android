@@ -251,7 +251,16 @@ class ForwardedRtpEmulatorTest {
             .put("join", mine.join).put("sid", mine.sid).put("profile", "signed-rtp-v1")
             .put("tracks", JSONObject().put(Roles.MIC, mic).put(Roles.CAMERA, camera))
         check(exchange(JSONObject().put("member", request).toString()).getBoolean("approved"))
-        val decision = checkNotNull(readRtpDecision(node, rooms.next(), key))
+        val pending = PendingRtpGrants(me) { rooms.sessions.single().signedRtpPresence() }
+        val decision = withTimeout(15_000) {
+            var accepted: RtpDecision? = null
+            while (accepted == null) {
+                val event = rooms.next()
+                accepted = readRtpDecision(node, event, key)
+                if (accepted == null) pending.stage(event, key)
+            }
+            accepted
+        }
         val plan = decision.plan
         check(plan.members.size == 3 && plan.members.last().device == me)
         check(plan.members.last().tracks == mapOf(Roles.MIC to mic, Roles.CAMERA to camera))
@@ -275,13 +284,15 @@ class ForwardedRtpEmulatorTest {
         try {
             val watcher = slots.watchRoom(this, rooms.sessions.single())
             rooms.publish(slots.publish(key).values)
-            check(exchange(JSONObject().put("published", true).toString()).getBoolean("published"))
+            val report = JSONObject().put("published", true).put("buffered", pending.size)
+            check(exchange(report.toString()).getBoolean("published"))
             val remaining = remote.map { it.device }.toMutableSet()
-            repeat(2) {
-                val event = rooms.next()
-                val sender = checkNotNull(slots.receiveFrom(event, key))
+            fun receive(event: NostrEvent) {
+                val sender = slots.receiveFrom(event, key) ?: return
                 check(remaining.remove(sender))
             }
+            pending.drain(approval, ::receive)
+            withTimeout(12_000) { while (remaining.isNotEmpty()) receive(rooms.next()) }
             check(remaining.isEmpty())
             val connection = Connection()
             val local = Description()
@@ -396,6 +407,7 @@ class ForwardedRtpEmulatorTest {
             check(!approval.current())
             check(exchange(JSONObject().put("retired", true).toString()).getBoolean("complete"))
         } finally {
+            pending.close()
             slots.close()
             calls.close()
             picture.close()
