@@ -337,10 +337,19 @@ class ForwardedRtpEmulatorTest {
                 screens.forEachIndexed { i, id -> charts.getValue(id).reset(references.getString(i)) }
                 val start = slots.frameCounts()
                 val initial = decoded.mapValues { it.value.get() }
+                val first = slots.reception()
+                val since = System.nanoTime()
                 generate(32)
                 val delta = slots.frameCounts().mapValues { (id, n) -> n - start.getValue(id) }
                 val frames = decoded.mapValues { (id, n) -> n.get() - initial.getValue(id) }
+                val durationMs = (System.nanoTime() - since) / 1_000_000
+                val end = slots.reception()
                 val result = JSONObject().put("phase", phase)
+                    .put("durationMs", durationMs)
+                    .put("relayConfirmed", JSONArray(listOf(first.relayConfirmed, end.relayConfirmed)))
+                    .put("incomingPackets", JSONArray((sound + cameras + screens).map {
+                        end.receivedSince(first, it) ?: JSONObject.NULL
+                    }))
                     .put("audioFrames", JSONArray(sound.map(delta::getValue)))
                     .put("signedVideo", JSONArray((cameras + screens).map(delta::getValue)))
                     .put("decodedVideo", JSONArray((cameras + screens).map(frames::getValue)))

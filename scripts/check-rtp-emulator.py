@@ -16,7 +16,7 @@ def run(*args, timeout=60, **options):
     return subprocess.run(args, check=True, timeout=timeout, text=True, **options)
 
 
-def run_probe(runner, web, env, directory, timeout=170):
+def run_probe(runner, web, env, directory, timeout=210):
     # Keep the browser profiles inside this run's disposable directory.
     # The private process group excludes the caller, emulator and adb server.
     with subprocess.Popen(["node", runner], cwd=web, env=dict(env, TMPDIR=directory),

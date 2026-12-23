@@ -285,6 +285,16 @@ internal class ForwardedRtpSlots(
         active.mapValues { (_, slot) -> FleetwingNative.count(slot.handle, slot.send) }
     }
 
+    /** Diagnostics do not advance the gallery pressure controller. */
+    suspend fun reception(): ForwardedRtpReception {
+        val peer = authorised { checkNotNull(connection).also { check(media != null) } }
+        val stats = kotlinx.coroutines.withTimeoutOrNull(1_000L) { forwardedStats(peer) }.orEmpty()
+        return authorised {
+            check(connection === peer)
+            ForwardedRtpReception(lines, stats)
+        }
+    }
+
     /** Sample once per second. On a change reapply the latest local choices
      * with syncMedia. No captured source or old choice crosses the suspension. */
     suspend fun audioFeedback(): ForwardedAudioFeedback {
