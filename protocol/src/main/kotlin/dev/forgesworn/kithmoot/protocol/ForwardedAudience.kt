@@ -3,7 +3,7 @@ package dev.forgesworn.kithmoot.protocol
 import dev.forgesworn.kithmoot.crypto.Digests
 
 /**
- * Experimental KRF2 publication context. The caller must supply an already
+ * Experimental forwarded publication context. The caller must supply an already
  * authorised snapshot and replace it when any member, join or permission
  * changes. Packet labels and grants cannot establish membership.
  */
@@ -14,7 +14,13 @@ class ForwardedAudience(
     generation: String,
     members: List<Member>,
     val local: String,
+    val profile: Profile = Profile.KRF2,
 ) {
+    enum class Profile(val domain: String) {
+        KRF2("kithmoot/forwarded/fleetwing/v1"),
+        RTP("kithmoot/forwarded/fleetwing/rtp/v1"),
+    }
+
     class Member(val device: String, val join: String)
 
     private val devices: Set<String>
@@ -28,8 +34,10 @@ class ForwardedAudience(
         devices = sorted.mapTo(mutableSetOf()) { it.device }
         require(devices.size == sorted.size && local in devices)
         val roster = sorted.joinToString("/") { "${it.device}/${it.join}" }
-        context = "kithmoot/forwarded/fleetwing/v1/$room/$call/$epoch/$generation/$roster"
+        context = "${profile.domain}/$room/$call/$epoch/$generation/$roster"
     }
+
+    internal fun matches(publishers: Set<String>) = publishers == devices
 
     /** Supply the independently authenticated publisher and expected role. */
     fun binding(publisher: String, publication: String, role: String): ByteArray {

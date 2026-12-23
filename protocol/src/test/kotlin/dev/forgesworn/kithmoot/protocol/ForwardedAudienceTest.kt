@@ -16,6 +16,20 @@ class ForwardedAudienceTest {
     private fun audience(roster: List<ForwardedAudience.Member> = members, epoch: Long = 7) =
         ForwardedAudience(id(40), "12".repeat(16), epoch, "23".repeat(16), roster, id(2))
 
+    @Test fun nativeRtpIsBoundToTheApprovedTransportAndAllDeviceJoins() {
+        val group = ForwardedAudience(id(40), "12".repeat(16), 7, "23".repeat(16), members,
+            id(2), ForwardedAudience.Profile.RTP)
+        val rows = checkNotNull(javaClass.getResourceAsStream("/forwarded-rtp.txt"))
+            .bufferedReader().use { it.readLines().drop(1) }
+        assertEquals(4, rows.size)
+        for ((index, row) in rows.withIndex()) {
+            val (role, binding) = row.split(' ')
+            val pub = (0xa1 + index).toString(16).repeat(16)
+            assertEquals(binding, group.binding(id(1), pub, role).toHex())
+            assertNotEquals(binding, audience().binding(id(1), pub, role).toHex())
+        }
+    }
+
     @Test fun browserPacketsAgreeWithAndroidBindingsAndNativeInputs() {
         val rows = checkNotNull(javaClass.getResourceAsStream("/forwarded-fleetwing.txt"))
             .bufferedReader().use { it.readLines().drop(1) }

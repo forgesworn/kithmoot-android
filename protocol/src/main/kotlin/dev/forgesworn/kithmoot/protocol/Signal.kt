@@ -262,23 +262,42 @@ fun wrapSignal(
     nonce: ByteArray = Entropy.bytes(32),
     /** A conference room's end, applied to the published wrap; see [withRoomExpiration]. */
     roomEnds: Long? = null,
+): WrappedSignal = wrapSignalPayload(
+    body.roomId, body.toJson(), senderSecretKey, recipientPubkey, ephemeralSecretKey, createdAt,
+    innerAuxRand, outerAuxRand, nonce, roomEnds,
+)
+
+internal fun wrapSignalPayload(
+    roomId: String,
+    payload: JsonObject,
+    senderSecretKey: ByteArray,
+    recipientPubkey: String,
+    ephemeralSecretKey: ByteArray,
+    createdAt: Long,
+    innerAuxRand: ByteArray,
+    outerAuxRand: ByteArray,
+    nonce: ByteArray,
+    roomEnds: Long?,
 ): WrappedSignal {
     val recipientTag = listOf(listOf("p", recipientPubkey))
     val inner = Events.sign(
         secretKey = senderSecretKey,
         kind = KIND_SIGNAL,
         createdAt = createdAt,
-        tags = recipientTag + listOf(listOf("call-id", body.roomId), listOf("alt", "KithMoot call signalling"), listOf("kithmoot", SIGNAL_PROFILE)),
-        content = body.toJson().toString(),
+        tags = recipientTag + listOf(listOf("call-id", roomId), listOf("alt", "KithMoot call signalling"), listOf("kithmoot", SIGNAL_PROFILE)),
+        content = payload.toString(),
         auxRand = innerAuxRand,
     )
     val conversationKey = Nip44.conversationKey(ephemeralSecretKey, recipientPubkey.hexToBytes())
+    val ciphertext = try {
+        Nip44.encrypt(inner.toCompactJson(), conversationKey, nonce)
+    } finally { conversationKey.fill(0) }
     val wrap = Events.sign(
         secretKey = ephemeralSecretKey,
         kind = KIND_SIGNAL_WRAP,
         createdAt = createdAt,
         tags = withRoomExpiration(recipientTag + listOf(listOf("expiration", (createdAt + SIGNAL_EXPIRATION_SECONDS).toString())), roomEnds),
-        content = Nip44.encrypt(inner.toCompactJson(), conversationKey, nonce),
+        content = ciphertext,
         auxRand = outerAuxRand,
     )
     return WrappedSignal(inner = inner, wrap = wrap)

@@ -175,3 +175,76 @@ The installer sees a 32-byte key followed by the 32-byte verification
 key. Its input buffer is cleared when the callback returns. A future
 media owner must also retire installed receivers when the group closes.
 The tests run locally without a room, relay or handset.
+
+## Signed RTP forwarding trial
+
+This trial is separate from both the ordinary mesh and the experimental
+KRF2 data channel. It has no settings switch. Do not enable it in rooms
+on the strength of a JVM or throughput test.
+
+`ForwardedRtpGroup` takes an already approved set of devices, their current
+joins and a complete list of permitted track IDs. It allows two presenters.
+A sending slot generates a fresh encryption key and signing seed. The native
+bridge replaces the seed with its verification key before the grant is
+wrapped separately for each other device. Receiver records must match the
+approved publisher, role, track, generation and membership. A failed native
+installation retires the group. A malformed or stale event is ignored.
+The group owner must close every slot on a change of approval.
+
+`ForwardedRtpSlots` registers the native callbacks on fresh one-way Opus and
+VP8 transceivers before negotiation. It requires the current node lease,
+relay-only ICE, frame encryption and a separate current approval check.
+The Android bridge takes a non-negative signed 32-bit epoch. Larger epochs
+are refused before use. The operator sees RTP headers, packet sizes, timing
+and the authenticated codec prefix. The frame binding uses the domain
+`kithmoot/forwarded/fleetwing/rtp/v1`. The additional authenticated data is
+`kithmoot/forwarded/rtp/v1/<role>/` followed by that prefix.
+
+The caller still needs a trusted source of operator approval, a current
+membership watcher, signalling, capture, playout and renewal. The class
+does not establish its own permission to contact a service. No live
+Android forwarding or physical GrapheneOS acceptance is claimed.
+
+### Reproduce the checks
+
+Use JDK 21 and the prepared dependencies described above.
+
+```sh
+./gradlew :protocol:test
+./gradlew :app:testDebugUnitTest --tests '*Fleetwing*' --tests '*NodeCallLease*'
+cargo test --locked --manifest-path fleetwing/Cargo.toml
+cargo test --locked --manifest-path fleetwing/Cargo.toml --release signed_audio_receiver_load -- --ignored --nocapture
+scripts/build-fleetwing-receiver-check.sh
+```
+
+The last command needs the cached pinned Rust dependencies and Android
+arm64 target. It prints the path to a standalone test executable and does
+not install anything. On an authorised test device, run the binary with
+`forwarded_tests` and then `signed_audio_receiver_load --ignored --nocapture`.
+Remove the transient executable afterwards. The four-role vector lives at
+`protocol/src/test/resources/forwarded-rtp.txt`. It uses public test data.
+The JVM checks use an installer double. Host and Android Rust checks
+exercise the actual slot transform without the Java or C++ callback layer.
+
+### Measurements on 23 December 2026
+
+One physical Pixel 10 Pro XL on Android 17 ran the two forwarded vector
+tests and 500 batches per load. Each batch opens one signed 60-byte
+synthetic input per stream. The 20 ms budget assumes 50 frames per second
+per stream. The final two streams represent shared audio. Sender work was
+outside the timed section.
+
+| Streams | Required frames/s | Mean µs | p95 µs | Max µs | Batches over 20 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 7 | 350 | 350 | 717 | 1305 | 0 |
+| 13 | 650 | 448 | 456 | 472 | 0 |
+| 33 | 1650 | 1142 | 1151 | 1436 | 0 |
+| 36 | 1800 | 1246 | 1258 | 1516 | 0 |
+
+The load test ran in a 2.22 s burst. Thermal status remained 0 and the
+battery sensor read 26.7 °C at both ends. Such a short run cannot establish
+sustained performance or battery cost. The test did not establish
+GrapheneOS without Play. This test measures neither
+Opus decoding and mixing nor the cost of simultaneous video, presentation,
+camera capture, transport or playback. Repeat on GrapheneOS without Play
+and measure the combined workload in a sustained call.
