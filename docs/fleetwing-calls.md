@@ -487,3 +487,19 @@ cameras decoded again after restoration.
 The final 4,244 ms in this test includes 30 generated frame intervals,
 the restored camera check and client withdrawal. It is not a standalone
 departure measurement. This test does not measure intelligibility.
+
+Attempts 8 and 9 used the same Android media code with the new browser
+source and viewer controls and expiring operator routes. Attempt 8
+stopped before installation. The Android boot property was set before
+the service that disables simulated mobile data was available. Attempt 9
+waited for that service on the disposable AVD. It passed after an empty
+first gathering and a stable relay 1,815 ms later. Minimum chart overlap
+was 95.4% on the emulator and 97.8% on the browsers.
+
+During 21 sampling intervals 152 desktop microphone packets were omitted
+for this listener. All four incoming energy counters advanced. The zero
+camera page was requested at 17,322 ms and both cameras were requested
+again at 28,020 ms. The test applies loss until the zero camera request.
+The longer delay increased the number of omitted packets. This passing
+check should not be used as a target response time. The subsequent
+4,805 ms includes restored camera checks and withdrawal.
