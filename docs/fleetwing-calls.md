@@ -166,3 +166,12 @@ binding, public verification key, signed frame and captured KRF2 packet.
 These are JVM and host Rust tests with synthetic samples. Live grant
 delivery, fragmentation, forwarding, playback and physical GrapheneOS
 acceptance remain open for this profile.
+
+The shared `forwarded-grants.json` fixture exercises a browser-created,
+device-addressed signal. `ForwardedGrantsTest` verifies the recipient,
+publisher, joins, generation, publication list, grant checksum and
+single-use installation. The ordinary mesh reader ignores this message.
+The installer sees a 32-byte key followed by the 32-byte verification
+key. Its input buffer is cleared when the callback returns. A future
+media owner must also retire installed receivers when the group closes.
+The tests run locally without a room, relay or handset.

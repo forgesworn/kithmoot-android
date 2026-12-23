@@ -8,12 +8,12 @@ import dev.forgesworn.kithmoot.crypto.Digests
  * changes. Packet labels and grants cannot establish membership.
  */
 class ForwardedAudience(
-    room: String,
+    val room: String,
     call: String,
     val epoch: Long,
     generation: String,
     members: List<Member>,
-    local: String,
+    val local: String,
 ) {
     class Member(val device: String, val join: String)
 

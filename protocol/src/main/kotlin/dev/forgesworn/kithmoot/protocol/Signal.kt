@@ -302,6 +302,28 @@ fun unwrapSignal(
      *  refused. See [SIGNAL_MAX_AGE_SECONDS]. */
     maxAgeSeconds: Long = SIGNAL_MAX_AGE_SECONDS,
 ): UnwrappedSignal? {
+    return readSignalPayload(wrap, recipientSecretKey, roomId, now, maxAgeSeconds) { inner, json ->
+        if ("grants" in json || json["type"]?.jsonPrimitive?.content == "fleetwing-grants-v1")
+            return@readSignalPayload null
+        val body = SignalBody.fromJson(json)
+        when {
+            body.type == SIGNAL_RELAY_TEST && !isValidRelayTestRequest(body.relayTest) -> null
+            body.type == SIGNAL_RELAY_TEST_RESULT && !isValidRelayTestResult(body.relayTest) -> null
+            else -> UnwrappedSignal(inner.pubkey.normaliseHex(), body, inner.id, inner.createdAt)
+        }
+    }
+}
+
+/** Verify the device, address, time and room once for both readers. Keep
+ * the decrypted inner event inside the decoder, away from diagnostics. */
+internal fun <T> readSignalPayload(
+    wrap: NostrEvent,
+    recipientSecretKey: ByteArray,
+    roomId: String,
+    now: Long,
+    maxAgeSeconds: Long,
+    decode: (NostrEvent, JsonObject) -> T?,
+): T? {
     return try {
     val recipientPubkey = Schnorr.publicKeyHex(recipientSecretKey)
     when {
@@ -327,9 +349,7 @@ fun unwrapSignal(
                 if (decrypted.kind != KIND_SIGNAL || !Events.verify(decrypted)) return null
                 decrypted
             }
-            val body = SignalBody.fromJson(
-                kotlinx.serialization.json.Json.parseToJsonElement(inner.content).jsonObject,
-            )
+            val body = kotlinx.serialization.json.Json.parseToJsonElement(inner.content).jsonObject
             when {
                 inner.kind != KIND_SIGNAL -> null
                 inner.tagValue("p")?.hexEquals(recipientPubkey) != true -> null
@@ -342,18 +362,10 @@ fun unwrapSignal(
                 // replayed into a different room is refused outright. Hex
                 // identifiers compared case-insensitively - see
                 // `vectors/README.md`.
-                !body.roomId.hexEquals(roomId) -> null
+                !body.getValue("roomId").jsonPrimitive.content.hexEquals(roomId) -> null
                 inner.tags.count { it.firstOrNull() == "call-id" } > 1 -> null
                 inner.tagValue("call-id")?.hexEquals(roomId) == false -> null
-                // A relay outside test is a closed shape: anything else in it,
-                // or a request where a result belongs, refuses the whole signal.
-                body.type == SIGNAL_RELAY_TEST && !isValidRelayTestRequest(body.relayTest) -> null
-                body.type == SIGNAL_RELAY_TEST_RESULT && !isValidRelayTestResult(body.relayTest) -> null
-                // `from` is a device pubkey entering the system off the
-                // wire - the peer map it gets looked up in is keyed by the
-                // same normalised form roster decode produces, so this
-                // must match. See `normaliseHex`.
-                else -> UnwrappedSignal(from = inner.pubkey.normaliseHex(), body = body, id = inner.id, createdAt = inner.createdAt)
+                else -> decode(inner, body)
             }
         }
     }
