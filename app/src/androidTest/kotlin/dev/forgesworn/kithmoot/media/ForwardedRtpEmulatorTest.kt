@@ -433,7 +433,17 @@ class ForwardedRtpEmulatorTest {
                 val visible = decoded.mapValues { (name, n) -> n.get() - prior.getValue(name) }
                 val observation = JSONObject().put("signed", JSONArray(order.map(signed::getValue)))
                     .put("decoded", JSONArray((cameras + screens).map(visible::getValue))).put("sounds", sound.size)
-                check(slots.reception().relayConfirmed && slots.audioFeedback().counters.keys == sound.toSet())
+                val reception = slots.reception()
+                val counters = slots.audioFeedback().counters
+                val audioComplete = counters.keys == sound.toSet()
+                observation.put("pairStatus", reception.pairStatus.name)
+                    .put("counterCount", counters.size).put("audioComplete", audioComplete)
+                if (!reception.relayConfirmed || !audioComplete) {
+                    // Report counts to the isolated controller, then fail closed
+                    // even if it incorrectly lets the withdrawal proceed.
+                    exchange(observation.toString())
+                    error("Incomplete initial transport or sound evidence")
+                }
                 rooms.withdrawing()
                 check(exchange(observation.toString()).getBoolean("removing"))
                 rooms.milestone("ack")
