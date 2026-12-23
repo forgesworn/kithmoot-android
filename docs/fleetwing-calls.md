@@ -812,3 +812,54 @@ it tried to renew. This measures relay enforcement after the drain
 period. It gives no precise cutoff time. The controller ended the
 remaining test call explicitly. Replacing the group keys while those
 two clients carry on speaking needs a separate test.
+
+### Remaining in a call when another guest is removed
+
+[Mixed attempts 31 to 39](evidence/forwarded-rtp-guest-recovery-20261223.json)
+use the paired node setup above. Use Android d783675a and web 9bb221a4
+or 282441a3, which differ only in documentation. Set RTP_NATIVE_REMAIN=1
+and leave RTP_LIVE_WITHDRAWAL unset. The fourth session is a temporary
+Chromium guest. Two presenters and one Android member keep their original
+device joins. Android uses a disposable room with an in-memory commit of
+one verified successor. The saved-room vault and app controls are outside
+this exercise.
+
+A verified newer room epoch invalidates the Android forwarded call even
+when local storage has yet to accept the update. The previous owner must
+retire and clear its two presentations. The successor requires the same
+continuing joins, operator and call, a signed removal, new publications
+and a current choice of permitted roles. It cannot extend the existing
+approval. The Android member requests a new relay login. The keeper
+authorises the smaller group and clients check their new selected routes
+before starting media.
+
+In 31 Android did not retire while the room update was pending. The
+adapter now checks the signed epoch floor. Attempt 32 had no emulator
+Wi-Fi route. In 33 and 34 the two cameras and four incoming sounds
+advanced, but both Android shares stopped. Receiver packet deltas for
+the screens were unavailable. The operator counted forwarding attempts
+and the two browser views kept advancing.
+
+The same joins can still advertise the previous presentations during
+replacement. In 35 and 36 the Android exercise detected the old
+references and waited for new ones. Both passed. From 37 the Android
+and web playback code rejects retired references per device. In 37
+Android refused to authenticate the replacement answer and kept the
+new media off. The cause is unresolved. The same client code completed
+38 and 39. Both saw the retired references and kept them out of playout.
+
+| Attempt | Guest packet counts unchanged | Longest quiet between presenters | New routes confirmed | Minimum Android chart overlap across pages |
+| --- | ---: | ---: | ---: | ---: |
+| 38 | 1,119 ms | 1,629 ms | 1,650 ms | 95.8% |
+| 39 | 1,121 ms | 2,179 ms | 2,192 ms | 95.8% |
+
+In both repeats, the node refused the guest's queued renewal with HTTP
+403 and all ten of its incoming counters stayed flat for twelve samples
+after recovery. This observation does not locate the exact last packet.
+The operator cleared 48 old directions. Both 720p charts advanced across
+three page checks. During subsequent microphone loss the Android viewer
+reduced two cameras to one, then zero, and brought them back one at a
+time. Stopping and restarting one presentation left the other active.
+The two measured quiet intervals would interrupt conversation. They
+measure generated sound at the desktop and browser listeners. Physical
+Android playout, independent networks and ordinary rooms remain open.
