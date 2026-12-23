@@ -401,3 +401,21 @@ No reserved audio packets arrived. The clients retired their media and
 the operator checked all 30 transceivers for shutdown and cleared packet
 history. The test observes activity after a warm-up period and does not
 measure the duration of an audible interruption.
+
+From attempt 10, three native RoomSessions authenticated with a local
+node fixture. The keeper wrapped the signed decision for each device.
+The clients used their authenticated subscriptions to receive those
+decisions and exchanged six addressed grants through the same node.
+The fixture routes its test socket through the emulator host only.
+Attempt 10 found no relay candidates on any of the three connections.
+Attempt 11 passed all five phases and an explicit departure recheck.
+
+From attempt 12, the owner observes the live room, including roster,
+epoch and credential changes. A clock rechecks silent expiry. Cancelling
+the owner also closes the media. Attempts 12 and 13 found zero relay
+candidates again. The network appeared active before and after attempt
+13. The reason for those setup failures remains unknown. Attempt 14
+passed. The measured time from initiating a local departure to all three
+observers stopping was 1,169 ms. This includes propagation through the
+room and native disposal. It does not measure when the final packet
+left a sender. All 30 operator positions were cleared.
