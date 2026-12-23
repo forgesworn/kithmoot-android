@@ -63,14 +63,17 @@ class ForwardedRtpEmulatorTest {
     private class Connection : PeerConnection.Observer {
         val gathered = CompletableDeferred<Unit>()
         private val attempts = AtomicInteger()
-        suspend fun settled(slots: ForwardedRtpSlots): Pair<JSONObject, Result<String>> {
+        suspend fun settled(
+            slots: ForwardedRtpSlots, beforeRelease: ((JSONObject) -> Unit)? = null,
+        ): Pair<JSONObject, Result<String>> {
             gathered.await()
             val start = SystemClock.elapsedRealtime()
             val initial = relays.get()
-            val offer = runCatching { slots.initialOffer() }
+            fun report() = summary().put("first", initial).put("completions", attempts.get())
+                .put("waitMs", SystemClock.elapsedRealtime() - start)
+            val offer = runCatching { slots.initialOffer(beforeRelease?.let { release -> { release(report()) } }) }
             currentCoroutineContext().ensureActive()
-            return summary().put("first", initial).put("completions", attempts.get())
-                .put("waitMs", SystemClock.elapsedRealtime() - start) to offer
+            return report() to offer
         }
         val connected = CompletableDeferred<Unit>()
         override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
@@ -333,18 +336,29 @@ class ForwardedRtpEmulatorTest {
             check(remaining.isEmpty())
             val connection = Connection()
             val local = Description()
+            val opening = SystemClock.elapsedRealtime()
             slots.open(factory, connection, order, local)
             withTimeout(18_000) { local.done.await(); connection.gathered.await() }
-            val (observed, offer) = connection.settled(slots)
-            val gathering = JSONObject().put("gathered", observed).put("network", NetworkCounts.snapshot())
-            check(exchange(gathering.toString()).getBoolean("recorded"))
+            var announced = false
+            fun announce(summary: JSONObject) {
+                announced = true
+                summary.put("prepareMs", SystemClock.elapsedRealtime() - opening)
+                val gathering = JSONObject().put("gathered", summary).put("network", NetworkCounts.snapshot())
+                check(exchange(gathering.toString()).getBoolean("recorded"))
+            }
+            val (observed, offer) = connection.settled(slots, ::announce)
+            if (!announced) announce(observed)
             val info = JSONObject().put("digest", approval.binding)
                 .put("label", approval.label).put("sdp", offer.getOrThrow())
+            val sent = SystemClock.elapsedRealtime()
             val reply = exchange(info.toString())
+            val received = SystemClock.elapsedRealtime()
             val observer = Description()
             slots.answer(reply.getJSONObject("answer").getString("sdp"), reply.getString("proof"), observer)
             withTimeout(18_000) { observer.done.await(); connection.connected.await(); slots.verifyRoute() }
-            check(exchange(JSONObject().put("verified", true).toString()).getBoolean("confirmed"))
+            val verification = JSONObject().put("verified", true).put("answerMs", received - sent)
+                .put("verifyMs", SystemClock.elapsedRealtime() - received)
+            check(exchange(verification.toString()).getBoolean("confirmed"))
             val cameras = remote.map { it.tracks.getValue(Roles.CAMERA) }
             val screens = remote.mapNotNull { it.tracks[Roles.SCREEN] }
             val sound = remote.flatMap { listOfNotNull(it.tracks.getValue(Roles.MIC), it.tracks[Roles.SCREEN_AUDIO]) }

@@ -29,7 +29,25 @@ internal fun relayDescription(sdp: String): Boolean {
 /** After Android first reports COMPLETE the network list can still be
  * empty. Wait for the complete relay description to stop changing before
  * sending a non-trickle offer. A forbidden candidate is never retryable. */
-internal suspend fun initialForwardedOffer(readComplete: () -> String?): String {
+internal suspend fun initialForwardedOffer(
+    beforeRelease: (() -> Unit)? = null,
+    readComplete: () -> String?,
+): String {
+    val first = settledRelayOffer(readComplete)
+    if (beforeRelease == null) return first
+    // The signalling channel may be busy while another peer is admitted.
+    // Recheck the local offer after that wait. Only an unsent offer may
+    // settle again. Include the very first observation in validation.
+    beforeRelease()
+    val current = readComplete()
+    if (current == first) return first
+    var initial = true
+    return settledRelayOffer {
+        if (initial) { initial = false; current } else readComplete()
+    }
+}
+
+private suspend fun settledRelayOffer(readComplete: () -> String?): String {
     return withTimeout(4_000L) {
         var previous: String? = null
         var stable = 0

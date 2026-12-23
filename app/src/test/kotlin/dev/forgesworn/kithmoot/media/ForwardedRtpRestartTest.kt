@@ -25,6 +25,32 @@ class ForwardedRtpRestartTest {
         assertEquals(16, reads)
     }
 
+    @Test fun delayedReleaseSettlesANewRelayBeforeHandingOutTheOffer() = runTest {
+        var releases = 0
+        var reads = 0
+        val sdp = initialForwardedOffer({ releases++ }) {
+            if (releases == 0) first else if (++reads == 1) null else fresh
+        }
+        assertEquals(fresh, sdp)
+        assertEquals(1, releases)
+        assertEquals(12, reads)
+    }
+
+    @Test fun delayedReleaseCannotSkipEvenOneForbiddenCandidateOrRevocation() = runTest {
+        var ready = false
+        var checks = 0
+        assertFailsWith<IllegalArgumentException> {
+            initialForwardedOffer({ ready = true }) {
+                if (ready && ++checks == 1) first.replace("typ relay", "typ host") else first
+            }
+        }
+        assertEquals(1, checks)
+        ready = false
+        assertFailsWith<IllegalStateException> {
+            initialForwardedOffer({ ready = true }) { check(!ready); first }
+        }
+    }
+
     @Test fun aDirectCandidateEndsTheWaitImmediately() = runTest {
         var reads = 0
         assertFailsWith<IllegalArgumentException> {
