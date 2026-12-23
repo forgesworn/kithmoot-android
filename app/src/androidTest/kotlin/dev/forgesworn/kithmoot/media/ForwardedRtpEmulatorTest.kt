@@ -252,6 +252,7 @@ class ForwardedRtpEmulatorTest {
             val previous = mixedGroup(factory, config, exchange, at, node, rooms, calls, first, remain, retiredScreens)
             if (remain) {
                 val active = checkNotNull(previous)
+                rooms.milestone("release")
                 val current = rooms.afterRemoval()
                 check(current.devices == first.devices.filterKeys { it in current.devices } && current.epoch == first.epoch + 1)
                 check(!active.current() && active.binding.isNotEmpty())
@@ -273,6 +274,7 @@ class ForwardedRtpEmulatorTest {
         val tracks = mapOf(Roles.MIC to id(), Roles.CAMERA to id())
         val operator = config.getString("operator")
         val handshake = JSONObject().put("listening", true).put("continuing", recovery != null)
+        if (recovery != null) handshake.put("nativeMs", rooms.removalTimings())
         check(exchange(handshake.toString()).getBoolean("challenged"))
         val invitation = rooms.next()
         val prompt = if (recovery == null) requireNotNull(
@@ -432,11 +434,13 @@ class ForwardedRtpEmulatorTest {
                 val observation = JSONObject().put("signed", JSONArray(order.map(signed::getValue)))
                     .put("decoded", JSONArray((cameras + screens).map(visible::getValue))).put("sounds", sound.size)
                 check(slots.reception().relayConfirmed && slots.audioFeedback().counters.keys == sound.toSet())
+                rooms.withdrawing()
                 check(exchange(observation.toString()).getBoolean("removing"))
                 check(signed.size == 12 && signed.values.all { it > 0 } && visible.size == 5 && visible.values.all { it > 0 })
                 // Leave the live call alone. The authenticated epoch change
                 // must retire the peer, transforms, sources and presentations.
                 withTimeout(12_000) { watcher.join() }
+                rooms.milestone("retired")
                 check(!approval.current())
                 check(cleared.size == 2 && cleared.values.all { it.get() > 0 })
                 check(session.removedParticipants().contains(plan.members.last().participant))

@@ -36,6 +36,19 @@ internal class RtpProbeRooms(
     var pairedLogin: NodeTurnLogin? = null
         private set
     private var refresh: (suspend () -> NodeTurnLogin)? = null
+    // Elapsed time only. No event, track, device or credential identifiers.
+    @Volatile private var committedAt = 0L
+    private val stages = JSONObject()
+    private var removingAt = 0L
+    fun withdrawing() { removingAt = android.os.SystemClock.elapsedRealtime() }
+    fun milestone(name: String) {
+        check(removingAt > 0L)
+        stages.put(name, android.os.SystemClock.elapsedRealtime() - removingAt)
+    }
+    fun removalTimings(): JSONObject {
+        check(committedAt >= removingAt)
+        return stages.put("committed", committedAt - removingAt)
+    }
     private var verifyWithdrawal: (suspend () -> Int)? = null
     private val links = mutableListOf<NodeRoomTransport>()
     val sessions = mutableListOf<RoomSession>()
@@ -64,10 +77,13 @@ internal class RtpProbeRooms(
             check(access is NodeAccess.Active)
             pairedLogin = request { it.turn(node, access, signer) }.also { check(it.accessExpiresAt == node.endsAt) }
             refresh = {
-                val active = request { it.access(node, grantId, signer) }
-                check(active is NodeAccess.Active)
-                request { it.turn(node, active, signer) }.also {
-                    check(it.accessExpiresAt == node.endsAt && it.username != pairedLogin?.username)
+                request { client ->
+                    val active = client.access(node, grantId, signer)
+                    check(active is NodeAccess.Active)
+                    milestone("access")
+                    client.turn(node, active, signer).also {
+                        check(it.accessExpiresAt == node.endsAt && it.username != pairedLogin?.username)
+                    }
                 }
             }
             verifyWithdrawal = {
@@ -105,6 +121,7 @@ internal class RtpProbeRooms(
                     check(committed == null && notice.epoch == 1 && !notice.closed && !notice.catchUp)
                     check(notice.secret != null && notice.removed.size == 1 && identity.participant !in notice.removed)
                     check(peekRekeyEpoch(event, room.roomId, node.authority) == notice.epoch)
+                    committedAt = android.os.SystemClock.elapsedRealtime()
                     committed = event.id
                     EpochGateResult.COMMITTED
                 })
@@ -130,7 +147,9 @@ internal class RtpProbeRooms(
         check(config.optBoolean("remain") && config.optBoolean("paired"))
         val remaining = roster(3)
         check(remaining.epoch == 1L)
+        milestone("roster")
         pairedLogin = checkNotNull(refresh).invoke()
+        milestone("login")
         check(remaining == sessions.single().signedRtpPresence())
         return remaining
     }
