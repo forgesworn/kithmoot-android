@@ -131,7 +131,18 @@ def main():
                 adb("shell", 'until service check wifi 2>/dev/null | grep -q ": found"; do sleep 1; done', timeout=40)
                 adb("shell", "svc", "wifi", "enable")
                 adb("shell", "svc", "data", "disable")
-                adb("shell", 'until ip -4 route get 10.0.2.2 2>/dev/null | grep -q "dev wlan"; do sleep 1; done', timeout=40)
+                # A cold image can expose the wifi service before its radio
+                # is usable. Allow one radio restart before any installation.
+                # Never change the interface during media or use mobile data.
+                route = ('for i in $(seq 1 18); do '
+                         'if ip -4 route get 10.0.2.2 2>/dev/null | grep -q "dev wlan"; '
+                         'then echo ready; break; fi; sleep 1; done')
+                if adb("shell", route, timeout=25) != "ready":
+                    print("Retrying disposable Wi-Fi before probe setup", flush=True)
+                    adb("shell", "svc", "wifi", "disable")
+                    adb("shell", "svc", "wifi", "enable")
+                    if adb("shell", route, timeout=25) != "ready":
+                        raise RuntimeError("Disposable emulator has no Wi-Fi route")
             # On a cold boot sys.boot_completed can precede the virtual NIC.
             adb("shell", 'until ip -4 route get 10.0.2.2 2>/dev/null | grep -q "src 10.0.2."; do sleep 1; done', timeout=40)
             print("Booted isolated", abi, "API", adb("shell", "getprop", "ro.build.version.sdk"), flush=True)
