@@ -229,6 +229,23 @@ keys. It exercises the Kotlin reader with an envelope generated on web.
 the trial. An owner still needs to deliver the signed plan privately,
 recheck immediately on membership or access changes, handle signalling,
 capture and playout, refresh the lease and retire all media on failure.
+
+For a scheduled refresh, the experimental controller must call
+`ForwardedRtpSlots.rotateLogin` on the serial call dispatcher immediately
+after installing the new login. The old allocation retains its own wall
+clock and elapsed time bounds. Installing new credentials cannot extend
+it. A move to another relay URL requires a fresh connection.
+
+On an unchanged route the peer restarts ICE, gathers the complete local
+relay offer and checks the operator's proof before applying the answer.
+Both descriptions must use fresh bundled ICE identities and preserve the
+ordered media sections, directions, MIDs and certificate fingerprints.
+The node's existing selection proof checks the new relay candidate and
+rechecks it before the old deadline. Unavailable proof, a late reply
+after withdrawal, reversion to the previous allocation, cancellation or
+expiry closes the trial. Neither application logs nor diagnostic receipts
+need the SDP, credentials or ICE identities.
+
 The ordinary call path never invokes this trial. No live Android
 forwarding or physical GrapheneOS acceptance is claimed.
 
@@ -238,7 +255,7 @@ Use JDK 21 and the prepared dependencies described above.
 
 ```sh
 ./gradlew :protocol:test
-./gradlew :app:testDebugUnitTest --tests '*Fleetwing*' --tests '*NodeCallLease*' --tests '*ForwardedRtp*' --tests '*MediaRoster*'
+./gradlew :app:testDebugUnitTest --tests '*Fleetwing*' --tests '*NodeCallLease*' --tests '*NodeCallRotation*' --tests '*ForwardedRtp*' --tests '*MediaRoster*'
 cargo test --locked --manifest-path fleetwing/Cargo.toml
 cargo test --locked --manifest-path fleetwing/Cargo.toml --release signed_audio_receiver_load -- --ignored --nocapture
 scripts/build-fleetwing-receiver-check.sh
@@ -250,7 +267,9 @@ not install anything. On an authorised test device, run the binary with
 `forwarded_tests` and then `signed_audio_receiver_load --ignored --nocapture`.
 Remove the transient executable afterwards. The four-role vector lives at
 `protocol/src/test/resources/forwarded-rtp.txt`. It uses public test data.
-The JVM checks use an installer double. Host and Android Rust checks
+The JVM checks use an installer double. The restart tests use a simulated
+peer and virtual clock with the app's selection proof. They do not exercise
+the native WebRTC implementation. Host and Android Rust checks
 exercise the actual slot transform without the Java or C++ callback layer.
 
 ### Measurements on 23 December 2026

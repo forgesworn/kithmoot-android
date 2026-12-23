@@ -1,0 +1,153 @@
+package dev.forgesworn.kithmoot.media
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import org.webrtc.PeerConnection
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/** The control channel returns a signature over the exact exchange.
+ * Do not include either description in exceptions or diagnostics. */
+internal class ForwardedRtpAnswer(val sdp: String, val proof: String)
+
+internal fun relayDescription(sdp: String): Boolean {
+    if (sdp.length !in 1..1_048_576) return false
+    val candidates = sdp.lineSequence().map { it.trim() }.filter { it.startsWith("a=candidate:", ignoreCase = true) }
+    var seen = false
+    for (line in candidates) {
+        val fields = line.split(Regex("\\s+"), limit = 9)
+        if (fields.getOrNull(6) != "typ" || fields.getOrNull(7) != "relay") return false
+        seen = true
+    }
+    return seen
+}
+
+/** Attribute order can differ in a browser's copy. Keep each media
+ * section separate, including its MID, direction and certificate. */
+private fun mediaBinding(sdp: String): List<List<String>> {
+    val sections = mutableListOf(mutableListOf<String>())
+    for (line in sdp.lineSequence()) {
+        when {
+            line.startsWith("m=") -> {
+                val fields = line.split(' ', limit = 4)
+                require(fields.size == 4)
+                sections.add(mutableListOf(fields[0], (fields[1] == "0").toString(), fields[2]))
+            }
+            line.startsWith("a=fingerprint:") -> sections.last().add(line.lowercase())
+            line.startsWith("a=mid:") || line in directions -> sections.last().add(line)
+        }
+    }
+    return sections.map { it.sorted() }
+}
+
+private val directions = setOf("a=sendonly", "a=recvonly", "a=sendrecv", "a=inactive")
+
+internal fun sameRtpTransport(previous: String, fresh: String): Boolean {
+    fun identity(sdp: String) = sdp.lineSequence().filter { it.startsWith("a=ice-ufrag:") }
+        .map { it.substringAfter(':').trim() }.toSet().singleOrNull()?.takeIf { it.isNotEmpty() }
+    if (!relayDescription(fresh) || previous.length !in 1..1_048_576) return false
+    val old = identity(previous) ?: return false
+    val next = identity(fresh) ?: return false
+    return old != next && runCatching { mediaBinding(previous) == mediaBinding(fresh) }.getOrDefault(false)
+}
+
+private suspend fun setDescription(action: (SdpObserver) -> Unit) = suspendCancellableCoroutine<Unit> { wait ->
+    action(object : SdpObserver {
+        override fun onSetSuccess() { if (wait.isActive) wait.resume(Unit) }
+        override fun onSetFailure(error: String?) {
+            if (wait.isActive) wait.resumeWithException(IllegalStateException("Relay negotiation failed"))
+        }
+        override fun onCreateFailure(error: String?) = onSetFailure(null)
+        override fun onCreateSuccess(description: SessionDescription?) = onSetFailure(null)
+    })
+}
+
+private suspend fun selectedCandidate(peer: PeerConnection): SelectedLocal? = suspendCancellableCoroutine { wait ->
+    peer.getStats { report ->
+        val result = runCatching {
+            selectedLocal(report.statsMap.values.map { CallRouteStat(it.id, it.type, it.members) })
+        }.getOrNull()
+        if (wait.isActive) wait.resume(result)
+    }
+}
+
+/** Keep the native peer on the call dispatcher. The decision and proof
+ * logic below can be exercised without camera or microphone access. */
+internal interface RtpRestartTransport {
+    val stable: Boolean
+    val connected: Boolean
+    val local: String
+    val remote: String
+    val gathered: Boolean
+    suspend fun restart()
+    suspend fun apply(answer: String)
+    suspend fun selected(): SelectedLocal?
+}
+
+internal class NativeRtpRestart(
+    private val peer: PeerConnection,
+    private val configuration: PeerConnection.RTCConfiguration,
+) : RtpRestartTransport {
+    override val stable get() = peer.signalingState() == PeerConnection.SignalingState.STABLE
+    override val connected get() = peer.connectionState() == PeerConnection.PeerConnectionState.CONNECTED
+    override val local: String get() = checkNotNull(peer.localDescription).description
+    override val remote: String get() = checkNotNull(peer.remoteDescription).description
+    override val gathered get() = peer.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE &&
+        peer.localDescription?.type == SessionDescription.Type.OFFER
+    override suspend fun restart() {
+        check(peer.setConfiguration(configuration))
+        peer.restartIce()
+        setDescription { peer.setLocalDescription(it) }
+    }
+    override suspend fun apply(answer: String) {
+        setDescription { peer.setRemoteDescription(it, SessionDescription(SessionDescription.Type.ANSWER, answer)) }
+    }
+    override suspend fun selected() = selectedCandidate(peer)
+}
+
+/** Run on the serial call dispatcher. Every suspension can coincide with
+ * room withdrawal, including while the operator is signing the answer. */
+internal suspend fun restartForwardedRtp(
+    peer: RtpRestartTransport,
+    remaining: Long,
+    current: () -> Boolean,
+    exchange: suspend (String) -> ForwardedRtpAnswer,
+    authenticate: (String, String, String) -> Boolean,
+    clock: () -> Long = { System.nanoTime() / 1_000_000 },
+) {
+    val started = clock()
+    val window = checkNotNull(rotationWindow(remaining))
+    check(current() && peer.stable && peer.connected)
+    val previous = peer.local
+    val remote = peer.remote
+    val old = checkNotNull(localUfrag(previous))
+    val offer = withTimeout(window) {
+        peer.restart()
+        while (true) {
+            check(current())
+            if (peer.gathered && relayDescription(peer.local)) break
+            delay(20)
+        }
+        val fresh = peer.local
+        check(sameRtpTransport(previous, fresh))
+        val reply = exchange(fresh)
+        check(current() && peer.local == fresh && peer.remote == remote)
+        check(sameRtpTransport(remote, reply.sdp) && authenticate(fresh, reply.sdp, reply.proof))
+        check(current())
+        peer.apply(reply.sdp)
+        fresh
+    }
+    val left = window - (clock() - started)
+    val expected = checkNotNull(localUfrag(offer))
+    fun approved() = current() && peer.stable && localUfrag(peer.local) == expected
+    check(left > 0 && approved())
+    val proof = NodeRotationProof(left, old, started + remaining, clock, ::approved,
+        superseded = { false }, paused = { false },
+        selected = { withTimeoutOrNull(ROTATION_POLL_MS) { peer.selected() } },
+        currentUfrag = { expected })
+    check(proof.track {} == RotationEnd.KEPT && approved() && peer.connected)
+}

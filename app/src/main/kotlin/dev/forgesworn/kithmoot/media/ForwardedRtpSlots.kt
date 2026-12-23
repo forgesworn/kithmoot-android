@@ -28,6 +28,8 @@ internal class ForwardedRtpSlots(
     private var connection: PeerConnection? = null
     private var closed = false
     private var verified = false
+    private lateinit var bound: NodeCallLease.Allocation
+    private var rotating: NodeCallLease.Allocation? = null
     private val audience = admission.audience
     private val group = ForwardedRtpGroup(audience, admission.tracks, ::install)
     private var deadline: AutoCloseable? = null
@@ -46,7 +48,9 @@ internal class ForwardedRtpSlots(
             deadline?.close()
             deadline = null
             check(admission.current() && lease.permitted())
-            val left = minOf(admission.remainingMillis(), lease.remainingMillis())
+            if (!::bound.isInitialized) bound = lease.allocation()
+            lease.assertConfiguration(node, audience.local, (rotating ?: bound).servers, relayOnly = true)
+            val left = minOf(admission.remainingMillis(), lease.remainingMillis(), bound.remainingMillis())
             check(left > 0L)
             deadline = schedule(left) {
                 deadline = null
@@ -79,9 +83,13 @@ internal class ForwardedRtpSlots(
     private inline fun <T> authorised(action: (List<PeerConnection.IceServer>) -> T): T {
         try {
             check(!closed && node.room == audience.room && admission.current())
-            val servers = lease.servers()
+            check(bound.remainingMillis() > 0L)
+            val servers = (rotating ?: bound).servers
             lease.assertConfiguration(node, audience.local, servers, relayOnly = true)
-            return action(servers).also { check(!closed && admission.current() && lease.permitted()) }
+            return action(servers).also {
+                check(!closed && admission.current() && bound.remainingMillis() > 0L)
+                lease.assertConfiguration(node, audience.local, servers, relayOnly = true)
+            }
         } catch (failure: Throwable) {
             close()
             throw failure
@@ -94,6 +102,15 @@ internal class ForwardedRtpSlots(
         group.receive(event, deviceSecret, publisher)
     }
 
+    private fun configuration(servers: List<PeerConnection.IceServer>) =
+        PeerConnection.RTCConfiguration(servers).apply {
+            cryptoOptions = CryptoOptions.builder().setRequireFrameEncryption(true).createCryptoOptions()
+            iceTransportsType = PeerConnection.IceTransportsType.RELAY
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+        }
+
     /** The approved publication order, never a remote SDP, assigns identity.
      * This side creates the offer. All callbacks precede negotiation and
      * attachment of the first track. Do not retain Java transceiver wrappers. */
@@ -102,14 +119,7 @@ internal class ForwardedRtpSlots(
             check(connection == null && group.ready())
             require(order.size == active.size && order.toSet() == active.keys)
             val codecs = FleetwingCodecs(factory)
-            val configuration = PeerConnection.RTCConfiguration(servers).apply {
-                cryptoOptions = CryptoOptions.builder().setRequireFrameEncryption(true).createCryptoOptions()
-                iceTransportsType = PeerConnection.IceTransportsType.RELAY
-                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-                bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
-                rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
-            }
-            val peer = checkNotNull(factory.createPeerConnection(configuration, observer))
+            val peer = checkNotNull(factory.createPeerConnection(configuration(servers), observer))
             connection = peer
             for (id in order) {
                 val slot = active.getValue(id)
@@ -127,11 +137,7 @@ internal class ForwardedRtpSlots(
         }
 
     private fun relaySdp(sdp: String): String {
-        val candidates = sdp.lineSequence().filter { it.startsWith("a=candidate:") }.toList()
-        require(candidates.isNotEmpty() && candidates.all {
-            val fields = it.split(' ')
-            fields.getOrNull(6) == "typ" && fields.getOrNull(7) == "relay"
-        })
+        require(relayDescription(sdp))
         return sdp
     }
 
@@ -160,9 +166,42 @@ internal class ForwardedRtpSlots(
         peer
     }
 
+    /** Called just after the node installs a scheduled login. Keep the
+     * current deadline and all media handles until both proofs finish.
+     * A different route, failed exchange or unavailable proof ends the trial. */
+    suspend fun rotateLogin(exchange: suspend (String) -> ForwardedRtpAnswer) {
+        try {
+            check(!closed && verified && rotating == null && admission.current())
+            val peer = checkNotNull(connection)
+            val next = lease.allocation()
+            val fresh = next.servers.single()
+            val old = bound.servers.single()
+            check(fresh.urls == old.urls && fresh.username != old.username)
+            rotating = next
+            recheck()
+            fun current(): Boolean {
+                if (closed || peer !== connection || rotating !== next || !admission.current() ||
+                    bound.remainingMillis() <= 0L || next.remainingMillis() <= 0L) return false
+                return runCatching {
+                    lease.assertConfiguration(node, audience.local, next.servers, relayOnly = true)
+                }.isSuccess
+            }
+            restartForwardedRtp(NativeRtpRestart(peer, configuration(next.servers)), bound.remainingMillis(),
+                ::current, exchange, admission::authenticate)
+            check(current())
+            bound = next
+            rotating = null
+            recheck()
+        } catch (failure: Throwable) {
+            close()
+            throw failure
+        }
+    }
+
     override fun close() {
         if (closed) return
         closed = true
+        rotating = null
         val peer = connection
         connection = null
         // Retire the transforms even if WebRTC still owns a native reference.

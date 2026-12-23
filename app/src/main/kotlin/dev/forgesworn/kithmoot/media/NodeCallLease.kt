@@ -56,6 +56,18 @@ class NodeCallLease internal constructor(
         val login = requireNotNull(held).login
         return listOf(PeerConnection.IceServer.builder(listOf(requireNotNull(preferred))).setUsername(login.username).setPassword(login.credential).createIceServer())
     }
+    /** A peer keeps its own expiry until the selected allocation is proven
+     * to have moved. Installing another login must never lend it more time. */
+    internal class Allocation(val servers: List<PeerConnection.IceServer>, val remainingMillis: () -> Long)
+    @Synchronized internal fun allocation(): Allocation {
+        val servers = servers()
+        val value = requireNotNull(held)
+        return Allocation(servers) {
+            if (!permitted()) 0L else minOf((value.deadline - monotonic()) / 1_000_000,
+                (value.login.expiresAt - now()) * 1000).coerceAtLeast(0)
+        }
+    }
+
     @Synchronized internal fun assertConfiguration(record: NodeRoomRecord, pubkey: String, servers: List<PeerConnection.IceServer>, relayOnly: Boolean) {
         check(permitted()) { "Node call access is unavailable" }
         require(record.event.id == node.event.id && pubkey == device && relayOnly && NodeEvidence.key.matches(pubkey))

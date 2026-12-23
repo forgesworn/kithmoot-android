@@ -64,4 +64,39 @@ class ForwardedRtpSlotsTest {
         assertFalse(decision.current())
         assertNull(tick)
     }
+
+    private fun refresh() {
+        wall = at + 30
+        lease.install(NodeTurnLogin(node.turnUrls,
+            "${at + 240}:${"cd".repeat(12)}", "b".repeat(27) + "=", at + 240, at + 3600))
+    }
+
+    @Test fun installingAnotherLoginCannotExtendAnUnprovenAllocation() {
+        login()
+        val before = lease.allocation()
+        refresh()
+        assertEquals(90_000L, before.remainingMillis())
+        assertEquals(210_000L, lease.allocation().remainingMillis())
+        wall = at + 121
+        assertEquals(0L, before.remainingMillis())
+        assertTrue(lease.permitted())
+    }
+
+    @Test fun unexpectedLoginChangeWithdrawsBeforeGrantUse() {
+        login()
+        val slots = slots()
+        refresh()
+        assertFailsWith<IllegalArgumentException> { slots.recheck() }
+        assertFalse(decision.current())
+        assertNull(tick)
+    }
+
+    @Test fun cannotRotateAnUnverifiedPeer() = kotlinx.coroutines.test.runTest {
+        login()
+        val slots = slots()
+        refresh()
+        assertFailsWith<IllegalStateException> { slots.rotateLogin { fail("Unexpected operator request") } }
+        assertFalse(decision.current())
+        assertNull(tick)
+    }
 }
