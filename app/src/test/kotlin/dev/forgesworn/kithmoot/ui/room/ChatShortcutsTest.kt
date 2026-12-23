@@ -10,6 +10,16 @@ class ChatShortcutsTest {
     private fun pick(s: String, member: Boolean = false, media: Boolean = true) =
         ChatShortcuts.complete(field(s), member, media, closing = s.endsWith(':'))
 
+    @Test fun illustratedEmojiKeepTheirUnicodeAndConversationalNames() {
+        for (query in listOf("facepalm", "person facepalming", "head against wall")) {
+            val (glyph, words) = emojiPickerEntries(EmojiSection.FAMILIAR, query, 0, false).first()
+            assertEquals("🤦", glyph)
+            assertEquals("🤦 Facepalm", emojiPickerDescription(glyph, words))
+        }
+        assertEquals("🤦🏿", emojiPickerEntries(EmojiSection.FAMILIAR, "head against wall", 5, false).first().first)
+        assertEquals("🤦", pick(":head_against_wall")!!.options.first().value)
+    }
+
     @Test fun allEntriesHaveDistinctCodes() {
         val rows = ChatShortcuts.catalogue
         assertEquals(rows.size, rows.map { it.code }.toSet().size)

@@ -9,11 +9,19 @@ internal enum class EmojiSection(val title: String) {
 }
 internal val SKIN_TONE_NAMES = listOf("Classic yellow", "Light skin", "Medium-light skin", "Medium skin", "Medium-dark skin", "Dark skin")
 
+// Keep the original Unicode name searchable when the illustrated row takes
+// precedence over the standard entry, including with a selected skin tone.
+internal fun FamiliarArt.searchWords(): String = buildString {
+    append(title).append(' ').append(keywords)
+    EmojiCatalog.name(emoji)?.let { append(' ').append(it) }
+    if (emoji == "🤦") append(" head against wall frustrated")
+}
+
 /** Local search preserves all Unicode choices while putting our familiar artwork first. */
 internal fun emojiPickerEntries(section: EmojiSection, query: String, tone: Int, memberPack: Boolean): List<Pair<String, String>> {
     fun entries(artwork: List<FamiliarArt>) = artwork.sortedBy {
         when (it.emoji.replace("\uFE0F", "")) { "👍" -> -2; "👎" -> -1; else -> 0 }
-    }.map { emojiForSkinTone(it.emoji, tone) to "${it.title} ${it.keywords}" }
+    }.map { emojiForSkinTone(it.emoji, tone) to it.searchWords() }
     val familiar = entries(FAMILIAR_ART.filter { it.category != "forgesworn" })
     val brands = entries(FAMILIAR_ART.filter { it.category == "forgesworn" })
     val sections = ROOM_ART + EMOJI_LIBRARY.filter { it.category != "Faces" }

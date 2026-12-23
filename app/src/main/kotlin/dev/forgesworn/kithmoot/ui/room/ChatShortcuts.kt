@@ -60,7 +60,7 @@ internal object ChatShortcuts {
             val keys = listOf(code, name) + preferred + if (custom) listOf(value.trim(':')) else emptyList()
             rows[value] = ChatShortcut(code, label, value, keys, normal(extra), member = member)
         }
-        (FAMILIAR_ART + ROOM_ART + EMOJI_LIBRARY).forEach { add(it.emoji, it.title, it.slug + " " + it.keywords) }
+        (FAMILIAR_ART + ROOM_ART + EMOJI_LIBRARY).forEach { add(it.emoji, it.title, it.slug + " " + it.searchWords()) }
         EmojiCatalog.entries.forEach { (value, name) -> add(value, name) }
         ORIGINAL_EMOJIS.forEach { (value, words) -> add(value, value.drop(4).dropLast(1), words) }
         CULT_EMOJIS.forEach { (value, name) -> add(value, name, member = true) }
