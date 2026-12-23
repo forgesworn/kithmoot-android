@@ -515,7 +515,14 @@ class ForwardedRtpEmulatorTest {
             session.setCall(null)
             withTimeout(2500) { watcher.join() }
             check(!approval.current())
-            check(exchange(JSONObject().put("retired", true).toString()).getBoolean("complete"))
+            val retirement = exchange(JSONObject().put("retired", true).toString())
+            if (config.optBoolean("paired")) {
+                check(retirement.getBoolean("withdrawn"))
+                lease.close()
+                check(!lease.permitted())
+                val refusal = rooms.checkWithdrawal()
+                check(exchange(JSONObject().put("refused", refusal).toString()).getBoolean("complete"))
+            } else check(retirement.getBoolean("complete"))
         } finally {
             pending.close()
             slots.close()

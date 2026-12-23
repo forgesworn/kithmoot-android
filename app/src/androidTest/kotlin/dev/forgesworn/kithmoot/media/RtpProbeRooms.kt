@@ -4,6 +4,7 @@ import dev.forgesworn.kithmoot.account.LocalSigner
 import dev.forgesworn.kithmoot.crypto.hexToBytes
 import dev.forgesworn.kithmoot.node.NodeAccess
 import dev.forgesworn.kithmoot.node.NodeClient
+import dev.forgesworn.kithmoot.node.NodeRequestException
 import dev.forgesworn.kithmoot.node.NodeTurnLogin
 import dev.forgesworn.kithmoot.node.nodeFixtureHttp
 import dev.forgesworn.kithmoot.node.NodeDoor
@@ -33,6 +34,7 @@ internal class RtpProbeRooms(
     val keys = identities.map { it.deviceSecretKey }
     var pairedLogin: NodeTurnLogin? = null
         private set
+    private var verifyWithdrawal: (suspend () -> Int)? = null
     private val links = mutableListOf<NodeRoomTransport>()
     val sessions = mutableListOf<RoomSession>()
     private val inboxes = List(identities.size) { Channel<NostrEvent>(16) }
@@ -44,16 +46,33 @@ internal class RtpProbeRooms(
         if (config.optBoolean("paired")) {
             check(config.optBoolean("mixed") && node.origin == "https://node.example" && !config.has("logins"))
             val tlsPort = admission.getInt("tlsPort").also { check(it in 1024..65535) }
-            val http = nodeFixtureHttp(admission.getString("certificate"), tlsPort)
-            try {
-                val signer = LocalSigner(keys.single())
-                val client = NodeClient(http)
-                val access = client.access(node, admission.getString("grantId"), signer)
-                check(access is NodeAccess.Active)
-                pairedLogin = client.turn(node, access, signer).also { check(it.accessExpiresAt == node.endsAt) }
-            } finally {
-                http.connectionPool.evictAll()
-                http.dispatcher.executorService.shutdown()
+            val certificate = admission.getString("certificate")
+            val grantId = admission.getString("grantId")
+            val signer = LocalSigner(keys.single())
+            suspend fun <T> request(block: suspend (NodeClient) -> T): T {
+                val http = nodeFixtureHttp(certificate, tlsPort)
+                try {
+                    return block(NodeClient(http))
+                } finally {
+                    http.connectionPool.evictAll()
+                    http.dispatcher.executorService.shutdown()
+                }
+            }
+            val access = request { it.access(node, grantId, signer) }
+            check(access is NodeAccess.Active)
+            pairedLogin = request { it.turn(node, access, signer) }.also { check(it.accessExpiresAt == node.endsAt) }
+            verifyWithdrawal = {
+                request { client ->
+                    check(client.access(node, grantId, signer) is NodeAccess.Removed)
+                    // Exercise the old still-timed grant against the real issuer.
+                    try {
+                        client.turn(node, access, signer)
+                        error("Withdrawn device obtained a new relay login")
+                    } catch (e: NodeRequestException) {
+                        check(e.status == 401 || e.status == 403)
+                        e.status
+                    }
+                }
             }
         }
         val port = admission.getInt("signalPort")
@@ -128,7 +147,11 @@ internal class RtpProbeRooms(
         roster(2)
     }
 
+    suspend fun checkWithdrawal(): Int = checkNotNull(verifyWithdrawal).invoke()
+
     override fun close() {
+        verifyWithdrawal = null
+        pairedLogin = null
         sessions.forEach { it.leave() }
         links.forEach { it.close() }
         scope.cancel()
