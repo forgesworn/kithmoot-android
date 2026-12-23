@@ -436,6 +436,7 @@ class ForwardedRtpEmulatorTest {
                 check(slots.reception().relayConfirmed && slots.audioFeedback().counters.keys == sound.toSet())
                 rooms.withdrawing()
                 check(exchange(observation.toString()).getBoolean("removing"))
+                rooms.milestone("ack")
                 check(signed.size == 12 && signed.values.all { it > 0 } && visible.size == 5 && visible.values.all { it > 0 })
                 // Leave the live call alone. The authenticated epoch change
                 // must retire the peer, transforms, sources and presentations.

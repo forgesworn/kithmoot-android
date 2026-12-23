@@ -20,6 +20,9 @@ import dev.forgesworn.kithmoot.session.SessionTiming
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collect
+import okhttp3.Call
+import okhttp3.EventListener
+import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -38,7 +41,21 @@ internal class RtpProbeRooms(
     private var refresh: (suspend () -> NodeTurnLogin)? = null
     // Elapsed time only. No event, track, device or credential identifiers.
     @Volatile private var committedAt = 0L
+    private var pairedHttp: OkHttpClient? = null
     private val stages = JSONObject()
+    private val accessStages = JSONObject()
+    @Volatile private var measuringAccess = false
+    private val trace = object : EventListener() {
+        private fun mark(step: String) {
+            if (measuringAccess) synchronized(accessStages) {
+                accessStages.put(step, android.os.SystemClock.elapsedRealtime() - removingAt)
+            }
+        }
+        override fun callStart(call: Call) = mark("start")
+        override fun secureConnectStart(call: Call) = mark("tls")
+        override fun requestHeadersStart(call: Call) = mark("headers")
+        override fun responseHeadersStart(call: Call) = mark("response")
+    }
     private var removingAt = 0L
     fun withdrawing() { removingAt = android.os.SystemClock.elapsedRealtime() }
     fun milestone(name: String) {
@@ -47,7 +64,9 @@ internal class RtpProbeRooms(
     }
     fun removalTimings(): JSONObject {
         check(committedAt >= removingAt)
-        return stages.put("committed", committedAt - removingAt)
+        return synchronized(accessStages) {
+            stages.put("committed", committedAt - removingAt).put("request", JSONObject(accessStages.toString()))
+        }
     }
     private var verifyWithdrawal: (suspend () -> Int)? = null
     private val links = mutableListOf<NodeRoomTransport>()
@@ -64,39 +83,33 @@ internal class RtpProbeRooms(
             val certificate = admission.getString("certificate")
             val grantId = admission.getString("grantId")
             val signer = LocalSigner(keys.single())
-            suspend fun <T> request(block: suspend (NodeClient) -> T): T {
-                val http = nodeFixtureHttp(certificate, tlsPort)
-                try {
-                    return block(NodeClient(http))
-                } finally {
-                    http.connectionPool.evictAll()
-                    http.dispatcher.executorService.shutdown()
-                }
-            }
-            val access = request { it.access(node, grantId, signer) }
+            // Follow NodeLiveRoom's client lifetime while retaining the
+            // fixture certificate, host and exact loopback mapping.
+            check(pairedHttp == null)
+            val http = nodeFixtureHttp(certificate, tlsPort).newBuilder().eventListener(trace).build()
+            pairedHttp = http
+            val client = NodeClient(http)
+            val access = client.access(node, grantId, signer)
             check(access is NodeAccess.Active)
-            pairedLogin = request { it.turn(node, access, signer) }.also { check(it.accessExpiresAt == node.endsAt) }
+            pairedLogin = client.turn(node, access, signer).also { check(it.accessExpiresAt == node.endsAt) }
             refresh = {
-                request { client ->
-                    val active = client.access(node, grantId, signer)
-                    check(active is NodeAccess.Active)
-                    milestone("access")
-                    client.turn(node, active, signer).also {
-                        check(it.accessExpiresAt == node.endsAt && it.username != pairedLogin?.username)
-                    }
+                measuringAccess = true
+                val active = try { client.access(node, grantId, signer) } finally { measuringAccess = false }
+                check(active is NodeAccess.Active)
+                milestone("access")
+                client.turn(node, active, signer).also {
+                    check(it.accessExpiresAt == node.endsAt && it.username != pairedLogin?.username)
                 }
             }
             verifyWithdrawal = {
-                request { client ->
-                    check(client.access(node, grantId, signer) is NodeAccess.Removed)
-                    // Exercise the old still-timed grant against the real issuer.
-                    try {
-                        client.turn(node, access, signer)
-                        error("Withdrawn device obtained a new relay login")
-                    } catch (e: NodeRequestException) {
-                        check(e.status == 401 || e.status == 403)
-                        e.status
-                    }
+                check(client.access(node, grantId, signer) is NodeAccess.Removed)
+                // Exercise the old still-timed grant against the real issuer.
+                try {
+                    client.turn(node, access, signer)
+                    error("Withdrawn device obtained a new relay login")
+                } catch (e: NodeRequestException) {
+                    check(e.status == 401 || e.status == 403)
+                    e.status
                 }
             }
         }
@@ -198,7 +211,13 @@ internal class RtpProbeRooms(
 
     override fun close() {
         verifyWithdrawal = null
+        refresh = null
         pairedLogin = null
+        pairedHttp?.let {
+            it.connectionPool.evictAll()
+            it.dispatcher.executorService.shutdown()
+        }
+        pairedHttp = null
         sessions.forEach { it.leave() }
         links.forEach { it.close() }
         scope.cancel()
