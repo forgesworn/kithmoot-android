@@ -99,36 +99,47 @@ class ForwardedRtpEmulatorTest {
         val token = requireNotNull(args.getString("rtpToken"))
         require(Regex("[0-9a-f]{48}").matches(token))
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
-        val audio = JavaAudioDeviceModule.builder(context).createAudioDeviceModule()
-        audio.setMicrophoneMute(true)
-        audio.setSpeakerMute(true)
+        // setAudioRecording affects the shared native audio device.
+        // Independent participants must own independent devices and factories.
+        val devices = mutableListOf<JavaAudioDeviceModule>()
+        val factories = mutableListOf<PeerConnectionFactory>()
         try {
-            val factory = PeerConnectionFactory.builder()
-                .setAudioDeviceModule(audio)
-                .setVideoEncoderFactory(SoftwareVideoEncoderFactory())
-                .setVideoDecoderFactory(SoftwareVideoDecoderFactory())
-                .createPeerConnectionFactory()
-            try {
-                Socket("127.0.0.1", requireNotNull(args.getString("rtpPort")).toInt()).use { socket ->
-                    socket.soTimeout = 25_000
-                    val input = socket.getInputStream().bufferedReader()
-                    val output = socket.getOutputStream().bufferedWriter()
-                    fun exchange(message: String): JSONObject {
-                        output.write(message)
-                        output.newLine()
-                        output.flush()
-                        return JSONObject(checkNotNull(input.readLine()))
-                    }
-                    runBlocking {
-                        withTimeout(100_000) { exercise(factory, exchange(token), ::exchange) }
-                    }
+            repeat(3) {
+                val audio = JavaAudioDeviceModule.builder(context)
+                    .setUseHardwareAcousticEchoCanceler(false)
+                    .setUseHardwareNoiseSuppressor(false)
+                    .createAudioDeviceModule()
+                devices.add(audio)
+                audio.setMicrophoneMute(true)
+                audio.setSpeakerMute(true)
+                factories.add(PeerConnectionFactory.builder()
+                    .setAudioDeviceModule(audio)
+                    .setVideoEncoderFactory(SoftwareVideoEncoderFactory())
+                    .setVideoDecoderFactory(SoftwareVideoDecoderFactory())
+                    .createPeerConnectionFactory())
+            }
+            Socket("127.0.0.1", requireNotNull(args.getString("rtpPort")).toInt()).use { socket ->
+                socket.soTimeout = 25_000
+                val input = socket.getInputStream().bufferedReader()
+                val output = socket.getOutputStream().bufferedWriter()
+                fun exchange(message: String): JSONObject {
+                    output.write(message)
+                    output.newLine()
+                    output.flush()
+                    return JSONObject(checkNotNull(input.readLine()))
                 }
-            } finally { factory.dispose() }
-        } finally { audio.release() }
+                runBlocking {
+                    withTimeout(100_000) { exercise(factories, exchange(token), ::exchange) }
+                }
+            }
+        } finally {
+            factories.forEach { it.dispose() }
+            devices.forEach { it.release() }
+        }
     }
 
     private suspend fun CoroutineScope.exercise(
-        factory: PeerConnectionFactory, config: JSONObject, exchange: (String) -> JSONObject,
+        factories: List<PeerConnectionFactory>, config: JSONObject, exchange: (String) -> JSONObject,
     ) {
         val at = System.currentTimeMillis() / 1000
         val node = checkNotNull(NodeRooms.read(Json.parseToJsonElement(config.getJSONObject("event").toString()),
@@ -163,7 +174,7 @@ class ForwardedRtpEmulatorTest {
         val slots = mutableListOf<ForwardedRtpSlots>()
         val pictures = mutableListOf<Picture>()
         val mics = mutableListOf<AudioTrack>()
-        val source = factory.createAudioSource(MediaConstraints())
+        val audioSources = mutableListOf<AudioSource>()
         try {
             val sources = JSONArray()
             val order = members.flatMap { it.tracks.values }
@@ -192,7 +203,7 @@ class ForwardedRtpEmulatorTest {
                 check(slots[i].receive(encrypted[j].getValue(members[i].device), keys[i], members[j].device))
             val observers = slots.map { Connection() }
             val local = slots.mapIndexed { i, slot ->
-                Description().also { slot.open(factory, observers[i], order, it) }
+                Description().also { slot.open(factories[i], observers[i], order, it) }
             }
             val offers = JSONArray()
             withTimeout(18_000) {
@@ -219,6 +230,8 @@ class ForwardedRtpEmulatorTest {
             }
 
             val tracks = members.indices.map { i ->
+                val factory = factories[i]
+                val source = factory.createAudioSource(MediaConstraints()).also { audioSources.add(it) }
                 val mic = factory.createAudioTrack("mic-$i", source).also { mics.add(it) }
                 buildList {
                     add(LocalTrack(mic, Roles.MIC, microphoneOn = true))
@@ -268,15 +281,24 @@ class ForwardedRtpEmulatorTest {
                 }
             }
             val phases = JSONArray()
-            for (phase in 0..2) {
+            for (phase in 0..4) {
                 val message = JSONObject().put("phase", phase)
-                if (phase > 0) {
+                if (phase >= 3) {
+                    // Same physical recording source and screen, only the
+                    // first speaker's microphone claim is withdrawn.
+                    val update = slots[0].syncMedia(tracks[0], phase == 4, true,
+                        gains = microphones.drop(1).associateWith { 0.5 }, video = sinks[0])
+                    check(update == null)
+                }
+                if (phase in 1..2) {
                     val selection = select(viewer, phase == 1)
                     check(selection.label == active[viewer].label && selection.sequence == phase + 1L)
                     message.put("seq", selection.sequence).put("ids", JSONArray(selection.ids))
                 }
                 check(exchange(message.toString()).getBoolean("ready"))
                 frames(12)
+                // Ignore in-flight packets before checking the muted speaker.
+                if (phase == 3) check(exchange(JSONObject().put("drained", phase).toString()).getBoolean("ready"))
                 val before = slots.map { it.frameCounts() }
                 val initial = decoded.mapValues { it.value.get() }
                 frames(32)
@@ -285,16 +307,19 @@ class ForwardedRtpEmulatorTest {
                 val counts = slots.mapIndexed { i, slot ->
                     slot.frameCounts().mapValues { (pub, count) -> count - before[i].getValue(pub) }
                 }
-                val audio = counts.flatMapIndexed { i, values -> (microphones - microphones[i]).map(values::getValue) }
+                val expected = if (phase == 3) microphones.drop(1) else microphones
+                val audio = counts.flatMapIndexed { i, values -> (expected - microphones[i]).map(values::getValue) }
+                val muted = if (phase == 3) counts.sumOf { it.getValue(microphones.first()) } else 0L
                 val signed = visible.keys.map { (i, pub) -> counts[i].getValue(pub) }
                 val result = JSONObject().put("phase", phase).put("micPaths", audio.size).put("videoPaths", visible.size)
                     .put("minMicFrames", audio.min()).put("minVideoFrames", signed.min())
+                    .put("mutedFrames", muted)
                     .put("unusedFrames", counts.sumOf { row -> unused.sumOf { row.getValue(it) } })
                     .put("minDecoded", visible.values.min()).put("wrongPicture", wrong.get())
                     .put("hiddenDecoded", if (phase == 1) video.getValue(viewer to hidden) else 0)
                     .put("hiddenSigned", if (phase == 1) counts[viewer].getValue(hidden) else 0)
                 check(exchange(JSONObject().put("sample", result).toString()).getBoolean("recorded"))
-                check(audio.size == 6 && audio.min() >= 10 && signed.min() >= 5 && visible.values.min() >= 5)
+                check(muted == 0L && audio.size == 2 * expected.size && audio.min() >= 10 && signed.min() >= 5 && visible.values.min() >= 5)
                 check(wrong.get() == 0 && counts.all { values -> unused.all { values.getValue(it) == 0L } })
                 if (phase == 1) {
                     check(video.getValue(viewer to hidden) == 0)
@@ -315,7 +340,7 @@ class ForwardedRtpEmulatorTest {
             calls.forEach { it.close() }
             pictures.forEach { it.close() }
             mics.forEach { it.dispose() }
-            source.dispose()
+            audioSources.forEach { it.dispose() }
             keys.forEach { it.fill(0) }
         }
     }

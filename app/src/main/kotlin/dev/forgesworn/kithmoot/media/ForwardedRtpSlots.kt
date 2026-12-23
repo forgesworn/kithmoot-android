@@ -71,7 +71,7 @@ internal class ForwardedRtpSlots(
     private fun install(publication: String, send: Boolean, video: Boolean, epoch: Int,
         record: ByteArray, metadata: ByteArray): AutoCloseable {
         check(!closed && publication !in active)
-        val handle = FleetwingNative.create(send, video)
+        val handle = if (send) FleetwingNative.createDormantSender(video) else FleetwingNative.create(false, video)
         check(handle != 0L)
         try {
             check(FleetwingNative.initialise(handle, send, epoch, record, metadata))
@@ -192,7 +192,10 @@ internal class ForwardedRtpSlots(
                 check(connected() === peer && media == null && rotating == null)
                 check(selected != null && selected.type == "relay")
                 check(selected.ufrag == null || selected.ufrag == localUfrag(peer.localDescription?.description))
-                media = ForwardedRtpMedia(peer, lines, admission.ownDevices, admission.label)
+                media = ForwardedRtpMedia(peer, lines, admission.ownDevices, admission.label) { id, enabled ->
+                    val slot = active.getValue(id)
+                    check(slot.send && FleetwingNative.allowPublication(slot.handle, enabled))
+                }
             }
         } catch (failure: Throwable) {
             close()

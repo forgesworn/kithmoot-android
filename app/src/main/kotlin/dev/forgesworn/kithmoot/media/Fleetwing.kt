@@ -12,6 +12,8 @@ import org.webrtc.RtpTransceiver
 internal object FleetwingNative {
     init { System.loadLibrary("kithmoot_fleetwing") }
     external fun create(send: Boolean, video: Boolean): Long
+    external fun createDormantSender(video: Boolean): Long
+    external fun allowPublication(handle: Long, enabled: Boolean): Boolean
     external fun initialise(handle: Long, send: Boolean, epoch: Int, record: ByteArray, metadata: ByteArray): Boolean
     external fun count(handle: Long, send: Boolean): Long
     external fun retire(handle: Long, send: Boolean)

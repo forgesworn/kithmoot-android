@@ -16,6 +16,7 @@ internal class ForwardedRtpMedia(
     private val lines: List<ForwardedRtpLine>,
     private val ownDevices: Set<String>,
     private val label: String,
+    private val allowPublication: (String, Boolean) -> Unit,
 ) : AutoCloseable {
     private val publishing = mutableMapOf<String, MediaStreamTrack>()
     private val displays = mutableMapOf<String, Display>()
@@ -79,6 +80,12 @@ internal class ForwardedRtpMedia(
             line to slot
         }
 
+        // Revoke signing first. A reserved audio slot can receive samples
+        // from the same recorder as an unrelated microphone.
+        for ((line, _) in slots) {
+            if (line.send && (line.id !in chosen.outgoing || publishing[line.id] !== chosen.outgoing[line.id] ||
+                    (line.role == Roles.CAMERA && camera.paused))) allowPublication(line.id, false)
+        }
         // Remove the old role and sinks before attaching their replacements.
         // A screen replacing the mic may use the very same capture object.
         val audioChanges = lines.any { it.send && !it.video && publishing[it.id] !== chosen.outgoing[it.id] }
@@ -114,6 +121,7 @@ internal class ForwardedRtpMedia(
                     check(slot.sender.setTrack(track, false))
                     publishing[line.id] = track
                 }
+                allowPublication(line.id, line.role != Roles.CAMERA || !camera.paused)
                 if (line.role == Roles.CAMERA) {
                     val recipients = lines.map { it.device }.distinct().size - 1
                     check(capSender(slot.sender, VideoLadder.rungFor(recipients).maxBitrateBps, camera))
