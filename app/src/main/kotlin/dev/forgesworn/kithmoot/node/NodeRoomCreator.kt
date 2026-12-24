@@ -50,12 +50,18 @@ internal class NodeRoomCreator(
             val node = requireNotNull(NodeRooms.read(record.toJson(), now()))
             val identity = identities.identity(node, owner, now, allowed)
             check(allowed())
-            val custody = NodeCustody.read(buildJsonObject { put("v", 1); put("node", node.wire); put("participant", owner.pubkey)
-                put("deviceKey", identity.deviceSecretKey.toHex()); put("credential", identity.credential.toJson()); put("secret", secret.toHex()); put("rootKey", key.toHex()); put("phase", "creating")
-                pendingModerationAt?.let { put("pendingModerationAt", it) }
-                if (pendingLiveAudio) put("pendingLiveAudio", true)
-                veil?.let { put("veil", it.toJson()) }
-            })
+            val idSeals = identity.sealKeys; val idPqs = identity.pqSealKeys
+            val custody = try {
+                NodeCustody.read(buildJsonObject { put("v", 1); put("node", node.wire); put("participant", owner.pubkey)
+                    put("deviceKey", identity.deviceSecretKey.toHex()); put("credential", identity.credential.toJson()); put("secret", secret.toHex()); put("rootKey", key.toHex()); put("phase", "creating")
+                    putNodeSealKeys(idSeals, idPqs)
+                    pendingModerationAt?.let { put("pendingModerationAt", it) }
+                    if (pendingLiveAudio) put("pendingLiveAudio", true)
+                    veil?.let { put("veil", it.toJson()) }
+                })
+            } finally {
+                zeroSealKeys(idSeals, idPqs)
+            }
             store.save(custody); return custody
         } finally { secret.fill(0); key.fill(0) }
     }
@@ -67,11 +73,33 @@ internal class NodeRoomCreator(
         var released = false
         try {
             val credential = saved.credential
-            val identity = if (verifyDeviceCredential(credential, room, now()) is CredentialCheck.Valid &&
-                credential.tags.single { it.firstOrNull() == "expiration" }[1].toLong() > now() + 60) PrimaryIdentity(owner, key, credential)
-            else PrimaryIdentity.createWith(owner, room, minOf(now() + 86400, saved.node.endsAt ?: Long.MAX_VALUE), now(), key)
+            val savedSeals = saved.sealKeys
+            val savedPqs = saved.pqSealKeys
+            val identity = try {
+                if (verifyDeviceCredential(credential, room, now()) is CredentialCheck.Valid &&
+                    credential.tags.single { it.firstOrNull() == "expiration" }[1].toLong() > now() + 60 &&
+                    hasCredentialSealKeys(credential, savedSeals, savedPqs)) PrimaryIdentity(owner, key, credential, savedSeals, savedPqs)
+                else PrimaryIdentity.createWith(owner, room, minOf(now() + 86400, saved.node.endsAt ?: Long.MAX_VALUE), now(), key, savedSeals, savedPqs)
+            } finally {
+                zeroSealKeys(savedSeals, savedPqs)
+            }
             check(allowed())
-            saved = store.update(owner.pubkey, room) { current -> current.changed { put("credential", identity.credential.toJson()) } }
+            val idSeals = identity.sealKeys; val idPqs = identity.pqSealKeys
+            try {
+                saved = store.update(owner.pubkey, room) { current ->
+                    val curSeals = current.sealKeys; val curPqs = current.pqSealKeys
+                    try {
+                        current.changed {
+                            put("credential", identity.credential.toJson())
+                            putNodeSealKeys(idSeals, idPqs, curSeals, curPqs)
+                        }
+                    } finally {
+                        zeroSealKeys(curSeals, curPqs)
+                    }
+                }
+            } finally {
+                zeroSealKeys(idSeals, idPqs)
+            }
             if (saved.phase == "creating") {
                 val pair = NodePair(saved.node.origin, saved.node.serviceKey, owner.pubkey, saved.node.turnPorts)
                 val veil = saved.veil

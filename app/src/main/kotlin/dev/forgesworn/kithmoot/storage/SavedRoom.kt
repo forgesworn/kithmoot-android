@@ -307,7 +307,7 @@ class SavedRoom private constructor(internal val json: JsonObject) {
         // The credential minted last time, while it has life enough left:
         // opening a conversation again must not wait on a bunker or a signer
         // app that may take seconds, or never answer.
-        keptCredential(now, reuseWhileRemaining)?.let { return PrimaryIdentity(signer, device, it, seals, pqs) }
+        keptCredential(now, reuseWhileRemaining)?.takeIf { hasCredentialSealKeys(it, seals, pqs) }?.let { return PrimaryIdentity(signer, device, it, seals, pqs) }
         return PrimaryIdentity.createWith(signer, id, now + lifetime, now, device, seals, pqs)
     }
 
@@ -321,14 +321,38 @@ class SavedRoom private constructor(internal val json: JsonObject) {
     fun headlessSigning(now: Long): HeadlessSigning? {
         if (movedOn || ended(now)) return null
         val device = identityJson.text("deviceKey").keyBytes()
-        if (viaAccount) return keptCredential(now, 0)?.let { HeadlessSigning(participant, it, device) }
+        if (viaAccount) return keptCredential(now, 0)?.let { cred ->
+            val seals = sealSecretKeys()
+            val pqs = pqSealDecryptKeys()
+            val commitment = credentialPqSeal(cred)?.takeIf { it.isNotEmpty() }
+            val activeEk = commitment?.let { target ->
+                pqs.firstNotNullOfOrNull { entry ->
+                    runCatching {
+                        val pq = pqSealFromSeed(entry.pqSeed)
+                        if (pq.commitment.equals(target, ignoreCase = true)) pq.ekBase64 else null
+                    }.getOrNull()
+                }
+            }
+            HeadlessSigning(participant, cred, device, seals, pqs, activeEk)
+        }
         val identity = runCatching { identity(now) }.getOrNull() ?: return null
-        return HeadlessSigning(identity.participant, identity.credential, identity.deviceSecretKey)
+        return HeadlessSigning(identity.participant, identity.credential, identity.deviceSecretKey,
+            identity.sealKeys, identity.pqSealKeys, identity.activePqSealEk)
     }
 
     /** When the account credential kept with this room expires, or null when
      *  there is none still valid at [now]. See `service/CredentialRenewal.kt`. */
-    fun keptCredentialExpiry(now: Long): Long? = keptCredential(now, 0)?.tagValue("expiration")?.toLongOrNull()
+    fun keptCredentialExpiry(now: Long): Long? {
+        val credential = keptCredential(now, 0) ?: return null
+        val seals = sealSecretKeys()
+        val pqs = pqSealDecryptKeys()
+        return try {
+            credential.takeIf { hasCredentialSealKeys(it, seals, pqs) }?.tagValue("expiration")?.toLongOrNull()
+        } finally {
+            seals.forEach { it.fill(0) }
+            pqs.forEach { it.pqSeed.fill(0); it.sealSk?.fill(0); it.pqEk?.fill(0) }
+        }
+    }
 
     /** The account credential kept with this room, if it still authorises this
      *  device as [participant] here at [now] with at least [minRemaining] seconds left. */
@@ -1063,7 +1087,14 @@ class SavedRoom private constructor(internal val json: JsonObject) {
 }
 
 /** Everything a chat event needs signed: never the participant key. Contains a secret. */
-class HeadlessSigning(val participant: String, val credential: NostrEvent, val deviceSecretKey: ByteArray) {
+class HeadlessSigning(
+    val participant: String,
+    val credential: NostrEvent,
+    val deviceSecretKey: ByteArray,
+    val sealKeys: List<ByteArray> = emptyList(),
+    val pqSealKeys: List<PqSealDecryptKey> = emptyList(),
+    val activePqSealEk: String? = null,
+) {
     /** When [credential] stops authorising this device; zero if it does not say. */
     val credentialExpiresAt: Long get() = credential.tagValue("expiration")?.toLongOrNull() ?: 0L
     override fun toString(): String = "HeadlessSigning(redacted)"

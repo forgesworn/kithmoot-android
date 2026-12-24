@@ -40,7 +40,7 @@ internal class NodeJoinIdentityStore(private val storage: RoomStorage) {
     }
     private fun checked(raw: JsonElement, node: NodeRoomRecord, account: String?): JsonObject {
         val row = raw.jsonObject
-        require(row.keys.containsAll(setOf("v", "node", "participant", "deviceKey")) && row.keys.all { it in setOf("v", "node", "participant", "deviceKey", "participantKey", "credential", "grant") }
+        require(row.keys.containsAll(setOf("v", "node", "participant", "deviceKey")) && row.keys.all { it in setOf("v", "node", "participant", "deviceKey", "participantKey", "credential", "grant", "sealKeys", "pqSealKeys") }
             && NodeEvidence.number(row, "v") == 1L)
         val event = NostrEvent.fromJson(row.getValue("node"))
         require(requireNotNull(NodeRooms.read(row["node"], event.createdAt)).event.id == node.event.id)
@@ -58,6 +58,7 @@ internal class NodeJoinIdentityStore(private val storage: RoomStorage) {
             try { require(proof is CredentialCheck.Valid && proof.participant == participant && proof.device == Schnorr.publicKeyHex(deviceKey)) }
             finally { deviceKey.fill(0) }
         }
+        validateNodeSealKeys(row)
         // A kept grant is checked when it is used ([grantFits]), so one that has lapsed or no longer fits never stops the device asking.
         require(row["grant"] == null || account != null && row["grant"] is JsonObject)
         return row
@@ -96,16 +97,33 @@ internal class NodeJoinIdentityStore(private val storage: RoomStorage) {
         try {
             val actor = signer ?: LocalSigner(requireNotNull(local))
             val kept = row["credential"]?.let(NostrEvent::fromJson)
-            val minimum = minOf(43200L, node.endsAt?.let { maxOf(1, (it - now()) / 2) } ?: 43200L)
-            val usable = kept?.takeIf { verifyDeviceCredential(it, node.room, now()) is CredentialCheck.Valid &&
-                (it.tags.single { tag -> tag[0] == "expiration" }[1].toLong() > now() + minimum) }
-            val identity = if (usable != null) PrimaryIdentity(actor, key, usable) else
-                PrimaryIdentity.createWith(actor, node.room, minOf(now() + 86400, node.endsAt ?: Long.MAX_VALUE), now(), key)
+            val keptSeals = readNodeSealKeys(row)
+            val keptPqs = readNodePqSealKeys(row)
+            val identity = try {
+                val minimum = minOf(43200L, node.endsAt?.let { maxOf(1, (it - now()) / 2) } ?: 43200L)
+                val usable = kept?.takeIf { verifyDeviceCredential(it, node.room, now()) is CredentialCheck.Valid &&
+                    (it.tags.single { tag -> tag[0] == "expiration" }[1].toLong() > now() + minimum) &&
+                    hasCredentialSealKeys(it, keptSeals, keptPqs) }
+                if (usable != null) PrimaryIdentity(actor, key, usable, keptSeals, keptPqs) else
+                    PrimaryIdentity.createWith(actor, node.room, minOf(now() + 86400, node.endsAt ?: Long.MAX_VALUE), now(), key, keptSeals, keptPqs)
+            } finally {
+                zeroSealKeys(keptSeals, keptPqs)
+            }
             check(allowed()); require(identity.participant == NodeEvidence.string(row, "participant"))
             synchronized(monitor) {
                 val values = entries(); val current = checked(requireNotNull(values[id]), node, account)
                 require(current["deviceKey"] == row["deviceKey"] && current["participantKey"] == row["participantKey"])
-                write(values + (id to JsonObject(current + ("credential" to identity.credential.toJson()))))
+                val idSeals = identity.sealKeys; val idPqs = identity.pqSealKeys
+                val curSeals = readNodeSealKeys(current); val curPqs = readNodePqSealKeys(current)
+                try {
+                    write(values + (id to buildJsonObject {
+                        current.forEach { (k, v) -> if (k !in setOf("credential", "sealKeys", "pqSealKeys")) put(k, v) }
+                        put("credential", identity.credential.toJson())
+                        putNodeSealKeys(idSeals, idPqs, curSeals, curPqs)
+                    }))
+                } finally {
+                    zeroSealKeys(idSeals, idPqs); zeroSealKeys(curSeals, curPqs)
+                }
             }
             released = true; identity
         } finally { if (!released) { key.fill(0); local?.fill(0) } }

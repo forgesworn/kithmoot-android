@@ -1,3 +1,9 @@
+## 0.6.268 (23 December 2026)
+
+- Persist post-quantum and classical seal keys in node room custody and asking identities so newly created node rooms open immediately and heal automatically if an earlier build omitted persisted seal keys.
+- Include persisted seal keys when sending notification replies in node rooms (`BackgroundReply`).
+- Treat `TimeoutCancellationException` while room entry is active as a failure rather than user cancellation, closing partial `NodeLiveRoom` / `RoomRekeyCourier` state cleanly and showing an error.
+
 ## 0.6.267 (23 December 2026)
 
 - Type :brb for Back soon or start a name with a colon to find emoji, stickers and GIFs. Choosing artwork adds it to the draft for you to send.

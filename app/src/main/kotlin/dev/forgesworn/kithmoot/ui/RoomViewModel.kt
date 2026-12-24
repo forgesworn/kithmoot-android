@@ -1231,6 +1231,11 @@ private const val FINISHING_LAST_ROOM = "Finishing leaving the last room…"
 private const val EPOCH_ACTIVATION_TIMEOUT_MS = 60_000L
 
 
+/** True only for real cancellation of room entry; coroutine [TimeoutCancellationException]
+ *  while [active] is an ordinary room-entry failure that must show an error and clean up. */
+internal fun isRoomEntryCancellation(error: Throwable, active: Boolean): Boolean =
+    error is CancellationException && (error !is TimeoutCancellationException || !active)
+
 internal fun roomEntryFailureMessage(error: Exception): String = when (error) {
     is SignerException,
     is RoomRecoveryException,
@@ -6701,8 +6706,8 @@ class RoomViewModel @JvmOverloads constructor(
                 block()
                 opened = session != null
                 attempt.opened = opened
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
+            } catch (e: Exception) {
+                if (isRoomEntryCancellation(e, isActive)) throw e
                 lastRoomEntryDiagnostic = roomEntryFailureDiagnostic(e)
                 attempt.failure = entryDiagnostic(e)
                 // A definitive local denial must close any read-only preview shown while opening.
@@ -6723,7 +6728,7 @@ class RoomViewModel @JvmOverloads constructor(
                 // Stopped by the person: whatever part of the room had opened
                 // is closed again, never shown. See [stopOpening].
                 val stopped = !isActive
-                if (stopped) withContext(NonCancellable) {
+                if (stopped || (!opened && (session != null || sessionScope != null || nodeLiveRoom != null))) withContext(NonCancellable) {
                     val oldJob = gate.withLock {
                         sessionScope?.coroutineContext?.get(Job).also { closeSession() }
                             .also { _room.value = RoomState(background = backgrounds.load()) }

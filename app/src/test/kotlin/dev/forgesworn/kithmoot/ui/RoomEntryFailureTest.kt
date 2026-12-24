@@ -1,6 +1,20 @@
 package dev.forgesworn.kithmoot.ui
 
 import dev.forgesworn.kithmoot.account.SignerException
+import dev.forgesworn.kithmoot.crypto.Schnorr
+import dev.forgesworn.kithmoot.epoch.RoomRekeyBinding
+import dev.forgesworn.kithmoot.epoch.RoomRekeyLedger
+import dev.forgesworn.kithmoot.relay.RoomRoute
+import dev.forgesworn.kithmoot.storage.MemoryStorage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -43,5 +57,66 @@ class RoomEntryFailureTest {
         val diagnostic = roomEntryFailureDiagnostic(one)
         assertEquals(4, diagnostic.split(" <- ").size)
         assertFalse(diagnostic.contains("private"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun `timeout during room entry is treated as a failure and releases active courier ledger`() = runTest {
+        val room = "11".repeat(32)
+        val authority = Schnorr.publicKeyHex(ByteArray(32) { 2 })
+        val device = Schnorr.publicKeyHex(ByteArray(32) { 4 })
+        val binding = RoomRekeyBinding(room, authority, device, null, listOf("wss://node.example"), RoomRoute.INTERNET)
+        val storage = MemoryStorage()
+        var ledger: RoomRekeyLedger? = RoomRekeyLedger(storage, binding, { 1_000L }, createIfMissing = true)
+        var shownError: String? = null
+        var cancelled = false
+        var opened = false
+        try {
+            withTimeout(50) {
+                delay(200)
+            }
+            opened = true
+        } catch (e: Exception) {
+            if (isRoomEntryCancellation(e, isActive)) {
+                cancelled = true
+                throw e
+            }
+            ledger?.close()
+            ledger = null
+            shownError = roomEntryFailureMessage(e)
+        } finally {
+            if (!opened && ledger != null) {
+                withContext(NonCancellable) { ledger?.close(); ledger = null }
+            }
+        }
+        assertFalse(cancelled, "TimeoutCancellationException while coroutine is active must not be rethrown as cancellation")
+        assertEquals("The room could not be opened. Try again.", shownError)
+        assertEquals("released", RoomRekeyLedger.withInactiveOwner(binding.owner) { "released" })
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun `explicit cancellation propagates and closes under NonCancellable`() = runTest {
+        val room = "22".repeat(32)
+        val authority = Schnorr.publicKeyHex(ByteArray(32) { 2 })
+        val device = Schnorr.publicKeyHex(ByteArray(32) { 4 })
+        val binding = RoomRekeyBinding(room, authority, device, null, listOf("wss://node.example"), RoomRoute.INTERNET)
+        var ledger: RoomRekeyLedger? = RoomRekeyLedger(MemoryStorage(), binding, { 1_000L }, createIfMissing = true)
+        var sawCancellation = false
+        val job = launch {
+            try {
+                delay(10_000)
+            } catch (e: Exception) {
+                if (isRoomEntryCancellation(e, isActive)) {
+                    sawCancellation = true
+                    throw e
+                }
+            } finally {
+                if (!isActive) withContext(NonCancellable) { ledger?.close(); ledger = null }
+            }
+        }
+        testScheduler.runCurrent()
+        job.cancel(CancellationException("stopped by person"))
+        job.join()
+        assertTrue(sawCancellation)
+        assertEquals("released", RoomRekeyLedger.withInactiveOwner(binding.owner) { "released" })
     }
 }

@@ -1,7 +1,9 @@
 package dev.forgesworn.kithmoot.node
 
 import dev.forgesworn.kithmoot.account.LocalSigner
+import dev.forgesworn.kithmoot.epoch.EpochVault
 import dev.forgesworn.kithmoot.protocol.*
+import dev.forgesworn.kithmoot.storage.SavedRoom
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import okhttp3.*
@@ -106,5 +108,58 @@ class NodeRoomCreatorTest {
         }) }
         assertNull(savedNodeAdmission(node, saved, owner.pubkey, now) { _, _ -> closing })
         assertNull(savedNodeAdmission(node, null, owner.pubkey, now) { _, _ -> closing })
+    }
+
+    @Test fun `freshly created node room retains seal keys and decrypts its own root epoch grant`(): Unit = runBlocking {
+        val custody = creator().prepare(pair, owner)
+        val made = creator().complete(custody.node.room, owner)
+        val saved = made.saved("https://app.example/j/", "Room", now)
+
+        assertTrue(made.identity.sealKeys.isNotEmpty(), "completed creator identity must keep classical seal keys")
+        assertTrue(made.identity.pqSealKeys.isNotEmpty(), "completed creator identity must keep PQ seal keys")
+        assertNotNull(made.identity.activePqSealEk, "completed creator identity must expose active PQ encapsulation key")
+        assertTrue(saved.sealSecretKeys().isNotEmpty(), "saved node room must persist classical seal keys")
+        assertTrue(saved.pqSealDecryptKeys().isNotEmpty(), "saved node room must persist PQ seal keys")
+
+        val vault = EpochVault(NodeMemoryStorage())
+        val secret = made.custody.roomSecret
+        val room = deriveRoom(secret)
+        try {
+            vault.initialise(made.custody.node.room, made.custody.node.authority, secret, now)
+            val desk = NodeRootEpochDesk(made.custody.node, owner.pubkey, store, vault, { true }, { now })
+            val reopened = SavedRoom.decode(saved.json).identity(now, owner)
+
+            val pqRequest = encodeEpochRequest(room.roomId, made.custody.node.authority, room.roomKey,
+                reopened.deviceSecretKey, reopened.credential, now, pqSeal = reopened.activePqSealEk)
+            val pqAnswer = requireNotNull(desk.answer(pqRequest))
+            val pqGrant = decodeEpochGrant(pqAnswer, room.roomId, made.custody.node.authority,
+                reopened.deviceSecretKey, pqRequest.id, now, sealSks = reopened.sealKeys, pqSealKeys = reopened.pqSealKeys)
+            assertTrue(pqGrant is EpochGrant.Current && pqGrant.epoch == 0)
+
+            val classicalRequest = encodeEpochRequest(room.roomId, made.custody.node.authority, room.roomKey,
+                reopened.deviceSecretKey, reopened.credential, now + 1)
+            val classicalAnswer = requireNotNull(desk.answer(classicalRequest))
+            val classicalGrant = decodeEpochGrant(classicalAnswer, room.roomId, made.custody.node.authority,
+                reopened.deviceSecretKey, classicalRequest.id, now + 1, sealSks = reopened.sealKeys, pqSealKeys = reopened.pqSealKeys)
+            assertTrue(classicalGrant is EpochGrant.Current && classicalGrant.epoch == 0)
+        } finally {
+            secret.fill(0)
+            room.roomKey.fill(0)
+        }
+    }
+
+    @Test fun `resuming legacy seal-less custody from complete heals seal keys`(): Unit = runBlocking {
+        val custody = creator().prepare(pair, owner)
+        store.update(owner.pubkey, custody.node.room) { it.without("sealKeys", "pqSealKeys") }
+        val made = creator().complete(custody.node.room, owner)
+        val saved = made.saved("https://app.example/j/", "Room", now)
+
+        assertTrue(made.identity.sealKeys.isNotEmpty())
+        assertTrue(made.identity.pqSealKeys.isNotEmpty())
+        assertTrue(saved.sealSecretKeys().isNotEmpty())
+        assertTrue(saved.pqSealDecryptKeys().isNotEmpty())
+        val storedAfter = requireNotNull(store.custody(owner.pubkey, custody.node.room))
+        assertTrue("sealKeys" in storedAfter.wire)
+        assertTrue("pqSealKeys" in storedAfter.wire)
     }
 }

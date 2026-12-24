@@ -142,6 +142,33 @@ fun verifiedPqSealEk(pqEk: Any?, credential: NostrEvent? = null, allowUncommitte
     return if (actual.hexEquals(tag)) ek else null
 }
 
+/**
+ * Whether every classical (`seal`) and post-quantum (`pqseal`) commitment on [credential]
+ * has a matching local decryption key in [sealKeys] / [pqSealKeys]. Legacy credentials that
+ * omit both tags return true so they continue working without forced renewal.
+ */
+fun hasCredentialSealKeys(
+    credential: NostrEvent,
+    sealKeys: List<ByteArray>,
+    pqSealKeys: List<PqSealDecryptKey>,
+): Boolean {
+    val seal = credentialSeal(credential)
+    if (seal != null) {
+        if (seal.isEmpty()) return false
+        if (sealKeys.none { it.size == 32 && Schnorr.publicKeyHex(it).hexEquals(seal) }) return false
+    }
+    val pqSeal = credentialPqSeal(credential)
+    if (pqSeal != null) {
+        if (pqSeal.isEmpty()) return false
+        if (pqSealKeys.none {
+                it.pqSeed.size == MlKem768.SEED_BYTES &&
+                    runCatching { pqSealFromSeed(it.pqSeed).commitment.hexEquals(pqSeal) }.getOrDefault(false)
+            }
+        ) return false
+    }
+    return true
+}
+
 fun sealTarget(device: String, credential: NostrEvent?): String {
     val to = device.normaliseHex()
     if (credential == null) return to

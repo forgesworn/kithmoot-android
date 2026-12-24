@@ -40,11 +40,18 @@ internal suspend fun joinNodeAsGuest(record: NodeRoomRecord, identity: RoomIdent
                         val receiver = GrantReceiver.restore(node.authority, node.room, identity.devicePubkey, current?.receiver)
                         receiver.offer(answer.grant)
                         require(receiver.grantsFor(URI(node.origin).host, now()).any { it.event.id == NodeEvidence.string(answer.grant, "id") })
-                        val values = buildJsonObject {
-                            current?.wire?.forEach { (key, value) -> put(key, value) }
-                            put("v", 1); put("node", node.wire); put("participant", identity.participant); put("deviceKey", identity.deviceSecretKey.toHex())
-                            put("credential", identity.credential.toJson()); put("secret", answer.secret.toHex()); put("phase", "admitted")
-                            put("grant", answer.grant); put("epochHint", answer.epochHint); put("receiver", receiver.snapshot())
+                        val idSeals = identity.sealKeys; val idPqs = identity.pqSealKeys
+                        val curSeals = current?.sealKeys.orEmpty(); val curPqs = current?.pqSealKeys.orEmpty()
+                        val values = try {
+                            buildJsonObject {
+                                current?.wire?.forEach { (key, value) -> put(key, value) }
+                                put("v", 1); put("node", node.wire); put("participant", identity.participant); put("deviceKey", identity.deviceSecretKey.toHex())
+                                put("credential", identity.credential.toJson()); put("secret", answer.secret.toHex()); put("phase", "admitted")
+                                put("grant", answer.grant); put("epochHint", answer.epochHint); put("receiver", receiver.snapshot())
+                                putNodeSealKeys(idSeals, idPqs, curSeals, curPqs)
+                            }
+                        } finally {
+                            zeroSealKeys(idSeals, idPqs); zeroSealKeys(curSeals, curPqs)
                         }
                         return NodeCustody.read(values)
                     }
