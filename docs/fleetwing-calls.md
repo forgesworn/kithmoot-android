@@ -992,3 +992,70 @@ sign-ins at the four positions. Quiet between presenters during
 withdrawal reached 728 ms in 56 and 1,832 ms in 57. Neither count
 describes sound heard at a physical phone. The earlier extra login
 and the variability in recovery remain unexplained.
+
+### Checking Android sound and the relay together
+
+In [mixed trial 58](evidence/forwarded-rtp-guest-recovery-20261223.json)
+the keeper issued the next invitation while Android finished disposing
+of the retired connection. The native client still needed the new
+roster, fresh room access and TURN login, a signed response, a new
+approval and verified relay pairs. All 48 old directions were retired.
+The removed guest's queued renewal received HTTP 403. No packets
+reached that guest in the 1,122 ms exclusion sample.
+
+The controller saw the two presenters ready at 62 ms, Android at
+1,215 ms and the keeper decision at 1,246 ms. The replacement
+presenters started at 1,783 ms. Android confirmed at 2,132 ms. The
+longest measured presenter silence was 1,757 ms. On the emulator's
+own clock, checking access took 1,012 ms after confirming the roster.
+Getting the TURN login took a further 6 ms. These clocks have different
+origins. New timing fields separate the start of the access request,
+a new TLS connection if needed, headers and response. They contain
+no addresses, keys or credentials.
+
+Attempt 59 stopped at the host load check. Attempts 60 and 61 on M1
+stopped before withdrawal. Attempt 60 combined route confirmation
+and audio checks. In 61 the first sample reported `NO_SELECTION`
+and a second sample showed all five audio counters. At that revision
+an expired stats request, an empty report and missing pair selection
+looked the same. This cannot identify which occurred or establish
+that speech stopped.
+
+The updated Android check takes the route and audio counters from one
+report. A missed one-second deadline returns `STATS_TIMEOUT`, an empty
+report returns `EMPTY_REPORT` and a populated report with no selected
+pair returns `NO_SELECTION`. Only `CONFIRMED` with the expected audio
+tracks lets the trial continue. The check still requires authorisation
+before and after the wait.
+
+On 24 December attempt 62 used web 47c2f725 and Android b8060c37
+with the same four roles on one M4. The first report confirmed
+the selected relay pair and all five sound counters. After the guest
+was removed, its queued renewal received HTTP 403. The original
+connection still reported connected. Its ten inbound tracks received
+no more packets over 1,123 ms. Both replacement screens measured
+1,280 pixels wide and the generated charts reached at least 95.6%
+overlap. All four remaining audio counters advanced in each of the
+three measurement windows. Every route sample was confirmed.
+
+The emulator took 11 ms from roster confirmation to fresh access
+and a further 11 ms to get its TURN login. The controller observed
+presenter readiness at 58 ms, native readiness at 260 ms, signed
+approval at 292 ms and presenter restart at 680 ms. Android confirmed
+at 1,155 ms. Quiet measured 648 and 664 ms between presenters.
+
+Attempt 63 repeated the workload with the same binaries. Fresh
+access took 43 ms and the TURN login another 10 ms. The controller
+observed native readiness at 272 ms, approval at 306 ms, presenter
+restart at 764 ms and Android confirmation at 1,505 ms. At 431 ms
+into picture warm-up Android requested both missing camera pictures.
+Both presentations were already advancing. All four pictures then
+decoded at least 39 frames in the first measurement window. The
+minimum chart overlap was again 95.6%. All four audio counters
+advanced in every window. The guest remained connected, received
+HTTP 403 on renewal and received no packets during 1,129 ms.
+
+The presenters experienced 728 and 739 ms of quiet. These two runs
+cannot establish why the earlier access check took a second, or why
+the two M1 checks failed. They do not measure audible phone playout,
+physical GrapheneOS performance or capacity across independent hosts.
