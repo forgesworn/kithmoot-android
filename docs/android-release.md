@@ -1,3 +1,11 @@
+## 0.6.269 (292) — Hardened chat, blocked contacts, resumed updates and camera recovery
+
+Outgoing camera video now recovers in stages after speech stabilises during a call.
+
+Public-relay chat floods are rate-limited before signature verification and decryption, and blocked contacts no longer trigger profile or attachment downloads while preserving files you already opened.
+
+Interrupted in-app update downloads resume cleanly with full-file SHA-256 verification, relay reconnect backoff resets after network changes, and disappearing-message notices clarify offline-recipient delivery limits.
+
 ## 0.6.268 (291) — Reliable node room creation and recovery
 
 Newly created rooms on a KithMoot node now keep their post-quantum and classical seal keys so they open immediately without waiting for background credential renewal.
