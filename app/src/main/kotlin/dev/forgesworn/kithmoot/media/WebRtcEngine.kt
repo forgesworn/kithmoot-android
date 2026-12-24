@@ -194,6 +194,7 @@ class WebRtcEngine(
     // a native callback or the inbound signalling collector is stuck.
     internal fun callDiagnostics(): List<CallPeerSnapshot> =
         links.snapshot().map { (_, link) -> link.diagnosticSnapshot() }
+    internal fun forwardedFacts(): ForwardedCallFacts? = forwarded?.facts
 
     internal fun incomingAudioWindows(): Map<String, IncomingAudioWindow> {
         val now = android.os.SystemClock.elapsedRealtime()

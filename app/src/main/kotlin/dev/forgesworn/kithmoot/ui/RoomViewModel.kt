@@ -1358,6 +1358,7 @@ class RoomViewModel @JvmOverloads constructor(
                 appendLine("Relay rotations in place=$kept replacements=$replaced")
             }
             val peers = media?.callDiagnostics().orEmpty()
+            media?.forwardedFacts()?.let { appendLine(it.describe()) }
             append("Connections=${peers.size}")
             for (peer in peers) append("\n${peer.describe()}")
         }
@@ -1378,7 +1379,7 @@ class RoomViewModel @JvmOverloads constructor(
             return SupportReport.create(symptom, journey.findings, sendSummary = sendSummary)
         }
         return SupportReport.create(symptom, journey.findings, live.relaysReachable(),
-            state.micElsewhere, state.listeningHere, engine?.callDiagnostics().orEmpty(), sendSummary = sendSummary)
+            state.micElsewhere, state.listeningHere, engine?.callDiagnostics().orEmpty(), sendSummary = sendSummary, forwarded = engine?.forwardedFacts())
     }
 
     internal fun canSendSupportReport() = networkPolicy.allowsNostr && !AccountWriteHold.process.isHeld

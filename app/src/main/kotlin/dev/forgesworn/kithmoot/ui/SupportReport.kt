@@ -7,6 +7,7 @@ import dev.forgesworn.kithmoot.crypto.Entropy
 import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.media.CallPeerSnapshot
 import dev.forgesworn.kithmoot.media.CallSample
+import dev.forgesworn.kithmoot.media.ForwardedCallFacts
 import dev.forgesworn.kithmoot.protocol.NostrEvent
 
 // Public support inbox and its advertised NIP-17 relays. Never derive
@@ -21,7 +22,7 @@ internal class SupportReport private constructor(val reference: String, val text
         fun create(symptom: DiagnosticSymptom, findings: List<DiagnosticFinding>,
             online: Boolean? = null, micElsewhere: Boolean? = null, listening: Boolean? = null,
             peers: List<CallPeerSnapshot> = emptyList(),
-            sendSummary: String? = null): SupportReport {
+            sendSummary: String? = null, forwarded: ForwardedCallFacts? = null): SupportReport {
             val ref = Entropy.bytes(6).toHex()
             val version = BuildConfig.VERSION_NAME.takeIf { Regex("[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,6}").matches(it) } ?: "unknown"
             val text = buildString {
@@ -31,6 +32,7 @@ internal class SupportReport private constructor(val reference: String, val text
                 sendSummary?.takeIf { it.isNotBlank() }?.let { appendLine(it.take(120)) }
                 if (symptom == DiagnosticSymptom.CALL && online != null) {
                     appendLine("signalling=$online micElsewhere=$micElsewhere listening=$listening peers=${peers.size}")
+                    forwarded?.let { appendLine(it.describe()) }
                     peers.take(8).forEachIndexed { index, peer ->
                         val state = peer.state?.takeIf { it in listOf("new", "connecting", "connected", "disconnected", "failed", "closed") } ?: "unknown"
                         appendLine("Peer ${index + 1} $state signals=${peer.signalsCompleted}/${peer.signalsStarted} health=${peer.healthReports} restored=${peer.tracksRestored} retry=${peer.recoveryAsked}")

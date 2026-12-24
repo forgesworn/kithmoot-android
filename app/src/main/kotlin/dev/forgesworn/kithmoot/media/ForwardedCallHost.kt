@@ -130,6 +130,9 @@ internal class ForwardedCallHost(
     /** Somebody else's media has come this lately. Read under the room's lock. */
     @Volatile private var arriving = emptyMap<String, Long>()
     @Volatile private var place: Media? = null
+    /** For diagnostics, while this device is on a call here. */
+    @Volatile var facts: ForwardedCallFacts? = null
+        private set
     private val wake = Channel<Unit>(Channel.CONFLATED)
     /** The latest round that this device has had a place in, on any call here. */
     @Volatile private var taken = 0L
@@ -216,6 +219,7 @@ internal class ForwardedCallHost(
         connections.value = emptyMap()
         arriving = emptyMap()
         notice.value = null
+        facts = null
     }
 
     /** Every connection is gone when this returns. Never call it from here. */
@@ -260,6 +264,7 @@ internal class ForwardedCallHost(
         val state = own.state
         val others = session.signedRtpPresence()?.devices.orEmpty().keys - on.device.pubkey
         notice.value = forwardedNotice(state, others.isNotEmpty(), own.call?.remainingMillis, keeping != null)
+        facts = ForwardedCallFacts(state?.phase, state?.trouble, state?.members.orEmpty().size, state?.unheard.orEmpty().size, keeping?.state?.value?.phase)
         connections.value = others.associateWith { device ->
             if (state?.phase == ForwardedCallState.Phase.CONNECTED && device in state.members && device !in state.unheard) "connected" else "connecting"
         }

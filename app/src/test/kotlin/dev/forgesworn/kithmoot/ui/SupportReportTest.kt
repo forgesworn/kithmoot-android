@@ -3,6 +3,9 @@ package dev.forgesworn.kithmoot.ui
 import dev.forgesworn.kithmoot.account.NostrDirectMessages
 import dev.forgesworn.kithmoot.media.CallPeerSnapshot
 import dev.forgesworn.kithmoot.media.CallSample
+import dev.forgesworn.kithmoot.media.ForwardedCallFacts
+import dev.forgesworn.kithmoot.media.ForwardedCallState
+import dev.forgesworn.kithmoot.media.ForwardedKeeperState
 import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
@@ -20,6 +23,16 @@ class SupportReportTest {
         for (value in listOf("abababab", "private", "secret", "example.invalid", "192.0.2.1", "1234567890", "3456789"))
             assertFalse(preview.text.substringAfter('\n').contains(value))
         assertFalse(SupportReport.create(DiagnosticSymptom.ROOMS, listOf(finding), true, peers = listOf(peer)).text.contains("Peer 1"))
+    }
+
+    @Test fun `a forwarded call is told by its own state, not by connections it never makes`() {
+        val facts = ForwardedCallFacts(ForwardedCallState.Phase.CONNECTED, null, 6, 1, ForwardedKeeperState.Phase.OPEN)
+        fun text(forwarded: ForwardedCallFacts?, symptom: DiagnosticSymptom = DiagnosticSymptom.CALL) =
+            SupportReport.create(symptom, emptyList(), true, micElsewhere = false, listening = true, forwarded = forwarded).text
+        assertTrue("Forwarded call CONNECTED people=6 unheard=1 trouble=none keeper=OPEN" in text(facts))
+        assertFalse("Forwarded" in text(null))
+        assertFalse("Forwarded" in text(facts, DiagnosticSymptom.ROOMS))
+        assertEquals("Forwarded call STARTING people=0 unheard=0 trouble=none keeper=no", ForwardedCallFacts(null, null, 0, 0).describe())
     }
 
     @Test fun `only a gift wrap to support is available for publication`() = runTest {
