@@ -57,7 +57,8 @@ class NodeRealBackendTest {
             val keeper = NodeKeeperAdmissions(node, owner.pubkey, ownerStore, { event, signer -> client.postGrant(node, event, signer) }, { true }, now)
             val inbox = NodeKeeperInbox(node, owner.pubkey, ownerStore, keeper, ownerVault, sockets, scope, { true }, now)
             teardown += inbox::close; inbox.start()
-            val guest = NodeJoinIdentityStore(NodeMemoryStorage()).identity(node, null, now, { true })
+            val identities = NodeJoinIdentityStore(NodeMemoryStorage())
+            val guest = identities.identity(node, null, now, { true })
             val joining = scope.async { joinNodeAsGuest(node, guest, guestStore, sockets, { true }, now) }
             stage = "guest ask"
             val ask = withTimeout(10_000) { inbox.requests.first { rows -> rows.any { it.device == guest.devicePubkey } }.single { it.device == guest.devicePubkey } }
@@ -76,6 +77,53 @@ class NodeRealBackendTest {
             assertEquals(4, login.urls.size)
             assertTrue(login.urls.any { it == "turns:turn.node.example:443?transport=tcp" })
             assertTrue(login.expiresAt in now() + 1..now() + 300)
+            val guestAccess = assertIs<NodeAccess.Active>(client.access(node, guestGrant.grantId, guestSigner))
+            val guestLogin = client.turn(node, guestAccess, guestSigner)
+            assertTrue(guestLogin.belongsTo(node, guest.devicePubkey))
+
+            // The same person asks the same owner on the same private service.
+            // Keep the second grant live through the first removal and purge.
+            stage = "independent timed room"
+            val endsAt = now() + 600
+            val timed = creator.complete(creator.prepare(pair, owner, endsAt).node.room, owner)
+            val other = timed.custody.node
+            val visitor = identities.identity(other, guest.signer, now, { true })
+            assertEquals(guest.participant, visitor.participant)
+            assertNotEquals(guest.devicePubkey, visitor.devicePubkey)
+            val otherVault = EpochVault(NodeMemoryStorage(), NodeMemoryStorage())
+            val seed = timed.custody.roomSecret
+            val otherRoom = try {
+                otherVault.initialise(other.room, other.authority, seed, now())
+                deriveRoom(seed)
+            } finally { seed.fill(0) }
+            teardown += { otherRoom.roomKey.fill(0) }
+            val second = NodeKeeperAdmissions(other, owner.pubkey, ownerStore,
+                { event, signer -> client.postGrant(other, event, signer) }, { true }, now)
+            val requests = NodeKeeperInbox(other, owner.pubkey, ownerStore, second, otherVault, sockets, scope, { true }, now)
+            teardown += requests::close
+            requests.start()
+            val entering = scope.async { joinNodeAsGuest(other, visitor, guestStore, sockets, { true }, now) }
+            val request = withTimeout(10_000) {
+                requests.requests.first { rows -> rows.any { it.device == visitor.devicePubkey } }
+                    .single { it.device == visitor.devicePubkey }
+            }
+            assertNull(guestStore.custody(guest.participant, other.room))
+            requests.admit(request.id)
+            withTimeout(10_000) { entering.await() }
+            val secondSigner = LocalSigner(visitor.deviceSecretKey)
+            val secondGrant = second.state().devices.single { it.device == visitor.devicePubkey }.grant
+            suspend fun confirmTimedAccess() {
+                assertNotNull(guestStore.custody(guest.participant, other.room)?.grant)
+                val active = assertIs<NodeAccess.Active>(client.access(other, secondGrant.grantId, secondSigner))
+                val current = client.turn(other, active, secondSigner)
+                assertEquals(endsAt, current.accessExpiresAt)
+                assertTrue(current.expiresAt <= minOf(endsAt, now() + 300))
+                assertEquals(guestLogin.urls, current.urls)
+                assertTrue(current.belongsTo(other, visitor.devicePubkey))
+                assertFalse(current.belongsTo(node, visitor.devicePubkey))
+                assertFalse(guestLogin.belongsTo(other, guest.devicePubkey))
+            }
+            confirmTimedAccess()
             val ownerTransport = NodeRoomTransport.create(node, ownerSigner, NodeDoor.ROOM, sockets, scope, now)
             val guestTransport = NodeRoomTransport.create(node, guestSigner, NodeDoor.ROOM, sockets, scope, now)
             teardown += ownerTransport::close; teardown += guestTransport::close
@@ -117,6 +165,8 @@ class NodeRealBackendTest {
             try { assertIs<NodeAccess.Removed>(access.refresh()) } finally { access.close() }
             assertTrue(guestWiped); assertNull(guestStore.custody(guest.participant, node.room))
             assertIs<NodeAccess.Removed>(client.access(node, guestGrant.grantId, guestSigner))
+            assertEquals(403, assertFailsWith<NodeRequestException> { client.turn(node, guestAccess, guestSigner) }.status)
+            confirmTimedAccess()
             var ownerWiped = false
             val closer = NodeRoomCloser(node, owner.pubkey, ownerStore, client::close,
                 { ownerStore.forgetRoom(node.room); ownerWiped = true }, { true }, now)
@@ -126,13 +176,24 @@ class NodeRealBackendTest {
             closer.retry()
             assertTrue(ownerWiped); assertNull(ownerStore.custody(owner.pubkey, node.room))
             assertEquals(operation, ownerStore.operations(owner.pubkey).single().operation)
-            val done = withTimeout(12_000) {
-                var progress = client.operation(pair, operation, owner)
-                while (progress.phase != "done") { delay(100); progress = client.operation(pair, operation, owner) }
-                progress
+            suspend fun awaitPurge(id: String) {
+                val done = withTimeout(12_000) {
+                    var progress = client.operation(pair, id, owner)
+                    while (progress.phase != "done") { delay(100); progress = client.operation(pair, id, owner) }
+                    progress
+                }
+                assertEquals(id, requireNotNull(done.receipt).operation)
             }
-            assertEquals(operation, requireNotNull(done.receipt).operation)
+            awaitPurge(operation)
             assertIs<NodeAccess.Closed>(client.access(node, guestGrant.grantId, guestSigner))
+            stage = "other room after purge"
+            assertEquals(1L, client.status(pair, owner).rooms)
+            confirmTimedAccess()
+            val finish = NodeRoomCloser(other, owner.pubkey, ownerStore, client::close, {}, { true }, now)
+            val secondClose = finish.stage { EpochKeys(0, otherRoom.roomId, otherRoom.roomKey) }
+            finish.retry()
+            awaitPurge(NodeEvidence.string(secondClose, "operation"))
+            assertIs<NodeAccess.Closed>(client.access(other, secondGrant.grantId, secondSigner))
             val status = client.status(pair, owner)
             assertEquals(0L, status.rooms); assertEquals(0L, status.devices)
             assertEquals(node.event.id, admitted.node.event.id)
