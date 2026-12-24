@@ -9,8 +9,9 @@ internal fun forwardedRtpServers(servers: List<PeerConnection.IceServer>): List<
     check(Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")
     val server = servers.single()
     val url = server.urls.single()
-    require(Regex("""turn:(?:forwarded|node)\.example:[0-9]{4,5}\?transport=udp""").matches(url) ||
-        url == "turn:node.example:34893?transport=tcp")
-    return listOf(PeerConnection.IceServer.builder("turn:10.0.2.2:" + url.substringAfterLast(':'))
+    // The local relay's own certificate cannot satisfy WebRTC, so its TLS
+    // addresses are tried and fail as they would on a network that breaks TLS.
+    val parts = requireNotNull(Regex("""(turns?):(?:forwarded|node|turn\.node)\.example:([0-9]{3,5}\?transport=(?:udp|tcp))""").matchEntire(url))
+    return listOf(PeerConnection.IceServer.builder("${parts.groupValues[1]}:10.0.2.2:${parts.groupValues[2]}")
         .setUsername(server.username).setPassword(server.password).createIceServer())
 }

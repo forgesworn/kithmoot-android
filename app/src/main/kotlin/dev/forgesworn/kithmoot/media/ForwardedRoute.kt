@@ -63,7 +63,7 @@ internal suspend fun findForwardedRoute(factory: PeerConnectionFactory, scope: C
 private suspend fun relayAnswers(factory: PeerConnectionFactory, url: String, username: String, credential: String): Boolean {
     val found = CompletableDeferred<Boolean>()
     val server = PeerConnection.IceServer.builder(listOf(url)).setUsername(username).setPassword(credential).createIceServer()
-    val configuration = PeerConnection.RTCConfiguration(listOf(server)).apply {
+    val configuration = PeerConnection.RTCConfiguration(forwardedRtpServers(listOf(server))).apply {
         iceTransportsType = PeerConnection.IceTransportsType.RELAY
         sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE

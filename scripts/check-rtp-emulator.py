@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Boot a fresh, silent, disposable AVD and run the signed RTP probe once."""
+"""Boot a fresh, silent, disposable AVD and run the signed RTP probe once.
+
+check-rtp-emulator.py <web root> [command ...]
+
+With a command, that runs in place of the probe and drives the phone through
+ANDROID_SERIAL, on an image without Google apps and with an emulated camera.
+RTP_TIMEOUT sets how many seconds it may take.
+"""
 from contextlib import contextmanager
 import json
 import os
@@ -18,10 +25,10 @@ def run(*args, timeout=60, **options):
     return subprocess.run(args, check=True, timeout=timeout, text=True, **options)
 
 
-def run_probe(runner, web, env, directory, timeout=210):
+def run_probe(command, web, env, directory, timeout=210):
     # Keep the browser profiles inside this run's disposable directory.
     # The private process group excludes the caller, emulator and adb server.
-    with subprocess.Popen(["node", runner], cwd=web, env=dict(env, TMPDIR=directory),
+    with subprocess.Popen(command, cwd=web, env=dict(env, TMPDIR=directory),
                           start_new_session=True) as child:
         try:
             status = child.wait(timeout=timeout)
@@ -70,6 +77,7 @@ def main():
     web = Path(sys.argv[1]).resolve(strict=True)
     relay = Path(os.environ["E2E_SPRY_RELAY_BINARY"]).resolve(strict=True)
     runner = web / "test/rtp-android.mjs"
+    command = sys.argv[2:]
     if not runner.is_file() or not (web / "dist/src/realtime/rtp-admission.js").is_file():
         raise RuntimeError("Build the matching web library and supply its repository root")
     outputs = Path(__file__).resolve().parents[1] / "app/build/outputs/apk"
@@ -77,7 +85,8 @@ def main():
     if not all(p.is_file() for p in apks):
         raise RuntimeError("Build both debug probe APKs first")
     abi = "arm64-v8a" if platform.machine() in ("arm64", "aarch64") else "x86_64"
-    image = "system-images;android-35;google_apis;" + abi
+    kind = "default" if command else "google_apis"
+    image = f"system-images;android-35;{kind};{abi}"
     if not home.joinpath(*image.split(";")).is_dir():
         raise RuntimeError("Missing local disposable emulator image")
     name = "rtp-probe-" + secrets.token_hex(5)
@@ -103,10 +112,10 @@ def main():
         (avd / "config.ini").write_text(
             f"AvdId={name}\navd.ini.displayname={name}\navd.ini.encoding=UTF-8\n"
             f"abi.type={abi}\nhw.cpu.arch={arch}\nhw.cpu.ncore=4\nhw.ramSize=2560\n"
-            f"image.sysdir.1=system-images/android-35/google_apis/{abi}/\n"
-            "tag.id=google_apis\ntag.ids=google_apis\ntarget=android-35\nPlayStore.enabled=false\n"
+            f"image.sysdir.1=system-images/android-35/{kind}/{abi}/\n"
+            f"tag.id={kind}\ntag.ids={kind}\ntarget=android-35\nPlayStore.enabled=false\n"
             "disk.dataPartition.size=4G\nhw.lcd.width=720\nhw.lcd.height=1280\nhw.lcd.density=320\n"
-            "hw.camera.front=none\nhw.camera.back=none\nhw.audioInput=yes\nhw.sdCard=no\n")
+            f"hw.camera.front={'emulated' if command else 'none'}\nhw.camera.back=none\nhw.audioInput=yes\nhw.sdCard=no\n")
         emulator = None
         verified = False
         installed = []
@@ -162,6 +171,8 @@ def main():
                 if not adb("shell", "pm", "path", expected).startswith("package:"):
                     raise RuntimeError("Expected a callProbe APK")
                 installed.append(expected)
+            if command and adb("shell", "pm", "list", "packages", "com.google.android.gms"):
+                raise RuntimeError("Expected an image without Google apps")
             adb("shell", "pm", "grant", package, "android.permission.RECORD_AUDIO")
             granted = True
             # Compare network state on cold starts without recording addresses.
@@ -179,7 +190,7 @@ def main():
             if env.get("RTP_WIFI_ONLY") == "1" and not initial["wifiRoute"]:
                 raise RuntimeError("Disposable emulator lost Wi-Fi before launch")
             try:
-                run_probe(runner, web, env, directory)
+                run_probe(command or ["node", str(runner)], web, env, directory, int(env.get("RTP_TIMEOUT", "210")))
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 # Count categories only. Never echo native logs, SDP or addresses.
                 print("Final network", network_status(), flush=True)
