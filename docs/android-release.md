@@ -1,3 +1,11 @@
+## 0.6.272 (295) — Choose who sees your IP address, and lighter large calls
+
+Settings > Calls > STUN settings says what STUN does and who sees your IP address. Keep the default servers from Google and Cloudflare, enter your own, or turn STUN off. Your privacy score counts that choice: no points for a public STUN server, some for your own and all of them with STUN off. If you have no call relay it says so, instead of promising a default one.
+
+In a call with several people, KithMoot stops receiving cameras that you can't see, which saves data. The other person needs this version too. In a call with nine or more people, each camera sends a smaller picture, to leave more room for sound. In a room on your own node, the list of people you can remove shows the names that the room shows.
+
+Calls that a room's node forwards are in the code and switched off (`FORWARDED_CALLS` is false in every release build).
+
 ## 0.6.271 (294) — File names you can read in your own messages
 
 In light mode you can read the words that open a file in your own messages: a document, a long message sent as a file, a photo or a recording. Before, they were the same colour as the bubble, so the message looked blank. They are easier to read in dark mode too.
