@@ -4,6 +4,7 @@ import dev.forgesworn.kithmoot.crypto.Entropy
 import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.crypto.hexToBytes
 import dev.forgesworn.kithmoot.crypto.toHex
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -28,6 +29,9 @@ class ForwardedRtpGroup(
     private val grants = ForwardedGrants(audience)
     private val slots = mutableListOf<AutoCloseable>()
     private val installed = mutableSetOf<String>()
+    /** What the others were given, for one of them who asks again. Never the
+     * signing seeds, which only the native senders hold. */
+    private var given: JsonObject? = null
     private var closed = false
 
     init {
@@ -59,8 +63,8 @@ class ForwardedRtpGroup(
         } finally { record.fill(0) }
     }
 
-    /** Returns only recipient-encrypted events. Retry the original events on
-     * delivery failure. Never issue a second set from the same generation. */
+    /** Returns only recipient-encrypted events. There is one set of keys in a
+     * generation. [publishAgain] seals the same ones once more. */
     @Synchronized
     fun publish(
         deviceSecret: ByteArray,
@@ -82,19 +86,38 @@ class ForwardedRtpGroup(
                     }
                 })
             }
-            val events = (plan.keys - audience.local).associateWith { recipient ->
-                val ephemeral = Entropy.bytes(32)
-                try {
-                    wrapSignalPayload(audience.room, payload, deviceSecret, recipient, ephemeral,
-                        createdAt, Entropy.bytes(32), Entropy.bytes(32), Entropy.bytes(32), roomEnds).wrap
-                } finally { ephemeral.fill(0) }
-            }
+            val events = (plan.keys - audience.local).associateWith { wrap(payload, deviceSecret, it, createdAt, roomEnds) }
             installed.add(audience.local)
+            given = payload
             return events
         } catch (failure: Throwable) {
             close()
             throw failure
         }
+    }
+
+    /** The same keys for one member who could not use them when they came. A
+     * client drops an event that it has already seen, and refuses one that
+     * has grown old, so the first event cannot be sent again. */
+    @Synchronized
+    fun publishAgain(
+        deviceSecret: ByteArray,
+        recipient: String,
+        createdAt: Long = System.currentTimeMillis() / 1000,
+        roomEnds: Long? = null,
+    ): NostrEvent {
+        val payload = checkNotNull(given)
+        require(recipient in plan && recipient != audience.local && Schnorr.publicKeyHex(deviceSecret) == audience.local)
+        require(roomEnds == null || roomEnds > createdAt)
+        return wrap(payload, deviceSecret, recipient, createdAt, roomEnds)
+    }
+
+    private fun wrap(payload: JsonObject, deviceSecret: ByteArray, recipient: String, createdAt: Long, roomEnds: Long?): NostrEvent {
+        val ephemeral = Entropy.bytes(32)
+        try {
+            return wrapSignalPayload(audience.room, payload, deviceSecret, recipient, ephemeral,
+                createdAt, Entropy.bytes(32), Entropy.bytes(32), Entropy.bytes(32), roomEnds).wrap
+        } finally { ephemeral.fill(0) }
     }
 
     @Synchronized
@@ -142,6 +165,7 @@ class ForwardedRtpGroup(
         if (closed) return
         closed = true
         installed.clear()
+        given = null
         grants.close()
         var failed: Throwable? = null
         for (slot in slots) {

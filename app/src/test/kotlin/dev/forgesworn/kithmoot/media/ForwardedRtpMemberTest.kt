@@ -94,6 +94,55 @@ class ForwardedRtpMemberTest {
         assertNotNull(two.live)
     }
 
+    @Test fun `a key is of use although the room shows only later who sent it`() = trial { trial ->
+        val (one, two, three) = trial.people
+        two.unseen = one
+        trial.round()
+        assertNull(two.live)
+        assertTrue(one.audiences.size == 1 && three.audiences.size == 1)
+        two.unseen = null
+        two.member!!.changed(); runCurrent()
+        assertTrue(two.live!!.complete)
+    }
+
+    @Test fun `a key that was of no use when it came is sealed afresh and sent again`() = trial { trial ->
+        val (one, two) = trial.people
+        val came = mutableSetOf<String>()
+        // The client has it, and then nothing is done with it.
+        trial.lose = { event, to -> to == two.device && rtpGrantSender(event, two.key, roomId, trial.now())?.first == one.device &&
+            came.add(event.id) && came.size == 1 }
+        trial.round()
+        assertFalse(two.live!!.complete)
+        advanceTimeBy(2_600); runCurrent()
+        assertTrue(two.live!!.complete)
+        assertEquals(2, came.size)
+        assertTrue(trial.people.all { it.audiences.size == 1 })
+    }
+
+    @Test fun `keys from people who are not on the call leave room for those who are`() = trial { trial ->
+        val (one, two) = trial.people
+        trial.invite(); runCurrent()
+        repeat(40) { n ->
+            val key = ByteArray(32) { (100 + n).toByte() }
+            val stranger = Schnorr.publicKeyHex(key)
+            val audience = ForwardedAudience(roomId, "12".repeat(16), 0, "21".repeat(16),
+                listOf(stranger, two.device).map { ForwardedAudience.Member(it, "34".repeat(16)) }, stranger, ForwardedAudience.Profile.RTP)
+            val tracks = mapOf(stranger to mapOf(Roles.MIC to "56".repeat(16)), two.device to mapOf(Roles.MIC to "78".repeat(16)))
+            ForwardedRtpGroup(audience, tracks) { _, _, _, _, record, _ -> record.fill(42, 80, 112); AutoCloseable {} }.use {
+                two.receive(it.publish(key, trial.now()).getValue(two.device))
+            }
+        }
+        // The first ones come before the approval does.
+        val late = mutableListOf<NostrEvent>()
+        trial.lose = { event, to -> (to == two.device && readRtpDecision(node, event, two.key, trial.now()) != null).also { if (it) late += event } }
+        trial.approve(trial.plan()); runCurrent()
+        assertNull(two.live)
+        assertTrue(one.live != null)
+        trial.lose = { _, _ -> false }
+        late.forEach(trial::deliver); runCurrent()
+        assertTrue(two.live!!.complete)
+    }
+
     @Test fun `a device that is not ready answers the invitation once it is`() = trial { trial ->
         val late = trial.people.last().apply { wants = emptySet() }
         trial.invite(); runCurrent()

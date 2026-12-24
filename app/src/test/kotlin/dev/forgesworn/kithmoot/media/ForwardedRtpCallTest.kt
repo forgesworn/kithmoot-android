@@ -58,6 +58,7 @@ class ForwardedRtpCallTest {
             override fun receive(event: NostrEvent) = keys.receive(event)
             override fun heard() = keys.heard()
             override fun sealedFor(device: String) = keys.sealedFor(device)
+            override fun sealedAgain(device: String) = keys.sealedAgain(device)
             override suspend fun connect(route: String) {
                 used += route
                 delay(300)

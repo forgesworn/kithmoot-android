@@ -76,6 +76,27 @@ class ForwardedRtpGroupTest {
         }
     }
 
+    @Test fun theSameKeysCanBeSealedAfreshUntilTheGenerationCloses() {
+        val slots = Slots()
+        val group = ForwardedRtpGroup(audience(0), plan, slots)
+        assertThrows(IllegalStateException::class.java) { group.publishAgain(keys[0], devices[1], 1000) }
+        val first = group.publish(keys[0], 1000).getValue(devices[1])
+        val again = group.publishAgain(keys[0], devices[1], 1030, 1040)
+        assertNotEquals(first.id, again.id)
+        assertEquals("1040", again.tags.single { it.first() == "expiration" }[1])
+        assertEquals(4, slots.installed.size)
+        fun installed(event: NostrEvent) = Slots().also { theirs ->
+            ForwardedRtpGroup(audience(1), plan, theirs).use { assertEquals(devices[0], it.receiveFrom(event, keys[1], event.createdAt)) }
+        }.installed
+        assertEquals(installed(first), installed(again))
+        // The first is too old by now.
+        ForwardedRtpGroup(audience(1), plan, Slots()).use { assertNull(it.receiveFrom(first, keys[1], 1030)) }
+        for ((key, device) in listOf(keys[0] to devices[0], keys[0] to devices[3], keys[1] to devices[1]))
+            assertThrows(IllegalArgumentException::class.java) { group.publishAgain(key, device, 1000) }
+        group.close()
+        assertThrows(IllegalStateException::class.java) { group.publishAgain(keys[0], devices[1], 1000) }
+    }
+
     @Test fun aChangedJoinGenerationOrRosterRefusesEarlierEnvelopes() {
         val events = ForwardedRtpGroup(audience(0), plan, Slots()).use { it.publish(keys[0], 1000) }
         val event = events.getValue(devices[1])

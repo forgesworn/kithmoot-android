@@ -32,14 +32,15 @@ internal interface ForwardedKeys {
     fun receive(event: NostrEvent): String?
     /** Whose media this device can open so far. */
     fun heard(): Set<String>
-    /** This device's own keys, sealed for one member, to send again. */
+    /** This device's own keys, sealed for one member. */
     fun sealedFor(device: String): NostrEvent?
+    /** The same keys sealed afresh, for a member who has not had them. */
+    fun sealedAgain(device: String): NostrEvent?
 }
 
 /** When to say again that something has not arrived. The relay keeps none of
  * these messages, so one sent while a device reconnects is lost. */
 private val CHASE_MS = listOf(2_000L, 5_000L, 12_000L)
-/** A key can be sent again only while it is fresh. */
 private const val UNHEARD_MS = 17_000L
 /** The keeper renews well before this much is left. */
 private const val UNRENEWED_MS = 80_000L
@@ -203,7 +204,7 @@ internal class ForwardedRtpMember(
         val at = monotonic()
         if (said.serial != audience.round.serial || said.nonce != audience.round.nonce || said.join != member.join ||
             said.tracks != member.tracks || at - (repeated[said.device] ?: (Long.MIN_VALUE / 2)) < 1_500) return true
-        val keys = audience.keys.sealedFor(said.device) ?: return true
+        val keys = audience.keys.sealedAgain(said.device) ?: return true
         repeated[said.device] = at
         send(keys) { stillIn(audience) }
         return true
@@ -289,9 +290,16 @@ internal class ForwardedRtpMember(
         if (audience != null && audience.keys.receive(event) != null) return
         if (decided(event) || invited(event) || repeat(event) || asked == null && waiting == null) return
         val (from, _) = rtpGrantSender(event, room.key, room.node.room, seconds()) ?: return
-        if (from == room.device || room.presence()?.devices?.containsKey(from) != true) return
+        // Perhaps ahead of the room showing who sent it, too. Only the
+        // approval says whose is of any use.
+        if (from == room.device) return
         val list = early[from].orEmpty()
-        if (list.any { it.id == event.id } || from !in early && early.size >= 31) return
+        if (list.any { it.id == event.id }) return
+        if (from !in early && early.size >= EARLY_PEOPLE) {
+            // Anybody in the room can send one. People on the call come first.
+            val shown = room.presence()?.devices?.keys.orEmpty()
+            early.remove(early.keys.firstOrNull { it !in shown }?.takeIf { from in shown } ?: return)
+        }
         early[from] = (list + event).takeLast(4)
     }
 
@@ -311,5 +319,8 @@ internal class ForwardedRtpMember(
 
     val approved: Boolean get() = !closed && current?.approval?.current() == true
 
-    private companion object { val RtpRoles = setOf(Roles.MIC, Roles.CAMERA, Roles.SCREEN, Roles.SCREEN_AUDIO) }
+    private companion object {
+        val RtpRoles = setOf(Roles.MIC, Roles.CAMERA, Roles.SCREEN, Roles.SCREEN_AUDIO)
+        const val EARLY_PEOPLE = 31
+    }
 }

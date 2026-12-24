@@ -96,8 +96,8 @@ internal class ForwardedRtpSlots(
         recheck()
     }
 
-    /** This device's media keys, each sealed for one approved member. The
-     * caller sends them, and may repeat them. There is no second set. */
+    /** This device's media keys, each sealed for one approved member. There is
+     * no second set of keys. */
     fun seal(deviceSecret: ByteArray): Map<String, NostrEvent> = keyed {
         check(!sealed)
         // Every receiver is bound before the offer and refuses all media
@@ -105,6 +105,12 @@ internal class ForwardedRtpSlots(
         for ((device, tracks) in admission.tracks) if (device != audience.local) for ((role, publication) in tracks)
             reserve(publication, false, role == Roles.CAMERA || role == Roles.SCREEN)
         group.publish(deviceSecret, roomEnds = admission.expiresAt).also { sealed = true }
+    }
+
+    /** The same keys sealed once more, for a member who has not had them. */
+    fun sealAgain(deviceSecret: ByteArray, device: String): NostrEvent = keyed {
+        check(sealed)
+        group.publishAgain(deviceSecret, device, roomEnds = admission.expiresAt)
     }
 
     /** Whose keys these are, once their media can be opened here. */

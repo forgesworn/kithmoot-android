@@ -344,6 +344,7 @@ internal class ForwardedCallHost(
         override fun receive(event: NostrEvent) = slots.open(event, session.identity.deviceSecretKey)?.also { from += it }
         override fun heard() = from.toSet()
         override fun sealedFor(device: String) = sealed[device]
+        override fun sealedAgain(device: String) = if (device in sealed) slots.sealAgain(session.identity.deviceSecretKey, device) else null
         override val connected get() = slots.connected
         override fun sending() = slots.sending()
 

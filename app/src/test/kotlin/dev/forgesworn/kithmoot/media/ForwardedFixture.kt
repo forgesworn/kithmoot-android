@@ -73,14 +73,18 @@ internal class ForwardedFixture {
         val join = RtpPresence.Join(hex(n, 64), hex(n, 8), hex(n, 32))
         var between = false
         var gone = false
-        override fun presence() = trial.roster().takeIf { !between && device in it.devices }
+        /** Somebody whom the room does not show this person yet. */
+        var unseen: Person? = null
+        override fun presence() = trial.roster().takeIf { !between && device in it.devices }?.let { it.copy(devices = it.devices - setOfNotNull(unseen?.device)) }
         override fun over() = gone
         override suspend fun send(event: NostrEvent, current: () -> Boolean): Boolean { if (current()) trial.deliver(event); return true }
         val audiences = mutableListOf<Keys>()
         var member: ForwardedRtpMember? = null
         /** Set instead of [member] for a person with a whole call. */
         var call: ForwardedRtpCall? = null
-        fun receive(event: NostrEvent) { member?.receive(event); call?.receive(event) }
+        private val seen = mutableSetOf<String>()
+        /** As the relay client does: the same event again is not delivered twice. */
+        fun receive(event: NostrEvent) { if (seen.add(event.id)) { member?.receive(event); call?.receive(event) } }
         fun changed() { member?.changed(); call?.changed() }
         fun approvals() = SignedRtpCall(node, device, ::presence, { start * 1000 + trial.test.currentTime }, { trial.test.currentTime * 1_000_000 })
         fun start(scope: CoroutineScope) = apply {
@@ -100,6 +104,7 @@ internal class ForwardedFixture {
             override fun receive(event: NostrEvent) = group.receiveFrom(event, key, trial.now())?.also { from += it }
             override fun heard() = from.toSet()
             override fun sealedFor(device: String) = own[device]
+            override fun sealedAgain(device: String) = if (device in own) group.publishAgain(key, device, trial.now(), approval.expiresAt) else null
             val complete get() = group.ready()
         }
     }
