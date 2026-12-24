@@ -104,6 +104,8 @@ class ForwardedRoomAppTest {
                     when {
                         order == "look" -> labels()
                         order == "invitation" -> tell(buildJsonObject { put("invitation", requireNotNull(runBlocking { model.inviteLinkFor(model.room.value.roomId) })) })
+                        // Behind other apps, as when somebody looks something up.
+                        order == "home" -> check(automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME))
                         // The background effect's own engine cannot run on this emulated processor.
                         order == "plain camera" -> instrumentation.runOnMainSync { model.chooseBackground(null, false) }
                         order.startsWith("press ") -> {
