@@ -77,7 +77,7 @@ fun fileEventTags(url: String, sha256: String, size: Long): List<List<String>> {
         listOf("size", size.toString()), listOf("encryption", "forgesworn-aes-256-gcm-chunked-v2"), listOf("alt", "Encrypted Wildbloom file"))
 }
 
-private fun authHeader(event: NostrEvent) = "Nostr " + Base64.getUrlEncoder().withoutPadding().encodeToString(event.toJson().toString().toByteArray())
+internal fun authHeader(event: NostrEvent) = "Nostr " + Base64.getUrlEncoder().withoutPadding().encodeToString(event.toJson().toString().toByteArray())
 
 fun uploadMedia(sealed: SealedMedia, origin: String, auth: NostrEvent, client: OkHttpClient = mediaHttp): ChatAttachment {
     require(mediaStorageOrigin(origin) == origin)

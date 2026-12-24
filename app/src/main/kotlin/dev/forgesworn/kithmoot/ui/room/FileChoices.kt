@@ -12,25 +12,33 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.forgesworn.kithmoot.session.*
 import dev.forgesworn.kithmoot.ui.FileChoice
 import dev.forgesworn.kithmoot.ui.FileNotice
+import dev.forgesworn.kithmoot.ui.share
 
 /** Settings › Privacy › Where files go, and the same choices from a room: what each option does. */
 class FileChoiceActions(
     /** One of the public servers, by its origin. */
     val onPublic: (String) -> Unit = {},
-    /** Null when the server is saved, else what to say. */
-    val onOwn: (String) -> String? = { null },
+    /** Use this server, and Check again: what it finds comes back in [FileChoice.setup]. */
+    val onOwn: (String) -> Unit = {},
     val onNowhere: () -> Unit = {},
+    /** The address is being changed, or another choice is being made. */
+    val onOwnEdited: () -> Unit = {},
 )
 
 /** Everything the composer needs to know and do about files. */
@@ -38,6 +46,8 @@ class ComposerFiles(
     val choice: FileChoice = FileChoice(),
     val notice: FileNotice? = null,
     val off: FileDestination.Off? = null,
+    /** The person's own server refused what they sent, and the composer is saying so. */
+    val refused: Boolean = false,
     val onPick: (Uri) -> Unit = {},
     val onAcceptNotice: () -> Unit = {},
     val onDismissNotice: () -> Unit = {},
@@ -80,9 +90,13 @@ fun WhereFilesGo(choice: FileChoice, actions: FileChoiceActions, modifier: Modif
     }
     val publicChosen = publicOrigin != null
     val ownChosen = current is FileDestination.Server && !publicChosen
-    var own by rememberSaveable(ownChosen) { mutableStateOf(ownChosen || (current is FileDestination.Off && !current.chosen)) }
-    var address by rememberSaveable(choice.ownServer) { mutableStateOf(choice.ownServer) }
-    var check by rememberSaveable { mutableStateOf<String?>(null) }
+    val setup = choice.setup
+    // A server still waiting for its line is where Settings opens again.
+    var own by rememberSaveable(ownChosen) { mutableStateOf(ownChosen || setup.letIn != null || (current is FileDestination.Off && !current.chosen)) }
+    var address by rememberSaveable(choice.ownServer) { mutableStateOf(setup.letIn ?: choice.ownServer) }
+    // Coming back from giving the line to Wildbloom Node asks again without another press.
+    var taken by rememberSaveable(setup.letIn) { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { if (taken && setup.letIn != null && !setup.checking) actions.onOwn(address) }
     val nowhere = !own && current is FileDestination.Off && current.chosen
     val ownSelected = own || (!nowhere && !publicChosen)
     Column(modifier) {
@@ -90,25 +104,51 @@ fun WhereFilesGo(choice: FileChoice, actions: FileChoiceActions, modifier: Modif
         Column(Modifier.selectableGroup()) {
             PUBLIC_FILE_SERVERS.forEachIndexed { index, server ->
                 Option(if (index == 0) "${server.name} (default)" else server.name, server.detail(),
-                    !ownSelected && server.origin == publicOrigin) { own = false; check = null; actions.onPublic(server.origin) }
+                    !ownSelected && server.origin == publicOrigin) { own = false; actions.onPublic(server.origin) }
             }
-            Option("My own server", "A Wildbloom Node or any other Blossom server, by its address.", ownSelected) { own = true; check = null }
+            Option("My own server", "A Wildbloom Node or any other Blossom server, by its address.", ownSelected) { own = true; actions.onOwnEdited() }
             if (ownSelected) Column(Modifier.padding(start = 48.dp, end = 8.dp, bottom = 8.dp)) {
-                OutlinedTextField(address, { address = it; check = null }, label = { Text("Server address") }, singleLine = true,
+                OutlinedTextField(address, { address = it; actions.onOwnEdited() }, label = { Text("Server address") }, singleLine = true,
                     placeholder = { Text("https://files.example") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
-                check?.let { Text(it, Modifier.padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall) }
-                Button(onClick = {
-                    val refused = actions.onOwn(address)
-                    check = refused ?: "Files you send go to ${fileHost(runCatching { mediaStorageOrigin(address) }.getOrDefault(address))}."
-                }, Modifier.padding(top = 8.dp)) { Text("Use this server") }
+                setup.said?.let { Text(it, Modifier.padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall) }
+                if (setup.letIn != null) LetThisDeviceIn(setup, onTaken = { taken = true })
+                Button(onClick = { actions.onOwn(address) }, Modifier.padding(top = 8.dp), enabled = !setup.checking) {
+                    Text(if (setup.letIn != null) "Check again" else "Use this server")
+                }
                 Text(OWN_SERVER_DISCLOSURE, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
                 // No browser to open the page is not a reason to fail.
                 TextButton(onClick = { runCatching { uriHandler.openUri(RUN_YOUR_OWN_FILES_URL) } }) { Text("How to run your own file server") }
             }
-            Option("Nowhere", "You can still open files other people send.", nowhere) { own = false; check = null; actions.onNowhere() }
+            Option("Nowhere", "You can still open files other people send.", nowhere) { own = false; actions.onNowhere() }
         }
         Text(WHERE_FILES_GO_NOTE, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** How to let this device into a Wildbloom Node: the line it takes, and where it goes. The node is on a computer, so the line can be sent there. */
+@Composable
+private fun LetThisDeviceIn(setup: OwnServerSetup, onTaken: () -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var copied by rememberSaveable(setup.line) { mutableStateOf(false) }
+    Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("If it’s your Wildbloom Node, let this device in:", style = MaterialTheme.typography.titleSmall)
+        val line = setup.line
+        if (line == null) {
+            Text("This device couldn’t save its key, so there is no line to copy. Free some space and check again.", style = MaterialTheme.typography.bodyMedium)
+            return@Column
+        }
+        Text("1. Copy this line, or send it to the computer that runs Wildbloom Node. It lets this device store up to 5 GB for a year.", style = MaterialTheme.typography.bodyMedium)
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { clipboard.setText(AnnotatedString(line)); copied = true; onTaken() }) { Text("Copy line for Wildbloom") }
+            OutlinedButton(onClick = { onTaken(); share(context, line, "Send line") }) { Text("Send line") }
+        }
+        if (copied) Text("Copied.", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)
+        Text(if (setup.renewing) "2. In Wildbloom Node, paste it under Friend grants in place of this device’s old line, which starts with the same letters."
+            else "2. In Wildbloom Node, paste it on a line of its own under Friend grants.", style = MaterialTheme.typography.bodyMedium)
+        Text("3. Press Save and restart there, then come back here.", style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -155,9 +195,13 @@ fun WhereFilesGoDialog(choice: FileChoice, actions: FileChoiceActions, onDone: (
 @Composable
 fun FilesOffLine(off: FileDestination.Off, onChoose: () -> Unit, onDismiss: () -> Unit) {
     val (line, action) = fileOffLine(off)
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(line, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = onChoose) { Text(action) }
-        TextButton(onClick = onDismiss) { Text("Dismiss") }
+    // The buttons have a line of their own: beside them, large text left the words one letter wide.
+    Column(Modifier.fillMaxWidth()) {
+        Text(line, Modifier.padding(horizontal = 20.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(Modifier.padding(horizontal = 12.dp)) {
+            TextButton(onClick = onChoose) { Text(action) }
+            TextButton(onClick = onDismiss) { Text("Dismiss") }
+        }
     }
 }

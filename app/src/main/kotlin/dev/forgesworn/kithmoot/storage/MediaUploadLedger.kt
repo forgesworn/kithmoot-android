@@ -1,14 +1,33 @@
 package dev.forgesworn.kithmoot.storage
 
 import android.content.Context
+import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.protocol.NostrEvent
+import dev.forgesworn.kithmoot.session.FILE_KEY_DELETE_SECONDS
+import dev.forgesworn.kithmoot.session.OwnFileKey
 import dev.forgesworn.kithmoot.session.deleteUploadedMedia
+import dev.forgesworn.kithmoot.session.mediaAuthorisation
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.*
+
+/** This device's file key (session/OwnFileServer.kt), device-encrypted and never backed up. */
+fun ownFileKey(context: Context) = OwnFileKey(EncryptedRoomStorage(context, "kithmoot.file-key.v1", 64, "KithMoot file key v1".toByteArray(Charsets.UTF_8)))
+
+/**
+ * The permission sent for a delete. The kept one lasts until the room's files
+ * are due, and a person's own Wildbloom Node takes none that lives longer than
+ * five minutes. The file key outlives the room, so what it signed is signed
+ * again as it is sent.
+ */
+internal fun sentDeletion(kept: NostrEvent, origin: String, hash: String, now: Long, fileKey: () -> ByteArray?): NostrEvent {
+    val own = fileKey()?.takeIf { Schnorr.publicKeyHex(it) == kept.pubkey } ?: return kept
+    return mediaAuthorisation("delete", hash, origin, own, now, now + FILE_KEY_DELETE_SECONDS)
+}
 
 /** Device-encrypted, narrowly scoped delete permissions survive a room wipe until the host confirms deletion. */
 class MediaUploadLedger(context: Context) {
     private val vault = EncryptedRoomStorage(context, "kithmoot.media-uploads.v1")
+    private val ownKey = ownFileKey(context)
     private fun load(): List<JsonObject> = vault.read()?.let { bytes -> try { Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonArray.map { it.jsonObject } } finally { bytes.fill(0) } }.orEmpty()
     private fun save(entries: List<JsonObject>) { val bytes = JsonArray(entries).toString().toByteArray(); try { vault.write(bytes) } finally { bytes.fill(0) } }
     fun record(room: String, origin: String, hash: String, deletion: NostrEvent) = synchronized(lock) {
@@ -50,7 +69,11 @@ class MediaUploadLedger(context: Context) {
                     group && (deletion.tagValue("expiration")?.toLongOrNull() ?: 0) <= now -> true
                     group -> dev.forgesworn.kithmoot.session.deleteGroupBlob(entry.getValue("url").jsonPrimitive.content, deletion) is
                         dev.forgesworn.kithmoot.session.GroupBlobDeleteOutcome.Deleted
-                    else -> deleteUploadedMedia(entry.getValue("origin").jsonPrimitive.content, entry.getValue("hash").jsonPrimitive.content, deletion)
+                    else -> {
+                        val origin = entry.getValue("origin").jsonPrimitive.content
+                        val hash = entry.getValue("hash").jsonPrimitive.content
+                        deleteUploadedMedia(origin, hash, sentDeletion(deletion, origin, hash, now, ownKey::existing))
+                    }
                 }
             } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
             if (done) synchronized(lock) { save(load().filterNot { it["hash"] == entry["hash"] && it["origin"] == entry["origin"] && it["url"] == entry["url"] }) }

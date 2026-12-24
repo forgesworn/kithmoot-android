@@ -20,6 +20,9 @@ class FileChoiceTest {
         assertEquals("A public server · blossom.ditto.pub", fileChoiceOf(accepted, null).summary())
         val own = FakePreferences().also { chooseFileServer(it, "https://files.example") }
         assertEquals("My own server · files.example", fileChoiceOf(own, null).summary())
+        val wildbloom = FakePreferences().also { chooseFileServer(it, "https://files.example", FileServerVia.WILDBLOOM) }
+        assertEquals("My Wildbloom · files.example", fileChoiceOf(wildbloom, null).summary())
+        assertEquals("https://files.example", fileChoiceOf(wildbloom, null).ownServer)
         val off = FakePreferences().also { stopFileUploads(it) }
         assertEquals("Nowhere", fileChoiceOf(off, null).summary())
         assertEquals("Choose a server", FileChoice(FileDestination.Off(chosen = false)).summary())

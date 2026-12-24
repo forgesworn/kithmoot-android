@@ -61,14 +61,17 @@ class RecordingUploadJournal(private val storage: RoomStorage,
         recovered = true
     }
 
-    /** Returns only the public key the selected private node must allow. */
-    @Synchronized fun identity(chosenOrigin: String): String {
+    /** Returns only the public key the selected private node must allow.
+     * [fileKey] is this device's file key when the person already let it into
+     * that server: it is used unless recordings kept there need their own. */
+    @Synchronized fun identity(chosenOrigin: String, fileKey: ByteArray? = null): String {
         check(recovered)
         val origin = mediaStorageOrigin(chosenOrigin)
         val existing = identities[origin]
-        if (existing != null) return publicKey(existing)
-        check(identities.size < MAX_ORIGINS) { "The recording storage identity limit has been reached" }
-        val secret = Entropy.bytes(32)
+        val replaces = existing != null && fileKey != null && existing != fileKey.toHex() && entries.none { it.origin == origin }
+        if (existing != null && !replaces) return publicKey(existing)
+        check(replaces || identities.size < MAX_ORIGINS) { "The recording storage identity limit has been reached" }
+        val secret = fileKey?.copyOf() ?: Entropy.bytes(32)
         try {
             val public = Schnorr.publicKeyHex(secret)
             persist(identities + (origin to secret.toHex()), entries)
