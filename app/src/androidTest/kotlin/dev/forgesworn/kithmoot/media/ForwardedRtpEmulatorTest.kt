@@ -433,8 +433,8 @@ class ForwardedRtpEmulatorTest {
                 val visible = decoded.mapValues { (name, n) -> n.get() - prior.getValue(name) }
                 val observation = JSONObject().put("signed", JSONArray(order.map(signed::getValue)))
                     .put("decoded", JSONArray((cameras + screens).map(visible::getValue))).put("sounds", sound.size)
-                val reception = slots.reception()
-                val counters = slots.audioFeedback().counters
+                val (reception, feedback) = slots.receptionAndFeedback()
+                val counters = feedback.counters
                 val audioComplete = counters.keys == sound.toSet()
                 observation.put("pairStatus", reception.pairStatus.name)
                     .put("counterCount", counters.size).put("audioComplete", audioComplete)

@@ -2,17 +2,19 @@ package dev.forgesworn.kithmoot.media
 
 /** A local observation only. Keep native receiver identifiers inside
  * the snapshot. A missing delta is unknown, never evidence of zero loss. */
-internal class ForwardedRtpReception(lines: List<ForwardedRtpLine>, stats: List<CallRouteStat>) {
+internal class ForwardedRtpReception(lines: List<ForwardedRtpLine>, stats: List<CallRouteStat>?) {
     private class Input(
         val line: ForwardedRtpLine, val receiver: String, val source: Any?, val packets: Long,
     )
 
-    val pairStatus = inspectForwardedPair(stats).first
+    // null is reserved for the deadline. An unusable report and a
+    // report without a selected pair are distinct observations.
+    val pairStatus = stats?.let { inspectForwardedPair(it).first } ?: ForwardedPairStatus.STATS_TIMEOUT
     val relayConfirmed = pairStatus == ForwardedPairStatus.CONFIRMED
     private val inputs: Map<String, Input>
 
     init {
-        val inbound = stats.filter { it.type == "inbound-rtp" && it.members["isRemote"] != true }
+        val inbound = stats.orEmpty().filter { it.type == "inbound-rtp" && it.members["isRemote"] != true }
             .groupBy { it.members["mid"] }
         inputs = buildMap {
             for (line in lines) {

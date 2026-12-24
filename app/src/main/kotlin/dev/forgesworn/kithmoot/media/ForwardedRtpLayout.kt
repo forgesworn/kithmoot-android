@@ -69,7 +69,7 @@ internal fun forwardedRtpLayout(
 
 /** Safe to record without candidate identifiers or addresses. */
 internal enum class ForwardedPairStatus {
-    CONFIRMED, NO_SELECTION, CONFLICT, NO_PAIR, UNSETTLED,
+    CONFIRMED, STATS_TIMEOUT, EMPTY_REPORT, NO_SELECTION, CONFLICT, NO_PAIR, UNSETTLED,
     MISSING_LOCAL, MISSING_REMOTE, UNVERIFIED_LOCAL, UNVERIFIED_REMOTE,
 }
 
@@ -79,6 +79,7 @@ internal fun forwardedRelayPair(stats: List<CallRouteStat>): SelectedLocal? =
     inspectForwardedPair(stats).second
 
 internal fun inspectForwardedPair(stats: List<CallRouteStat>): Pair<ForwardedPairStatus, SelectedLocal?> {
+    if (stats.isEmpty()) return ForwardedPairStatus.EMPTY_REPORT to null
     val transports = stats.filter { it.type == "transport" && it.members["selectedCandidatePairId"] is String }
     val selected = stats.filter { it.type == "candidate-pair" && it.members["selected"] == true }
     val pair = if (transports.isEmpty()) {

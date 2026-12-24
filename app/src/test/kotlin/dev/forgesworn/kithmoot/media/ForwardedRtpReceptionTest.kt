@@ -13,6 +13,19 @@ class ForwardedRtpReceptionTest {
     private fun read(vararg rows: CallRouteStat) = ForwardedRtpReception(listOf(line), rows.toList())
     private val first = read(row(42))
 
+    @Test fun missingStatsAndMissingSelectionRemainSeparateAndNeitherConfirmsARelay() {
+        val expired = ForwardedRtpReception(listOf(line), null)
+        val empty = read()
+        assertEquals(ForwardedPairStatus.STATS_TIMEOUT, expired.pairStatus)
+        assertEquals(ForwardedPairStatus.EMPTY_REPORT, empty.pairStatus)
+        assertEquals(ForwardedPairStatus.NO_SELECTION, first.pairStatus)
+        for (unconfirmed in listOf(expired, empty, first)) assertFalse(unconfirmed.relayConfirmed)
+        for (missing in listOf(expired, empty)) {
+            assertNull(missing.receivedSince(first, line.id))
+            assertNull(first.receivedSince(missing, line.id))
+        }
+    }
+
     @Test fun bindsCountsToTheSameReceiverAndGeneration() {
         assertEquals(0L, read(row(42)).receivedSince(first, line.id))
         assertEquals(5L, read(row(47L)).receivedSince(first, line.id))
