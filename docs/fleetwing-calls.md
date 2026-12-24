@@ -1357,3 +1357,58 @@ private temporary directory. Set `E2E_NODE_NATIVE_CONFIG` to that path
 for `:app:testDebugUnitTest --tests dev.forgesworn.kithmoot.node.NodeRealBackendTest --rerun`.
 Check that the test ran with zero skips. Stop the fixture afterwards
 and verify it removed its single-use pairing file.
+
+### Confirmed Android grant delivery
+
+[Mixed attempt 77 and three native sessions](evidence/forwarded-rtp-grant-delivery-20261224.json)
+used Android cce65803 and the web fixture at 50eb0d09. The Android room
+session sends one sealed event to each other approved device. It
+checks the node, room, transport generation and live approval before
+sending. At 32 members each device has at most three sends in flight.
+The per-event deadline is four seconds and the whole batch has
+twelve seconds. A refusal, cancellation or failed room check stops
+queued work. A busy room lock can also cause a refusal. The caller
+needs a receipt for every outgoing event and must separately accept
+the expected incoming grants before making an offer. A relay receipt
+alone cannot prove another participant received a grant.
+
+Both debug packages built. All 112 focused JVM cases ran, including
+a batch with 31 synthetic recipients and checks for cancellation,
+refusal and a final outstanding receipt. These checks establish the
+sending behaviour. The ordinary room guard remains in place.
+
+For the mixed run use the attempt 76 options with
+`RTP_PUBLISH_ON_APPROVAL=1` and `RTP_EARLY_WITHDRAWAL=1`. The keeper
+withdrew the fourth participant. The previous 48 forwarding directions
+cleared within 150 ms. Renewal returned HTTP 403. The guest transport
+still reported connected, but none of its ten incoming counters
+advanced in the 1,134 ms observation. Android verified private
+TURN/TCP on both sides of the change. The two other presenters
+started at 1,609 ms. No microphone packets moved to or from Android
+during the pending interval. The longest measured presenter silence
+was 1,413 ms. Android confirmed the replacement at 2,629 ms and all
+checks completed at 2,634 ms.
+
+Both generated 1280 by 720 charts advanced on all three pages with
+at least 96.1% overlap and 29 pointer positions. Omitting 51 of 259
+microphone packets on the upload caused the camera to pause at
+2,066 ms. The receiver observed at least 50 sound frames per stream
+and 11 frames per presentation per interval. Recovery was confirmed
+37,901 ms from the start of the fault.
+
+For the second run set `RTP_ANDROID_MIXED=0 RTP_WIFI_ONLY=1 RTP_ANDROID_PRESENTER_UPLOAD=1`
+with `scripts/check-rtp-emulator.py` and the web checkout. Three
+native sessions shared one disposable API 35 emulator. They used
+local Spry TURN and fixture signalling. All three verified relay
+pairs. The five phases covered camera hiding and restoration,
+microphone mute and unmute. Two native presenters sent charts.
+Omitting 62 of 310 packets on one presenter's microphone upload
+paused that camera at 3,124 ms. Across 12 settled pause intervals
+the camera had zero input, copies, accepted frames and decoded
+frames. Both charts continued at both viewers in all 38 intervals.
+After loss stopped at 6,201 ms, full camera recovery took another
+33,016 ms. All 30 forwarding directions cleared at retirement.
+
+Both emulator runs used generated media and disposed of the AVD.
+Neither establishes physical GrapheneOS capacity, independent
+network performance or human readability.
