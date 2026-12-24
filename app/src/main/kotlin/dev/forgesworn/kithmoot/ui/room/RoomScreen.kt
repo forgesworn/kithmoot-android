@@ -981,7 +981,7 @@ private fun RoomScreenContent(
                     InvitationCloseRow(room, keeper, keeper in state.agentParticipants, state.invitationCloseBusy, close)
                 }
                 state.nodeHosted?.let { node ->
-                    NodeRoomPanel(node, actions.onRemoveNodeMember, actions.onCloseNodeRoom) {
+                    NodeRoomPanel(node.copy(members = removable(state, node.members)), actions.onRemoveNodeMember, actions.onCloseNodeRoom) {
                         state.roomId?.let { actions.onReadVeilRoster(it) }
                     }
                 }

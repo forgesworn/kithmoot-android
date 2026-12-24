@@ -5,6 +5,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -126,7 +127,7 @@ internal fun NodeRoomPanel(view: NodeHostedRoomView, onRemove: (String) -> Unit,
         view.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         if (view.keeper) {
             if (view.hasVeilRoster && !view.pendingClose) CopyVeilRosterButton(onReadVeilRoster)
-            for ((participant, label) in view.members) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            for ((participant, label) in view.members) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(label, Modifier.weight(1f))
                 TextButton(onClick = { removing = participant to label }, enabled = !view.busy && !view.pendingClose) { Text("Remove") }
             }
