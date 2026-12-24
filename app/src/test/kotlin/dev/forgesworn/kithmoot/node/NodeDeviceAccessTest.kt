@@ -18,13 +18,67 @@ class NodeDeviceAccessTest {
     private var result: NodeAccess = NodeAccess.Active((parseGroupEvent(grant.toJson(), now) as GroupEventVerdict.Ok).parsed as ParsedGrant, "a".repeat(43), now + 3600)
     private var allowed = true; private var unavailable = 0; private var removed = 0; private var closed = 0; private var offline = false
     private var duringQuery: () -> Unit = {}
-    private fun controller() = NodeDeviceAccess(node, person.pubkey, device.pubkey, store, { id ->
+    private fun controller(clock: () -> Long = { now + 2 }) = NodeDeviceAccess(node, person.pubkey, device.pubkey, store, { id ->
         assertEquals("ab".repeat(16), id); duringQuery(); if (offline) throw NodeRequestException(); result
-    }, { allowed }, { unavailable++ }, { removed++ }, { closed++ }, { now + 2 })
+    }, { allowed }, { unavailable++ }, { removed++ }, { closed++ }, clock)
     private fun prepare() {
         val credential = Events.sign(person.secretKeyForStorage(), KIND_DEVICE_CREDENTIAL, now, listOf(listOf("d", room), listOf("device", device.pubkey), listOf("expiration", (now + 3600).toString())), "")
         store.save(NodeCustody.read(buildJsonObject { put("v", 1); put("node", node.wire); put("participant", person.pubkey); put("deviceKey", device.secretKeyForStorage().toHex()); put("credential", credential.toJson()); put("secret", secret.toHex()); put("phase", "admitted"); put("grant", grant.toJson()) }))
     }
+    @Test fun `an offline meeting ends locally while the same guest keeps the other room on this node`(): Unit = runBlocking {
+        prepare()
+        var clock = now + 2
+        val ongoing = controller { clock }
+        val end = now + 600
+        val meetingSecret = ByteArray(32) { 7 }
+        val meetingId = deriveRoom(meetingSecret).roomId
+        val guest = LocalSigner(ByteArray(32) { 8 })
+        val timed = requireNotNull(NodeRooms.read(NodeRooms.sign(root.secretKeyForStorage(),
+            meetingId, node.origin, service.pubkey, now, endsAt = end).toJson(), now))
+        val event = buildGrant(root.secretKeyForStorage(), meetingId, guest.pubkey, "node.example",
+            listOf("turn", "relay-read", "relay-write"), null, "cd".repeat(16), now, end)
+        val proof = (parseGroupEvent(event.toJson(), now) as GroupEventVerdict.Ok).parsed as ParsedGrant
+        val credential = Events.sign(person.secretKeyForStorage(), KIND_DEVICE_CREDENTIAL, now,
+            listOf(listOf("d", meetingId), listOf("device", guest.pubkey), listOf("expiration", end.toString())), "")
+        store.save(NodeCustody.read(buildJsonObject {
+            put("v", 1)
+            put("node", timed.wire)
+            put("participant", person.pubkey)
+            put("deviceKey", guest.secretKeyForStorage().toHex())
+            put("credential", credential.toJson())
+            put("secret", meetingSecret.toHex())
+            put("phase", "admitted")
+            put("grant", event.toJson())
+        }))
+        var polls = 0
+        var ended = false
+        val meeting = NodeDeviceAccess(timed, person.pubkey, guest.pubkey, store, { id ->
+            assertEquals(proof.grantId, id)
+            if (++polls > 1) throw NodeRequestException(503)
+            NodeAccess.Active(proof, "b".repeat(43), end)
+        }, { true }, {}, { fail("Unexpected removal") }, { ended = true; store.forgetRoom(meetingId) }, { clock })
+        try {
+            assertIs<NodeAccess.Active>(ongoing.refresh())
+            assertIs<NodeAccess.Active>(meeting.refresh())
+            clock = end - 1
+            assertFailsWith<NodeRequestException> { meeting.refresh() }
+            assertTrue(meeting.permitted())
+            clock = end
+            assertFalse(meeting.permitted())
+            assertIs<NodeAccess.Ended>(meeting.refresh())
+            assertTrue(ended)
+            assertEquals(2, polls)
+            assertNull(store.custody(person.pubkey, meetingId))
+            assertNotNull(store.custody(person.pubkey, room)?.grant)
+            assertTrue(ongoing.permitted())
+            assertIs<NodeAccess.Active>(ongoing.refresh())
+            assertEquals(0, removed + closed + unavailable)
+        } finally {
+            meeting.close()
+            ongoing.close()
+        }
+    }
+
     @Test fun `identical active polls work and a failed commit never releases access`(): Unit = runBlocking {
         prepare(); val access = controller(); assertIs<NodeAccess.Active>(access.refresh()); assertTrue(access.permitted())
         assertIs<NodeAccess.Active>(access.refresh()); assertNotNull(store.custody(person.pubkey, room)?.receiver)

@@ -1344,6 +1344,13 @@ Closing it separately produced a second receipt and left zero rooms
 and devices. The test covers admission, signalling and credentials.
 It does not allocate WebRTC media in the two rooms.
 
+A separate `NodeDeviceAccessTest` uses a controlled clock with both
+grants in the same guest store. A failed poll one second before
+the signed meeting end kept only the remaining second of access.
+At the deadline Android blocked use locally, required no further
+poll and cleared just that meeting. The ongoing room continued
+to refresh. All 90 focused JVM checks ran without skips.
+
 Run the web workspace's compiled `test/kithmoot-node-native-fixture`
 with local Spry and Shelter binaries and an absolute path inside a
 private temporary directory. Set `E2E_NODE_NATIVE_CONFIG` to that path
