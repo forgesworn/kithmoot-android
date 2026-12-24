@@ -1166,3 +1166,45 @@ For each interval the last decoded HD text sample on each view matched
 the original thresholded 600 × 24 mask. This narrow comparison checks
 18-pixel generated monochrome text. Real capture, human readability,
 intelligibility and independent physical devices remain untested here.
+
+### Preparing a replacement relay during grant exchange
+
+The isolated trial can start an empty peer after a signed replacement
+decision on the approved private node. The old peer has retired.
+Recording and playback are off and no media transceivers exist yet.
+Negotiation requires all grants and rechecks room membership, lifetime,
+the approved relay login and the empty peer. An unclaimed preparation
+expires after ten seconds. This is optional and off by default.
+
+Use `RTP_PREPARE_RELAY=1` with the continuing Android and native upload
+trial to exercise this on all three continuing endpoints. Both packaged
+Electron and Chromium are presenters. The fourth guest is removed.
+[Attempt 67](evidence/forwarded-rtp-guest-recovery-20261223.json) used
+Android 0ec5b22b and web 29c429d1 with one disposable emulator on the M4.
+The admission decision took 815 ms. The Android preparation overlapped
+101 ms of grant exchange. The first gathering completion included a
+relay candidate. The presenter streams restarted after 1,167 ms and
+the longest quiet was 1,133 ms. Android confirmed its replacement at
+1,634 ms. No packet travelled through the pending Android port. The
+removed guest received HTTP 403 on renewal and all ten counters stayed
+flat over 1,129 ms while connected.
+
+The subsequent publisher test omitted 62 of 310 microphone packets.
+The Android camera paused after 3,073 ms. It transmitted no packets in
+thirteen complete pause intervals after draining. All four incoming
+sound streams and both slides advanced in every interval. Both viewers
+received the recovered camera by 41,074 ms from the start of loss.
+These are generated sources and the emulator recorder is silent.
+
+Attempt 68 ended before the probe launched. The disposable emulator
+could not establish a stable Wi-Fi route on either try.
+Attempt 69 used the same native binaries, web 692e91d1 and no early
+preparation. The controller had a decision at 213 ms, the presenters
+restarted at 598 ms and the longest quiet was 579 ms. Android confirmed
+the new route at 1,485 ms. The guest stayed connected with no new
+packets for 1,124 ms and received HTTP 403 on renewal. Each incoming
+sound stream and both slides advanced across all 39 intervals of the
+later publisher test. Neither attempt establishes a speed advantage.
+The Android room access step alone took 564 ms in attempt 67 and 7 ms
+in attempt 69, before relay preparation could begin. These samples
+do not establish physical GrapheneOS capacity or audible continuity.
