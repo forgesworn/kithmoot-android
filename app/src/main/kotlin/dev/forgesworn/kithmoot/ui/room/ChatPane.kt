@@ -800,15 +800,9 @@ fun ChatPane(
                                                 Text("Play voice note · " + android.net.Uri.parse(attachment.url).host.orEmpty(),
                                                     color = bubbleInk)
                                             }
-                                        } else TextButton(onClick = open, enabled = internetAllowed) {
-                                            Text("Show recording: ${attachment.name ?: "Recording"}")
-                                        }
-                                        AttachmentPresentation.DOCUMENT -> TextButton(onClick = open, enabled = internetAllowed) {
-                                            Text("Open document: ${attachment.name ?: "Text"}")
-                                        }
-                                        AttachmentPresentation.IMAGE -> TextButton(onClick = open, enabled = internetAllowed) {
-                                            Text("Open attachment: ${attachment.name ?: "Image"}")
-                                        }
+                                        } else OpenFileLabel("Show recording: ${attachment.name ?: "Recording"}", ownTextBubble, internetAllowed, open)
+                                        AttachmentPresentation.DOCUMENT -> OpenFileLabel("Open document: ${attachment.name ?: "Text"}", ownTextBubble, internetAllowed, open)
+                                        AttachmentPresentation.IMAGE -> OpenFileLabel("Open attachment: ${attachment.name ?: "Image"}", ownTextBubble, internetAllowed, open)
                                     }
                                 }
                                 if (!r.retracted) message.artwork.forEach { reference ->
@@ -1650,6 +1644,14 @@ private fun PendingRow(kept: PendingChat, internetAllowed: Boolean = true, retri
             else TextButton(onClick = onRemove) { Text("Remove from list") }
         }
     }
+}
+
+/** The words that open a file. In light the accent is the ground of my own bubble, so there they take the ink of its words. */
+@Composable
+private fun OpenFileLabel(words: String, own: Boolean, enabled: Boolean, onOpen: () -> Unit) {
+    val ink = MaterialTheme.kithMoot.onMine
+    TextButton(onClick = onOpen, enabled = enabled, colors = if (own) ButtonDefaults.textButtonColors(
+        contentColor = ink, disabledContentColor = ink.copy(alpha = 0.75f)) else ButtonDefaults.textButtonColors()) { Text(words) }
 }
 
 /**
