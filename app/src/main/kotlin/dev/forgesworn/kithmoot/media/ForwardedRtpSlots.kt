@@ -431,9 +431,10 @@ internal class ForwardedRtpSlots(
         return forwardedCameraPage(approved, index, size, pin)
     }
 
-    /** The same for a room controller that already knows the current roles. */
+    /** The same for a room controller that already knows the current roles.
+     * There is no media before the route is proven. Afterwards a mute or a
+     * withdrawn right applies at once, also while the connection is mended. */
     fun sync(captures: List<LocalTrack>, roles: ForwardedRtpAudio, gains: Map<String, Double>, video: Set<String>): ForwardedCameraSelection? = authorised {
-        check(connection?.connectionState() == PeerConnection.PeerConnectionState.CONNECTED)
         checkNotNull(media).apply(captures, roles.microphoneOwner, roles.monitorOwner, captures.any { it.role == Roles.SCREEN_AUDIO },
             gains.filterKeys { it in roles.audible }, video.associateWith { id -> tiles.getOrPut(id, ::ForwardedTile) }, SpeechCamera(), roles)
     }
@@ -541,7 +542,7 @@ internal class ForwardedRtpSlots(
     /** Called just after the node installs a scheduled login. Keep the
      * current deadline and all media handles until both proofs finish.
      * A different route, failed exchange or unavailable proof ends the trial. */
-    suspend fun rotateLogin(exchange: suspend (String) -> ForwardedRtpAnswer) {
+    suspend fun rotateLogin(broken: Boolean = false, exchange: suspend (String) -> ForwardedRtpAnswer) {
         try {
             check(!closed && verified && media != null && rotating == null && admission.current())
             val peer = checkNotNull(connection)
@@ -559,13 +560,14 @@ internal class ForwardedRtpSlots(
                 }.isSuccess
             }
             restartForwardedRtp(NativeRtpRestart(peer, configuration(next.servers)), bound.remainingMillis(),
-                ::current, exchange, admission::authenticate)
+                ::current, exchange, admission::authenticate, broken)
             check(current())
             bound = next
             rotating = null
             recheck()
         } catch (failure: Throwable) {
-            close()
+            // Whoever mends it says that the connection was lost, and closes this.
+            if (!broken) close()
             throw failure
         }
     }

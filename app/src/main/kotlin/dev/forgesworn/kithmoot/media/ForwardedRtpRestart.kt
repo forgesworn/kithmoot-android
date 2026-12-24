@@ -196,18 +196,23 @@ internal class NativeRtpRestart(
 }
 
 /** Run on the serial call dispatcher. Every suspension can coincide with
- * room withdrawal, including while the operator is signing the answer. */
+ * room withdrawal, including while the operator is signing the answer.
+ *
+ * A [broken] connection has lost its way to the relay, not its approval. It is
+ * mended with a new login and the node's signed answer, as in a renewal. Its
+ * old route is dead, so one proof of the new one is enough. */
 internal suspend fun restartForwardedRtp(
     peer: RtpRestartTransport,
     remaining: Long,
     current: () -> Boolean,
     exchange: suspend (String) -> ForwardedRtpAnswer,
     authenticate: (String, String, String) -> Boolean,
+    broken: Boolean = false,
     clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     val started = clock()
-    val window = checkNotNull(rotationWindow(remaining))
-    check(current() && peer.stable && peer.connected)
+    val window = checkNotNull(if (broken) minOf(ROTATION_PROOF_MAX_MS, remaining).takeIf { it >= ROTATION_PROOF_MIN_MS } else rotationWindow(remaining))
+    check(current() && peer.stable && (broken || peer.connected))
     val previous = peer.local
     val remote = peer.remote
     val old = checkNotNull(localUfrag(previous))
@@ -217,6 +222,8 @@ internal suspend fun restartForwardedRtp(
         var since = 0L
         while (true) {
             check(current())
+            // This network may let nothing through to this relay. Look for another way.
+            check(!broken || clock() - started < MEND_GATHER_MS)
             val local = peer.local
             if (relayDescription(local) && localUfrag(local) != old) {
                 if (peer.gathered) break
@@ -238,6 +245,9 @@ internal suspend fun restartForwardedRtp(
     val expected = checkNotNull(localUfrag(offer))
     fun approved() = current() && peer.stable && localUfrag(peer.local) == expected
     check(left > 0 && approved())
+    if (broken) return withTimeout(left) {
+        while (!peer.connected || rotationProof(peer.selected(), setOf(expected)) != RotationProof.PROVEN) { delay(100); check(approved()) }
+    }
     val proof = NodeRotationProof(left, old, started + remaining, clock, ::approved,
         superseded = { false }, paused = { false },
         selected = { withTimeoutOrNull(ROTATION_POLL_MS) { peer.selected() } },
@@ -246,3 +256,4 @@ internal suspend fun restartForwardedRtp(
 }
 
 private const val QUIET_MS = 300L
+private const val MEND_GATHER_MS = 3000L

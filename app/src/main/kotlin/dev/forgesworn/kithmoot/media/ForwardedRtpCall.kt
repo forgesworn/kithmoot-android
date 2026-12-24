@@ -28,6 +28,9 @@ internal interface ForwardedAudienceMedia : ForwardedKeys, AutoCloseable {
     suspend fun received(): Long?
     fun sending(): Set<String>
     val connected: Boolean
+    /** The way to the relay may be gone, as after a change of network. Mend
+     * the connection where it is, or say that it is lost. */
+    fun mend()
 }
 
 internal interface ForwardedCallTransport {
@@ -242,7 +245,9 @@ internal class ForwardedRtpCall(
                 if (++looks == STEADY_LOOKS) failures = 0
                 if (own.media.look()) sync(own)
                 val cameras = own.asked?.ids.orEmpty().toSet()
-                when (arrival.look(own.media.received(), expected(own.members, cameras))) {
+                // Silence says nothing while the connection is being mended.
+                val up = own.media.connected
+                when (arrival.look(own.media.received(), if (up) expected(own.members, cameras) else null)) {
                     ForwardedArrival.Step.GIVE_UP -> return lost(own)
                     // The same page again changes nothing, and has the node look.
                     ForwardedArrival.Step.ASK -> own.asked?.let { page ->
@@ -253,7 +258,7 @@ internal class ForwardedRtpCall(
                     }
                     null -> Unit
                 }
-                state()
+                state(if (up) ForwardedCallState.Phase.CONNECTED else ForwardedCallState.Phase.CONNECTING)
             }
         } catch (timeout: TimeoutCancellationException) { fail(own, ForwardedCallState.Trouble.CONNECTION, timeout) }
         catch (cancelled: CancellationException) { throw cancelled }
@@ -311,8 +316,12 @@ internal class ForwardedRtpCall(
         route = null
         val own = current ?: return recover(200)
         scope.launch {
+            val before = own.media.received()
             delay(2500)
-            if (current === own && !own.media.connected) lost(own)
+            if (current !== own) return@launch
+            // The old network can look connected for several seconds more.
+            val still = own.media.connected && (before == null || own.media.received() != before)
+            if (!still) if (own.ready) own.media.mend() else lost(own)
         }
     }
 

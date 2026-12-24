@@ -1,7 +1,9 @@
 package dev.forgesworn.kithmoot.media
 
 import kotlin.test.*
+import dev.forgesworn.kithmoot.node.NodeRequestException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 
@@ -191,5 +193,45 @@ class ForwardedRtpRestartTest {
         val wrong = Link()
         assertFailsWith<IllegalStateException> { rotate(wrong, accepted = false) }
         assertEquals(0, late.applied + wrong.applied)
+    }
+
+    private suspend fun TestScope.mend(link: Link, remaining: Long = 60_000, accepted: Boolean = true, exchange: suspend (String) -> Unit = {}) {
+        val reply = fresh.replace("after", "next")
+        restartForwardedRtp(link, remaining, { link.current }, { offer -> exchange(offer); ForwardedRtpAnswer(reply, "proof") },
+            { _, answer, proof -> accepted && answer == reply && proof == "proof" }, broken = true, clock = { testScheduler.currentTime })
+    }
+
+    @Test fun mendsABrokenConnectionAsSoonAsItsNewRouteIsProven() = runTest {
+        val link = Link().apply { connected = false }
+        backgroundScope.launch { delay(900); link.connected = true }
+        mend(link)
+        assertEquals(1, link.applied)
+        assertEquals(1, link.selections)
+        assertTrue(testScheduler.currentTime < 1_100)
+        // A renewal still needs a connection that works.
+        assertFailsWith<IllegalStateException> { rotate(Link().apply { connected = false }) }
+    }
+
+    @Test fun doesNotMendWithoutTheNodesAnswerOrAnApproval() = runTest {
+        val broken = { Link().apply { connected = false } }
+        val removed = broken()
+        assertFailsWith<NodeRequestException> { mend(removed) { throw NodeRequestException(409, "call-not-open") } }
+        val withdrawn = broken()
+        assertFailsWith<IllegalStateException> { mend(withdrawn) { withdrawn.current = false } }
+        val forged = broken()
+        assertFailsWith<IllegalStateException> { mend(forged, accepted = false) }
+        assertEquals(0, removed.applied + withdrawn.applied + forged.applied)
+        assertFailsWith<IllegalStateException> { mend(broken(), remaining = 4_000) }
+    }
+
+    @Test fun givesUpSoonOnARelayThatCannotBeReached() = runTest {
+        val link = Link().apply { connected = false; gathered = false }
+        // Another address every time, so that the offer never settles.
+        backgroundScope.launch { while (true) { delay(50); link.local += "a=candidate:2 1 udp 9 192.0.2.9 10009 typ relay\r\n" } }
+        assertFailsWith<IllegalStateException> { mend(link) }
+        assertTrue(testScheduler.currentTime < 3_200)
+        val stuck = Link().apply { connected = false }
+        assertFailsWith<kotlinx.coroutines.TimeoutCancellationException> { mend(stuck) }
+        assertTrue(testScheduler.currentTime < 20_000)
     }
 }

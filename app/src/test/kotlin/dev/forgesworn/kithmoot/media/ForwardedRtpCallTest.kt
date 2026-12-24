@@ -41,9 +41,11 @@ class ForwardedRtpCallTest {
             return routes.removeFirstOrNull() ?: if (routes.isEmpty()) "udp" else throw IllegalStateException("No relay")
         }
         override fun open(approval: SignedRtpCall.Active, plan: RtpPlan, ended: () -> Unit, lost: () -> Unit) =
-            Media(approval, plan, ended).also { media += it }
+            Media(approval, plan, ended, lost).also { media += it }
 
-        inner class Media(private val approval: SignedRtpCall.Active, plan: RtpPlan, private val ended: () -> Unit) : ForwardedAudienceMedia {
+        inner class Media(private val approval: SignedRtpCall.Active, plan: RtpPlan, private val ended: () -> Unit, val lost: () -> Unit) : ForwardedAudienceMedia {
+            var mends = 0
+            override fun mend() { mends++ }
             // As with the real media, the approval's end is the media's end.
             private val keys = person.Keys(approval, plan) { close() }
             var closed = false
@@ -231,8 +233,22 @@ class ForwardedRtpCallTest {
         phone.call.networkChanged(); pass(3_000)
         val media = phone.media.single()
         assertFalse(media.closed)
-        media.connected = false
+        assertEquals(0, media.mends)
+        // It may still say that it is connected, over a network that is gone.
+        media.silent = true
         phone.call.networkChanged(); pass(2_600)
+        assertEquals(1, media.mends)
+        media.connected = false
+        phone.missing = ForwardedMissing.SOUND
+        phone.call.networkChanged(); pass(20_000)
+        assertEquals(2, media.mends)
+        // Silence is no reason to end it while it is being mended.
+        assertFalse(media.closed)
+        assertEquals(Phase.CONNECTING, phone.state.phase)
+        assertEquals(1, phone.media.size)
+        media.connected = true; media.silent = false; pass(1_100)
+        assertEquals(Phase.CONNECTED, phone.state.phase)
+        media.lost()
         assertTrue(media.closed)
         pass(1_000)
         assertEquals(2, phone.searches)

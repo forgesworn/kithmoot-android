@@ -21,6 +21,7 @@ import dev.forgesworn.kithmoot.session.Roles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -33,8 +34,11 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
 import org.webrtc.MediaStream
@@ -323,6 +327,9 @@ internal class ForwardedCallHost(
         private val from = mutableSetOf<String>()
         private var lease: NodeCallLease? = null
         private var renewing: Job? = null
+        private var mending: Job? = null
+        /** One new relay login at a time. */
+        private val turning = Mutex()
         private var sounds = emptyMap<ForwardedRtpLine, ForwardedSound>()
         private val slots: ForwardedRtpSlots
         private val sealed: Map<String, NostrEvent>
@@ -347,6 +354,7 @@ internal class ForwardedCallHost(
             over = true
             up.cancel()
             renewing?.cancel()
+            mending?.cancel()
             lease?.close()
             val old = sounds.values
             sounds = emptyMap()
@@ -372,8 +380,9 @@ internal class ForwardedCallHost(
                 // A native callback must never wait for this call's own work.
                 if (state == PeerConnection.PeerConnectionState.FAILED) {
                     up.completeExceptionally(IllegalStateException("Connection failed"))
-                    serial.launch { if (!over) lost() }
+                    serial.launch { if (!over && !startMending()) lost() }
                 }
+                if (state == PeerConnection.PeerConnectionState.DISCONNECTED) serial.launch { startMending() }
             }
             override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) = Unit
@@ -427,19 +436,65 @@ internal class ForwardedCallHost(
             while (!over) {
                 val left = slots.loginRemainingMillis
                 if (left > RENEW_MS) { delay(left - RENEW_MS); continue }
-                val before = held.servers().single().username
+                // A mended connection has a new login already.
+                when (turning.withLock { if (slots.loginRemainingMillis > RENEW_MS) true else renewNow(held) }) {
+                    false -> return
+                    null -> delay(5000)
+                    true -> Unit
+                }
+            }
+        }
+
+        override fun mend() { if (!startMending(true)) lost() }
+
+        /** A phone that changes network, or a train in a tunnel, breaks the
+         * way to the relay and nothing else. Mend it here and nobody else
+         * notices. The forwarder gives a silent connection up after 30
+         * seconds, and some have passed before this end knows. False if this
+         * connection is not one to mend: it never worked, or is being renewed. */
+        private fun startMending(certain: Boolean = false): Boolean {
+            if (over || mending?.isActive == true) return true
+            val held = lease ?: return false
+            if (renewing == null || !turning.tryLock()) return false
+            mending = serial.launch(start = CoroutineStart.UNDISPATCHED) {
+                val mended = try { withTimeoutOrNull(MEND_MS) { mendNow(held, certain) } ?: false }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { false }
+                    finally { turning.unlock() }
+                if (!mended && !over) lost()
+            }
+            return true
+        }
+
+        private suspend fun mendNow(held: NodeCallLease, certain: Boolean): Boolean {
+            while (!over && (certain || !slots.connected)) {
                 try {
                     val login = login()
-                    if (over) return
-                    if (login.username == before) throw NodeRequestException()
-                    // Nothing may run between these two.
+                    // It came back by itself.
+                    if (over || !certain && slots.connected) return true
                     held.install(login)
                 } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { delay(5000); continue }
-                try { slots.rotateLogin { offer -> member.offer(offer) } }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { return }
+                catch (_: Exception) { delay(1500); continue }
+                slots.rotateLogin(broken = true) { offer -> member.offer(offer) }
+                return true
             }
+            return true
+        }
+
+        /** False once this connection has ended, null if there was no login to be had. */
+        private suspend fun renewNow(held: NodeCallLease): Boolean? {
+            val before = held.servers().single().username
+            try {
+                val login = login()
+                if (over) return false
+                if (login.username == before) return null
+                // Nothing may run between these two.
+                held.install(login)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { return null }
+            return try { slots.rotateLogin { offer -> member.offer(offer) }; true }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { false }
         }
 
         override fun sync(): ForwardedCameraSelection? {
@@ -536,7 +591,7 @@ internal class ForwardedCallHost(
         place?.details() ?: connections.value.mapValues { (_, state) -> observedCallConnection(state, emptyList()) }
     }
 
-    private companion object { const val RENEW_MS = 60_000L }
+    private companion object { const val RENEW_MS = 60_000L; const val MEND_MS = 20_000L }
 }
 
 internal class ForwardedSpeech(val people: Map<String, Double>, val local: Double?, val playing: Double?)
