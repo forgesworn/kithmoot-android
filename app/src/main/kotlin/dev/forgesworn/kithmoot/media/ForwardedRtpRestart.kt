@@ -118,7 +118,7 @@ private suspend fun setDescription(action: (SdpObserver) -> Unit) = suspendCance
 internal suspend fun forwardedStats(peer: PeerConnection): List<CallRouteStat> = suspendCancellableCoroutine { wait ->
     peer.getStats { report ->
         val result = runCatching {
-            report.statsMap.values.map { CallRouteStat(it.id, it.type, it.members) }
+            report.statsMap.values.map { CallRouteStat(it.id, it.type, it.members, it.timestampUs.toLong() / 1000) }
         }.getOrDefault(emptyList())
         if (wait.isActive) wait.resume(result)
     }

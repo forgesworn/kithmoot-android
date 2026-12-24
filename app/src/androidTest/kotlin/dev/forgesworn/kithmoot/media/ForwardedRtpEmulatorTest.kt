@@ -525,6 +525,7 @@ class ForwardedRtpEmulatorTest {
             var last = slots.audioFeedback().counters
             check(exchange(JSONObject().put("impaired", true).toString()).getBoolean("ready"))
             var restored = false
+            var uploadTrial = false
             var quietPage = false
             for (second in 1..26) {
                 val before = slots.frameCounts()
@@ -564,13 +565,49 @@ class ForwardedRtpEmulatorTest {
                 }
                 val receipt = exchange(JSONObject().put("feedback", update).toString())
                 check(receipt.getBoolean("recorded"))
-                if (restored) break
+                if (restored) {
+                    uploadTrial = receipt.optBoolean("uploadTrial")
+                    break
+                }
             }
             check(restored)
             generate(18)
             val seen = decoded.mapValues { it.value.get() }
             generate(12)
             check(decoded.all { (id, n) -> n.get() > seen.getValue(id) })
+            if (uploadTrial) {
+                check(config.optBoolean("paired"))
+                slots.audioFeedback()
+                check(exchange(JSONObject().put("uploadReady", true).toString()).getBoolean("ready"))
+                var complete = false
+                for (second in 1..62) {
+                    val before = slots.frameCounts()
+                    val pictures = screens.map { decoded.getValue(it).get() }
+                    generate(10)
+                    val after = slots.frameCounts()
+                    val (reception, feedback) = slots.receptionAndFeedback()
+                    if (feedback.changed) {
+                        check(slots.syncRoomMedia(localTracks, gains = sound.associateWith { 0.5 }, video = pinned) == null)
+                    }
+                    val mode = when {
+                        feedback.upload.paused -> "PAUSED"
+                        else -> feedback.upload.limit?.name ?: "NORMAL"
+                    }
+                    val report = JSONObject().put("second", second).put("mode", mode)
+                        .put("relay", reception.relayConfirmed).put("loss", feedback.reportedLoss ?: -1L)
+                        .put("voice", after.getValue(mic) - before.getValue(mic))
+                        .put("camera", after.getValue(camera) - before.getValue(camera))
+                        .put("sounds", JSONArray(sound.map { after.getValue(it) - before.getValue(it) }))
+                        .put("slides", JSONArray(screens.mapIndexed { i, id -> decoded.getValue(id).get() - pictures[i] }))
+                    val response = exchange(JSONObject().put("upload", report).toString())
+                    check(response.getBoolean("recorded"))
+                    if (response.getBoolean("complete")) {
+                        complete = true
+                        break
+                    }
+                }
+                check(complete)
+            }
             // Only the presenter gets a stop command. Let the room watcher
             // clear the surface and withdraw sound before any UI refresh.
             val original = roomRoles().presentations.getValue(screens.first())

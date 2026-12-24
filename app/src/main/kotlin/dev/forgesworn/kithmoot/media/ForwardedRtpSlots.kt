@@ -351,31 +351,31 @@ internal class ForwardedRtpSlots(
     }
 
     private suspend fun <T> sample(
-        read: (ForwardedRtpMedia, List<CallRouteStat>?) -> T,
+        read: (ForwardedRtpMedia, Any, List<CallRouteStat>?) -> T,
     ): T {
-        val peer = authorised { checkNotNull(connection).also { check(media != null) } }
+        val (peer, source) = authorised { checkNotNull(connection) to checkNotNull(media).source }
         val stats = kotlinx.coroutines.withTimeoutOrNull(1_000L) { forwardedStats(peer) }
         return authorised {
             check(connection === peer)
-            read(checkNotNull(media), stats)
+            read(checkNotNull(media), source, stats)
         }
     }
 
     /** Diagnostics alone do not advance the gallery pressure controller. */
-    suspend fun reception(): ForwardedRtpReception = sample { _, stats ->
+    suspend fun reception(): ForwardedRtpReception = sample { _, _, stats ->
         ForwardedRtpReception(lines, stats)
     }
 
     /** Sample once per second. On a change reapply the latest local choices
      * with syncMedia. No captured source or old choice crosses the suspension. */
-    suspend fun audioFeedback(): ForwardedAudioFeedback = sample { active, stats ->
-        active.feedback(System.nanoTime() / 1_000_000, stats.orEmpty())
+    suspend fun audioFeedback(): ForwardedAudioFeedback = sample { active, source, stats ->
+        active.feedback(source, System.nanoTime() / 1_000_000, stats.orEmpty())
     }
 
     /** One native report for both checks. A second sample could appear
      * healthy after a timeout and misattribute the gap to the route. */
-    suspend fun receptionAndFeedback(): Pair<ForwardedRtpReception, ForwardedAudioFeedback> = sample { active, stats ->
-        ForwardedRtpReception(lines, stats) to active.feedback(System.nanoTime() / 1_000_000, stats.orEmpty())
+    suspend fun receptionAndFeedback(): Pair<ForwardedRtpReception, ForwardedAudioFeedback> = sample { active, source, stats ->
+        ForwardedRtpReception(lines, stats) to active.feedback(source, System.nanoTime() / 1_000_000, stats.orEmpty())
     }
 
     /** Called just after the node installs a scheduled login. Keep the

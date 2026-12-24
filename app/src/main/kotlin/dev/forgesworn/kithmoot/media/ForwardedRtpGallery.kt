@@ -32,7 +32,10 @@ internal class ForwardedSoundCounter(
     val receiver: String, val total: Double, val lost: Double, val energy: Double?,
     val packets: Double?, val missing: Double?,
 )
-internal class ForwardedAudioFeedback(val changed: Boolean, val counters: Map<String, ForwardedSoundCounter>)
+internal class ForwardedAudioFeedback(
+    val changed: Boolean, val counters: Map<String, ForwardedSoundCounter>,
+    val upload: SpeechCamera, val reportedLoss: Long?,
+)
 
 /** One listener, one approved generation. Match the WebRTC gallery's
  * 48 kHz concealed sample policy. Keep both screens and all audio outside

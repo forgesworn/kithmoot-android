@@ -4,6 +4,7 @@ import dev.forgesworn.kithmoot.session.Roles
 import org.webrtc.AudioTrack
 import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
+import org.webrtc.RtpParameters
 import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
 import org.webrtc.VideoSink
@@ -25,7 +26,13 @@ internal class ForwardedRtpMedia(
     private val allowPublication: (String, Boolean) -> Unit,
 ) : AutoCloseable {
     private val publishing = mutableMapOf<String, MediaStreamTrack>()
-    fun sendingRoles(): Set<String> = lines.filter { it.send && it.id in publishing }.map { it.role }.toSet()
+    private val upload = ForwardedRtpUpload()
+    val source get() = upload.source
+    private var applied = SpeechCamera()
+    private var cameraPaused = false
+    fun sendingRoles(): Set<String> = lines.filter {
+        it.send && it.id in publishing && !(it.role == Roles.CAMERA && cameraPaused)
+    }.map { it.role }.toSet()
     var presentationVersion = 0L
         private set
     private var presentations = emptyMap<String, String>()
@@ -65,6 +72,20 @@ internal class ForwardedRtpMedia(
         }
     }
 
+    private fun RtpSender.presentation(budget: ForwardedPresentationBudget) {
+        val current = parameters
+        check(current.encodings.isNotEmpty())
+        if (current.degradationPreference == RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION &&
+            current.encodings.all { it.active && it.maxFramerate == budget.fps && it.maxBitrateBps == budget.bitrate }) return
+        current.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+        for (encoding in current.encodings) {
+            encoding.active = true
+            encoding.maxFramerate = budget.fps
+            encoding.maxBitrateBps = budget.bitrate
+        }
+        check(setParameters(current))
+    }
+
     /** Only an authenticated offer/answer and selected relay pair can
      * reach this method. Re-read exactly one snapshot per update. */
     fun apply(
@@ -97,11 +118,15 @@ internal class ForwardedRtpMedia(
             line to slot
         }
 
+        fun trackId(role: String) = lines.singleOrNull { it.send && it.role == role }
+            ?.let { chosen.outgoing[it.id]?.id() }
+        upload.bind(trackId(Roles.MIC), trackId(Roles.CAMERA))
+        val effective = upload.camera(camera)
         // Revoke signing first. A reserved audio slot can receive samples
         // from the same recorder as an unrelated microphone.
         for ((line, _) in slots) {
             if (line.send && (line.id !in chosen.outgoing || publishing[line.id] !== chosen.outgoing[line.id] ||
-                    (line.role == Roles.CAMERA && camera.paused))) allowPublication(line.id, false)
+                    (line.role == Roles.CAMERA && effective.paused))) allowPublication(line.id, false)
         }
         // Remove the old role and sinks before attaching their replacements.
         // A screen replacing the mic may use the very same capture object.
@@ -139,11 +164,15 @@ internal class ForwardedRtpMedia(
                     publishing[line.id] = track
                     if (line.role == Roles.SCREEN) presentationVersion++
                 }
-                allowPublication(line.id, line.role != Roles.CAMERA || !camera.paused)
-                if (line.role == Roles.CAMERA) {
-                    val recipients = lines.map { it.device }.distinct().size - 1
-                    check(capSender(slot.sender, VideoLadder.rungFor(recipients).maxBitrateBps, camera))
-                } else slot.sender.requireSending(true)
+                when (line.role) {
+                    Roles.CAMERA -> {
+                        val recipients = lines.map { it.device }.distinct().size - 1
+                        check(capSender(slot.sender, VideoLadder.rungFor(recipients).maxBitrateBps, effective))
+                    }
+                    Roles.SCREEN -> slot.sender.presentation(upload.presentation())
+                    else -> slot.sender.requireSending(true)
+                }
+                allowPublication(line.id, line.role != Roles.CAMERA || !effective.paused)
             } else if (line.video) {
                 val track = slot.receiver.track() as VideoTrack
                 val sink = chosen.video[line.id]
@@ -167,6 +196,8 @@ internal class ForwardedRtpMedia(
             peer.setAudioPlayout(true)
             playing = true
         }
+        applied = upload.pressure
+        cameraPaused = effective.paused
         audible = lines.filter { it.id in chosen.gains }.map { it.mid }.toSet()
         presentations = room?.presentations.orEmpty()
         return gallery.selection(label, page)
@@ -200,6 +231,7 @@ internal class ForwardedRtpMedia(
             sender.requireSending(false)
             check(sender.setTrack(null, false))
             publishing.remove(mic.id)
+            upload.bind(null, null)
         }
         for (line in removed) (live.single { it.mid == line.mid }.receiver.track() as AudioTrack).requireEnabled(false)
         audible = remaining
@@ -209,10 +241,11 @@ internal class ForwardedRtpMedia(
         }
     }
 
-    fun feedback(nowMs: Long, stats: List<CallRouteStat>): ForwardedAudioFeedback {
+    fun feedback(before: Any, nowMs: Long, stats: List<CallRouteStat>): ForwardedAudioFeedback {
         check(!closed)
-        val changed = gallery.sample(nowMs, audible, stats)
-        return ForwardedAudioFeedback(changed, gallery.countersFor(lines, audible))
+        upload.sample(before, nowMs, stats)
+        val changed = gallery.sample(nowMs, audible, stats) || applied != upload.pressure
+        return ForwardedAudioFeedback(changed, gallery.countersFor(lines, audible), upload.pressure, upload.reportedLoss)
     }
 
     override fun close() {
