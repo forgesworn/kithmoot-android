@@ -34,6 +34,8 @@ internal data class CallPathFacts(
     val stunHost: String? = null,
     val stunUnreadable: Boolean = false,
     val stunOff: Boolean = false,
+    /** The default relay has given out a login. Every build asks it, and it may be closed. */
+    val defaultRelay: Boolean = false,
     val nowMs: Long = 0,
     val zone: ZoneId = ZoneId.systemDefault(),
 )
@@ -236,7 +238,8 @@ internal object CallPathWords {
                 CallWinner.PUBLIC -> PrivacyRoute(PrivacyTrust.PUBLIC, "A public call relay selected from Nostr listings.")
                 CallWinner.NONE -> if (f.server == StoredKind.UNREADABLE || f.spry == StoredKind.UNREADABLE)
                     CallPrivacy().turn
-                else PrivacyRoute(PrivacyTrust.PUBLIC, "This build can request credentials from its default call relay · ${DefaultTurn.HOST}.")
+                else if (f.defaultRelay) PrivacyRoute(PrivacyTrust.PUBLIC, "The default call relay · ${DefaultTurn.HOST}.")
+                else PrivacyRoute(PrivacyTrust.UNKNOWN, "No call relay is set up, and there is no default one. Some calls won’t connect without one.")
             },
         )
     }

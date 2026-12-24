@@ -152,4 +152,13 @@ class CallPathWordsTest {
             assert('—' !in text && '’' !in text) { text }
         }
     }
+
+    @Test fun `the default relay counts only once it has given out a login`() {
+        val closed = CallPathWords.view(CallPathFacts()).privacyTurn
+        assertEquals(PrivacyTrust.UNKNOWN, closed.trust)
+        assertEquals("No call relay is set up, and there is no default one. Some calls won’t connect without one.", closed.service)
+        val open = CallPathWords.view(CallPathFacts(defaultRelay = true)).privacyTurn
+        assertEquals(PrivacyTrust.PUBLIC, open.trust)
+        assertEquals("The default call relay · kithmoot.forgesworn.dev.", open.service)
+    }
 }

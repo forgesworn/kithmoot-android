@@ -70,6 +70,7 @@ internal fun rememberCallPathView(callRelay: CallRelayPanel?, publicCallRelays: 
         stunHost = stored.stunHost,
         stunUnreadable = stored.stunUnreadable,
         stunOff = stored.stunOff,
+        defaultRelay = dev.forgesworn.kithmoot.media.DefaultTurn.keptLogin() != null,
         nowMs = now,
     ))
 }
