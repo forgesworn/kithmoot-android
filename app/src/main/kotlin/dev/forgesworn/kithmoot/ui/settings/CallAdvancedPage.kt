@@ -45,7 +45,8 @@ internal fun stunServerExplanation(defaults: List<String> = CallIceServers.DEFAU
         else -> "The default servers are " + defaults.joinToString(", ") + "."
     }
     return "STUN helps calls connect directly. The server sees your public IP address, port and when you connect to it. " +
-        "It carries no call audio or video. $fallback A call relay you choose can supply its own STUN server."
+        "It carries no call audio or video. $fallback A call relay you choose can supply its own STUN server. " +
+        "A public STUN server scores no points in your privacy score. Your own server scores some, and STUN off scores them all."
 }
 
 /** The page's status line: who answers STUN now. */
