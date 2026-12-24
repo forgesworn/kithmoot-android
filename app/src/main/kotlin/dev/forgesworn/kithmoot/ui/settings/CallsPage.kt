@@ -122,7 +122,7 @@ internal fun CallsPage(
 ) {
     SettingsSection(null) {
         SettingsNavRow("My microphone", "Test your input and set the noise gate") { onOpen(SettingsPage.MICROPHONE) }
-        SettingsSwitchRow("Prioritise speech", "Pause outgoing camera video if your voice starts breaking up. Screen sharing continues.",
+        SettingsSwitchRow("Prioritise speech", "Reduce or pause outgoing camera video to keep speech clear. Retry at low quality when audio improves. Screen sharing continues.",
             checked = prioritiseSpeech, onCheckedChange = onPrioritiseSpeech)
         SettingsSwitchRow("Require Fleetwing for calls (experimental)",
             "Sign and encrypt voice, video and screen sharing. Match this setting on every device and reopen the room. Incompatible devices can still chat. Relay settings stay the same.",

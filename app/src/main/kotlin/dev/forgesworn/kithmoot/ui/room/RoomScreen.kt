@@ -1576,11 +1576,17 @@ internal fun CallStatusNotices(state: RoomState, onUseHere: (CallRoleChoice) -> 
         Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
             FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(when (reason) {
-                    SpeechPause.CONNECTION -> "Your video is paused on weak connections to keep your voice clear."
-                    SpeechPause.DEVICE -> "This phone is busy. Your video will resume when it catches up."
-                    SpeechPause.UPLINK -> "Your video is paused to keep your voice clear on this connection."
-                }, Modifier.align(Alignment.CenterVertically).semantics { liveRegion = LiveRegionMode.Polite },
+                val recipients = namesLine(state.speechPauseRecipients.map { participant ->
+                    when (participant) {
+                        null -> "another device"
+                        state.selfParticipant -> "your other device"
+                        else -> callPersonName(state, participant)
+                    }
+                }).ifEmpty { "another device" }
+                val why = if (reason == SpeechPause.UPLINK) "the upload was congested" else "audio packets were lost"
+                val message = if (reason == SpeechPause.DEVICE) "This phone is busy. Your camera will resume when it catches up."
+                    else "Camera paused for $recipients because $why. Retrying at low quality after at least 10 seconds of clear audio."
+                Text(message, Modifier.align(Alignment.CenterVertically).semantics { liveRegion = LiveRegionMode.Polite },
                     style = MaterialTheme.typography.bodyMedium)
                 TextButton(onClick = onShowCameraAnyway) { Text("Show camera anyway") }
             }

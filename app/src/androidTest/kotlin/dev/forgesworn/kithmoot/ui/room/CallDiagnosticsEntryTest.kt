@@ -34,13 +34,16 @@ class CallDiagnosticsEntryTest {
 
     @Test fun showCameraAnywayIsVisibleOnlyWhileProtectingLiveSpeech() {
         var state by mutableStateOf(RoomState(onCall = true, mediaRunning = true, micOn = true, cameraOn = true,
-            speechPause = dev.forgesworn.kithmoot.media.SpeechPause.CONNECTION))
+            speechPause = dev.forgesworn.kithmoot.media.SpeechPause.CONNECTION,
+            selfParticipant = "self", speechPauseRecipients = listOf("self")))
         var overrides = 0
         compose.setContent {
             KithMootTheme {
                 Column { CallStatusNotices(state, {}, null) { overrides++ } }
             }
         }
+        compose.onNodeWithText("Camera paused for your other device because audio packets were lost.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Retrying at low quality", substring = true).assertIsDisplayed()
         val show = compose.onNodeWithText("Show camera anyway")
         show.assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(1, overrides); state = state.copy(micMuted = true) }

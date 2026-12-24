@@ -3,6 +3,9 @@ package dev.forgesworn.kithmoot.media
 /** The camera encoder is paused. Capture, preview, recording and sharing are independent. */
 enum class SpeechPause { CONNECTION, DEVICE, UPLINK }
 
+internal data class SpeechNotice(val reason: SpeechPause, val devices: Set<String>)
+data class SpeechCamera(val paused: Boolean = false, val limit: SpeechLimit? = null)
+
 internal data class SpeechTracks(val mic: String, val camera: String)
 internal data class SpeechStat(val id: String, val type: String, val ms: Long, val fields: Map<String, Any?>) {
     fun count(key: String) = (fields[key] as? Number)?.toLong()?.takeIf { it >= 0 }
@@ -44,24 +47,91 @@ internal fun speechReport(stats: Collection<SpeechStat>, tracks: SpeechTracks): 
 
 private const val EXPIRE_MS = 12_000L
 
-/**
- * One call, driven by complete rounds of the existing speaking poll. See the browser's
- * speech-priority.ts. A slow uplink or lossy path stays protected for the call because
- * switching the encoder back on refills the queue. A busy phone can recover.
- */
+private const val STEP_MS = 10_000L
+private const val MAX_RETRY_MS = 80_000L
+
+enum class SpeechLimit(val bitrate: Int, val fps: Int) {
+    LOW(120_000, 10), MEDIUM(300_000, 15)
+}
+
+/** A mute or replacement retains the decision, never the measurements.
+ * Only fresh microphone reports can earn a step up. A failed trial gives
+ * speech the link back immediately and doubles the next clean window. */
+private class Recovery {
+    var pause: SpeechPause? = null
+        private set
+    var limit: SpeechLimit? = null
+        private set
+    private var bad = false
+    private var trial = false
+    private var clean = 0
+    private var elapsed = 0L
+    private var retry = STEP_MS
+
+    fun resetSamples() {
+        bad = false
+        clean = 0
+        elapsed = 0
+    }
+
+    fun stop(reason: SpeechPause) {
+        if (trial) retry = minOf(MAX_RETRY_MS, retry * 2)
+        pause = reason
+        limit = null
+        trial = false
+        resetSamples()
+    }
+
+    fun observe(sent: Long, lost: Long, ms: Long, canStart: Boolean) {
+        val pressure = lost >= 3 && lost * 20 >= sent
+        if (pressure && pause == null) {
+            if (bad || trial) return stop(SpeechPause.CONNECTION)
+            limit = SpeechLimit.LOW
+        }
+        bad = pressure
+        if ((pause == null && limit == null && !trial) || lost * 50 > sent) {
+            clean = 0
+            elapsed = 0
+            return
+        }
+        elapsed += ms
+        clean++
+        if (clean < 5 || elapsed < (if (pause != null) retry else STEP_MS)) return
+        when {
+            pause != null -> {
+                if (!canStart) return
+                pause = null
+                limit = SpeechLimit.LOW
+                trial = true
+            }
+            limit == SpeechLimit.LOW -> limit = SpeechLimit.MEDIUM
+            // Keep monitoring for one window after restoring the group budget.
+            limit == SpeechLimit.MEDIUM -> limit = null
+            else -> {
+                trial = false
+                retry = STEP_MS
+            }
+        }
+        resetSamples()
+    }
+}
+
+/** One call, driven by complete rounds of the existing speaking poll.
+ * Keep the thresholds in sync with the browser's speech-priority.ts. */
 internal class SpeechPriority(
     val read: (Collection<SpeechStat>, SpeechTracks) -> SpeechReport? = ::speechReport,
 ) {
     private val paths = mutableMapOf<String, Path>()
     private var uplink = false
+    private var deviceBusy = false
+    private var nextProbe = 0L
+    fun limit(key: String): SpeechLimit? = paths[key]?.recovery?.limit
     private data class Budget(val bits: Double, val allowed: Double)
 
-    private class Path(val owner: Any) {
+    private class Path(val owner: Any, val recovery: Recovery) {
         private var last: SpeechReport? = null
         private var receiver: SpeechReport.Loss? = null
         private var sent = 0L
-        private var bad = 0
-        var lossy = false
         var rated = false
         var busy = false
         private var low = 0
@@ -72,9 +142,14 @@ internal class SpeechPriority(
         private var until = 0L
         val budgets = ArrayDeque<Budget>()
 
-        fun update(now: Long, next: SpeechReport?) {
+        fun update(now: Long, next: SpeechReport?, canStart: Boolean, deviceBusy: Boolean) {
             if (now - lastRate >= EXPIRE_MS) resetRate()
-            if (next == null) { budgets.clear(); return }
+            if (next == null) {
+                budgets.clear()
+                receiver = null
+                recovery.resetSamples()
+                return
+            }
             val before = last
             if (before != null && next.mic == before.mic && next.time <= before.time) {
                 budgets.clear()
@@ -84,29 +159,26 @@ internal class SpeechPriority(
             if (before == null || next.mic != before.mic || next.packets < before.packets ||
                 next.time - before.time >= EXPIRE_MS) {
                 receiver = null
-                bad = 0
+                recovery.resetSamples()
                 resetRate()
                 budgets.clear()
             } else {
                 if (next.packetMs == null || before.packetMs != next.packetMs) resetRate()
                 else rate(now, (next.packets - before.packets).toDouble() * next.packetMs / (next.time - before.time))
-                budget(before.camera, next.camera)
+                if (deviceBusy || recovery.pause != null) budgets.clear() else budget(before.camera, next.camera)
             }
-            loss(next)
-        }
-
-        private fun loss(next: SpeechReport) {
-            val report = next.loss ?: return
+            val report = next.loss
             val previous = receiver
-            if (previous != null && previous.id == report.id && report.time <= previous.time) return
+            if (report != null && previous != null && previous.id == report.id && report.time <= previous.time) return
             val delta = next.packets - sent
             receiver = report
             sent = next.packets
-            val missed = if (previous == null) 0 else report.lost - previous.lost
-            // Two fresh reports with at least 3 packets and 5% lost.
-            bad = if (previous != null && previous.id == report.id && report.time - previous.time < EXPIRE_MS &&
-                missed in 3..delta && missed * 20 >= delta) bad + 1 else 0
-            if (bad >= 2) lossy = true
+            if (deviceBusy || report == null || previous == null || previous.id != report.id ||
+                report.time - previous.time >= EXPIRE_MS || delta <= 0 || report.lost - previous.lost !in 0..delta) {
+                recovery.resetSamples()
+                return
+            }
+            recovery.observe(delta, report.lost - previous.lost, report.time - previous.time, canStart)
         }
 
         private fun resetRate() {
@@ -150,22 +222,37 @@ internal class SpeechPriority(
         paths.keys.retainAll(owners.keys)
         for ((key, owner) in owners) {
             val old = paths[key]
-            val path = if (sending && old?.owner === owner) old else
-                Path(owner).also { it.lossy = old?.lossy == true; paths[key] = it }
-            if (sending) path.update(now, reports[key])
+            val path = if (sending && old?.owner === owner) old else {
+                val recovery = old?.recovery ?: Recovery()
+                recovery.resetSamples()
+                if (uplink && recovery.pause == null) recovery.stop(SpeechPause.UPLINK)
+                Path(owner, recovery).also { paths[key] = it }
+            }
+            if (!sending) continue
+            val paused = path.recovery.pause != null
+            path.update(now, reports[key], now >= nextProbe, deviceBusy)
+            if (paused && path.recovery.pause == null) {
+                // Stagger simultaneous restarts on a shared uplink.
+                nextProbe = now + STEP_MS
+                uplink = false
+            }
         }
-        if (!sending) return emptyMap()
+        if (owners.isEmpty()) uplink = false
         val rated = paths.values.filter { it.rated }
-        val busy = rated.count { it.busy } * 2 > rated.size
-        val live = paths.values.filterNot { it.lossy }
-        // Require two complete rounds at the encoder floor, across every path.
-        if (!busy && live.isNotEmpty() && live.all { it.budgets.size == 2 } && (0..1).all { i ->
+        deviceBusy = sending && rated.count { it.busy } * 2 > rated.size
+        if (!sending) return emptyMap()
+        if (deviceBusy) return owners.mapValues { SpeechPause.DEVICE }
+        val live = paths.values.filter { it.recovery.pause == null }
+        // Require two complete rounds of aggregate overshoot at the floor.
+        if (live.isNotEmpty() && live.all { it.budgets.size == 2 } && (0..1).all { i ->
                 live.sumOf { it.budgets[i].bits } >= 2 * live.sumOf { it.budgets[i].allowed }
-            }) uplink = true
-        return when {
-            uplink -> owners.mapValues { SpeechPause.UPLINK }
-            busy -> owners.mapValues { SpeechPause.DEVICE }
-            else -> paths.filterValues { it.lossy }.mapValues { SpeechPause.CONNECTION }
+            }) {
+            uplink = true
+            for (path in live) {
+                path.recovery.stop(SpeechPause.UPLINK)
+                path.budgets.clear()
+            }
         }
+        return paths.mapNotNull { (key, path) -> path.recovery.pause?.let { key to it } }.toMap()
     }
 }
