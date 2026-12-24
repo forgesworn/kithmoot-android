@@ -1,9 +1,10 @@
-## Unreleased
+## 0.6.270 (24 December 2026)
 
 - New files, photos and voice notes go to blossom.ditto.pub, a public server run by Soapbox. The old default, blossom.yakihonne.com, now refuses KithMoot's encrypted files. If you had chosen it, the next file you send asks first and says why.
 - Choose between three public file servers in Settings > Privacy > Where files go: Ditto, data.haus and Nostria. Each says who runs it and how big a file it takes. Your own server and Nowhere are still there.
 - When you change a room to ask before letting people in and no relay confirms the room's new key, trying again sends the same key. Before, the second try made another key, which could leave people in the room on different ones. The phone keeps the unconfirmed key only while the room stays open on it.
 - Show an error when the relays do not answer that change in time. Before, the switch could wait with nothing said.
+- Asking to join a node room works from a phone whose clock runs a little fast.
 
 ## 0.6.269 (24 December 2026)
 

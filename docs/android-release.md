@@ -1,3 +1,11 @@
+## 0.6.270 (293) — Files send again, and you choose the server
+
+New files, photos and voice notes go to blossom.ditto.pub, a public server run by Soapbox. The old default, blossom.yakihonne.com, now refuses KithMoot's encrypted files. If you had chosen it, the next file you send asks first and says why.
+
+Choose between Ditto, data.haus and Nostria in Settings > Privacy > Where files go. Each says who runs it and how big a file it takes. Your own server and Nowhere are still there.
+
+Changing a room to ask before letting people in is safer to retry when no relay answers, and asking to join a node room works from a phone whose clock runs a little fast.
+
 ## 0.6.269 (292) — Hardened chat, blocked contacts, resumed updates and camera recovery
 
 Outgoing camera video now recovers in stages after speech stabilises during a call.
