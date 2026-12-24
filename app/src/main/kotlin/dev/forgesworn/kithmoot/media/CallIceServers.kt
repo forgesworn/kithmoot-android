@@ -13,7 +13,7 @@ import org.webrtc.PeerConnection
  * connect, the call screen says a relay is missing (as the web's
  * `RELAY_MISSING_NOTICE`).
  *
- * STUN, in order: the person's own STUN servers (Settings › Calls › Advanced), else
+ * STUN, in order: the person's own STUN servers (Settings › Calls › STUN settings), else
  * the STUN listener of their own call relay (none for a `turns:`-only relay),
  * else the build's default, [DEFAULT_STUN_URLS]: Google's, then Cloudflare's
  * public servers. A STUN server sees the device's IP address when a call
@@ -29,7 +29,7 @@ internal object CallIceServers {
     internal const val GOOGLE_STUN = "stun:stun.l.google.com:19302"
     internal const val CLOUDFLARE_STUN = "stun:stun.cloudflare.com:3478"
 
-    /** The stock build default: Google first, then Cloudflare (as the web's `DEFAULT_STUN_URLS`). */
+    /** The stock build default: Google first, then Cloudflare. */
     internal val STOCK_STUN: List<String> = listOf(GOOGLE_STUN, CLOUDFLARE_STUN)
 
     internal fun defaultStunUrls(configured: String): List<String> =
