@@ -1,3 +1,7 @@
+## 0.6.271 (294) — File names you can read in your own messages
+
+In light mode you can read the words that open a file in your own messages: a document, a long message sent as a file, a photo or a recording. Before, they were the same colour as the bubble, so the message looked blank. They are easier to read in dark mode too.
+
 ## 0.6.270 (293) — Files send again, and you choose the server
 
 New files, photos and voice notes go to blossom.ditto.pub, a public server run by Soapbox. The old default, blossom.yakihonne.com, now refuses KithMoot's encrypted files. If you had chosen it, the next file you send asks first and says why.
