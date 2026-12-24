@@ -1193,7 +1193,8 @@ private const val ASK_FIRST_ANSWER_MS = 45_000L
 private const val ASK_FIRST_REPOST_SECONDS = 20L * 24 * 60 * 60
 private const val ASK_FIRST_RETRY_MS = 30_000L
 private const val ONLY_MAKER_CAN_CHANGE = "Only the person who made this room can change this."
-private const val ASK_FIRST_RELAYS_REFUSED = "The room’s relays did not take the change. Check your connection, then try again."
+private const val ASK_FIRST_UNCONFIRMED = "No relay confirmed the change. Check your connection, then try again."
+private const val ASK_FIRST_KEY_UNFINISHED = "This phone could not finish changing the room’s key. Try again."
 private const val ASK_FIRST_NOT_SAVED = "This phone could not save the change. Try again."
 private const val ASK_FIRST_NOT_TOLD = "Could not tell the room. Check your connection, then try again."
 private const val ASK_FIRST_NOT_REACHED = "Could not reach the room’s relays yet. Keep the room open here; this phone keeps trying."
@@ -1245,6 +1246,18 @@ private const val EPOCH_ACTIVATION_TIMEOUT_MS = 60_000L
  *  while [active] is an ordinary room-entry failure that must show an error and clean up. */
 internal fun isRoomEntryCancellation(error: Throwable, active: Boolean): Boolean =
     error is CancellationException && (error !is TimeoutCancellationException || !active)
+
+/** Run [step], with a wait that ran out inside it an ordinary failure. Left alone, its
+ *  [TimeoutCancellationException] reads as this coroutine being cancelled, and nothing is said. */
+internal suspend fun <T> timeoutIsFailure(step: suspend () -> T): T = try { step() }
+catch (timeout: TimeoutCancellationException) {
+    currentCoroutineContext().ensureActive()
+    throw IllegalStateException("No answer in time", timeout)
+}
+
+/** What a maker is told when the key change behind a switch to asking first failed. */
+internal fun askFirstRekeyFailure(error: Exception): String =
+    if (error is dev.forgesworn.kithmoot.session.RekeyUnconfirmedException) ASK_FIRST_UNCONFIRMED else ASK_FIRST_KEY_UNFINISHED
 
 internal fun roomEntryFailureMessage(error: Exception): String = when (error) {
     is SignerException,
@@ -16127,9 +16140,9 @@ class RoomViewModel @JvmOverloads constructor(
         live.stopMemberEpochDesk()
         // A new key for everybody here, removing nobody, so calls go on.
         if (askFirstRekeyed !== live) {
-            try { live.rekeyScheduled(authoritySk, roomMembers.knownParticipants(roomId)) }
+            try { timeoutIsFailure { live.rekeyScheduled(authoritySk, roomMembers.knownParticipants(roomId)) } }
             catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { error(ASK_FIRST_RELAYS_REFUSED) }
+            catch (failed: Exception) { error(askFirstRekeyFailure(failed)) }
             askFirstRekeyed = live
         }
         check(session === live) { "Open the room on this phone, then try again." }
@@ -16186,7 +16199,7 @@ class RoomViewModel @JvmOverloads constructor(
         val state = dev.forgesworn.kithmoot.protocol.AskFirstState(on, can = true, version = nextAskFirstVersion(saved, work, epochSeconds()))
         val signed = dev.forgesworn.kithmoot.protocol.SignedAskFirstState(state,
             dev.forgesworn.kithmoot.protocol.signAskFirstState(roomId, state, host.inviterSecretKey))
-        try { work.sendRoomControl(dev.forgesworn.kithmoot.protocol.encodeAskFirstStateOp(signed)) }
+        try { timeoutIsFailure { work.sendRoomControl(dev.forgesworn.kithmoot.protocol.encodeAskFirstStateOp(signed)) } }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { error(ASK_FIRST_NOT_TOLD) }
         // Heard again from the room on the next visit if this write is lost.
@@ -16215,9 +16228,11 @@ class RoomViewModel @JvmOverloads constructor(
         val link = dev.forgesworn.kithmoot.protocol.SignedRoomLink(bearer, rotatedAt, rotatedAt,
             dev.forgesworn.kithmoot.protocol.signRoomLink(roomId, rotatedAt, rotatedAt, bearer, host.inviterSecretKey))
         try {
-            check(pool?.publishConfirmed(retirement) == true)
-            work.sendRoomControl(dev.forgesworn.kithmoot.protocol.encodeRoomLinkOp(link))
-            work.sendRoomControl(dev.forgesworn.kithmoot.protocol.encodeAskFirstStateOp(state))
+            timeoutIsFailure {
+                check(pool?.publishConfirmed(retirement) == true)
+                work.sendRoomControl(dev.forgesworn.kithmoot.protocol.encodeRoomLinkOp(link))
+                work.sendRoomControl(dev.forgesworn.kithmoot.protocol.encodeAskFirstStateOp(state))
+            }
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) {
             if (session === live) scope.launch { delay(ASK_FIRST_RETRY_MS); announceAskFirst(scope, roomId, live, work, force = true) }
