@@ -387,7 +387,7 @@ class ForwardedRtpEmulatorTest {
             val gatheringStart = SystemClock.elapsedRealtime()
             val prepared = if (recovery != null && config.optBoolean("prepareRelay"))
                 slots.prepareRelay(factory, connection) else null
-            rooms.publish(slots.publish(key).values)
+            check(slots.publishGrants().keys == remote.map { it.device }.toSet())
             val report = JSONObject().put("published", true).put("buffered", pending.size)
             check(exchange(report.toString()).getBoolean("published"))
             val remaining = remote.map { it.device }.toMutableSet()
@@ -849,8 +849,8 @@ class ForwardedRtpEmulatorTest {
                 approved
             }
             val watchers = slots.mapIndexed { i, slot -> slot.watchRoom(this, rooms.sessions[i]) }
-            val encrypted = slots.mapIndexed { i, slot -> slot.publish(keys[i]) }
-            rooms.grants(encrypted, slots)
+            val receipts = slots.map { it.publishGrants() }
+            rooms.grants(receipts, slots)
             val observers = slots.map { Connection() }
             val local = slots.mapIndexed { i, slot ->
                 Description().also { slot.open(factories[i], observers[i], order, it) }

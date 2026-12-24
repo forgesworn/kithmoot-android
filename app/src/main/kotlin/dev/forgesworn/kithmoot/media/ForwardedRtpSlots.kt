@@ -46,7 +46,8 @@ internal class ForwardedRtpSlots(
     private var connection: PeerConnection? = null
     private var preparation: AutoCloseable? = null
     private var preGatherRelay = false
-    private var closed = false
+    @Volatile private var closed = false
+    private var grantsDelivered = false
     private var verified = false
     private var releasedOffer: String? = null
     private var order = emptyList<String>()
@@ -169,7 +170,32 @@ internal class ForwardedRtpSlots(
         }
     }
 
-    fun publish(deviceSecret: ByteArray) = authorised { group.publish(deviceSecret, roomEnds = admission.expiresAt) }
+    /** Do not hand out a batch to an unguarded socket. The local media
+     * slots exist when sealing finishes, before the last relay receipt. */
+    suspend fun publishGrants(): Map<String, String> {
+        try {
+            val room = checkNotNull(watchedRoom)
+            val watching = checkNotNull(watcher)
+            val allocation = bound
+            val started = System.nanoTime()
+            val lifetimeMs = admission.remainingMillis()
+            val expiry = admission.expiresAt
+            val confirmed = room.publishSignedRtpGrants(admission, {
+                !closed && watching.isActive && allocation.remainingMillis() > 0 &&
+                    System.nanoTime() - started in 0L until lifetimeMs * 1_000_000L
+            }) {
+                authorised { group.publish(room.identity.deviceSecretKey, roomEnds = expiry) }
+            }
+            return authorised {
+                check(watching.isActive && allocation === bound)
+                grantsDelivered = true
+                confirmed
+            }
+        } catch (failure: Throwable) {
+            close()
+            throw failure
+        }
+    }
 
     fun receive(event: NostrEvent, deviceSecret: ByteArray, publisher: String) = authorised {
         group.receive(event, deviceSecret, publisher)
@@ -214,7 +240,7 @@ internal class ForwardedRtpSlots(
             }
             val finish: (List<String>, SdpObserver) -> Unit = { ids, local ->
                 authorised {
-                    check(preparation != null && connection === peer && group.ready() && watcher?.isActive == true)
+                    check(preparation != null && connection === peer && grantsDelivered && group.ready() && watcher?.isActive == true)
                     check(System.nanoTime() - started in 0L until 10_000_000_000L)
                     check(peer.localDescription == null && peer.remoteDescription == null && peer.transceivers.isEmpty())
                     preparation?.close()
@@ -230,7 +256,7 @@ internal class ForwardedRtpSlots(
      * attachment of the first track. Do not retain Java transceiver wrappers. */
     fun open(factory: PeerConnectionFactory, observer: PeerConnection.Observer, order: List<String>, local: SdpObserver) =
         authorised { servers ->
-            check(group.ready())
+            check(grantsDelivered && group.ready())
             negotiate(factory, emptyPeer(factory, observer, servers), order, local)
         }
 

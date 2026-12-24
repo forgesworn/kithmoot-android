@@ -192,14 +192,13 @@ internal class RtpProbeRooms(
         inboxes.map { it.receive() }.also { actual -> check(actual.map { it.id } == wraps.map { it.id }) }
     }
 
-    suspend fun grants(events: List<Map<String, NostrEvent>>, slots: List<ForwardedRtpSlots>) = withTimeout(12_000) {
+    suspend fun grants(events: List<Map<String, String>>, slots: List<ForwardedRtpSlots>) = withTimeout(12_000) {
         for ((i, sent) in events.withIndex()) {
-            for ((recipient, event) in sent) {
+            for ((recipient, id) in sent) {
                 val target = identities.indexOfFirst { it.devicePubkey == recipient }
                 check(target >= 0 && target != i)
-                check(links[i].publishConfirmed(event, 4000))
                 val received = inboxes[target].receive()
-                check(received.id == event.id && slots[target].receive(received, keys[target], identities[i].devicePubkey))
+                check(received.id == id && slots[target].receive(received, keys[target], identities[i].devicePubkey))
             }
         }
     }

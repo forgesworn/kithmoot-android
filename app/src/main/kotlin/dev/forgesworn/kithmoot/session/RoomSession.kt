@@ -1800,6 +1800,32 @@ class RoomSession(
             roles
         }
 
+    /** Use the exact signed room socket throughout a grant batch. The
+     * dispatch guard runs under the relay lock, so it must never wait
+     * for the session lock or call into native media. */
+    internal suspend fun publishSignedRtpGrants(owner: SignedRtpCall.Active,
+        available: () -> Boolean, seal: () -> Map<String, NostrEvent>): Map<String, String> {
+        val generation = transport.publicationGeneration()
+        val local = identity.devicePubkey
+        val expected = checkNotNull(signedRtpPresence())
+        check(transport is NodeRoomTransport && owner.nodeId == nodeRoom?.event?.id && trafficAllowed())
+        check(owner.admits(local, expected) && available())
+        val recipients = expected.devices.keys - local
+        val issued = seal()
+        fun current(): Boolean {
+            if (!available() || !publicationAllowed || keeperStartupHeld ||
+                now() >= _credentialExpiry.value || !lock.tryLock()) return false
+            return try { signedRtpPresence() == expected } finally { lock.unlock() }
+        }
+        return publishRtpGrantBatch(recipients, issued, ::current) { event, permit ->
+            check(transport.publicationGeneration() == generation)
+            val limit = checkNotNull(event.tagValue("expiration")?.toLongOrNull())
+            transport.publishConfirmedGuarded(event, generation, { now() < limit && permit() }, 4000)
+        }.also {
+            check(transport.publicationGeneration() == generation && trafficAllowed() && owner.admits(local, expected))
+        }
+    }
+
     /** Only an exclusive, currently admitted sender can own these adverts.
      * Check the roster again under the lock without calling media code there.
      * A retired owner must never clear the next call's tracks. */
