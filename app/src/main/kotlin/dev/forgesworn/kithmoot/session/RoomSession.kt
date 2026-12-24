@@ -250,6 +250,8 @@ data class SessionTiming(
     val callHeardSeconds: Long = CALL_HEARD_SECONDS,
     /** How many chat lines are kept in memory. */
     val chatHistory: Int = 500,
+    /** Advance just the first restatement by up to half an interval. */
+    val heartbeatAdvanceMs: Long = 0,
 )
 
 /** Which singular roles this device holds, and who holds them if not us. */
@@ -1198,8 +1200,12 @@ class RoomSession(
             lock.withStateLock { publicationAllowed = true }
         }
         jobs += scope.launch {
+            val interval = timing.heartbeatIntervalMs
+            val advance = timing.heartbeatAdvanceMs.takeIf { it in 1L..(interval / 2) } ?: 0L
+            var next = interval - advance
             while (true) {
-                delay(timing.heartbeatIntervalMs)
+                delay(next)
+                next = interval
                 // The delay runs on uptime, which stands still in deep sleep;
                 // the credential's expiry does not, so the first tick after a
                 // wake is where an overdue renewal is noticed.

@@ -328,6 +328,7 @@ class ForwardedRtpEmulatorTest {
         val tracks = mapOf(Roles.MIC to id(), Roles.CAMERA to id())
         val operator = config.getString("operator")
         val handshake = JSONObject().put("listening", true).put("continuing", recovery != null)
+            .put("presenceWindowMs", rooms.presenceWindowMs)
         if (recovery != null) handshake.put("nativeMs", rooms.removalTimings())
         check(exchange(handshake.toString()).getBoolean("challenged"))
         val invitation = rooms.next()

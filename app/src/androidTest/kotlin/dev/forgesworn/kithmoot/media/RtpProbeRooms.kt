@@ -32,6 +32,7 @@ internal class RtpProbeRooms(
     private val node: NodeRoomRecord, private val config: JSONObject, private val now: Long,
 ) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val presenceWindowMs = if (config.optBoolean("localPresenceTiming")) 8_000L else 0L
     private val room = deriveRoom(config.getString("invitation").hexToBytes())
     private val call = config.getString("call")
     private val identities = List(if (config.optBoolean("mixed")) 1 else 3) { PrimaryIdentity.create(room.roomId, now + 600, now) }
@@ -128,7 +129,9 @@ internal class RtpProbeRooms(
             // the one live successor verified and decrypted by RoomSession.
             var committed: String? = null
             val session = RoomSession(room, identity, link, scope,
-                timing = SessionTiming(announceJitterMs = 0), nodeRoom = node, authority = node.authority, ends = node.endsAt,
+                timing = SessionTiming(announceJitterMs = 0,
+                    heartbeatAdvanceMs = kotlin.random.Random.nextLong(presenceWindowMs + 1)),
+                nodeRoom = node, authority = node.authority, ends = node.endsAt,
                 requireFleetwing = true, epochSettleMs = 0,
                 epochGate = if (!config.optBoolean("remain")) null else { event, notice ->
                     check(committed == null && notice.epoch == 1 && !notice.closed && !notice.catchUp)
