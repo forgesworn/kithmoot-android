@@ -101,7 +101,8 @@ internal fun inspectForwardedPair(stats: List<CallRouteStat>): Pair<ForwardedPai
     if (local.members["candidateType"] != "relay") return ForwardedPairStatus.UNVERIFIED_LOCAL to null
     val remote = candidate("remote") ?: return ForwardedPairStatus.MISSING_REMOTE to null
     if (remote.members["candidateType"] != "relay") return ForwardedPairStatus.UNVERIFIED_REMOTE to null
-    return ForwardedPairStatus.CONFIRMED to SelectedLocal("relay", local.members["usernameFragment"] as? String)
+    val protocol = (local.members["relayProtocol"] as? String)?.lowercase()?.takeIf { it == "udp" || it == "tcp" || it == "tls" }
+    return ForwardedPairStatus.CONFIRMED to SelectedLocal("relay", local.members["usernameFragment"] as? String, protocol)
 }
 
 /** Capture is owned separately by the local media controller. */

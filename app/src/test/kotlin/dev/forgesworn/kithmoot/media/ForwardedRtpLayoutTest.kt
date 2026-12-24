@@ -159,6 +159,11 @@ class ForwardedRtpLayoutTest {
         assertEquals(ForwardedPairStatus.UNVERIFIED_LOCAL, inspectForwardedPair(
             stats - local + local.copy(members = mapOf("candidateType" to "host"))).first)
         assertEquals("new", forwardedRelayPair(stats)?.ufrag)
+        assertNull(forwardedRelayPair(stats)?.relayProtocol)
+        fun observed(protocol: String) = forwardedRelayPair(stats - local +
+            local.copy(members = local.members + ("relayProtocol" to protocol)))?.relayProtocol
+        assertEquals("tcp", observed("TCP"))
+        assertNull(observed("other"))
         assertEquals("new", forwardedRelayPair(stats.drop(1))?.ufrag)
         for (bad in listOf(stats - local, stats - remote, stats - pair, stats + transport, stats + local,
             stats + pair.copy(id = "b"), stats - remote + remote.copy(members = mapOf("candidateType" to "host")),

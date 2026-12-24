@@ -361,7 +361,10 @@ class ForwardedRtpEmulatorTest {
         // The two desktop clients decide which remote sounds to play.
         rooms.sessions.single().claimTogether(setOf(Roles.MIC, Roles.MONITOR))
         val approval = recovery?.accept(decision) ?: calls.open(plan, decision.permit, operator)
-        val lease = NodeCallLease(node, me, { true })
+        val tcp = config.optBoolean("nativeTcp")
+        if (tcp) check(config.optBoolean("paired"))
+        val required = if (tcp) node.turnUrls.single { it.startsWith("turn:") && it.endsWith("?transport=tcp") } else null
+        val lease = NodeCallLease(node, me, { true }, requiredTurnUrl = required)
         if (config.optBoolean("paired")) {
             lease.install(requireNotNull(rooms.pairedLogin))
         } else {
@@ -416,8 +419,9 @@ class ForwardedRtpEmulatorTest {
             val received = SystemClock.elapsedRealtime()
             val observer = Description()
             slots.answer(reply.getJSONObject("answer").getString("sdp"), reply.getString("proof"), observer)
-            withTimeout(18_000) { observer.done.await(); connection.connected.await(); slots.verifyRoute() }
-            val verification = JSONObject().put("verified", true).put("answerMs", received - sent)
+            val protocol = withTimeout(18_000) { observer.done.await(); connection.connected.await(); slots.verifyRoute() }
+            if (tcp) check(protocol == "tcp") { "Unconfirmed native TURN/TCP" }
+            val verification = JSONObject().put("verified", true).put("relayProtocol", protocol).put("answerMs", received - sent)
                 .put("verifyMs", SystemClock.elapsedRealtime() - received)
             check(exchange(verification.toString()).getBoolean("confirmed"))
             val cameras = remote.map { it.tracks.getValue(Roles.CAMERA) }

@@ -319,11 +319,11 @@ internal class ForwardedRtpSlots(
     /** Call after setRemoteDescription succeeds and the peer connects.
      * A proof never authorises capture or playout by itself. No raw peer
      * or receiver wrapper escapes the signed generation. */
-    suspend fun verifyRoute() {
+    suspend fun verifyRoute(): String? {
         try {
             val peer = authorised { connected().also { check(media == null && rotating == null) } }
             val selected = withTimeout(2_500L) { selectedForwardedCandidate(peer) }
-            authorised {
+            return authorised {
                 check(connected() === peer && media == null && rotating == null)
                 check(selected != null && selected.type == "relay")
                 check(selected.ufrag == null || selected.ufrag == localUfrag(peer.localDescription?.description))
@@ -331,6 +331,7 @@ internal class ForwardedRtpSlots(
                     val slot = active.getValue(id)
                     check(slot.send && FleetwingNative.allowPublication(slot.handle, enabled))
                 }
+                selected.relayProtocol
             }
         } catch (failure: Throwable) {
             close()

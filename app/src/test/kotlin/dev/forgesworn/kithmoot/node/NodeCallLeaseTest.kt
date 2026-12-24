@@ -40,6 +40,65 @@ class NodeCallLeaseTest {
         assertEquals("NodeTurnLogin(redacted)", secondLogin.toString())
     }
 
+    @Test fun `a private TCP selection survives renewal and network change without fallback`() {
+        val tcp = node.turnUrls.single { it.startsWith("turn:") && it.endsWith("?transport=tcp") }
+        val lease = NodeCallLease(node, device.pubkey, { true }, { now }, { 0 }, requiredTurnUrl = tcp)
+        lease.install(login(now + 120))
+        val original = lease.allocation()
+        assertEquals(listOf(tcp), original.servers.single().urls)
+        assertFalse(lease.advanceRoute(tcp))
+        assertFalse(lease.advanceRoute(node.turnUrls.first()))
+        lease.accessUnavailable()
+        lease.resetRoutes()
+        lease.install(login())
+        assertEquals(listOf(tcp), lease.servers().single().urls)
+        assertEquals(120000L, original.remainingMillis())
+        assertEquals(300000L, lease.remainingMillis())
+        lease.assertConfiguration(node, device.pubkey, lease.servers(), true)
+    }
+
+    @Test fun `a route selection cannot broaden the signed list or conceal an invalid login`() {
+        val outside = "turn:other.example:3478?transport=tcp"
+        for (url in listOf(outside, node.iceUrls.single(), "")) {
+            assertFailsWith<IllegalArgumentException> {
+                NodeCallLease(node, device.pubkey, { true }, { now }, { 0 }, requiredTurnUrl = url)
+            }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            NodeCallLease(node.copy(turnUrls = listOf(outside)), device.pubkey, { true }, { now }, { 0 }, requiredTurnUrl = outside)
+        }
+        val selected = node.turnUrls.last()
+        val lease = NodeCallLease(node, device.pubkey, { true }, { now }, { 0 }, requiredTurnUrl = selected)
+        assertFailsWith<IllegalArgumentException> { lease.install(login(urls = listOf(selected, outside))) }
+        assertFailsWith<IllegalArgumentException> { lease.install(login(urls = listOf(selected, selected))) }
+        assertFalse(lease.permitted())
+        assertFailsWith<IllegalArgumentException> { lease.install(login(urls = node.turnUrls.dropLast(1))) }
+        assertFailsWith<IllegalStateException> { lease.servers() }
+    }
+
+    @Test fun `withdrawal of the selected route ends the lease and cached allocations`() {
+        val selected = node.turnUrls.last()
+        val lease = NodeCallLease(node, device.pubkey, { true }, { now }, { 0 }, requiredTurnUrl = selected)
+        lease.install(login(now + 120))
+        val original = lease.allocation()
+        assertFailsWith<IllegalArgumentException> { lease.install(login(urls = node.turnUrls.dropLast(1))) }
+        assertFalse(lease.permitted())
+        assertEquals(0L, original.remainingMillis())
+        assertEquals(0L, lease.remainingMillis())
+        lease.resetRoutes()
+        assertFailsWith<IllegalStateException> { lease.install(login()) }
+    }
+
+    @Test fun `a caller cannot change approved routes after installation`() {
+        val urls = node.turnUrls.toMutableList()
+        val lease = NodeCallLease(node, device.pubkey, { true }, { now }, { 0 })
+        lease.install(login(urls = urls))
+        urls.clear()
+        urls.add("turn:other.example:3478?transport=udp")
+        lease.resetRoutes()
+        assertEquals(listOf(node.turnUrls.first()), lease.servers().single().urls)
+    }
+
     @Test fun `a node peer gathers one UDP route instead of reserving all four TURN routes`() {
         val lease = NodeCallLease(node, device.pubkey, { true }, { now }, { 0 })
         lease.install(login())
