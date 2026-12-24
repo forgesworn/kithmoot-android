@@ -50,7 +50,7 @@ class FilesCaptureTest {
     @get:Rule val ui = createEmptyComposeRule()
 
     private val me = "03".repeat(32)
-    private val yaki = "https://blossom.yakihonne.com"
+    private val ditto = "https://blossom.ditto.pub"
     private val notify = RoomNotifyActions({ RoomNotifyMode.DEFAULT }, { _, _ -> }, { _, _ -> }, {})
     private fun here(who: String, name: String) = ParticipantTile(who, false, 1, emptyList(), null, false, name = name)
     private val room = RoomState(roomId = "3c".repeat(32), selfParticipant = me, name = "Town hall", relaysUp = 3, relaysTotal = 3,
@@ -80,7 +80,7 @@ class FilesCaptureTest {
         val out = File(context.getExternalFilesDir(null), "files-shots").apply { mkdirs() }
         val font = "%.1f".format(context.resources.configuration.fontScale)
         val picked = Uri.parse("content://example/cat.png")
-        val notDecided = FileChoice(FileDestination.Default(yaki, 209_715_200L))
+        val notDecided = FileChoice(FileDestination.Default(ditto, 268_435_456L))
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             var theme = "light"
             fun show(content: @Composable () -> Unit) = scenario.onActivity { activity -> activity.setContent {
@@ -97,17 +97,17 @@ class FilesCaptureTest {
             }
 
             // The first image picked on this device: the notice names the server, and its button uploads.
-            show { Room(ComposerFiles(choice = notDecided, notice = FileNotice(yaki, picked))) }
-            ui.onNodeWithText("Upload to blossom.yakihonne.com").assertExists()
+            show { Room(ComposerFiles(choice = notDecided, notice = FileNotice(ditto, picked))) }
+            ui.onNodeWithText("Upload to blossom.ditto.pub").assertExists()
             shoot("notice-image")
 
-            // A device whose choice named ForgeSworn's storage: said first, in the same notice.
-            show { Room(ComposerFiles(choice = notDecided.copy(retired = true), notice = FileNotice(yaki, picked))) }
-            ui.onNodeWithText("KithMoot no longer sends files to ForgeSworn’s storage.").assertExists()
+            // A device whose server no longer takes these files: the reason is said first, in the same notice.
+            show { Room(ComposerFiles(choice = notDecided.copy(retired = "blossom.yakihonne.com no longer takes KithMoot’s encrypted files."), notice = FileNotice(ditto, picked))) }
+            ui.onNodeWithText("blossom.yakihonne.com no longer takes KithMoot’s encrypted files.").assertExists()
             shoot("notice-retired")
 
             // A long paste going as a document: the button sends.
-            show { Room(ComposerFiles(choice = notDecided, notice = FileNotice(yaki, null))) }
+            show { Room(ComposerFiles(choice = notDecided, notice = FileNotice(ditto, null))) }
             ui.onNodeWithText("Send").assertExists()
             shoot("notice-paste")
 
@@ -125,12 +125,15 @@ class FilesCaptureTest {
             show { Settings(notDecided, SettingsPage.PRIVACY) }
             ui.waitUntil(10_000) { ui.onAllNodesWithText("DEVICE PRIVACY").fetchSemanticsNodes().size == 1 }
             ui.onNodeWithText("Show settings and privacy details").performScrollTo().performClick()
-            ui.onNodeWithText("A public server · blossom.yakihonne.com").assertExists()
+            ui.onNodeWithText("A public server · blossom.ditto.pub").assertExists()
             shoot("settings-privacy")
 
-            // Where files go: a public server, my own server, and Nowhere.
-            show { Settings(FileChoice(FileDestination.Server(yaki, FileServerVia.DEFAULT)), SettingsPage.FILES) }
+            // Where files go: the public servers, my own server, and Nowhere.
+            show { Settings(FileChoice(FileDestination.Server(ditto, FileServerVia.DEFAULT)), SettingsPage.FILES) }
+            for (name in listOf("Ditto (default)", "data.haus", "Nostria")) ui.onNodeWithText(name).assertExists()
             shoot("settings-public")
+            show { Settings(FileChoice(FileDestination.Server("https://blossom.data.haus", FileServerVia.TYPED)), SettingsPage.FILES) }
+            shoot("settings-other-public")
             show { Settings(FileChoice(FileDestination.Server("https://files.example", FileServerVia.TYPED), ownServer = "https://files.example"), SettingsPage.FILES) }
             ui.onNodeWithText("Use this server").assertExists()
             shoot("settings-own")
@@ -138,11 +141,11 @@ class FilesCaptureTest {
             shoot("settings-nowhere")
 
             // Room info › Privacy and connection.
-            show { Room(ComposerFiles(choice = notDecided), filesLine = "Files you send in this room go to blossom.yakihonne.com.") }
+            show { Room(ComposerFiles(choice = notDecided), filesLine = "Files you send in this room go to blossom.ditto.pub.") }
             ui.onNodeWithTag(ROOM_TITLE_TAG).performClick()
             ui.onNodeWithText("Privacy and connection").tap()
             ui.onNodeWithText("Show settings and privacy details").performScrollTo().performClick()
-            ui.onNodeWithText("Files you send in this room go to blossom.yakihonne.com.").assertExists()
+            ui.onNodeWithText("Files you send in this room go to blossom.ditto.pub.").assertExists()
             shoot("room-info")
         }
     }

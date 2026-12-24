@@ -23,7 +23,7 @@ class MediaStorageChoiceTest {
         assertFalse(isForgeSwornHost("https://evil.example/kithmoot.forgesworn.dev"))
         assertFalse(isForgeSwornHost("https://kithmoot.forgesworn.dev@evil.example"))
         assertTrue(isForgeSwornHost("https://evil.example@kithmoot.forgesworn.dev"), "the host after the @ is where the connection goes")
-        assertFalse(isForgeSwornHost("https://blossom.yakihonne.com"))
+        assertFalse(isForgeSwornHost("https://blossom.ditto.pub"))
     }
 
     @Test fun `anything that does not parse is not a ForgeSworn host`() {
@@ -43,11 +43,16 @@ class MediaStorageChoiceTest {
             assertTrue(server.maxBytes > 0)
             assertTrue(server.checked.matches(Regex("""\d{4}-\d{2}-\d{2}""")), server.checked)
         }
-        assertEquals(listOf("https://blossom.yakihonne.com"), PUBLIC_FILE_SERVERS.map { it.origin })
+        // The web's list, in the web's order (its app/src/public-file-servers.ts).
+        assertEquals(listOf("https://blossom.ditto.pub", "https://blossom.data.haus", "https://mibo.nostria.app"), PUBLIC_FILE_SERVERS.map { it.origin })
+        assertTrue(PUBLIC_FILE_SERVERS.none { it.origin in RETIRED_PUBLIC_FILE_SERVERS })
     }
 
     @Test fun `a public server reads as its host, its operator and its largest file`() {
-        assertEquals("blossom.yakihonne.com, run by Yakihonne LLC, files up to 200 MB", PUBLIC_FILE_SERVERS.single().label())
+        assertEquals(listOf(
+            "A public server at blossom.ditto.pub, run by Soapbox. Files up to 256 MB.",
+            "A public server at blossom.data.haus, run by psic4t. Files up to 256 MB.",
+            "A public server at mibo.nostria.app, run by Nostria. Files up to 19 MB."), PUBLIC_FILE_SERVERS.map { it.detail() })
     }
 
     @Test fun `new consents are written as version 2`() {
@@ -61,7 +66,7 @@ class MediaStorageChoiceTest {
         assertNull(rememberedMediaStorage("https://kithmoot.forgesworn.dev.", 1))
         assertNull(rememberedMediaStorage("https://files.kithmoot.app", 1))
         assertEquals("https://files.example", rememberedMediaStorage("https://files.example", 1))
-        assertEquals("https://blossom.yakihonne.com", rememberedMediaStorage("https://blossom.yakihonne.com", 1))
+        assertEquals("https://blossom.ditto.pub", rememberedMediaStorage("https://blossom.ditto.pub", 1))
     }
 
     @Test fun `no consent to a ForgeSworn server is honoured, whichever version wrote it`() {
@@ -74,7 +79,9 @@ class MediaStorageChoiceTest {
         for (origin in listOf("https://kithmoot.forgesworn.dev", "https://shelter.forgesworn.dev/", "https://files.kithmoot.app")) {
             assertEquals(FORGESWORN_STORAGE_CLOSED, assertFailsWith<IllegalArgumentException> { chosenMediaStorage(origin) }.message)
         }
-        assertEquals("https://blossom.yakihonne.com", chosenMediaStorage("https://blossom.yakihonne.com/"))
+        assertEquals("https://blossom.ditto.pub", chosenMediaStorage("https://blossom.ditto.pub/"))
+        assertEquals("blossom.yakihonne.com no longer takes KithMoot’s encrypted files.",
+            assertFailsWith<ClosedFileServerException> { chosenMediaStorage("https://blossom.yakihonne.com/") }.message)
         assertEquals("KithMoot no longer sends files to ForgeSworn’s storage.", FORGESWORN_STORAGE_CLOSED)
     }
 
@@ -93,31 +100,42 @@ class MediaStorageChoiceTest {
     @Test fun `a consent to a ForgeSworn server is retired once, whichever version wrote it, and nothing else is touched`() {
         for (version in listOf(1, 2)) {
             val prefs = FakePreferences("origin" to "https://kithmoot.forgesworn.dev", "disclosure" to version, "other" to "kept")
-            assertTrue(retireForgeSwornStorage(prefs))
+            assertEquals(FORGESWORN_STORAGE_CLOSED, retireClosedFileServer(prefs))
             assertNull(prefs.getString("origin", null))
             assertEquals(0, prefs.getInt("disclosure", 0))
             assertEquals("kept", prefs.getString("other", null))
-            assertFalse(retireForgeSwornStorage(prefs), "the second call has nothing left to retire")
+            assertNull(retireClosedFileServer(prefs), "the second call has nothing left to retire")
         }
     }
 
     @Test fun `a choice of another server is left alone, and an unagreed ForgeSworn one goes quietly`() {
         val other = FakePreferences("origin" to "https://files.example", "disclosure" to 1)
-        assertFalse(retireForgeSwornStorage(other))
+        assertNull(retireClosedFileServer(other))
         assertEquals("https://files.example", other.getString("origin", null))
         assertEquals(1, other.getInt("disclosure", 0))
 
         val unaccepted = FakePreferences("origin" to "https://kithmoot.forgesworn.dev", "disclosure" to 0)
-        assertFalse(retireForgeSwornStorage(unaccepted), "nothing had been agreed, so nothing to say")
+        assertNull(retireClosedFileServer(unaccepted), "nothing had been agreed, so nothing to say")
         assertNull(unaccepted.getString("origin", null))
 
-        assertFalse(retireForgeSwornStorage(FakePreferences()))
-        assertFalse(retireForgeSwornStorage(FakePreferences("disclosure" to 1)))
+        assertNull(retireClosedFileServer(FakePreferences()))
+        assertNull(retireClosedFileServer(FakePreferences("disclosure" to 1)))
+    }
+
+    @Test fun `an agreed choice of a public server that now refuses our files is retired with the reason`() {
+        for (via in listOf("default", "typed")) {
+            val prefs = FakePreferences("mode" to "shared", "disclosure" to 3, "origin" to "https://blossom.yakihonne.com", "via" to via, "other" to "kept")
+            assertNull(storedFileServer(prefs))
+            assertEquals("blossom.yakihonne.com no longer takes KithMoot’s encrypted files.", retireClosedFileServer(prefs))
+            assertEquals(mapOf<String, Any?>("other" to "kept"), prefs.stored.toMap())
+            assertNull(retireClosedFileServer(prefs))
+            assertEquals(FileDestination.Default(PUBLIC_FILE_SERVERS.first().origin, PUBLIC_FILE_SERVERS.first().maxBytes), resolveFileDestination(prefs))
+        }
     }
 
     @Test fun `a retired pair is not honoured on the next read either`() {
         val prefs = FakePreferences("origin" to "https://kithmoot.forgesworn.dev", "disclosure" to 1)
-        retireForgeSwornStorage(prefs)
+        retireClosedFileServer(prefs)
         assertNull(rememberedMediaStorage(prefs.getString("origin", null), prefs.getInt("disclosure", 0)))
     }
 }

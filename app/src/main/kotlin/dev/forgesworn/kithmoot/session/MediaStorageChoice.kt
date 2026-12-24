@@ -35,23 +35,39 @@ fun isForgeSwornHost(origin: String): Boolean {
  * A public Blossom server run by someone else, offered as a convenience.
  * Listing one is not consent to use it.
  */
-data class PublicFileServer(val origin: String, val operator: String, val maxBytes: Long, val checked: String)
+data class PublicFileServer(val origin: String, val name: String, val operator: String, val maxBytes: Long, val checked: String)
 
 /**
- * Public file servers run by other people. This is a short list on purpose.
+ * Public file servers run by other people, the default first. This is a short
+ * list on purpose, and the same one as the web's `public-file-servers.ts`,
+ * which a daily job in that repository checks.
  *
- * An entry qualifies when we can name its operator and find published terms,
- * and a real round trip passed on the `checked` date: upload of an
- * `application/vnd.forgesworn.encrypted` envelope, fetch by hash, and a BUD-02
- * delete. Never a ForgeSworn host (the tests check).
+ * An entry qualifies when we can name its operator and find published rules
+ * or a contact, and a real round trip passed on the `checked` date: upload of
+ * an `application/vnd.forgesworn.encrypted` envelope, fetch by hash, and a
+ * BUD-02 delete. Never a ForgeSworn host (the tests check).
+ *
+ * Ditto and data.haus take more than KithMoot sends, so their size is
+ * KithMoot's own limit. Nostria's 20 MiB is for the encrypted file, which
+ * holds the name and type (up to 4,100 bytes) as well and is padded to the
+ * next whole MiB, so the most that fits is 19 MiB less those bytes.
  */
 val PUBLIC_FILE_SERVERS: List<PublicFileServer> = listOf(
-    PublicFileServer("https://blossom.yakihonne.com", "Yakihonne LLC", 209_715_200L, "2026-10-20"),
+    PublicFileServer("https://blossom.ditto.pub", "Ditto", "Soapbox", 268_435_456L, "2026-12-24"),
+    PublicFileServer("https://blossom.data.haus", "data.haus", "psic4t", 268_435_456L, "2026-12-24"),
+    PublicFileServer("https://mibo.nostria.app", "Nostria", "Nostria", 19_922_944L - 4_100L, "2026-12-24"),
 )
 
-/** The line a person reads on the button: host, operator and the largest file. */
-fun PublicFileServer.label(): String =
-    "${URI(origin).host}, run by $operator, files up to ${maxBytes / 1_048_576L} MB"
+/**
+ * Servers KithMoot once listed that now refuse its encrypted files. A choice
+ * naming one can only fail, so it is not a destination and is asked again.
+ * Files already there still open, and can still be deleted.
+ */
+val RETIRED_PUBLIC_FILE_SERVERS: List<String> = listOf("https://blossom.yakihonne.com")
+
+/** What Settings says under a public server's name: where it is, who runs it and the largest file. */
+fun PublicFileServer.detail(): String =
+    "A public server at ${URI(origin).host}, run by $operator. Files up to ${formatLimit(maxBytes)}."
 
 private const val ORIGIN_KEY = "origin"
 private const val DISCLOSURE_KEY = "disclosure"
@@ -59,20 +75,32 @@ private const val DISCLOSURE_KEY = "disclosure"
 /** Said once to a device whose choice named a ForgeSworn host, and to anyone who types one (the web's `FORGESWORN_STORAGE_CLOSED`). */
 const val FORGESWORN_STORAGE_CLOSED: String = "KithMoot no longer sends files to ForgeSworn’s storage."
 
-/**
- * A stored choice naming a ForgeSworn host, whichever version wrote it, is
- * removed: KithMoot no longer sends files there. True when it had been agreed
- * to, so the caller says why, once. Files already stored there are not
- * touched, and nothing else in the preferences is.
- */
-fun retireForgeSwornStorage(prefs: SharedPreferences): Boolean {
-    val disclosure = runCatching { prefs.getInt(DISCLOSURE_KEY, 0) }.getOrDefault(0)
-    val origin = runCatching { prefs.getString(ORIGIN_KEY, null) }.getOrNull()
-    if (origin == null || !isForgeSwornHost(origin)) return false
-    prefs.edit().remove(ORIGIN_KEY).remove(DISCLOSURE_KEY).remove("mode").remove("via").apply()
-    return disclosure == SUGGESTED_MEDIA_STORAGE_DISCLOSURE || disclosure == MEDIA_STORAGE_DISCLOSURE || disclosure == FILE_CONSENT_VERSION
+/** A server that will not take KithMoot's files, whoever asks. */
+class ClosedFileServerException(message: String) : IllegalArgumentException(message)
+
+/** Why files can't go to a server, or null when nothing rules it out. */
+fun closedFileServerReason(origin: String): String? = when {
+    isForgeSwornHost(origin) -> FORGESWORN_STORAGE_CLOSED
+    origin in RETIRED_PUBLIC_FILE_SERVERS -> "${URI(origin).host} no longer takes KithMoot’s encrypted files."
+    else -> null
 }
 
-/** A server a person chose to send files to: a valid HTTPS origin, never a ForgeSworn host. */
+/**
+ * A stored choice naming a server that no longer takes KithMoot's files,
+ * whichever version wrote it, is removed: a ForgeSworn host, or a public
+ * server that was listed once and now refuses them. Returns why when it had
+ * been agreed to, so the caller says it once. Files already stored there are
+ * not touched, and nothing else in the preferences is.
+ */
+fun retireClosedFileServer(prefs: SharedPreferences): String? {
+    val disclosure = runCatching { prefs.getInt(DISCLOSURE_KEY, 0) }.getOrDefault(0)
+    val origin = runCatching { prefs.getString(ORIGIN_KEY, null) }.getOrNull()
+    val reason = origin?.let(::closedFileServerReason) ?: return null
+    prefs.edit().remove(ORIGIN_KEY).remove(DISCLOSURE_KEY).remove("mode").remove("via").apply()
+    val agreed = disclosure == SUGGESTED_MEDIA_STORAGE_DISCLOSURE || disclosure == MEDIA_STORAGE_DISCLOSURE || disclosure == FILE_CONSENT_VERSION
+    return reason.takeIf { agreed }
+}
+
+/** A server a person chose to send files to: a valid HTTPS origin, never one that no longer takes KithMoot's files. */
 fun chosenMediaStorage(value: String): String =
-    mediaStorageOrigin(value).also { require(!isForgeSwornHost(it)) { FORGESWORN_STORAGE_CLOSED } }
+    mediaStorageOrigin(value).also { origin -> closedFileServerReason(origin)?.let { throw ClosedFileServerException(it) } }

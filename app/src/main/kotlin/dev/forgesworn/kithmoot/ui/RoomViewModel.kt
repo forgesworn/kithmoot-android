@@ -1674,7 +1674,7 @@ class RoomViewModel @JvmOverloads constructor(
                 sendDeliveryReceipts = preferences.getBoolean(SEND_DELIVERY_RECEIPTS, true),
                 // A stored choice of ForgeSworn's storage is removed once, here, and the notice says why.
                 files = application.getSharedPreferences(MEDIA_STORAGE_PREFERENCES, android.content.Context.MODE_PRIVATE)
-                    .let { files -> fileChoiceOf(files, retired = dev.forgesworn.kithmoot.session.retireForgeSwornStorage(files)) },
+                    .let { files -> fileChoiceOf(files, retired = dev.forgesworn.kithmoot.session.retireClosedFileServer(files)) },
             )
         },
     )
@@ -12513,7 +12513,7 @@ class RoomViewModel @JvmOverloads constructor(
     private val filePreferences: android.content.SharedPreferences
         get() = getApplication<Application>().getSharedPreferences(MEDIA_STORAGE_PREFERENCES, android.content.Context.MODE_PRIVATE)
 
-    private fun refreshFiles(retired: Boolean = _start.value.files.retired) {
+    private fun refreshFiles(retired: String? = _start.value.files.retired) {
         _start.update { it.copy(files = fileChoiceOf(filePreferences, retired)) }
     }
 
@@ -12528,17 +12528,20 @@ class RoomViewModel @JvmOverloads constructor(
         val origin = try { dev.forgesworn.kithmoot.session.acceptDefaultFileServer(filePreferences, notice.origin) }
             catch (error: Exception) { return note(error.message ?: "Choose another server.") }
         _room.update { it.copy(fileNotice = null) }
-        refreshFiles(retired = false)
+        refreshFiles(retired = null)
         notice.file?.let { uploadChatFile(it, origin) }
     }
 
     fun dismissFileNotice() = _room.update { it.copy(fileNotice = null) }
     fun dismissFilesOff() = _room.update { it.copy(filesOff = null) }
 
-    /** Settings › Privacy › Where files go › A public server. */
-    fun choosePublicFileServer() {
-        val first = dev.forgesworn.kithmoot.session.PUBLIC_FILE_SERVERS.firstOrNull() ?: return
-        dev.forgesworn.kithmoot.session.chooseFileServer(filePreferences, first.origin, dev.forgesworn.kithmoot.session.FileServerVia.DEFAULT)
+    /**
+     * Settings › Privacy › Where files go › one of the public servers. The
+     * default is kept as the default, so a later change of default asks again;
+     * any other was picked by name and stays picked.
+     */
+    fun choosePublicFileServer(origin: String) {
+        dev.forgesworn.kithmoot.session.choosePublicFileServer(filePreferences, origin)
         afterFileChoice()
     }
 
@@ -12548,7 +12551,7 @@ class RoomViewModel @JvmOverloads constructor(
         afterFileChoice()
         null
     } catch (error: Exception) {
-        if (error.message == dev.forgesworn.kithmoot.session.FORGESWORN_STORAGE_CLOSED) "${dev.forgesworn.kithmoot.session.FORGESWORN_STORAGE_CLOSED} Choose another server."
+        if (error is dev.forgesworn.kithmoot.session.ClosedFileServerException) "${error.message} Choose another server."
         else "Type an address that starts with https://."
     }
 
@@ -12560,7 +12563,7 @@ class RoomViewModel @JvmOverloads constructor(
 
     /** A choice made from the notice (Choose another server) is the person acting: a held file goes where they chose, or says why it can't. */
     private fun afterFileChoice() {
-        refreshFiles(retired = false)
+        refreshFiles(retired = null)
         val held = _room.value.fileNotice?.file
         _room.update { it.copy(fileNotice = null, filesOff = null) }
         held?.let { pickChatAttachment(it) }
@@ -13415,7 +13418,7 @@ class RoomViewModel @JvmOverloads constructor(
             if (destination is dev.forgesworn.kithmoot.session.FileDestination.Default && destination.origin == consent.origin) {
                 val accepted = runCatching { dev.forgesworn.kithmoot.session.acceptDefaultFileServer(filePreferences, consent.origin) }.isSuccess
                 if (!accepted) { consent.decision.complete(false); return }
-                refreshFiles(retired = false)
+                refreshFiles(retired = null)
             }
         }
         consent.decision.complete(agreed)
@@ -14050,7 +14053,7 @@ class RoomViewModel @JvmOverloads constructor(
         // A public server's own limit applies as well as the 256 MiB ceiling: the smaller of the two decides.
         val limit = dev.forgesworn.kithmoot.session.publicFileServer(origin)?.maxBytes
         val sealLimit = minOf(limit ?: dev.forgesworn.kithmoot.session.MAX_ATTACHMENT_SOURCE_BYTES, dev.forgesworn.kithmoot.session.MAX_ATTACHMENT_SOURCE_BYTES)
-        val own = dev.forgesworn.kithmoot.session.storedFileServer(filePreferences)?.let { it.origin == origin && it.via == dev.forgesworn.kithmoot.session.FileServerVia.TYPED } == true
+        val own = dev.forgesworn.kithmoot.session.isOwnFileServer(filePreferences, origin)
         _room.update { it.copy(mediaBusy = true, fileUploadRunning = true, chatSendError = null) }
         chatFileJob = scope.launch(Dispatchers.IO) {
             val ledger = dev.forgesworn.kithmoot.storage.MediaUploadLedger(getApplication())

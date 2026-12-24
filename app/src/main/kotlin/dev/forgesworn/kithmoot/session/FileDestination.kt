@@ -49,8 +49,8 @@ fun storedFileServer(prefs: SharedPreferences): StoredFileServer? = runCatching 
     val disclosure = prefs.getInt(DISCLOSURE_KEY, 0)
     val mode = prefs.getString(MODE_KEY, null)
     val valid = runCatching { mediaStorageOrigin(origin) }.getOrNull() ?: return@runCatching null
-    // KithMoot no longer sends files to ForgeSworn's storage, so a choice naming it is never a destination.
-    if (isForgeSwornHost(valid)) return@runCatching null
+    // A choice naming a server that no longer takes KithMoot's files is never a destination.
+    if (closedFileServerReason(valid) != null) return@runCatching null
     when (disclosure) {
         SUGGESTED_MEDIA_STORAGE_DISCLOSURE, MEDIA_STORAGE_DISCLOSURE ->
             if (mode == null || mode == "shared") StoredFileServer(valid, FileServerVia.TYPED) else null
@@ -101,13 +101,13 @@ fun destinationLimit(destination: FileDestination): Long? = when (destination) {
 /** "200 MB", for a server's limit. */
 fun formatLimit(bytes: Long): String {
     val mb = bytes / 1_048_576.0
-    return if (mb == Math.floor(mb)) "${mb.toLong()} MB" else "${"%.1f".format(java.util.Locale.ROOT, mb)} MB"
+    return "${"%.1f".format(java.util.Locale.ROOT, mb).removeSuffix(".0")} MB"
 }
 
-/** The host a person reads, for example blossom.yakihonne.com. */
+/** The host a person reads, for example blossom.ditto.pub. */
 fun fileHost(origin: String): String = runCatching { URI(origin).host }.getOrNull() ?: origin
 
-/** "Yakihonne LLC" in running text is "Yakihonne". */
+/** "Example LLC" in running text is "Example". */
 fun plainOperator(operator: String): String = operator.replace(Regex(",?\\s+(?:LLC|Ltd\\.?|Inc\\.?)$", RegexOption.IGNORE_CASE), "")
 
 /** The person pressed the notice's button: this device now uses the default, while it stays the default. */
@@ -117,6 +117,16 @@ fun acceptDefaultFileServer(prefs: SharedPreferences, origin: String): String {
         .putString(ORIGIN_KEY, server).putString(VIA_KEY, FileServerVia.DEFAULT.stored).apply()
     return server
 }
+
+/** One of the listed public servers, by its origin. The default is stored as the default; any other as picked by name. */
+fun choosePublicFileServer(prefs: SharedPreferences, origin: String, servers: List<PublicFileServer> = PUBLIC_FILE_SERVERS) {
+    require(servers.any { it.origin == origin }) { "That server is not on the list." }
+    chooseFileServer(prefs, origin, if (origin == servers.first().origin) FileServerVia.DEFAULT else FileServerVia.TYPED)
+}
+
+/** Whether [origin] is the person's own server: typed, and not one of the public ones. */
+fun isOwnFileServer(prefs: SharedPreferences, origin: String): Boolean =
+    publicFileServer(origin) == null && storedFileServer(prefs)?.let { it.origin == origin && it.via == FileServerVia.TYPED } == true
 
 /** Choosing a server in Settings: the public one, or one the person typed. Never a ForgeSworn host. */
 fun chooseFileServer(prefs: SharedPreferences, value: String, via: FileServerVia = FileServerVia.TYPED): String {
@@ -164,7 +174,7 @@ fun formatFileSize(bytes: Long): String = when {
  * The words for an upload that did not go through (the web's
  * `describeUploadFailure`), from the error the upload threw, or null to keep
  * the error's own. Never suggests a retry on a different server by itself.
- * [own] is a server the person typed, not the public default.
+ * [own] is a server the person typed, not a public one.
  */
 fun describeUploadFailure(error: Throwable, host: String, name: String, sizeText: String, limit: String?, own: Boolean): String? {
     val status = Regex("\\((\\d{3})\\)").find(error.message.orEmpty())?.groupValues?.get(1)?.toIntOrNull()

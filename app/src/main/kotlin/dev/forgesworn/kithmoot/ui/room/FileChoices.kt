@@ -26,7 +26,8 @@ import dev.forgesworn.kithmoot.ui.FileNotice
 
 /** Settings › Privacy › Where files go, and the same choices from a room: what each option does. */
 class FileChoiceActions(
-    val onPublic: () -> Unit = {},
+    /** One of the public servers, by its origin. */
+    val onPublic: (String) -> Unit = {},
     /** Null when the server is saved, else what to say. */
     val onOwn: (String) -> String? = { null },
     val onNowhere: () -> Unit = {},
@@ -64,38 +65,35 @@ const val WHERE_FILES_GO_NOTE = "Hidden location, author and device tags are rem
 const val OWN_SERVER_DISCLOSURE = "People who open your files connect to your server. It sees their IP addresses, and its address shows where it runs."
 
 /**
- * Store files I send on: a public server, my own server, or nowhere. Choosing
- * the public server or Nowhere takes effect at once; my own server takes effect
+ * Store files I send on: one of the public servers, my own server, or nowhere.
+ * Choosing a public server or Nowhere takes effect at once; my own server takes effect
  * on Use this server. Nothing here uploads anything.
  */
 @Composable
 fun WhereFilesGo(choice: FileChoice, actions: FileChoiceActions, modifier: Modifier = Modifier) {
     val uriHandler = LocalUriHandler.current
-    val public = PUBLIC_FILE_SERVERS.firstOrNull()
     val current = choice.destination
-    val publicChosen = when (current) {
-        is FileDestination.Default -> true
-        is FileDestination.Server -> publicFileServer(current.origin) != null
-        is FileDestination.Off -> false
+    val publicOrigin = when (current) {
+        is FileDestination.Default -> current.origin
+        is FileDestination.Server -> publicFileServer(current.origin)?.origin
+        is FileDestination.Off -> null
     }
+    val publicChosen = publicOrigin != null
     val ownChosen = current is FileDestination.Server && !publicChosen
     var own by rememberSaveable(ownChosen) { mutableStateOf(ownChosen || (current is FileDestination.Off && !current.chosen)) }
     var address by rememberSaveable(choice.ownServer) { mutableStateOf(choice.ownServer) }
     var check by rememberSaveable { mutableStateOf<String?>(null) }
-    val selected = when {
-        own -> 1
-        current is FileDestination.Off && current.chosen -> 2
-        publicChosen -> 0
-        else -> 1
-    }
+    val nowhere = !own && current is FileDestination.Off && current.chosen
+    val ownSelected = own || (!nowhere && !publicChosen)
     Column(modifier) {
         Text("Store files I send on", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 4.dp))
         Column(Modifier.selectableGroup()) {
-            if (public != null) Option("A public server",
-                "${fileHost(public.origin)}, run by ${public.operator}. Files up to ${formatLimit(public.maxBytes)}.",
-                selected == 0) { own = false; check = null; actions.onPublic() }
-            Option("My own server", "A Wildbloom Node or another Blossom server you run.", selected == 1) { own = true; check = null }
-            if (selected == 1) Column(Modifier.padding(start = 48.dp, end = 8.dp, bottom = 8.dp)) {
+            PUBLIC_FILE_SERVERS.forEachIndexed { index, server ->
+                Option(if (index == 0) "${server.name} (default)" else server.name, server.detail(),
+                    !ownSelected && server.origin == publicOrigin) { own = false; check = null; actions.onPublic(server.origin) }
+            }
+            Option("My own server", "A Wildbloom Node or any other Blossom server, by its address.", ownSelected) { own = true; check = null }
+            if (ownSelected) Column(Modifier.padding(start = 48.dp, end = 8.dp, bottom = 8.dp)) {
                 OutlinedTextField(address, { address = it; check = null }, label = { Text("Server address") }, singleLine = true,
                     placeholder = { Text("https://files.example") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
@@ -108,7 +106,7 @@ fun WhereFilesGo(choice: FileChoice, actions: FileChoiceActions, modifier: Modif
                 // No browser to open the page is not a reason to fail.
                 TextButton(onClick = { runCatching { uriHandler.openUri(RUN_YOUR_OWN_FILES_URL) } }) { Text("How to run your own file server") }
             }
-            Option("Nowhere", "You can still open files other people send.", selected == 2) { own = false; check = null; actions.onNowhere() }
+            Option("Nowhere", "You can still open files other people send.", nowhere) { own = false; check = null; actions.onNowhere() }
         }
         Text(WHERE_FILES_GO_NOTE, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
     }
@@ -130,14 +128,14 @@ private fun Option(title: String, detail: String, selected: Boolean, onSelect: (
  * The one-time notice (spec 9.1, with section 16's body): where files go and
  * who runs it, before the first file leaves this device. The button is the
  * person's choice: [action] says what it does, "Upload to {host}" for a picked
- * file and "Send" for a long paste. A retired ForgeSworn choice is said first.
+ * file and "Send" for a long paste. Why an earlier choice was [retired] is said first.
  */
 @Composable
-fun FileNoticeDialog(notice: FileNotice, retired: Boolean, action: String, onAccept: () -> Unit, onChooseAnother: () -> Unit, onDismiss: () -> Unit) {
+fun FileNoticeDialog(notice: FileNotice, retired: String?, action: String, onAccept: () -> Unit, onChooseAnother: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(onDismissRequest = onDismiss,
         title = { Text(fileNoticeTitle(notice.origin), fontWeight = FontWeight.SemiBold) },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-            if (retired) Text(FORGESWORN_STORAGE_CLOSED, Modifier.padding(bottom = 8.dp))
+            retired?.let { Text(it, Modifier.padding(bottom = 8.dp)) }
             Text(fileNoticeBody(notice.origin))
             TextButton(onClick = onChooseAnother, Modifier.padding(top = 4.dp)) { Text("Choose another server") }
         } },
