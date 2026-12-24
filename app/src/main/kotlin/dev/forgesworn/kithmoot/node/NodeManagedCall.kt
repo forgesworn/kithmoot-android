@@ -35,9 +35,9 @@ internal class NodeManagedCall private constructor(val engine: WebRtcEngine, pri
             reconnectSignalling: () -> Unit = {}, awaitSignalling: suspend () -> Boolean = { true }): NodeManagedCall {
             val node = requireNotNull(session.nodeRoom)
             require(device.pubkey == session.identity.devicePubkey && access.node.event.id == node.event.id)
-            val active = retryNodeRead { access.refresh() as? NodeAccess.Active ?: throw NodeRequestException(403) }
+            val active = retryNodeRead { access.refreshForCall() }
             val login = retryNodeRead { client.turn(node, active, device) }
-            val lease = NodeCallLease(node, device.pubkey, access::permitted, now)
+            val lease = NodeCallLease(node, device.pubkey, access::mayCallDirectly, now)
             lease.install(login)
             // Register before building WebRTC. Only a managed relay-only
             // call with a working Android watcher can forgo the second,
@@ -58,7 +58,7 @@ internal class NodeManagedCall private constructor(val engine: WebRtcEngine, pri
             result.unregisterNetwork = unwatch
             val recovery = NodeCallRecovery(lease::permitted, lease::remainingMillis,
                 refresh = {
-                    val permission = readNodeForRoute(lease) { access.refresh() as? NodeAccess.Active ?: throw NodeRequestException(403) }
+                    val permission = readNodeForRoute(lease) { access.refreshForCall() }
                     lease.install(readNodeForRoute(lease) { client.turn(node, permission, device) })
                     if (!awaitSignalling()) throw NodeRequestException()
                 }, replace = { peers, grace, scheduled, stillCurrent ->

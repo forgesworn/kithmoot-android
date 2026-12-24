@@ -142,4 +142,26 @@ class NodeDeviceAccessTest {
         assertFailsWith<NodeRequestException> { access.refresh() }
         assertFalse(access.permitted()); assertEquals(1, unavailable); assertEquals(0, removed + closed)
     }
+    @Test fun `a room whose node forwards its calls is never called directly, now or after a restart`(): Unit = runBlocking {
+        prepare(); val access = controller(); val plain = result as NodeAccess.Active
+        access.refreshForCall(); assertTrue(access.mayCallDirectly())
+        result = plain.copy(callForwarding = true)
+        assertFailsWith<ForwardedCallUnsupported> { access.refreshForCall() }
+        assertTrue(access.permitted()); assertFalse(access.mayCallDirectly())
+        // The room itself still opens, and an answer without the flag does not undo it.
+        result = plain
+        assertIs<NodeAccess.Active>(access.refresh()); assertFalse(access.mayCallDirectly())
+        assertTrue(requireNotNull(store.custody(person.pubkey, room)).callForwarding)
+        val restarted = controller()
+        assertFailsWith<ForwardedCallUnsupported> { restarted.refreshForCall() }
+        assertFalse(restarted.mayCallDirectly()); assertTrue(restarted.permitted())
+        assertEquals(0, removed + closed + unavailable)
+    }
+    @Test fun `forwarding holds even when it could not be saved`(): Unit = runBlocking {
+        prepare(); val access = controller(); access.refresh()
+        result = (result as NodeAccess.Active).copy(callForwarding = true); memory.refuse = true
+        assertFailsWith<IllegalStateException> { access.refresh() }
+        memory.refuse = false
+        assertFailsWith<ForwardedCallUnsupported> { access.refreshForCall() }
+    }
 }

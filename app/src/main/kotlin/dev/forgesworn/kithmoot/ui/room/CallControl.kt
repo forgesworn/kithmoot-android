@@ -80,6 +80,9 @@ internal fun shouldRestartNodeMedia(joinRequested: Boolean, visible: Boolean, pr
 /** Shown when a node room's call engine could not be built; Join asks again. */
 const val NODE_CALL_UNREACHABLE = "Your node's call relay is unavailable. Press Join to try again."
 
+/** Shown in a room whose calls go through its node's forwarder. Asking again would not help. */
+const val NODE_CALL_FORWARDED = "This room's calls go through its node, and this app can't join them yet. Use KithMoot on the web or a computer."
+
 /** Said to someone who was on the call when the node's call access ran out. */
 const val NODE_CALL_LAPSED = "The call lost its connection through this room's node. Join again."
 

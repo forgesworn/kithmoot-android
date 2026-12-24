@@ -1054,8 +1054,8 @@ data class RoomState(
     // An open room can already be receiving media before joining a call.
     internal val joinBusy get() = onCall || callChanging || callJoinPending
 
-    internal fun nodeMediaFailed() = copy(mediaStarting = false, pendingCallAudio = null,
-        mediaFault = dev.forgesworn.kithmoot.ui.room.NODE_CALL_UNREACHABLE)
+    internal fun nodeMediaFailed(forwarded: Boolean = false) = copy(mediaStarting = false, pendingCallAudio = null,
+        mediaFault = if (forwarded) dev.forgesworn.kithmoot.ui.room.NODE_CALL_FORWARDED else dev.forgesworn.kithmoot.ui.room.NODE_CALL_UNREACHABLE)
 
     internal fun retryNodeMedia(join: CallJoinAudio?) = copy(mediaFault = null, mediaStarting = true,
         pendingCallAudio = join ?: pendingCallAudio)
@@ -9565,8 +9565,9 @@ class RoomViewModel @JvmOverloads constructor(
                             Log.w(JOIN_LOG, "node call not built: ${failure::class.java.simpleName}")
                             made?.dispose()
                             if (session === live && nodeLiveRoom === runtime) {
-                                nodeCallWaitingFor = live
-                                _room.update { it.nodeMediaFailed() }
+                                val forwarded = failure is dev.forgesworn.kithmoot.node.ForwardedCallUnsupported
+                                nodeCallWaitingFor = live.takeUnless { forwarded }
+                                _room.update { it.nodeMediaFailed(forwarded) }
                             }
                             return@make null
                         }

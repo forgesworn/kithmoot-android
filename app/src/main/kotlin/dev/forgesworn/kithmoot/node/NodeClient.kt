@@ -49,7 +49,8 @@ internal data class NodePairLink(val origin: String, val code: String, val expir
 internal data class NodeStatus(val version: String, val ready: Boolean, val paired: Boolean, val rooms: Long, val devices: Long,
     val pending: Long, val turnReady: Boolean, val relayReady: Boolean, val storeBytes: Long?)
 internal sealed interface NodeAccess {
-    data class Active(val grant: ParsedGrant, val token: String, val expiresAt: Long) : NodeAccess { override fun toString() = "NodeAccess.Active(redacted)" }
+    /** [callForwarding]: the node forwards this room's calls, and nothing else may carry them. */
+    data class Active(val grant: ParsedGrant, val token: String, val expiresAt: Long, val callForwarding: Boolean = false) : NodeAccess { override fun toString() = "NodeAccess.Active(redacted)" }
     data class Removed(val grant: ParsedGrant) : NodeAccess
     data class Reset(val reset: ParsedReset) : NodeAccess
     data class Closed(val closure: NostrEvent) : NodeAccess
@@ -375,7 +376,8 @@ internal class NodeClient(
         val offer = body.getValue("offer").jsonObject; val expiration = NodeEvidence.number(offer, "expiresAt"); val token = NodeEvidence.string(offer, "token")
         require(NodeEvidence.number(offer, "v") == 1L && NodeEvidence.string(offer, "endpoint") == node.origin && Regex("^[A-Za-z0-9_-]{43}$").matches(token)
             && expiration > now() && expiration <= now() + NODE_HORIZON_SECONDS + 30)
-        return NodeAccess.Active(parsed, token, expiration)
+        // Any value counts, so a later form of it is refused and not ignored.
+        return NodeAccess.Active(parsed, token, expiration, callForwarding = body["callForwarding"] != null)
     }
     suspend fun turn(record: NodeRoomRecord, access: NodeAccess.Active, device: ParticipantSigner): NodeTurnLogin {
         val node = NodeEvidence.pinned(record, now())
