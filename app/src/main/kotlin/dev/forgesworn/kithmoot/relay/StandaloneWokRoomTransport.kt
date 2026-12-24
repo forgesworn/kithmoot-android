@@ -78,6 +78,7 @@ class StandaloneWokRoomTransport(
     override fun receivedViaRelays(eventId: String): List<String> = inner.receivedViaRelays(eventId)
     override fun reachable(): Boolean = inner.reachable()
     override fun relayAccepted(eventId: String): Boolean = inner.relayAccepted(eventId)
+    override fun refusedOutright(eventId: String): Boolean = inner.refusedOutright(eventId)
     override fun publicationGeneration(): Long = inner.publicationGeneration()
     override fun guardedConfirmationTimeoutMs(kind: Int): Long = inner.guardedConfirmationTimeoutMs(kind)
     override fun describe(): List<String> = inner.describe()

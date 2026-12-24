@@ -140,6 +140,7 @@ import dev.forgesworn.kithmoot.protocol.RoomNameRecord
 import dev.forgesworn.kithmoot.protocol.peekRekeyEpoch
 import dev.forgesworn.kithmoot.protocol.readRekeyEvidence
 import dev.forgesworn.kithmoot.protocol.KIND_ROOM_REKEY
+import dev.forgesworn.kithmoot.protocol.KIND_ROOM_REKEY_SHARD
 import dev.forgesworn.kithmoot.protocol.invitationRelaysFrom
 import dev.forgesworn.kithmoot.storage.ContactBook
 import kotlinx.coroutines.flow.collectLatest
@@ -625,12 +626,20 @@ internal const val SEND_DELIVERY_RECEIPTS = "sendDeliveryReceipts"
  */
 internal const val HIDE_IP_NO_RELAY = "This room has no usable TURN relay. Set up a relay in Settings › Calls › Relay server, or ask the room owner to check theirs. You can keep “Hide my IP address on calls” on."
 
+internal fun blockedPeers(state: StartState): Set<String> = buildSet {
+    for (b in state.blockedHere) add(b.participant.lowercase())
+    for (b in state.signetContacts.blocked) add(b.lowercase())
+}
+
 internal fun privateChatProfileScope(state: StartState): Pair<String?, List<String>> {
     val offline = state.savedRooms.filter { !it.route.internet }.map { it.id }.toSet()
+    val blocked = blockedPeers(state)
     return state.account?.pubkey to if (!state.publicProfiles) emptyList() else
         dev.forgesworn.kithmoot.ui.start.mergeRooms(state.savedRooms, state.roomBookmarks.rooms,
             state.account != null, state.account?.pubkey).filterNot { it.id in offline }
-            .mapNotNull { it.privatePeer }.distinct().sorted().take(500)
+            .mapNotNull { it.privatePeer }
+            .filter { it.lowercase() !in blocked }
+            .distinct().sorted().take(500)
 }
 
 /** A contact card met at the door, before anything is kept. */
@@ -731,6 +740,7 @@ data class RoomState(
     val route: RoomRoute = RoomRoute.INTERNET,
     val nearby: RoomBleState? = null,
     val sharing: RoomSharingState? = null,
+    val pqProtection: dev.forgesworn.kithmoot.session.RoomSession.PqProtectionStatus? = null,
     /** "Share my call relay here": null where it is not offered (no Spry
      *  pairing, or a room this device made), else whether it is on. */
     val spryShare: Boolean? = null,
@@ -782,6 +792,7 @@ data class RoomState(
     val privateConversation: Boolean = false,
     /** The room's access policy, for Room info. */
     val membersOnly: Boolean = false,
+    val disappearingSeconds: Long = 0L,
     val ownerApprovedAccess: Boolean = false,
     val privatePeer: String? = null,
     val chatLabel: String? = null,
@@ -1182,7 +1193,8 @@ private const val ASK_FIRST_ANSWER_MS = 45_000L
 private const val ASK_FIRST_REPOST_SECONDS = 20L * 24 * 60 * 60
 private const val ASK_FIRST_RETRY_MS = 30_000L
 private const val ONLY_MAKER_CAN_CHANGE = "Only the person who made this room can change this."
-private const val ASK_FIRST_RELAYS_REFUSED = "The room’s relays did not take the change. Check your connection, then try again."
+private const val ASK_FIRST_UNCONFIRMED = "No relay confirmed the change. Check your connection, then try again."
+private const val ASK_FIRST_KEY_UNFINISHED = "This phone could not finish changing the room’s key. Try again."
 private const val ASK_FIRST_NOT_SAVED = "This phone could not save the change. Try again."
 private const val ASK_FIRST_NOT_TOLD = "Could not tell the room. Check your connection, then try again."
 private const val ASK_FIRST_NOT_REACHED = "Could not reach the room’s relays yet. Keep the room open here; this phone keeps trying."
@@ -1229,6 +1241,23 @@ private const val FINISHING_LAST_ROOM = "Finishing leaving the last room…"
  */
 private const val EPOCH_ACTIVATION_TIMEOUT_MS = 60_000L
 
+
+/** True only for real cancellation of room entry; coroutine [TimeoutCancellationException]
+ *  while [active] is an ordinary room-entry failure that must show an error and clean up. */
+internal fun isRoomEntryCancellation(error: Throwable, active: Boolean): Boolean =
+    error is CancellationException && (error !is TimeoutCancellationException || !active)
+
+/** Run [step], with a wait that ran out inside it an ordinary failure. Left alone, its
+ *  [TimeoutCancellationException] reads as this coroutine being cancelled, and nothing is said. */
+internal suspend fun <T> timeoutIsFailure(step: suspend () -> T): T = try { step() }
+catch (timeout: TimeoutCancellationException) {
+    currentCoroutineContext().ensureActive()
+    throw IllegalStateException("No answer in time", timeout)
+}
+
+/** What a maker is told when the key change behind a switch to asking first failed. */
+internal fun askFirstRekeyFailure(error: Exception): String =
+    if (error is dev.forgesworn.kithmoot.session.RekeyUnconfirmedException) ASK_FIRST_UNCONFIRMED else ASK_FIRST_KEY_UNFINISHED
 
 internal fun roomEntryFailureMessage(error: Exception): String = when (error) {
     is SignerException,
@@ -1646,7 +1675,7 @@ class RoomViewModel @JvmOverloads constructor(
                 sendDeliveryReceipts = preferences.getBoolean(SEND_DELIVERY_RECEIPTS, true),
                 // A stored choice of ForgeSworn's storage is removed once, here, and the notice says why.
                 files = application.getSharedPreferences(MEDIA_STORAGE_PREFERENCES, android.content.Context.MODE_PRIVATE)
-                    .let { files -> fileChoiceOf(files, retired = dev.forgesworn.kithmoot.session.retireForgeSwornStorage(files)) },
+                    .let { files -> fileChoiceOf(files, retired = dev.forgesworn.kithmoot.session.retireClosedFileServer(files)) },
             )
         },
     )
@@ -3253,8 +3282,10 @@ class RoomViewModel @JvmOverloads constructor(
                                     val latest = roomEpochs.get(record.id) ?: return@launch
                                     val previous = deriveEpoch(RoomEpoch(latest.currentEpoch, latest.currentSecret))
                                     val deviceKey = current.deviceSecretKey()
-                                    val notice = try { dev.forgesworn.kithmoot.protocol.decodeRekeyEvent(event, current.id, current.authority ?: return@launch, previous, deviceKey) }
-                                        finally { deviceKey.fill(0) }
+                                    val seals = current.sealSecretKeys()
+                                    val pqs = current.pqSealDecryptKeys()
+                                    val notice = try { dev.forgesworn.kithmoot.protocol.decodeRekeyEvent(event, current.id, current.authority ?: return@launch, previous, deviceKey, seals, pqs) }
+                                        finally { deviceKey.fill(0); seals.forEach { it.fill(0) } }
                                     if (notice?.closed != true) return@launch
                                     roomEpochs.terminal(current.id, latest.currentEpoch, notice, event.id, epochSeconds())
                                     if (destruct) { savedRooms.update(current.id) { it.withDestruct() }; selfDestruct(current.id, force = true) }
@@ -3581,7 +3612,8 @@ class RoomViewModel @JvmOverloads constructor(
                 val owner = account to _start.value.publicProfiles
                 if (owner != givenUpFor) { givenUp.clear(); givenUpFor = owner }
                 if (selection.second.isEmpty()) return@collectLatest
-                val authors = profileAuthorsToAsk(selection.second, _start.value.privateChatProfiles.keys, givenUp)
+                val blocked = blockedPeers(_start.value)
+                val authors = profileAuthorsToAsk(selection.second, _start.value.privateChatProfiles.keys, givenUp, blocked)
                 if (authors.isEmpty()) return@collectLatest
                 kotlinx.coroutines.coroutineScope {
                     RoomRouteTransitions.stable {
@@ -3597,6 +3629,7 @@ class RoomViewModel @JvmOverloads constructor(
                             transport.subscribe({ listOf(Filter(kinds = listOf(0), authors = authors, limit = authors.size)) },
                                 onEose = { answered.set(true) }).collect { event ->
                                 val profile = decodePublicProfile(event, authors.toSet(), epochSeconds()) ?: return@collect
+                                if (isContactBlocked(event.pubkey)) return@collect
                                 _start.update { state ->
                                     if (!listShown(stage.value, homeListVisible.value) || privateChatProfileScope(state) != selection) state else {
                                         val old = state.privateChatProfiles[event.pubkey]
@@ -4398,6 +4431,15 @@ class RoomViewModel @JvmOverloads constructor(
         val blocks = deviceBlocks ?: return
         contactsScope?.launch { try { if (blocked) blocks.block(peer) else blocks.unblock(peer) } catch (e: CancellationException) { throw e }
             catch (e: Exception) { _start.update { it.copy(contactsError = e.message?.takeIf { m -> m.endsWith('.') } ?: "That could not be changed. Try again.") } } }
+    }
+
+    internal fun isContactBlocked(pubkey: String): Boolean {
+        val clean = pubkey.trim()
+        if (clean.isEmpty()) return false
+        return deviceBlocks?.contains(clean) == true ||
+            _start.value.blockedHere.any { it.participant.equals(clean, ignoreCase = true) } ||
+            signetContacts?.state?.value?.blocked?.any { it.equals(clean, ignoreCase = true) } == true ||
+            _start.value.signetContacts.blocked.any { it.equals(clean, ignoreCase = true) }
     }
 
     /** Blocked in Signet or on this phone: either refuses. */
@@ -5495,7 +5537,7 @@ class RoomViewModel @JvmOverloads constructor(
         val authority = saved.authority ?: return false
         val stored = runCatching { roomEpochs.get(saved.id) }.getOrNull() ?: return false
         val previous = deriveEpoch(RoomEpoch(stored.currentEpoch, stored.currentSecret))
-        val filter = Filter(kinds = listOf(KIND_ROOM_REKEY), authors = listOf(authority), tags = mapOf("#d" to listOf(saved.id)), limit = 50)
+        val filter = Filter(kinds = listOf(KIND_ROOM_REKEY, KIND_ROOM_REKEY_SHARD), authors = listOf(authority), tags = mapOf("#d" to listOf(saved.id)), limit = 50)
         val events = try {
             withGroupRelays(dev.forgesworn.kithmoot.service.RoomSelfDestructor.destructRelays(saved), saved.anonymous, saved.sharedRelays.toSet()) { it.queryAvailable(listOf(filter), 8_000) }
         } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
@@ -6700,8 +6742,8 @@ class RoomViewModel @JvmOverloads constructor(
                 block()
                 opened = session != null
                 attempt.opened = opened
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
+            } catch (e: Exception) {
+                if (isRoomEntryCancellation(e, isActive)) throw e
                 lastRoomEntryDiagnostic = roomEntryFailureDiagnostic(e)
                 attempt.failure = entryDiagnostic(e)
                 // A definitive local denial must close any read-only preview shown while opening.
@@ -6722,7 +6764,7 @@ class RoomViewModel @JvmOverloads constructor(
                 // Stopped by the person: whatever part of the room had opened
                 // is closed again, never shown. See [stopOpening].
                 val stopped = !isActive
-                if (stopped) withContext(NonCancellable) {
+                if (stopped || (!opened && (session != null || sessionScope != null || nodeLiveRoom != null))) withContext(NonCancellable) {
                     val oldJob = gate.withLock {
                         sessionScope?.coroutineContext?.get(Job).also { closeSession() }
                             .also { _room.value = RoomState(background = backgrounds.load()) }
@@ -8645,7 +8687,7 @@ class RoomViewModel @JvmOverloads constructor(
             receiptWriter = receiptWriter,
             deliveredLedger = deliveredLedger,
             // Blocked on this phone: their confirmations never count, as their invitations never do.
-            blockedParticipant = { participant -> _start.value.blockedHere.any { it.participant.equals(participant, ignoreCase = true) } },
+            blockedParticipant = ::isContactBlocked,
         )
 
         if (nativeEntry != null) live.holdKeeperStartup()
@@ -8702,7 +8744,13 @@ class RoomViewModel @JvmOverloads constructor(
             if (deferCallMedia) state.copy(mediaRunning = false, listeningHere = false) else state
         }.copy(savedConversation = archive?.let { runCatching { it.load(openedEpoch.epoch) }.getOrNull() },
             mlsChatMoved = chatMoves.held(record.id),
+            pqProtection = live.pqProtection.value,
             composerDraft = composer, composerDraftSaveFailed = chatJournal != null && record.longLived && record.ends == null && !record.destruct && composer == null)
+        scope.launch {
+            live.pqProtection.collect { pq ->
+                _room.update { if (session === live) it.copy(pqProtection = pq) else it }
+            }
+        }
         if (record.viaAccount) scope.launch {
             live.credentialExpiry.collect { expiresAt ->
                 _room.update { if (session === live) it.copy(roomAccessExpiresAt = expiresAt) else it }
@@ -8743,11 +8791,19 @@ class RoomViewModel @JvmOverloads constructor(
             var lookupPool: RelayPool? = null
             var lookupToken: Any? = null
             val givenUp = mutableSetOf<String>()
-            try { combine(networkPolicy.state, _room.map { state ->
+            val blockedFlow = start.map(::blockedPeers).distinctUntilChanged()
+            try { combine(networkPolicy.state, blockedFlow, _room.map { state ->
                 if (state.profilesEnabled) (state.tiles.map { it.participant } + state.chat.map { it.participant })
                     .filter { it != _start.value.account?.pubkey }.distinct().sorted().take(500)
                 else emptyList()
-            }.distinctUntilChanged()) { token, authors -> token to authors }.collectLatest { (token, authors) ->
+            }.distinctUntilChanged()) { token, blocked, authors -> Triple(token, blocked, authors) }
+                .collectLatest { (token, blocked, authors) ->
+                if (blocked.isNotEmpty()) {
+                    _room.update { state ->
+                        val kept = state.profiles.filterKeys { it.lowercase() !in blocked }
+                        if (kept.size == state.profiles.size) state else state.copy(profiles = kept)
+                    }
+                }
                 if (!networkPolicy.current(token) || authors.isEmpty()) return@collectLatest
                 // A newer participant set cancels this wait: a burst of arrivals is one request.
                 delay(PROFILE_BATCH_MS)
@@ -8755,7 +8811,7 @@ class RoomViewModel @JvmOverloads constructor(
                     lookupPool?.let { old -> if (old !== relay) old.stop() }
                     lookupPool = null; lookupToken = token; givenUp.clear()
                 }
-                val wanted = profileAuthorsToAsk(authors, _room.value.profiles.keys, givenUp)
+                val wanted = profileAuthorsToAsk(authors, _room.value.profiles.keys, givenUp, blocked)
                 if (wanted.isEmpty()) return@collectLatest
                 val profileTransport = lookupPool ?: (if (route.nearby) relay ?: return@collectLatest
                     else RelayPool(distinctRelays(activeRelays + PROFILE_RELAYS), ordinaryRelaySockets(), scope).also { it.start() })
@@ -8767,8 +8823,9 @@ class RoomViewModel @JvmOverloads constructor(
                         subscribe = { keys -> profileTransport.subscribe(listOf(Filter(kinds = listOf(0), authors = keys, limit = keys.size))) },
                         now = ::epochSeconds,
                     ) { author, profile ->
+                        if (isContactBlocked(author)) return@collectPublicProfiles
                         _room.update { state ->
-                            if (!networkPolicy.current(token) || !state.profilesEnabled || state.roomId != derived.roomId) state else {
+                            if (!networkPolicy.current(token) || !state.profilesEnabled || state.roomId != derived.roomId || isContactBlocked(author)) state else {
                                 val old = state.profiles[author]
                                 if (old != null && (old.createdAt > profile.createdAt || (old.createdAt == profile.createdAt && old.eventId >= profile.eventId))) state
                                 else state.copy(profiles = state.profiles + (author to profile))
@@ -12488,7 +12545,7 @@ class RoomViewModel @JvmOverloads constructor(
     private val filePreferences: android.content.SharedPreferences
         get() = getApplication<Application>().getSharedPreferences(MEDIA_STORAGE_PREFERENCES, android.content.Context.MODE_PRIVATE)
 
-    private fun refreshFiles(retired: Boolean = _start.value.files.retired) {
+    private fun refreshFiles(retired: String? = _start.value.files.retired) {
         _start.update { it.copy(files = fileChoiceOf(filePreferences, retired)) }
     }
 
@@ -12503,17 +12560,20 @@ class RoomViewModel @JvmOverloads constructor(
         val origin = try { dev.forgesworn.kithmoot.session.acceptDefaultFileServer(filePreferences, notice.origin) }
             catch (error: Exception) { return note(error.message ?: "Choose another server.") }
         _room.update { it.copy(fileNotice = null) }
-        refreshFiles(retired = false)
+        refreshFiles(retired = null)
         notice.file?.let { uploadChatFile(it, origin) }
     }
 
     fun dismissFileNotice() = _room.update { it.copy(fileNotice = null) }
     fun dismissFilesOff() = _room.update { it.copy(filesOff = null) }
 
-    /** Settings › Privacy › Where files go › A public server. */
-    fun choosePublicFileServer() {
-        val first = dev.forgesworn.kithmoot.session.PUBLIC_FILE_SERVERS.firstOrNull() ?: return
-        dev.forgesworn.kithmoot.session.chooseFileServer(filePreferences, first.origin, dev.forgesworn.kithmoot.session.FileServerVia.DEFAULT)
+    /**
+     * Settings › Privacy › Where files go › one of the public servers. The
+     * default is kept as the default, so a later change of default asks again;
+     * any other was picked by name and stays picked.
+     */
+    fun choosePublicFileServer(origin: String) {
+        dev.forgesworn.kithmoot.session.choosePublicFileServer(filePreferences, origin)
         afterFileChoice()
     }
 
@@ -12523,7 +12583,7 @@ class RoomViewModel @JvmOverloads constructor(
         afterFileChoice()
         null
     } catch (error: Exception) {
-        if (error.message == dev.forgesworn.kithmoot.session.FORGESWORN_STORAGE_CLOSED) "${dev.forgesworn.kithmoot.session.FORGESWORN_STORAGE_CLOSED} Choose another server."
+        if (error is dev.forgesworn.kithmoot.session.ClosedFileServerException) "${error.message} Choose another server."
         else "Type an address that starts with https://."
     }
 
@@ -12535,7 +12595,7 @@ class RoomViewModel @JvmOverloads constructor(
 
     /** A choice made from the notice (Choose another server) is the person acting: a held file goes where they chose, or says why it can't. */
     private fun afterFileChoice() {
-        refreshFiles(retired = false)
+        refreshFiles(retired = null)
         val held = _room.value.fileNotice?.file
         _room.update { it.copy(fileNotice = null, filesOff = null) }
         held?.let { pickChatAttachment(it) }
@@ -13390,7 +13450,7 @@ class RoomViewModel @JvmOverloads constructor(
             if (destination is dev.forgesworn.kithmoot.session.FileDestination.Default && destination.origin == consent.origin) {
                 val accepted = runCatching { dev.forgesworn.kithmoot.session.acceptDefaultFileServer(filePreferences, consent.origin) }.isSuccess
                 if (!accepted) { consent.decision.complete(false); return }
-                refreshFiles(retired = false)
+                refreshFiles(retired = null)
             }
         }
         consent.decision.complete(agreed)
@@ -13747,7 +13807,10 @@ class RoomViewModel @JvmOverloads constructor(
      * signed token; null for any other attachment, which is fetched the way it
      * always was. A node never answers an unauthenticated read.
      */
-    suspend fun fetchGroupAttachment(attachment: ChatAttachment): ByteArray? {
+    suspend fun fetchGroupAttachment(attachment: ChatAttachment, senderPubkey: String? = null): ByteArray? {
+        if (senderPubkey != null && isContactBlocked(senderPubkey)) {
+            throw dev.forgesworn.kithmoot.ui.room.BlockedAttachmentException()
+        }
         val nodes = currentRoomStorage()?.nodes ?: return null
         val base = dev.forgesworn.kithmoot.protocol.listedBaseOf(nodes, attachment.url, attachment.sha256) ?: return null
         val files = groupFiles?.takeIf { it.roomId == _room.value.roomId }
@@ -14022,7 +14085,7 @@ class RoomViewModel @JvmOverloads constructor(
         // A public server's own limit applies as well as the 256 MiB ceiling: the smaller of the two decides.
         val limit = dev.forgesworn.kithmoot.session.publicFileServer(origin)?.maxBytes
         val sealLimit = minOf(limit ?: dev.forgesworn.kithmoot.session.MAX_ATTACHMENT_SOURCE_BYTES, dev.forgesworn.kithmoot.session.MAX_ATTACHMENT_SOURCE_BYTES)
-        val own = dev.forgesworn.kithmoot.session.storedFileServer(filePreferences)?.let { it.origin == origin && it.via == dev.forgesworn.kithmoot.session.FileServerVia.TYPED } == true
+        val own = dev.forgesworn.kithmoot.session.isOwnFileServer(filePreferences, origin)
         _room.update { it.copy(mediaBusy = true, fileUploadRunning = true, chatSendError = null) }
         chatFileJob = scope.launch(Dispatchers.IO) {
             val ledger = dev.forgesworn.kithmoot.storage.MediaUploadLedger(getApplication())
@@ -14088,7 +14151,7 @@ class RoomViewModel @JvmOverloads constructor(
         val signer = primary.signer
         if (signer is LocalSigner) return dev.forgesworn.kithmoot.session.RoomCredentialRenewer { _ ->
             val at = epochSeconds()
-            primary.enrol(primary.devicePubkey, roomId, at + CREDENTIAL_TTL_SECONDS, at)
+            primary.enrolSelf(roomId, at + CREDENTIAL_TTL_SECONDS, at)
         }
         // A cached credential may speak for an account offline, but its signer is never asked then.
         if (!internet || signer is dev.forgesworn.kithmoot.account.OfflineParticipantSigner) {
@@ -14129,6 +14192,7 @@ class RoomViewModel @JvmOverloads constructor(
         if (accountSigner !== current) {
             throw dev.forgesworn.kithmoot.session.CredentialRenewalException(dev.forgesworn.kithmoot.session.CredentialRenewalReason.NOT_CONNECTED)
         }
+        primary.adoptDecryptKeys(renewed.sealKeys, renewed.pqSealKeys)
         if (record != null) withContext(Dispatchers.IO) {
             try {
                 savedRooms.update(roomId) { it.keepingCredential(renewed) }
@@ -16111,9 +16175,9 @@ class RoomViewModel @JvmOverloads constructor(
         live.stopMemberEpochDesk()
         // A new key for everybody here, removing nobody, so calls go on.
         if (askFirstRekeyed !== live) {
-            try { live.rekeyScheduled(authoritySk, roomMembers.knownParticipants(roomId)) }
+            try { timeoutIsFailure { live.rekeyScheduled(authoritySk, roomMembers.knownParticipants(roomId)) } }
             catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { error(ASK_FIRST_RELAYS_REFUSED) }
+            catch (failed: Exception) { error(askFirstRekeyFailure(failed)) }
             askFirstRekeyed = live
         }
         check(session === live) { "Open the room on this phone, then try again." }
@@ -16170,7 +16234,7 @@ class RoomViewModel @JvmOverloads constructor(
         val state = dev.forgesworn.kithmoot.protocol.AskFirstState(on, can = true, version = nextAskFirstVersion(saved, work, epochSeconds()))
         val signed = dev.forgesworn.kithmoot.protocol.SignedAskFirstState(state,
             dev.forgesworn.kithmoot.protocol.signAskFirstState(roomId, state, host.inviterSecretKey))
-        try { work.sendRoomControl(dev.forgesworn.kithmoot.protocol.encodeAskFirstStateOp(signed)) }
+        try { timeoutIsFailure { work.sendRoomControl(dev.forgesworn.kithmoot.protocol.encodeAskFirstStateOp(signed)) } }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { error(ASK_FIRST_NOT_TOLD) }
         // Heard again from the room on the next visit if this write is lost.
@@ -16199,9 +16263,11 @@ class RoomViewModel @JvmOverloads constructor(
         val link = dev.forgesworn.kithmoot.protocol.SignedRoomLink(bearer, rotatedAt, rotatedAt,
             dev.forgesworn.kithmoot.protocol.signRoomLink(roomId, rotatedAt, rotatedAt, bearer, host.inviterSecretKey))
         try {
-            check(pool?.publishConfirmed(retirement) == true)
-            work.sendRoomControl(dev.forgesworn.kithmoot.protocol.encodeRoomLinkOp(link))
-            work.sendRoomControl(dev.forgesworn.kithmoot.protocol.encodeAskFirstStateOp(state))
+            timeoutIsFailure {
+                check(pool?.publishConfirmed(retirement) == true)
+                work.sendRoomControl(dev.forgesworn.kithmoot.protocol.encodeRoomLinkOp(link))
+                work.sendRoomControl(dev.forgesworn.kithmoot.protocol.encodeAskFirstStateOp(state))
+            }
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) {
             if (session === live) scope.launch { delay(ASK_FIRST_RETRY_MS); announceAskFirst(scope, roomId, live, work, force = true) }
@@ -16710,7 +16776,7 @@ class RoomViewModel @JvmOverloads constructor(
     private fun reservePeopleProfiles(keys: List<String>, limit: Int): List<String> = synchronized(peopleProfileGate) {
         val now = android.os.SystemClock.elapsedRealtime()
         peopleProfilesAsked.entries.removeAll { now - it.value >= 10 * 60_000L }
-        keys.distinct().filter { it !in peopleProfilesAsked }.take(limit).also { wanted ->
+        keys.distinct().filter { it !in peopleProfilesAsked && !isContactBlocked(it) }.take(limit).also { wanted ->
             wanted.forEach { peopleProfilesAsked[it] = now }
         }
     }
@@ -16783,7 +16849,7 @@ class RoomViewModel @JvmOverloads constructor(
     /** Gradual background batches, prioritising people with an invitation waiting. */
     private suspend fun lookUpFollowNames(account: String, follows: List<String>) {
         val inviters = _start.value.contactInbox.invitations.map { it.sender }.toSet()
-        for (batch in dev.forgesworn.kithmoot.account.followNameOrder(follows, inviters).chunked(FOLLOW_NAME_BATCH)) {
+        for (batch in dev.forgesworn.kithmoot.account.followNameOrder(follows.filterNot(::isContactBlocked), inviters).chunked(FOLLOW_NAME_BATCH)) {
             if (_start.value.account?.pubkey != account || !_start.value.publicProfiles) return
             val wanted = reservePeopleProfiles(batch, FOLLOW_NAME_BATCH)
             if (wanted.isNotEmpty()) fetchPeopleProfiles(account, wanted)
@@ -16797,12 +16863,13 @@ class RoomViewModel @JvmOverloads constructor(
         val lifetime = synchronized(peopleProfileGate) { peopleProfileLifetime }
         fun current() = lifetime.isActive && networkPolicy.current(token) &&
             _start.value.account?.pubkey == account && _start.value.publicProfiles && !anonymousRoom
-        if (!current()) return
+        val allowedKeys = keys.filterNot(::isContactBlocked)
+        if (allowedKeys.isEmpty() || !current()) return
         networkPolicy.guardJob(token, currentCoroutineContext()[Job]!!)
         val pool = RelayPool(PROFILE_RELAYS, ordinaryRelaySockets(), CoroutineScope(currentCoroutineContext()), writeRelays = emptySet())
         var started = false
         try {
-            loadPeopleProfiles(keys, PeopleProfileCache.onDevice(getApplication(), account), ::current,
+            loadPeopleProfiles(allowedKeys, PeopleProfileCache.onDevice(getApplication(), account), ::current,
                 subscribe = { authors -> kotlinx.coroutines.flow.flow {
                     // Release the route gate between attempts, including the
                     // retry pause, so gradual lookup cannot monopolise it.
@@ -16814,8 +16881,10 @@ class RoomViewModel @JvmOverloads constructor(
                     }
                 } }, now = ::epochSeconds,
             ) { profiles ->
+                val filtered = profiles.filterKeys { !isContactBlocked(it) }
+                if (filtered.isEmpty()) return@loadPeopleProfiles
                 _start.update { state -> if (!current() || state.account?.pubkey != account || !state.publicProfiles) state
-                    else state.copy(followProfiles = mergedPeopleProfiles(state.followProfiles, profiles, MAX_PEOPLE_PROFILES)) }
+                    else state.copy(followProfiles = mergedPeopleProfiles(state.followProfiles, filtered, MAX_PEOPLE_PROFILES)) }
             }
         } finally { if (started) pool.stop() }
     }
@@ -16831,7 +16900,7 @@ class RoomViewModel @JvmOverloads constructor(
             // A message request's sender is never asked about until the account has replied (P6),
             // whichever list or thread asks.
             val requests = dev.forgesworn.kithmoot.ui.start.peopleSections(state).messages.filter { it.request }.mapTo(HashSet()) { it.pubkey }
-            val wanted = reservePeopleProfiles(keys.filter { it !in requests }, PEOPLE_PROFILE_BATCH)
+            val wanted = reservePeopleProfiles(keys.filter { it !in requests && !isContactBlocked(it) }, PEOPLE_PROFILE_BATCH)
             if (wanted.isEmpty()) return
             viewModelScope.launch(Dispatchers.IO + peopleProfileLifetime) { fetchPeopleProfiles(account, wanted) }
         }

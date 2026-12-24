@@ -65,7 +65,7 @@ class GroupFilesCaptureTest {
         val context = instrumentation.targetContext
         val out = File(context.getExternalFilesDir(null), "group-files-shots").apply { mkdirs() }
         val font = "%.1f".format(context.resources.configuration.fontScale)
-        val device = FileChoice(FileDestination.Server("https://blossom.yakihonne.com", dev.forgesworn.kithmoot.session.FileServerVia.DEFAULT))
+        val device = FileChoice(FileDestination.Server("https://blossom.ditto.pub", dev.forgesworn.kithmoot.session.FileServerVia.DEFAULT))
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             var theme = "light"
             fun show(content: @Composable () -> Unit) = scenario.onActivity { activity -> activity.setContent {

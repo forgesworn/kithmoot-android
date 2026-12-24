@@ -1,3 +1,35 @@
+## 0.6.270 (24 December 2026)
+
+- New files, photos and voice notes go to blossom.ditto.pub, a public server run by Soapbox. The old default, blossom.yakihonne.com, now refuses KithMoot's encrypted files. If you had chosen it, the next file you send asks first and says why.
+- Choose between three public file servers in Settings > Privacy > Where files go: Ditto, data.haus and Nostria. Each says who runs it and how big a file it takes. Your own server and Nowhere are still there.
+- When you change a room to ask before letting people in and no relay confirms the room's new key, trying again sends the same key. Before, the second try made another key, which could leave people in the room on different ones. The phone keeps the unconfirmed key only while the room stays open on it.
+- Show an error when the relays do not answer that change in time. Before, the switch could wait with nothing said.
+- Asking to join a node room works from a phone whose clock runs a little fast.
+
+## 0.6.269 (24 December 2026)
+
+- Recover outgoing camera video gradually after speech stabilises in a call.
+- Rate-limit public-relay chat floods before signature verification and decryption, and refuse profile and attachment fetches for blocked contacts while keeping files you already opened.
+- Resume interrupted in-app APK downloads cleanly with full-file SHA-256 verification, reset relay reconnect backoff after network changes, and clarify offline-recipient limits in disappearing-message notices.
+
+## 0.6.268 (23 December 2026)
+
+- Persist post-quantum and classical seal keys in node room custody and asking identities so newly created node rooms open immediately and heal automatically if an earlier build omitted persisted seal keys.
+- Include persisted seal keys when sending notification replies in node rooms (`BackgroundReply`).
+- Treat `TimeoutCancellationException` while room entry is active as a failure rather than user cancellation, closing partial `NodeLiveRoom` / `RoomRekeyCourier` state cleanly and showing an error.
+
+## 0.6.267 (23 December 2026)
+
+- Type :brb for Back soon or start a name with a colon to find emoji, stickers and GIFs. Choosing artwork adds it to the draft for you to send.
+- Pin favourite emoji as quick reactions in Artwork options. A single emoji can also suggest matching artwork.
+- Browse Emoji 18, more Pride hearts, 12 new stickers and five new animated GIFs. Searches stay on this device.
+
+## 0.6.266 (22 December 2026)
+
+- Protect ordinary room key delivery, invitations and epoch rekeys against harvest-now, decrypt-later attacks with hybrid FIPS 203 ML-KEM-768 + NIP-44 (`pq1:`) encryption while staying compatible with legacy peers.
+- Bundle the zero-dependency Rust `libforgesworn_ml_kem.so` JNI backend (`arm64-v8a` in release, `arm64-v8a` and `x86_64` in debug, 16 KiB ELF page aligned) with pure-Kotlin ACVP-verified fallback support.
+- Add 0-RTT PQ admission, kind-1466 split rekey shards within relay size limits, and PQ room protection indicators in room details and privacy info.
+
 ## 0.6.265 (22 December 2026)
 
 - Drain residual pre-mute playback buffers on unmute during calls so previously queued audio does not play across mute boundaries.

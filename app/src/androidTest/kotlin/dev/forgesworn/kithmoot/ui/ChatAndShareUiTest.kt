@@ -148,7 +148,7 @@ class ChatAndShareUiTest {
                 ui.onNodeWithContentDescription("Search artwork").performClick()
                 ui.waitUntil(5_000) { ui.onNodeWithTag("artwork-search").isDisplayed() }
                 ui.onNodeWithTag("artwork-search").performTextInput("facepalm")
-                ui.onNodeWithContentDescription("🤦 person facepalming").performClick()
+                ui.onNodeWithContentDescription("🤦 Facepalm").performClick()
                 // Emoji insertion keeps the tray open for repeated choices.
                 ui.onNodeWithContentDescription("Close artwork picker").performClick()
                 ui.onNodeWithContentDescription("Send").performClick()

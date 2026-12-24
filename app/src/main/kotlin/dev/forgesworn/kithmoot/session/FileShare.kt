@@ -208,6 +208,7 @@ class FileAttachmentRequest(
     client: OkHttpClient = fileTransferHttp,
     /** Reads a share held on the room's own storage; null for any other share. */
     private val groupSource: GroupFileSource? = null,
+    private val beforeFetch: (() -> Unit)? = null,
 ) : java.io.Closeable {
     private val lock = Any()
     private var running = false
@@ -235,6 +236,7 @@ class FileAttachmentRequest(
             running = true
         }
         try {
+            beforeFetch?.invoke()
             val decrypted = fetchFileAttachment(attachment, File(directory, ".download"), http, groupSource)
             val named = File(directory, localFileName(decrypted.name))
             check(decrypted.file.renameTo(named)) { "Could not finish the decrypted file" }

@@ -41,6 +41,26 @@ class FakeRelay {
 
     /** Whether a confirmed publication runs out of time with no relay answering, as a real pool's does. */
     var timesOut: Boolean = false
+
+    /** What a confirmed send does instead of the settings above. Null leaves them in charge. */
+    var onConfirmedSend: (suspend FakeRelay.(NostrEvent) -> Boolean)? = null
+
+    /** Every event a confirmed send offered, in order, whatever came of it. */
+    val offered = mutableListOf<NostrEvent>()
+
+    /** Whether hearing an event back shows a relay kept it; off, as when only a phone nearby echoed it. */
+    var receiptConfirms: Boolean = true
+
+    /** Events every relay refused with a reason that means it kept nothing. */
+    val refusedOutright = mutableSetOf<String>()
+
+    private val awaitingAnswer = mutableListOf<kotlinx.coroutines.CompletableDeferred<Boolean>>()
+
+    /** No answer comes. As in the real pool, a key change that starts meanwhile ends the wait as a refusal. */
+    suspend fun noAnswer(): Boolean {
+        val answer = kotlinx.coroutines.CompletableDeferred<Boolean>().also(awaitingAnswer::add)
+        return try { kotlinx.coroutines.withTimeout(15_000) { answer.await() } } finally { awaitingAnswer -= answer }
+    }
     var publicationBlocked: Boolean = false
         private set
     private var publicationGeneration = 0L
@@ -59,7 +79,8 @@ class FakeRelay {
     var answersQueries: Boolean = false
 
     fun transport(): RoomTransport = object : RoomTransport {
-        override fun receivedEventConfirmsPublication(eventId: String): Boolean = true
+        override fun receivedEventConfirmsPublication(eventId: String): Boolean = receiptConfirms
+        override fun refusedOutright(eventId: String): Boolean = eventId in refusedOutright
         override fun publish(event: NostrEvent) {
             check(!publicationBlocked) { "Room publication is blocked during a secure update" }
             this@FakeRelay.publish(event)
@@ -68,6 +89,8 @@ class FakeRelay {
         override fun reachable(): Boolean = this@FakeRelay.reachable
 
         override suspend fun publishConfirmed(event: NostrEvent, timeoutMs: Long): Boolean {
+            offered += event
+            onConfirmedSend?.let { return it(this@FakeRelay, event) }
             if (timesOut) kotlinx.coroutines.withTimeout(1) { kotlinx.coroutines.awaitCancellation() }
             if (confirmsPublications) this@FakeRelay.publish(event)
             return confirmsPublications
@@ -103,6 +126,7 @@ class FakeRelay {
         override suspend fun beginRekey() {
             publicationBlocked = true
             publicationGeneration += 1
+            awaitingAnswer.toList().forEach { it.complete(false) }
             transitionCalls += "begin"
         }
 

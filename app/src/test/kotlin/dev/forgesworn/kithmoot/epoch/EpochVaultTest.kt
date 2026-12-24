@@ -145,7 +145,8 @@ class EpochVaultTest {
         val retainedRequest = encodeEpochRequest(room, authorityPubkey, roomKey, retained.deviceSecretKey, retained.credential, 103)
         val retainedAnswer = requireNotNull(responder.answer(retainedRequest))
         val current = assertIs<EpochGrant.Current>(
-            decodeEpochGrant(retainedAnswer, room, authorityPubkey, retained.deviceSecretKey, retainedRequest.id, 103),
+            decodeEpochGrant(retainedAnswer, room, authorityPubkey, retained.deviceSecretKey, retainedRequest.id, 103,
+                sealSks = retained.sealKeys, pqSealKeys = retained.pqSealKeys),
         )
         assertEquals(2, current.epoch)
         assertArrayEquals(successor, current.secret)
@@ -154,7 +155,8 @@ class EpochVaultTest {
         val removedAnswer = requireNotNull(responder.answer(removedRequest))
         assertEquals(
             EpochGrant.Refused("removed"),
-            decodeEpochGrant(removedAnswer, room, authorityPubkey, removed.deviceSecretKey, removedRequest.id, 103),
+            decodeEpochGrant(removedAnswer, room, authorityPubkey, removed.deviceSecretKey, removedRequest.id, 103,
+                sealSks = removed.sealKeys, pqSealKeys = removed.pqSealKeys),
         )
 
         vault.terminal(room, 2, RekeyNotice(3, emptyList(), null, true, null, 104), "bb".repeat(32), 104)
@@ -162,7 +164,8 @@ class EpochVaultTest {
         val closedAnswer = requireNotNull(responder.answer(closedRequest))
         assertEquals(
             EpochGrant.Refused("closed"),
-            decodeEpochGrant(closedAnswer, room, authorityPubkey, retained.deviceSecretKey, closedRequest.id, 104),
+            decodeEpochGrant(closedAnswer, room, authorityPubkey, retained.deviceSecretKey, closedRequest.id, 104,
+                sealSks = retained.sealKeys, pqSealKeys = retained.pqSealKeys),
         )
     }
 
@@ -185,14 +188,16 @@ class EpochVaultTest {
 
         val request = encodeEpochRequest(room, authorityPubkey, roomKey, stranger.deviceSecretKey, stranger.credential, 103)
         val refusal = requireNotNull(responder.answer(request))
-        assertEquals(EpochGrant.Refused("unknown"), decodeEpochGrant(refusal, room, authorityPubkey, stranger.deviceSecretKey, request.id, 103))
+        assertEquals(EpochGrant.Refused("unknown"), decodeEpochGrant(refusal, room, authorityPubkey, stranger.deviceSecretKey, request.id, 103,
+            sealSks = stranger.sealKeys, pqSealKeys = stranger.pqSealKeys))
         assertEquals(listOf(stranger.participant), asked)
         // Asked again while waiting: not answered again, not reported again.
         assertNull(responder.answer(request))
         assertEquals(1, asked.size)
         // Let in: the same request is now granted, and told who the room knows.
         letIn += stranger.participant.lowercase()
-        val grant = assertIs<EpochGrant.Current>(decodeEpochGrant(requireNotNull(responder.answer(request)), room, authorityPubkey, stranger.deviceSecretKey, request.id, 103))
+        val grant = assertIs<EpochGrant.Current>(decodeEpochGrant(requireNotNull(responder.answer(request)), room, authorityPubkey, stranger.deviceSecretKey, request.id, 103,
+            sealSks = stranger.sealKeys, pqSealKeys = stranger.pqSealKeys))
         assertEquals(1, grant.epoch)
         assertEquals(listOf(stranger.participant.lowercase()), grant.members)
     }
@@ -218,11 +223,13 @@ class EpochVaultTest {
             known = { members.knows(room, it) }, onUnknown = { asked += it.participant }, requireKnown = { true })
 
         val known = encodeEpochRequest(room, authorityPubkey, roomKey, member.deviceSecretKey, member.credential, 103)
-        assertEquals(1, assertIs<EpochGrant.Current>(decodeEpochGrant(requireNotNull(responder.answer(known)), room, authorityPubkey, member.deviceSecretKey, known.id, 103)).epoch)
+        assertEquals(1, assertIs<EpochGrant.Current>(decodeEpochGrant(requireNotNull(responder.answer(known)), room, authorityPubkey, member.deviceSecretKey, known.id, 103,
+            sealSks = member.sealKeys, pqSealKeys = member.pqSealKeys)).epoch)
         // Holding the old key alone is not enough now: refused, which the asker waits through, and
         // put to the maker as a card rather than left at a dead end.
         val strange = encodeEpochRequest(room, authorityPubkey, roomKey, stranger.deviceSecretKey, stranger.credential, 103)
-        assertEquals(EpochGrant.Refused("unknown"), decodeEpochGrant(requireNotNull(responder.answer(strange)), room, authorityPubkey, stranger.deviceSecretKey, strange.id, 103))
+        assertEquals(EpochGrant.Refused("unknown"), decodeEpochGrant(requireNotNull(responder.answer(strange)), room, authorityPubkey, stranger.deviceSecretKey, strange.id, 103,
+            sealSks = stranger.sealKeys, pqSealKeys = stranger.pqSealKeys))
         assertEquals(listOf(stranger.participant), asked)
     }
 
@@ -238,7 +245,8 @@ class EpochVaultTest {
         val roomKey = dev.forgesworn.kithmoot.protocol.deriveRoom(initial).roomKey
         val responder = EpochRecoveryResponder(EpochVault(storage), room, authoritySecret, roomKey, null, now = { 103 }, known = { false })
         val request = encodeEpochRequest(room, authorityPubkey, roomKey, newcomer.deviceSecretKey, newcomer.credential, 103)
-        assertIs<EpochGrant.Current>(decodeEpochGrant(requireNotNull(responder.answer(request)), room, authorityPubkey, newcomer.deviceSecretKey, request.id, 103))
+        assertIs<EpochGrant.Current>(decodeEpochGrant(requireNotNull(responder.answer(request)), room, authorityPubkey, newcomer.deviceSecretKey, request.id, 103,
+            sealSks = newcomer.sealKeys, pqSealKeys = newcomer.pqSealKeys))
     }
 
     @Test fun `history keeps the newest 32 epochs and authority rekeys apart from the journal`() {

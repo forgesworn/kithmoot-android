@@ -130,7 +130,7 @@ class WorkspaceActivityReader(
             // Complete retained authority history is required for this check.
             // A best-effort activity query never supplies admission evidence.
             authority?.let { by ->
-                val filters = listOf(Filter(kinds = listOf(KIND_ROOM_REKEY), authors = listOf(by),
+                val filters = listOf(Filter(kinds = listOf(KIND_ROOM_REKEY, KIND_ROOM_REKEY_SHARD), authors = listOf(by),
                     tags = mapOf("#d" to listOf(roomId)), limit = 512))
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     val replayed = AtomicBoolean(false); var retained = 0

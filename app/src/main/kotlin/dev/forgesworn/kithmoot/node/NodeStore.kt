@@ -3,6 +3,7 @@ package dev.forgesworn.kithmoot.node
 import android.content.Context
 import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.crypto.hexToBytes
+import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.protocol.*
 import dev.forgesworn.kithmoot.storage.EncryptedRoomStorage
 import dev.forgesworn.kithmoot.storage.RoomStorage
@@ -11,10 +12,73 @@ import kotlinx.serialization.json.*
 /** Private custody is separate from the public pairing and closure receipts.
  * Historical signatures can be read after expiry for recovery/local deletion;
  * they confer no live permission. Every live adapter checks the current clock. */
+
+private const val MAX_NODE_SEAL_KEYS = 128
+private val NODE_PQ_SEED_HEX = Regex("^[a-f0-9]{128}$")
+
+internal fun validateNodeSealKeys(obj: JsonObject) {
+    obj["sealKeys"]?.let { el ->
+        val arr = el.jsonArray
+        require(arr.size <= MAX_NODE_SEAL_KEYS)
+        arr.forEach { item ->
+            val hex = requireNotNull((item as? JsonPrimitive)?.takeIf { it.isString }?.content)
+            require(NodeEvidence.key.matches(hex))
+        }
+    }
+    obj["pqSealKeys"]?.let { el ->
+        val arr = el.jsonArray
+        require(arr.size <= MAX_NODE_SEAL_KEYS)
+        arr.forEach { item ->
+            val row = item.jsonObject
+            require(row.keys.contains("pqSeed") && row.keys.all { k -> k == "pqSeed" || k == "sealSk" })
+            require(NODE_PQ_SEED_HEX.matches(NodeEvidence.string(row, "pqSeed")))
+            row["sealSk"]?.let { require(NodeEvidence.key.matches(NodeEvidence.string(row, "sealSk"))) }
+        }
+    }
+}
+
+internal fun readNodeSealKeys(obj: JsonObject): List<ByteArray> =
+    (obj["sealKeys"] as? JsonArray).orEmpty().take(MAX_NODE_SEAL_KEYS).mapNotNull { item ->
+        runCatching { (item as? JsonPrimitive)?.takeIf { it.isString }?.content?.hexToBytes()?.takeIf { it.size == 32 } }.getOrNull()
+    }
+
+internal fun readNodePqSealKeys(obj: JsonObject): List<PqSealDecryptKey> =
+    (obj["pqSealKeys"] as? JsonArray).orEmpty().take(MAX_NODE_SEAL_KEYS).mapNotNull { item ->
+        val row = item as? JsonObject ?: return@mapNotNull null
+        val seed = runCatching { (row["pqSeed"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.hexToBytes()?.takeIf { it.size == 64 } }.getOrNull()
+            ?: return@mapNotNull null
+        val sealSk = runCatching { (row["sealSk"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.hexToBytes()?.takeIf { it.size == 32 } }.getOrNull()
+        PqSealDecryptKey(seed, sealSk)
+    }
+
+internal fun zeroSealKeys(seals: List<ByteArray>, pqs: List<PqSealDecryptKey>) {
+    seals.forEach { it.fill(0) }
+    pqs.forEach { it.pqSeed.fill(0); it.sealSk?.fill(0); it.pqEk?.fill(0) }
+}
+
+internal fun JsonObjectBuilder.putNodeSealKeys(
+    seals: List<ByteArray>,
+    pqs: List<PqSealDecryptKey>,
+    existingSeals: List<ByteArray> = emptyList(),
+    existingPqs: List<PqSealDecryptKey> = emptyList(),
+) {
+    val mergedSeals = (seals + existingSeals).distinctBy { it.toHex() }.take(MAX_NODE_SEAL_KEYS)
+    val mergedPqs = (pqs + existingPqs).distinctBy { it.pqSeed.toHex() }.take(MAX_NODE_SEAL_KEYS)
+    if (mergedSeals.isNotEmpty()) put("sealKeys", JsonArray(mergedSeals.map { JsonPrimitive(it.toHex()) }))
+    if (mergedPqs.isNotEmpty()) put("pqSealKeys", JsonArray(mergedPqs.map { pq ->
+        buildJsonObject {
+            put("pqSeed", pq.pqSeed.toHex())
+            pq.sealSk?.let { put("sealSk", it.toHex()) }
+        }
+    }))
+}
+
 internal class NodeCustody private constructor(val wire: JsonObject, val node: NodeRoomRecord, val participant: String, val device: String) {
     val phase get() = NodeEvidence.string(wire, "phase")
     val roomSecret get() = NodeEvidence.string(wire, "secret").hexToBytes()
     val deviceKey get() = NodeEvidence.string(wire, "deviceKey").hexToBytes()
+    val sealKeys get() = readNodeSealKeys(wire)
+    val pqSealKeys get() = readNodePqSealKeys(wire)
     val rootKey get() = wire["rootKey"]?.jsonPrimitive?.content?.hexToBytes()
     val credential get() = NostrEvent.fromJson(wire.getValue("credential"))
     val grant get() = wire["grant"] as? JsonObject
@@ -37,7 +101,7 @@ internal class NodeCustody private constructor(val wire: JsonObject, val node: N
         fun read(raw: JsonElement): NodeCustody {
             val value = raw.jsonObject
             require(value.keys.containsAll(setOf("v", "node", "participant", "deviceKey", "credential", "secret", "phase"))
-                && value.keys.all { it in setOf("v", "node", "participant", "deviceKey", "credential", "secret", "phase", "rootKey", "grant", "epochHint", "receiver", "keeper", "pendingClose", "pendingRekey", "rekeyJournal", "pendingRemoval", "pendingModerationAt", "pendingLiveAudio", "veil", "callForwarding", "forwarderGrant") }
+                && value.keys.all { it in setOf("v", "node", "participant", "deviceKey", "credential", "secret", "phase", "rootKey", "grant", "epochHint", "receiver", "keeper", "pendingClose", "pendingRekey", "rekeyJournal", "pendingRemoval", "pendingModerationAt", "pendingLiveAudio", "veil", "sealKeys", "pqSealKeys", "callForwarding", "forwarderGrant") }
                 && NodeEvidence.number(value, "v") == 1L && NodeEvidence.string(value, "phase") in listOf("creating", "admitted"))
             val record = NostrEvent.fromJson(value.getValue("node"))
             val node = requireNotNull(NodeRooms.read(value["node"], record.createdAt))
@@ -48,6 +112,7 @@ internal class NodeCustody private constructor(val wire: JsonObject, val node: N
             require(device != node.authority && device != node.serviceKey)
             val secret = key("secret")
             try { val room = deriveRoom(secret); try { require(room.roomId == node.room) } finally { room.roomKey.fill(0) } } finally { secret.fill(0) }
+            validateNodeSealKeys(value)
             val credential = NostrEvent.fromJson(value.getValue("credential"))
             val proof = verifyDeviceCredential(credential, node.room, credential.createdAt)
             require(proof is CredentialCheck.Valid && proof.participant == participant && proof.device == device)

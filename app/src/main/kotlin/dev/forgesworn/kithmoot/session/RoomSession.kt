@@ -2,6 +2,7 @@ package dev.forgesworn.kithmoot.session
 
 import dev.forgesworn.kithmoot.account.LocalSigner
 import dev.forgesworn.kithmoot.crypto.Entropy
+import dev.forgesworn.kithmoot.crypto.MlKem768
 import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.protocol.CALL_STUDIO_CHANNEL
@@ -11,6 +12,7 @@ import dev.forgesworn.kithmoot.protocol.NODE_HORIZON_SECONDS
 import dev.forgesworn.kithmoot.node.NodeRoomTransport
 
 import dev.forgesworn.kithmoot.protocol.KIND_ROOM_REKEY
+import dev.forgesworn.kithmoot.protocol.KIND_ROOM_REKEY_SHARD
 import dev.forgesworn.kithmoot.protocol.KIND_EPOCH_GRANT
 import dev.forgesworn.kithmoot.protocol.KIND_EPOCH_REQUEST
 import dev.forgesworn.kithmoot.protocol.Lane
@@ -24,16 +26,21 @@ import dev.forgesworn.kithmoot.protocol.decodeSpryDescriptor
 import dev.forgesworn.kithmoot.protocol.encodeSpryDescriptor
 import dev.forgesworn.kithmoot.protocol.EpochKeys
 import dev.forgesworn.kithmoot.protocol.RekeyNotice
+import dev.forgesworn.kithmoot.protocol.RekeyRecipient
 import dev.forgesworn.kithmoot.protocol.EpochGrant
 import dev.forgesworn.kithmoot.protocol.RoomEpoch
 import dev.forgesworn.kithmoot.protocol.LeftEpoch
 import dev.forgesworn.kithmoot.protocol.MAX_HISTORY_EPOCHS
 import dev.forgesworn.kithmoot.protocol.decodeRekeyEvent
+import dev.forgesworn.kithmoot.protocol.decodeRekeyShardEvent
 import dev.forgesworn.kithmoot.protocol.decodeEpochGrant
 import dev.forgesworn.kithmoot.protocol.deriveEpoch
 import dev.forgesworn.kithmoot.protocol.encodeEpochRequest
 import dev.forgesworn.kithmoot.protocol.peekRekeyEpoch
+import dev.forgesworn.kithmoot.protocol.readRekeyCommit
 import dev.forgesworn.kithmoot.protocol.encodeRekeyEvent
+import dev.forgesworn.kithmoot.protocol.encodeRekeyEvents
+import dev.forgesworn.kithmoot.protocol.verifiedPqSealEk
 import dev.forgesworn.kithmoot.protocol.HISTORY_WINDOW_SECONDS
 import dev.forgesworn.kithmoot.protocol.KIND_MEMBER_EPOCH_GRANT
 import dev.forgesworn.kithmoot.protocol.KIND_MEMBER_EPOCH_REQUEST
@@ -515,6 +522,10 @@ class RoomSession(
     }
 
     private val pendingRekeys = TreeMap<Int, NostrEvent>()
+    private val pendingRekeyShards = TreeMap<Int, MutableList<NostrEvent>>()
+    private val peerCredentials = LinkedHashMap<String, NostrEvent>()
+    private val peerPqSeals = LinkedHashMap<String, String>()
+    @Volatile private var lastRekeyMode: String? = null
     /**
      * The rollback floor: the newest epoch an authority-signed rekey has been seen for on the
      * relays. A member grant short of it is refused, so a member removed at that epoch cannot
@@ -526,6 +537,16 @@ class RoomSession(
     private val rekeysReplayed = CompletableDeferred<Unit>()
     /** The authority's rekey this session followed into each epoch, by event id. Under [epochMutex]. */
     private val followed = HashMap<Int, String>()
+
+    /** A rekey this session signed, from just before its first offer until this device has followed it. */
+    private class HeldRekey(val epoch: Int, val epochId: String, val primary: NostrEvent, val parts: List<NostrEvent>) {
+        /** A relay is known to have kept [primary]. */
+        @Volatile var confirmed = false
+    }
+
+    /** Replaced under [epochMutex], set and let go on leaving under [lock]. In memory only. */
+    @Volatile private var heldRekey: HeldRekey? = null
+    internal val holdsUnconfirmedRekey: Boolean get() = heldRekey != null
     /**
      * Epochs this session has left and still reads chat on. A member whose
      * device has not followed the rekey yet, or a relay slow to deliver, still
@@ -537,6 +558,18 @@ class RoomSession(
     private val pastEpochs = TreeMap<Int, PastEpoch>()
     /** Everybody a rekey this session followed removed, lower case: refused on the epochs left. Under [lock]. */
     private val removedParticipants = mutableSetOf<String>()
+    private val chatIngestGuard = dev.forgesworn.kithmoot.protocol.ChatIngestGuard().apply {
+        markKnownDevice(identity.devicePubkey)
+    }
+    private val chatDedupLock = Any()
+    private val decodedChatEvents = object : LinkedHashMap<String, Boolean>(256, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>): Boolean =
+            size > (timing.chatHistory * 4).coerceAtLeast(2_000)
+    }
+    private val rejectedChatEvents = object : LinkedHashMap<String, Boolean>(256, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>): Boolean =
+            size > dev.forgesworn.kithmoot.protocol.ChatIngestGuard.REJECTED_EVENT_CAP
+    }
 
     init {
         lock.withStateLock {
@@ -843,6 +876,45 @@ class RoomSession(
 
     /** Every epoch the authority's rekeys disagree about, as this session saw them. */
     val epochConflicts: StateFlow<List<EpochConflict>> = _epochConflicts.asStateFlow()
+
+    data class PqProtectionStatus(
+        val mode: String,
+        val backend: String,
+        val pqDevices: Int,
+        val totalDevices: Int,
+        val lastRekeyMode: String? = null,
+    )
+
+    private fun computePqProtectionLocked(): PqProtectionStatus {
+        val ownPq = identity.activePqSealEk != null
+        val peers = roster.values.filter { !it.left && it.device != identity.devicePubkey && it.participant.lowercase() !in removedParticipants }
+        val pqPeers = peers.count { it.device.lowercase() in peerPqSeals }
+        val total = 1 + peers.size
+        val pqCount = (if (ownPq) 1 else 0) + pqPeers
+        val mode = when {
+            pqCount == total && ownPq -> "active"
+            pqCount > 0 -> "mixed"
+            else -> "classical"
+        }
+        return PqProtectionStatus(
+            mode = mode,
+            backend = MlKem768.activeBackend(),
+            pqDevices = pqCount,
+            totalDevices = total,
+            lastRekeyMode = lastRekeyMode,
+        )
+    }
+
+    private val _pqProtection = MutableStateFlow(computePqProtectionLocked())
+    val pqProtection: StateFlow<PqProtectionStatus> = _pqProtection.asStateFlow()
+
+    fun pqProtection(): PqProtectionStatus = lock.withStateLock { computePqProtectionLocked() }
+
+    fun pqSealFor(device: String): String? {
+        val dev = device.lowercase()
+        if (dev == identity.devicePubkey.lowercase()) return identity.activePqSealEk
+        return lock.withStateLock { peerPqSeals[dev] }
+    }
 
     fun epochKeys(): EpochKeys = lock.withStateLock { EpochKeys(activeEpoch.epoch, activeEpoch.id, activeEpoch.key) }
 
@@ -1186,7 +1258,12 @@ class RoomSession(
                 transport.subscribeReplayed(listOf(rekeyFilter())) {
                     replayed.complete(Unit)
                     rekeysReplayed.complete(Unit)
-                }.collect(::onRekeyEvent)
+                }.collect { event ->
+                    // Before [epochMutex], which [rekeyScheduled] holds while it waits for this very answer.
+                    heldRekey?.takeIf { it.primary.id == event.id && transport.receivedEventConfirmsPublication(event.id) }
+                        ?.confirmed = true
+                    onRekeyEvent(event)
+                }
             }
             jobs += scope.launch {
                 delay(REKEY_REPLAY_WAIT_MS)
@@ -1378,6 +1455,7 @@ class RoomSession(
         val farewell: Boolean
         var offCall: CallMembership? = null
         lock.withStateLock {
+            heldRekey = null
             if (!joined) return
             farewell = trafficAllowed()
             joined = false
@@ -1623,6 +1701,7 @@ class RoomSession(
                 fleetwing = if (requireFleetwing && !left && callJoin != null) 1 else null,
                 callAway = !left && call != null && callAway,
                 callDeclined = callDeclined?.takeIf { !left && now() - it.since < 60 }?.id,
+                pqSeal = if (left) null else identity.activePqSealEk,
             )
 
     private fun clearOutgoingLiveRecordingLocked() {
@@ -2846,7 +2925,23 @@ class RoomSession(
         if (entry.device == identity.devicePubkey) return
         // Before the presence checks: a stale entry or a farewell is not presence, but it is
         // still a device of the room's, which a scheduled rekey keeps a copy for.
-        lock.withStateLock { noteSeenLocked(entry.device, entry.participant, entry.updatedAt) }
+        lock.withStateLock {
+            noteSeenLocked(entry.device, entry.participant, entry.updatedAt)
+            val devKey = entry.device.lowercase()
+            val heldCred = peerCredentials[devKey]
+            if (heldCred == null || entry.credential.createdAt >= heldCred.createdAt) {
+                peerCredentials.remove(devKey)
+                peerCredentials[devKey] = entry.credential
+                while (peerCredentials.size > MAX_DEVICES_SEEN) peerCredentials.remove(peerCredentials.keys.first())
+            }
+            val latestCred = peerCredentials[devKey] ?: entry.credential
+            val entryPq = entry.pqSeal
+            if (entryPq != null && verifiedPqSealEk(entryPq, latestCred) != null) {
+                peerPqSeals.remove(devKey)
+                peerPqSeals[devKey] = entryPq
+                while (peerPqSeals.size > MAX_DEVICES_SEEN) peerPqSeals.remove(peerPqSeals.keys.first())
+            }
+        }
         // Presence is timed from arrival, so an entry that was already out of
         // date when it arrived must not start a fresh window: a relay replaying
         // an old announce would otherwise bring back a device that has gone.
@@ -2965,15 +3060,38 @@ class RoomSession(
         } finally { roots.forEach { it.key.fill(0) } }
     }
 
+    internal var chatEventDecoder: (
+        NostrEvent, String, ByteArray, Long, RoomPolicy?, String?, String, dev.forgesworn.kithmoot.protocol.RoomMessageTimers?,
+    ) -> ChatMessage? = ::decodeChatEvent
+
     internal fun onChatEvent(event: NostrEvent) {
         // Receipts are not chat: none of chat's retention, rate or log rules apply to them.
         if (event.kind == KIND_DELIVERY_RECEIPT) { onDeliveryReceipt(event); return }
+        if (event.kind != KIND_CHAT) return
+        val at = now()
+        if (chatEventDeadline(event)?.let { it == 0L || it <= at } == true) return
         val tag = event.tagValue("d")
         val (epoch, left) = lock.withStateLock {
             if (tag == activeEpoch.id) activeEpoch to false
             else pastEpochs.values.firstOrNull { it.keys.id == tag }?.let { it.keys to true }
         } ?: return
-        val message = decodeChatEvent(event, epoch.id, epoch.key, now(), policy, credentialRoomId = room.roomId, messageTimers = messageTimers) ?: return
+        val seenBefore = synchronized(chatDedupLock) {
+            event.id in decodedChatEvents || event.id in rejectedChatEvents
+        }
+        if (seenBefore) return
+        val via = transport.receivedViaRelays(event.id).firstOrNull()
+        val externalKnown = event.pubkey.equals(identity.devicePubkey, ignoreCase = true) || lock.withStateLock {
+            roster.containsKey(event.pubkey) || roster.keys.any { it.equals(event.pubkey, ignoreCase = true) }
+        }
+        if (!chatIngestGuard.admit(event.pubkey, via, at, externalKnown)) return
+        val message = chatEventDecoder(event, epoch.id, epoch.key, at, policy, null, room.roomId, messageTimers)
+        if (message == null) {
+            synchronized(chatDedupLock) { rejectedChatEvents[event.id] = true }
+            chatIngestGuard.recordInvalid(event.pubkey, via, at)
+            return
+        }
+        synchronized(chatDedupLock) { decodedChatEvents[event.id] = true }
+        chatIngestGuard.recordValid(event.pubkey)
         // Somebody removed from the room still holds the keys of the epochs
         // before their removal: on those, what they write now is refused.
         if (left && lock.withStateLock { message.participant.lowercase() in removedParticipants }) return
@@ -3247,6 +3365,7 @@ class RoomSession(
         val join = callJoin
         val grouped = groupByParticipant(snapshot)
         _participants.value = grouped
+        _pqProtection.value = computePqProtectionLocked()
         val remote = snapshot.filter { it.device != identity.devicePubkey }
         val agentParticipants = grouped.filter { it.agent }.map { it.participant }.toSet()
         _agentDevices.value = remote.filter { it.participant in agentParticipants }.map { it.device }.toSet()
@@ -3281,6 +3400,18 @@ class RoomSession(
      */
     private suspend fun onRekeyEvent(event: NostrEvent) {
         val trusted = authority ?: return
+        if (event.kind == KIND_ROOM_REKEY_SHARD) {
+            if (!event.pubkey.equals(trusted, ignoreCase = true)) return
+            if (event.tagValue("d")?.equals(room.roomId, ignoreCase = true) != true) return
+            val epoch = event.tagValue("epoch")?.toIntOrNull()?.takeIf { it > 0 } ?: return
+            epochMutex.withLock {
+                if (epoch <= epochKeys().epoch) return
+                val list = pendingRekeyShards.getOrPut(epoch) { mutableListOf() }
+                if (list.none { it.id == event.id } && list.size < 64) list += event
+                if (epochGate != null) drainRekeys()
+            }
+            return
+        }
         val epoch = peekRekeyEpoch(event, room.roomId, trusted) ?: return
         // Before the lock: an epoch question in progress holds it, and must see the floor rise.
         rekeyFloor.accumulateAndGet(epoch, ::maxOf)
@@ -3316,10 +3447,28 @@ class RoomSession(
                 return
             }
             val trusted = requireNotNull(authority)
-            val notice = decodeRekeyEvent(nextEvent, room.roomId, trusted, current, identity.deviceSecretKey)
-            if (notice == null) {
+            val decodedNotice = decodeRekeyEvent(nextEvent, room.roomId, trusted, current, identity.deviceSecretKey,
+                identity.sealKeys, identity.pqSealKeys)
+            if (decodedNotice == null) {
                 recoverFromAuthority(current.epoch + 1, "The room update could not be authenticated")
                 return
+            }
+            var notice: RekeyNotice = decodedNotice
+            if (notice.secret == null && !notice.closed && notice.removed.none { it.equals(identity.participant, ignoreCase = true) }) {
+                val expectedCommit = readRekeyCommit(nextEvent, room.roomId, trusted, current)
+                val shards = pendingRekeyShards[current.epoch + 1].orEmpty()
+                for (shard in shards) {
+                    val sn = decodeRekeyShardEvent(shard, room.roomId, trusted, current, identity.deviceSecretKey,
+                        identity.sealKeys, identity.pqSealKeys, primaryId = nextEvent.id, expectedCommit = expectedCommit)
+                    val shardSecret = sn?.secret
+                    if (shardSecret != null) {
+                        notice = RekeyNotice(notice.epoch, notice.removed, notice.by, notice.closed, shardSecret,
+                            notice.at, notice.catchUp, notice.commit, notice.members, notice.scheduled, notice.destruct,
+                            sn.sealedMode ?: notice.sealedMode)
+                        shardSecret.fill(0)
+                        break
+                    }
+                }
             }
             notice.members?.let { onMembers(it) }
             if (notice.secret == null && !notice.closed && notice.removed.none { it.equals(identity.participant, ignoreCase = true) }) {
@@ -3475,13 +3624,14 @@ class RoomSession(
             val refusedUnknown = CompletableDeferred<Unit>()
             val request = encodeEpochRequest(
                 room.roomId, trusted, room.roomKey, identity.deviceSecretKey, identity.credential, now(), proof,
-                roomEnds = signingEnd(),
+                roomEnds = signingEnd(), pqSeal = identity.activePqSealEk,
             )
             val listeners = mutableListOf<Job>()
             listeners += launch(start = CoroutineStart.UNDISPATCHED) {
                 transport.subscribe(listOf(epochGrantFilter())).collect { event ->
                     if (settled.isCompleted) return@collect
-                    when (val grant = decodeEpochGrant(event, room.roomId, trusted, identity.deviceSecretKey, request.id, now())) {
+                    when (val grant = decodeEpochGrant(event, room.roomId, trusted, identity.deviceSecretKey, request.id, now(),
+                        sealSks = identity.sealKeys, pqSealKeys = identity.pqSealKeys)) {
                         null -> Unit
                         // Not final (kithmoot#207): the room does not know this participant yet.
                         // Keep listening; a member who lets them in answers with a grant.
@@ -3502,6 +3652,7 @@ class RoomSession(
                     decodeMemberEpochGrant(
                         event, room.roomId, trusted, identity.deviceSecretKey, ids, current.epoch, current.key,
                         identity.participant, now(), expected = rekeyFloor.get().takeIf { it > 0 },
+                        sealSks = identity.sealKeys, pqSealKeys = identity.pqSealKeys,
                     )?.let { settled.complete(EpochAnswer.Member(event, it)) }
                 }
             }
@@ -3510,7 +3661,7 @@ class RoomSession(
                 while (!settled.isCompleted) {
                     val ask = encodeMemberEpochRequest(
                         room.roomId, trusted, room.roomKey, identity.deviceSecretKey, identity.credential,
-                        epochKeys().epoch, now(), proof, roomEnds = signingEnd(),
+                        epochKeys().epoch, now(), proof, roomEnds = signingEnd(), pqSeal = identity.activePqSealEk,
                     )
                     synchronized(asked) {
                         asked.addLast(ask.id)
@@ -3714,10 +3865,82 @@ class RoomSession(
      * the room's member list ([members] with everybody in the roster and this participant,
      * less the removed). Published, then followed as any rekey is, through the same gate and
      * vault, so a restart finds it as it would a rekey from anybody else. The new epoch.
+     *
+     * Every part a large room needs is kept by a relay before the event that names them is
+     * offered. Without a relay's word that it kept that event, this throws
+     * [RekeyUnconfirmedException]: one may hold it all the same, and members may have followed
+     * it, so the next call sends the same signed event again, whatever [members] says by then.
+     * A second key for the epoch would split the room. It is signed afresh only when the first
+     * offer reached no relay or every relay refused it outright, or once another rekey took its
+     * epoch. The signed event is held in memory: leaving or a restart lets go of it, and joining
+     * again follows it if a relay did keep it. One no relay will be offered again (see RelayGate)
+     * stays unconfirmed until then.
      */
-    suspend fun rekeyScheduled(authoritySecretKey: ByteArray, members: Collection<String>): Int {
+    suspend fun rekeyScheduled(authoritySecretKey: ByteArray, members: Collection<String>): Int =
+        rekeyScheduled(authoritySecretKey, members, MAX_REKEY_EVENT_BYTES)
+
+    /** [maxBytes] is the size past which a rekey is split into parts; tests lower it. */
+    internal suspend fun rekeyScheduled(authoritySecretKey: ByteArray, members: Collection<String>, maxBytes: Int): Int {
         val trusted = requireNotNull(authority) { "This room has no authority" }
         require(Schnorr.publicKeyHex(authoritySecretKey).equals(trusted, ignoreCase = true)) { "Only the room's authority can turn its key" }
+        val rekey = epochMutex.withLock {
+            val state = _epochState.value
+            if (state is RoomEpochState.Closed || state is RoomEpochState.Removed) {
+                heldRekey = null
+                error("This device is no longer in the room")
+            }
+            val again = heldRekey?.takeIf { epochKeys().epoch < it.epoch || followedInto(it) }
+            if (again != null) again.also { offerHeldRekey(it, first = false) }
+            else {
+                heldRekey = null
+                val signed = signScheduledRekey(authoritySecretKey, members, maxBytes)
+                try { for (part in signed.parts) if (!keptByRelay(part)) throw RekeyUnconfirmedException() }
+                catch (none: PublicationNotOfferedException) { throw RekeyUnconfirmedException(none) }
+                // Held before it is offered: from then on a relay may have it.
+                lock.withStateLock {
+                    check(joined) { "This device has left the room" }
+                    heldRekey = signed
+                }
+                signed.also { offerHeldRekey(it, first = true) }
+            }
+        }
+        rekey.parts.forEach { onRekeyEvent(it) }
+        onRekeyEvent(rekey.primary)
+        epochMutex.withLock {
+            check(followedInto(rekey)) { "This device could not follow the room's new key" }
+            if (heldRekey === rekey) heldRekey = null
+        }
+        return rekey.epoch
+    }
+
+    /** Whether this device went into [rekey]'s epoch by it, not by another rekey. Under [epochMutex]. */
+    private fun followedInto(rekey: HeldRekey): Boolean =
+        followed[rekey.epoch] == rekey.primary.id || epochKeys().id == rekey.epochId
+
+    /** Offer [rekey] unless a relay is known to have it. Returns only once one is. */
+    private suspend fun offerHeldRekey(rekey: HeldRekey, first: Boolean) {
+        if (rekey.confirmed || transport.relayAccepted(rekey.primary.id)) { rekey.confirmed = true; return }
+        try {
+            if (keptByRelay(rekey.primary) || rekey.confirmed) { rekey.confirmed = true; return }
+        } catch (none: PublicationNotOfferedException) {
+            if (first) heldRekey = null
+            throw RekeyUnconfirmedException(none)
+        }
+        // A later refusal says nothing about where an earlier offer of the same event went.
+        if (first && transport.refusedOutright(rekey.primary.id)) heldRekey = null
+        throw RekeyUnconfirmedException()
+    }
+
+    /** Whether a relay is known to have kept [event]. No answer in time is a no, not a cancellation. */
+    private suspend fun keptByRelay(event: NostrEvent): Boolean {
+        val answered = try { transport.publishConfirmed(event) }
+        catch (_: TimeoutCancellationException) { currentCoroutineContext().ensureActive(); false }
+        catch (_: PublicationUnconfirmedException) { false }
+        return answered || transport.relayAccepted(event.id)
+    }
+
+    /** Sign the next key for everybody here. Under [epochMutex]. */
+    private fun signScheduledRekey(authoritySecretKey: ByteArray, members: Collection<String>, maxBytes: Int): HeldRekey {
         check(_epochState.value is RoomEpochState.Active) { "This device is still catching up with the room" }
         val current = epochKeys()
         val since = now() - HISTORY_WINDOW_SECONDS
@@ -3734,16 +3957,21 @@ class RoomSession(
                     .filter { it !in removed }.distinct().sorted()
         }
         val next = RoomEpoch(current.epoch + 1, Entropy.bytes(32))
-        val event = try {
-            capRekeyRecipients(devices) { sealedTo ->
-                encodeRekeyEvent(room.roomId, authoritySecretKey, current, next, sealedTo, emptyList(), now(),
-                    commit = true, members = listed, scheduled = true)
+        val recipientSpecs = lock.withStateLock {
+            devices.map { raw ->
+                val d = raw.lowercase()
+                if (d == identity.devicePubkey.lowercase()) {
+                    RekeyRecipient(d, identity.credential, identity.activePqSealEk)
+                } else {
+                    RekeyRecipient(d, peerCredentials[d], peerPqSeals[d])
+                }
             }
+        }
+        return try {
+            val (primary, parts) = encodeRekeyEvents(room.roomId, authoritySecretKey, current, next, recipientSpecs, emptyList(), now(),
+                commit = true, members = listed, scheduled = true, maxBytes = maxBytes)
+            HeldRekey(next.epoch, deriveEpoch(next).id, primary, parts)
         } finally { next.secret.fill(0) }
-        check(transport.publishConfirmed(event)) { "No relay took the room's new key" }
-        onRekeyEvent(event)
-        check(epochKeys().epoch >= next.epoch) { "This device could not follow the room's new key" }
-        return next.epoch
     }
 
     @Volatile private var memberDeskOff = false
@@ -3845,6 +4073,8 @@ class RoomSession(
     /** [leftAt]: when each of [crossed], or the epoch being left, was left, where the answer said; otherwise the notice's time. */
     private suspend fun applyEpoch(notice: RekeyNotice, crossed: List<RoomEpoch> = emptyList(), leftAt: Map<Int, Long> = emptyMap()) {
         keeperTransitionFrom = null
+        notice.sealedMode?.let { lastRekeyMode = it }
+        pendingRekeyShards.headMap(notice.epoch, true).clear()
         val secret = requireNotNull(notice.secret)
         val next = deriveEpoch(RoomEpoch(notice.epoch, secret))
         stopTraffic()
@@ -3915,7 +4145,7 @@ class RoomSession(
     private fun <K, V> TreeMap<K, V>.lastKeyOrNull(): K? = if (isEmpty()) null else lastKey()
 
     private fun rekeyFilter() = Filter(
-        kinds = listOf(KIND_ROOM_REKEY),
+        kinds = listOf(KIND_ROOM_REKEY, KIND_ROOM_REKEY_SHARD),
         authors = listOfNotNull(authority),
         tags = mapOf("#d" to listOf(room.roomId)),
     )

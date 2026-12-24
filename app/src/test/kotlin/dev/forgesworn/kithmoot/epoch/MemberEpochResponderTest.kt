@@ -72,7 +72,8 @@ class MemberEpochResponderTest {
         val decision = assertIs<MemberDeskDecision.Answer>(desk.onRequest(request, 3))
         assertEquals(750, decision.delayMs)
         val grant = assertNotNull(desk.answer(decision.request, 3))
-        val accepted = decodeMemberEpochGrant(grant, room.roomId, authority, asker.deviceSecretKey, setOf(request.id), 0, room.roomKey, asker.participant, now)
+        val accepted = decodeMemberEpochGrant(grant, room.roomId, authority, asker.deviceSecretKey, setOf(request.id), 0, room.roomKey, asker.participant, now,
+            sealSks = asker.sealKeys, pqSealKeys = asker.pqSealKeys)
         assertEquals(3, accepted?.epoch?.epoch)
         // From the middle, only what is missing.
         val partial = desk.onRequest(ask(have = 2), 3)

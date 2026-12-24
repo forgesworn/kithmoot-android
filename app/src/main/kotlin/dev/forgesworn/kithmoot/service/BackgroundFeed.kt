@@ -3,6 +3,7 @@ package dev.forgesworn.kithmoot.service
 import dev.forgesworn.kithmoot.protocol.CALL_BELL_TTL_SECONDS
 import dev.forgesworn.kithmoot.protocol.KIND_CALL_BELL
 import dev.forgesworn.kithmoot.protocol.KIND_ROOM_REKEY
+import dev.forgesworn.kithmoot.protocol.KIND_ROOM_REKEY_SHARD
 import dev.forgesworn.kithmoot.protocol.NostrEvent
 import dev.forgesworn.kithmoot.relay.Filter
 import dev.forgesworn.kithmoot.relay.RelayPool
@@ -49,7 +50,7 @@ fun feedFilters(interests: List<FeedInterest>, now: Long): List<Filter> {
     if (chat.isNotEmpty()) filters += Filter(kinds = listOf(KIND_CHAT),
         tags = mapOf("#d" to chat.flatMap { it.chatTags }.distinct()), since = chat.minOf { it.chatSince })
     val rekey = interests.filter { it.rekeyAuthor != null && it.rekeyTag != null }
-    if (rekey.isNotEmpty()) filters += Filter(kinds = listOf(KIND_ROOM_REKEY),
+    if (rekey.isNotEmpty()) filters += Filter(kinds = listOf(KIND_ROOM_REKEY, KIND_ROOM_REKEY_SHARD),
         authors = rekey.mapNotNull { it.rekeyAuthor }.distinct(), tags = mapOf("#d" to rekey.mapNotNull { it.rekeyTag }.distinct()))
     return filters
 }
@@ -67,7 +68,7 @@ fun feedRoute(event: NostrEvent, interests: List<FeedInterest>): List<Pair<Strin
         KIND_CHAT -> interests.filter { room ->
             room.chatTags.any { it.equals(tag, ignoreCase = true) } && event.createdAt >= room.chatSince
         }.map { it.roomId to FeedKind.CHAT }
-        KIND_ROOM_REKEY -> interests.filter { it.rekeyTag == tag && it.rekeyAuthor == event.pubkey }.map { it.roomId to FeedKind.REKEY }
+        KIND_ROOM_REKEY, KIND_ROOM_REKEY_SHARD -> interests.filter { it.rekeyTag == tag && it.rekeyAuthor == event.pubkey }.map { it.roomId to FeedKind.REKEY }
         else -> emptyList()
     }
 }

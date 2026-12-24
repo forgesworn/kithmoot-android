@@ -18,7 +18,7 @@ class RoomFilesTest {
 
     @Test fun `a listed room uses its own nodes whatever this device chose, even Nowhere`() {
         val listed = RoomStorageRecord(listOf("https://grove.example.net"), 5)
-        for (device in listOf(own, FileDestination.Off(chosen = true), FileDestination.Default("https://blossom.yakihonne.com", 1L))) {
+        for (device in listOf(own, FileDestination.Off(chosen = true), FileDestination.Default("https://blossom.ditto.pub", 1L))) {
             assertEquals(RoomFiles.Group(listed.nodes), resolveRoomFiles(listed) { device })
         }
     }

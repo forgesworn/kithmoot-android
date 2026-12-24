@@ -119,6 +119,9 @@ internal fun roomInfoEnds(endsAt: Long?, destruct: Boolean, endsLine: (Long) -> 
     return listOf(ends, if (destruct) "Self-destructs" else "").filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
+internal fun roomInfoDisappearingNotice(seconds: Long): String? =
+    if (seconds > 0L) dev.forgesworn.kithmoot.protocol.disappearingRoomNotice(seconds) else null
+
 /** How the room's messages travel, for the Privacy and connection row. */
 internal fun roomInfoRoute(state: RoomState): String = "Encrypted · " + when {
     state.nodeHosted!=null -> "KithMoot node"
@@ -370,10 +373,22 @@ internal fun RoomInfo(
                             ) { pin(); onDeliveryReceipts(it) }
                         }
                     }
+                    roomInfoDisappearingNotice(state.disappearingSeconds)?.let { notice ->
+                        Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 4.dp))
+                    }
                     PrivacyDetails(details) { details = it }
                     if (details) Column(Modifier.bringIntoViewRequester(detailAnchor),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         RoomPrivacyScore(privacyChecks.sumOf { it.points })
+                        state.pqProtection?.let { pq ->
+                            val label = when (pq.mode) {
+                                "active" -> "Post-quantum hybrid (ML-KEM-768 + secp256k1 · ${pq.pqDevices}/${pq.totalDevices} devices)"
+                                "mixed" -> "Post-quantum hybrid mixed (${pq.pqDevices}/${pq.totalDevices} devices)"
+                                else -> "Classical key agreement"
+                            }
+                            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         privacy()
                         RoomPrivacyBreakdown(privacyChecks)
                     }

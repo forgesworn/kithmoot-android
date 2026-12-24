@@ -31,14 +31,16 @@ suspend fun requestLivePersistentAdmission(
     val owner = "$ownerDevice:${context.roomId}"
     LiveAdmissionOwners.acquire(owner)
     var key: ByteArray? = null
+    var pqKey: PqSealKey? = null
     try {
         check(!retired()) { "This invitation was retired" }
         val replyKey = Entropy.bytes(32).also { key = it }
+        val ephPq = generatePqSealKey().also { pqKey = it }
         val started = monotonicMs()
         val clockLock = Any()
         var tick = started
         var wall = now()
-        val request = encodeLivePersistentRequest(context, replyKey, wall)
+        val request = encodeLivePersistentRequest(context, replyKey, wall, pqEk = ephPq.ek)
         fun checkLive() = synchronized(clockLock) {
             val at = now(); val mono = monotonicMs()
             check(at >= wall && at < request.createdAt + 90 && mono >= tick && mono - started in 0 until 90_000 && !retired()) {
@@ -67,7 +69,7 @@ suspend fun requestLivePersistentAdmission(
                                 !decodeInvitationRetirement(event, context.invitation)) { "This invitation was retired" }
                         } else {
                             val strict = parseLivePersistentEvent(event.toJson().toString(), request = false)
-                            strict?.let { decodeLivePersistentAnswer(it, context, request, replyKey, wall) }
+                            strict?.let { decodeLivePersistentAnswer(it, context, request, replyKey, wall, pqSeed = ephPq.seed) }
                                 ?.let(answer::complete)
                         }
                     }
@@ -89,6 +91,7 @@ suspend fun requestLivePersistentAdmission(
         }
     } finally {
         key?.fill(0)
+        pqKey?.seed?.fill(0)
         LiveAdmissionOwners.release(owner)
     }
 }

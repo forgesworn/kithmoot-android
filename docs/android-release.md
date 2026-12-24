@@ -1,3 +1,41 @@
+## 0.6.270 (293) — Files send again, and you choose the server
+
+New files, photos and voice notes go to blossom.ditto.pub, a public server run by Soapbox. The old default, blossom.yakihonne.com, now refuses KithMoot's encrypted files. If you had chosen it, the next file you send asks first and says why.
+
+Choose between Ditto, data.haus and Nostria in Settings > Privacy > Where files go. Each says who runs it and how big a file it takes. Your own server and Nowhere are still there.
+
+Changing a room to ask before letting people in is safer to retry when no relay answers, and asking to join a node room works from a phone whose clock runs a little fast.
+
+## 0.6.269 (292) — Hardened chat, blocked contacts, resumed updates and camera recovery
+
+Outgoing camera video now recovers in stages after speech stabilises during a call.
+
+Public-relay chat floods are rate-limited before signature verification and decryption, and blocked contacts no longer trigger profile or attachment downloads while preserving files you already opened.
+
+Interrupted in-app update downloads resume cleanly with full-file SHA-256 verification, relay reconnect backoff resets after network changes, and disappearing-message notices clarify offline-recipient delivery limits.
+
+## 0.6.268 (291) — Reliable node room creation and recovery
+
+Newly created rooms on a KithMoot node now keep their post-quantum and classical seal keys so they open immediately without waiting for background credential renewal.
+
+Existing node rooms missing persisted seal keys heal automatically on reopen or renewal, and notification replies pass seal keys when refreshing room epochs.
+
+Timed-out room openings now show a clear error and release the room's keeper courier cleanly instead of returning silently to Chats or blocking later removal.
+
+## 0.6.267 (290) — Emoji shortcuts and favourite reactions
+
+Type :brb for Back soon or start a name with a colon to find emoji, stickers and GIFs. Choosing artwork adds it to the draft for you to send.
+
+Pin favourite emoji as quick reactions in Artwork options. A single emoji can also suggest matching artwork.
+
+Browse Emoji 18, more Pride hearts, 12 new stickers and five new animated GIFs. Searches stay on this device.
+
+## 0.6.266 (289) — Post-quantum protection for ordinary rooms
+
+Ordinary rooms now use hybrid FIPS 203 ML-KEM-768 and NIP-44 encryption (`pq1:`) for key delivery, room invitations and epoch rekeys so new room secrets resist harvest-now, decrypt-later attacks while staying interoperable with legacy peers.
+
+Android bundles the zero-dependency native Rust ML-KEM-768 JNI engine (`libforgesworn_ml_kem.so`, 16 KiB page aligned) with a pure-Kotlin fallback, supports 0-RTT post-quantum admission and kind-1466 split rekey shards within relay event limits, and displays post-quantum protection status in room details and privacy settings.
+
 ## 0.6.265 (288) — Faster call audio recovery, disappearing messages and bounded transfers
 
 Unmuting during a call now drains the residual pre-mute playback buffer so previously queued audio does not leak across the mute boundary.

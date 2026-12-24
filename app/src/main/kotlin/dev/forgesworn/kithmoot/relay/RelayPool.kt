@@ -81,6 +81,10 @@ interface RoomTransport {
     /** Whether a relay has said OK to this exact event while this transport has been up. In memory only. */
     fun relayAccepted(eventId: String): Boolean = false
 
+    /** Whether the last confirmed send of this event ended with every relay it was offered to refusing it
+     *  for a reason that means nothing was kept. False whenever that is not certain. In memory only. */
+    fun refusedOutright(eventId: String): Boolean = false
+
     /** Token must be captured before reading the room epoch for a durable retry. */
     fun publicationGeneration(): Long = 0
 
@@ -284,6 +288,8 @@ class RelayPool(
         previous != null && (previous.acked || previous.found != null)
     }
     private val nextSubscriptionId = AtomicLong(0)
+    /** Events whose last confirmed send every relay asked refused, for a reason that means it kept nothing. Under [lock]. */
+    private val outrightRefusals = linkedSetOf<String>()
     private var started = false
     @Volatile private var publicationBlocked = false
     @Volatile private var keeperResetReady = true
@@ -565,6 +571,8 @@ class RelayPool(
 
     override fun relayAccepted(eventId: String): Boolean = acknowledgedBy(eventId).isNotEmpty()
 
+    override fun refusedOutright(eventId: String): Boolean = synchronized(lock) { eventId in outrightRefusals }
+
     /** The write relays that have said OK to [eventId] since this pool started. */
     fun acknowledgedBy(eventId: String): Set<String> = synchronized(lock) {
         acknowledged[eventId]?.relays?.filterValues { it.acked }?.keys?.toSet().orEmpty()
@@ -635,6 +643,7 @@ class RelayPool(
             trackWrite(event)
             publication = Publication(targets.map { it.url }.toSet(), boundedChat)
             publications[event.id] = publication
+            outrightRefusals.remove(event.id)
             // Enqueue under the same lock that begins a rekey. There is no
             // window in which an old event can slip out after that boundary.
             val frame = RelayCodec.publishFrame(event)
@@ -651,6 +660,10 @@ class RelayPool(
         try {
             publication.result.await()
         } finally { synchronized(lock) {
+            if (publication.refusedOutright) {
+                outrightRefusals.add(event.id)
+                while (outrightRefusals.size > MAX_ACKNOWLEDGED) outrightRefusals.remove(outrightRefusals.first())
+            }
             if (!publication.result.isCompleted) targets.forEach { target -> health(target.url) { it.copy(write = "No acknowledgement") } }
             publications.remove(event.id)
         } }
@@ -787,7 +800,8 @@ class RelayPool(
             is RelayMessage.EndOfStoredEvents -> storedQueries[message.subscriptionId]?.end(url)
             is RelayMessage.Closed -> storedQueries[message.subscriptionId]?.refused(url, message.message)
             is RelayMessage.Ok -> {
-                publications[message.eventId]?.acknowledge(url, message.accepted)
+                publications[message.eventId]?.acknowledge(url, message.accepted,
+                    keptNothing = !message.accepted && RelayRefusal.keptNothing(message.message))
                 nip77OfferPublications[message.eventId]?.let { offer ->
                     if (nip77StillPermitted(url)) offer.acknowledge(url, message.eventId, message.accepted)
                     else offer.fail("NIP-77 authority was withdrawn")
@@ -1485,6 +1499,10 @@ class RelayPool(
             withTimeoutOrNull(retryMs - policy.minDelayMs) {
                 networkGeneration.first { it != networkAtDial }
             }
+            if (networkGeneration.value != networkAtDial) {
+                attempt = 0
+                unopened = 0
+            }
             observed?.record(RelayTraceEvent.RETRY_STARTED)
         }
     }.also { job ->
@@ -1725,9 +1743,14 @@ class RelayPool(
         val result = CompletableDeferred<Boolean>()
         private val finished = mutableSetOf<String>()
         private var lostReply = false
+        private var mayBeKept = false
 
-        fun acknowledge(url: String, accepted: Boolean) {
+        /** Every relay asked refused, and each for a reason that means it kept nothing. */
+        val refusedOutright: Boolean get() = finished.size == pending.size && !mayBeKept
+
+        fun acknowledge(url: String, accepted: Boolean, keptNothing: Boolean) {
             if (url !in pending) return
+            if (!keptNothing) mayBeKept = true
             if (accepted) result.complete(true)
             else finish(url, lost = false)
         }
@@ -1740,7 +1763,7 @@ class RelayPool(
         // Only explicit refusals from every target prove it was rejected.
         private fun finish(url: String, lost: Boolean) {
             if (!finished.add(url)) return
-            if (lost) lostReply = true
+            if (lost) { lostReply = true; mayBeKept = true }
             if (finished.size < pending.size) return
             if (lostReply) result.completeExceptionally(PublicationUnconfirmedException())
             else result.complete(false)

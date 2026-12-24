@@ -68,3 +68,6 @@
 
 # fleetwing/bridge.cpp resolves this Kotlin object by its full JNI name.
 -keep class dev.forgesworn.kithmoot.media.FleetwingNative { native <methods>; }
+
+# forgesworn-ml-kem C/JNI bridge resolves NativeMlKem768 by exact class & method names.
+-keep class dev.forgesworn.kithmoot.crypto.NativeMlKem768 { native <methods>; }

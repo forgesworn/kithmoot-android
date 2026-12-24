@@ -47,6 +47,8 @@ dependencies {
 
 tasks.test {
     useJUnit()
+    System.getProperty("java.library.path")?.let { systemProperty("java.library.path", it) }
+    System.getProperty("kithmoot.requireNativeMlKem")?.let { systemProperty("kithmoot.requireNativeMlKem", it) }
     testLogging {
         events("passed", "failed", "skipped")
     }

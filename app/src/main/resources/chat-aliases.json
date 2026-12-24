@@ -1,0 +1,25 @@
+{
+  "aliases": {
+    "brb": ":fs_room_signals_back_soon:",
+    "be_right_back": ":fs_room_signals_back_soon:",
+    "afk": ":fs_room_signals_away:",
+    "dnd": ":fs_room_signals_do_not_disturb:",
+    "take_your_time": ":fs_neurodiversity_no_rush_to_reply:",
+    "smile": "😄", "joy": "😂", "lol": "😂", "rofl": "🤣", "sob": "😭", "wink": "😉",
+    "heart": "❤️", "love": "❤️", "hug": "🫂", "hugs": "🫂", "ok": "👌", "100": "💯",
+    "thumbsup": "👍", "+1": "👍", "thumbsdown": "👎", "-1": "👎", "wave": "👋",
+    "thanks": "🙏", "pray": "🙏", "clap": "👏", "yay": "🙌", "tada": "🎉", "party": "🥳",
+    "shrug": "🤷", "facepalm": "🤦", "salute": "🫡", "eyes": "👀", "coffee": "☕",
+    "sigh": "😮‍💨", "melt": "🫠", "mindblown": "🤯", "think": "🤔", "check": "✅",
+    "pizza": "🍕", "bitcoin": "₿", "donkey": "🫏", "spider": "🕷️"
+  },
+  "matches": {
+    "🤦": ["facepalm", "donkey-facepalm"], "😂": ["laugh", "donkey-laugh", "donkey-belly-laugh"],
+    "☕": ["coffee"], "🙄": ["eyeroll", "donkey-sideeye"], "👀": ["sideeye", "donkey-sideeye"],
+    "🤯": ["mindblown"], "🤝": ["handshake"], "🎉": ["celebrate"], "🍿": ["popcorn"],
+    "👍": ["thumbsup"], "👎": ["thumbsdown"], "❤️": ["love"], "🫠": ["melting"],
+    "👏": ["badger-clap"], "🕷️": ["spider-peek"], "🫂": ["sending-hugs"],
+    "🔇": ["on-mute"], "🐇": ["rabbit-brb"], "🫖": ["kettle"], "😴": ["coffee-nap"],
+    "🫏": ["donkey-laugh", "donkey-facepalm", "donkey-bitcoin"]
+  }
+}

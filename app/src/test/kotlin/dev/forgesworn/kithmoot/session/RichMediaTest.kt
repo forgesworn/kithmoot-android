@@ -62,9 +62,10 @@ class RichMediaTest {
     }
     @Test fun `Donkey GIF search reduced motion and legacy emoji stay local`() {
         val donkey = searchMediaCatalogue("donkey", false)
-        assertEquals(listOf("donkey-laugh", "donkey-belly-laugh", "donkey-sideeye", "donkey-facepalm", "donkey-bitcoin"), donkey.map { it.slug })
+        assertEquals(listOf("donkey-laugh", "donkey-belly-laugh", "donkey-sideeye", "donkey-facepalm", "donkey-bitcoin", "on-mute"), donkey.map { it.slug })
         donkey.forEach { image ->
-            assertTrue(image.name.startsWith("Donkey"))
+            if (image.slug == "on-mute") assertEquals("You're on mute.gif", image.name)
+            else assertTrue(image.name.startsWith("Donkey"))
             assertEquals("chat-art/${image.slug}.png", cataloguePreviewAsset(image, true))
             assertEquals(image.asset, cataloguePreviewAsset(image, false))
             val preview = java.io.File("src/main/assets/${cataloguePreviewAsset(image, true)}").readBytes()
@@ -86,10 +87,10 @@ class RichMediaTest {
     @Test fun `original catalogue searches local packaged reactions and never supplies external URLs`() {
         val gifs = searchMediaCatalogue("", false)
         assertEquals(
-            listOf("coffee", "donkey-laugh", "donkey-belly-laugh", "donkey-sideeye", "donkey-facepalm", "donkey-bitcoin"),
+            listOf("coffee", "donkey-laugh", "donkey-belly-laugh", "donkey-sideeye", "donkey-facepalm", "donkey-bitcoin", "on-mute", "rabbit-brb", "badger-clap", "coffee-nap", "spider-peek"),
             gifs.map { it.slug },
         )
-        assertEquals(29, searchMediaCatalogue("", true).size)
+        assertEquals(41, searchMediaCatalogue("", true).size)
         assertEquals("chat-art/coffee-animation.png", cataloguePreviewAsset(gifs.first { it.slug == "coffee" }, true))
         assertEquals("chat-art/coffee.gif", cataloguePreviewAsset(gifs.first { it.slug == "coffee" }, false))
         assertEquals("donkey-facepalm", searchMediaCatalogue("facepalm", false).single().slug)
@@ -105,7 +106,7 @@ class RichMediaTest {
             assertEquals(512, (bytes[6].toInt() and 255) or ((bytes[7].toInt() and 255) shl 8))
             assertEquals(512, (bytes[8].toInt() and 255) or ((bytes[9].toInt() and 255) shl 8))
             assertTrue(bytes.toString(Charsets.ISO_8859_1).contains("NETSCAPE2.0"))
-            if (!image.slug.startsWith("donkey-")) assertTrue(EmojiCatalog.accepts(":km_${image.slug}:"))
+            assertEquals(image.slug == "coffee", EmojiCatalog.accepts(":km_${image.slug}:"))
         }
     }
 }

@@ -165,4 +165,24 @@ class HybridRoomTransportTest {
         assertEquals(mesh.published.filter { it.kind == 1460 }.map { it.id }, relay.published.filter { it.kind == 1460 }.map { it.id })
         alice.leave(); bob.leave()
     }
+
+    @Test fun `an event a phone nearby may hold is never refused outright, whatever the relays said`() = runTest {
+        val remote = FakeRelay().apply { onConfirmedSend = { refusedOutright += it.id; false } }
+        var nearbyTakes = false
+        val nearby = object : RoomTransport by FakeRelay().transport() {
+            override fun publish(event: NostrEvent) { if (!nearbyTakes) throw PublicationNotOfferedException() }
+        }
+        val hybrid = HybridRoomTransport(nearby, remote.transport())
+        val alone = event("relays only")
+        assertFalse(hybrid.publishConfirmed(alone))
+        assertTrue(hybrid.refusedOutright(alone.id))
+        nearbyTakes = true
+        val shared = event("nearby too")
+        assertFailsWith<PublicationUnconfirmedException> { hybrid.publishConfirmed(shared) }
+        assertFalse(hybrid.refusedOutright(shared.id))
+        // Later refusals do not take back what was handed over nearby.
+        nearbyTakes = false
+        assertFalse(hybrid.publishConfirmed(shared))
+        assertFalse(hybrid.refusedOutright(shared.id))
+    }
 }

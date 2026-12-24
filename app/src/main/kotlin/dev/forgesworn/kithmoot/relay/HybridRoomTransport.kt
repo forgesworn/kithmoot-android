@@ -15,6 +15,8 @@ class HybridRoomTransport(private val nearby: RoomTransport, private val interne
     @Volatile private var blocked = false
     @Volatile private var resetReady = true
     private val relayObserved = linkedSetOf<String>()
+    /** Events a confirmed send handed to a phone nearby, which may hold them whatever the relays say. */
+    private val handedNearby = linkedSetOf<String>()
     private data class Seen(val offers: Int, val at: Long)
 
     private fun observed(event: NostrEvent, expected: Long = generation.get()) = synchronized(lock) {
@@ -58,6 +60,10 @@ class HybridRoomTransport(private val nearby: RoomTransport, private val interne
             catch (_: PublicationNotOfferedException) { false }
             catch (_: Exception) { true } // A failed handoff may still have offered on Nearby.
         }
+        if (offered) synchronized(lock) {
+            handedNearby.add(event.id)
+            while (handedNearby.size > 2048) handedNearby.remove(handedNearby.first())
+        }
         val accepted = try {
             val allowed = { !blocked && this.generation.get() == generation && stillAllowed() }
             if (publishBefore == null) internet.publishConfirmedGuarded(event, internet.publicationGeneration(), allowed, timeoutMs)
@@ -79,6 +85,8 @@ class HybridRoomTransport(private val nearby: RoomTransport, private val interne
     override fun publicationGeneration(): Long = generation.get()
     override fun reachable(): Boolean = !blocked && (nearby.reachable() || internet.reachable())
     override fun relayAccepted(eventId: String): Boolean = internet.relayAccepted(eventId)
+    override fun refusedOutright(eventId: String): Boolean =
+        synchronized(lock) { eventId !in handedNearby } && internet.refusedOutright(eventId)
     override fun describe(): List<String> = internet.describe()
     override fun circleRelays(): Set<String> = internet.circleRelays()
 

@@ -1,6 +1,6 @@
 package dev.forgesworn.kithmoot.session
 
-/** ForgeMoji 0.2.2, by TheCryptoDonkey; pinned source 29fd6e48ec2b229fe6c6a1807b806eb1a5280dec. */
+/** ForgeMoji 0.3.0, by TheCryptoDonkey; pinned source f6426e8370a2de39f75fe39a452ccd8d91c9cdfb. */
 data class FamiliarArt(val emoji: String, val slug: String, val keywords: String, val toneable: Boolean, val title: String = slug.replace('-', ' '), val category: String = "faces")
 val FAMILIAR_ART = listOf(
     FamiliarArt("👍", "thumbs-up", "thumbs up yes good like", true, "Thumbs up", "Hands"),
@@ -136,6 +136,25 @@ val FAMILIAR_ART = listOf(
     FamiliarArt(":fs_vitark_train:", "fs-vitark-train", "vitark train forgesworn brand logo vitark train", false, "Vitark Train", "forgesworn"),
     FamiliarArt(":fs_vitark_still:", "fs-vitark-still", "vitark still forgesworn brand logo vitark still", false, "Vitark Still", "forgesworn"),
     FamiliarArt(":fs_vitark_record:", "fs-vitark-record", "vitark record forgesworn brand logo vitark record", false, "Vitark Record", "forgesworn"),
+    FamiliarArt("🤦", "facepalm", "oops embarrassed face palm", true, "Facepalm", "Faces"),
+    FamiliarArt("👀", "eyes", "looking watching seen", false, "Eyes", "Symbols"),
+    FamiliarArt("💯", "hundred", "100 perfect points agree", false, "Hundred", "Symbols"),
+    FamiliarArt("🫠", "melting", "embarrassed awkward melt hot", false, "Melting face", "Faces"),
+    FamiliarArt("🫡", "salute", "salute respect understood", false, "Saluting face", "Faces"),
+    FamiliarArt("🥹", "holding-tears", "moved emotional grateful", false, "Holding back tears", "Faces"),
+    FamiliarArt("🫶", "heart-hands", "support love care", true, "Heart hands", "Hands"),
+    FamiliarArt("🫂", "hug", "hug cuddle comfort", false, "People hugging", "Symbols"),
+    FamiliarArt("❤️‍🩹", "mending-heart", "healing care recover", false, "Mending heart", "Symbols"),
+    FamiliarArt("😮‍💨", "exhale", "sigh relief exhale", false, "Face exhaling", "Faces"),
+    FamiliarArt("🫩", "tired", "exhausted tired weary", false, "Face with bags under eyes", "Faces"),
+    FamiliarArt("🫨", "shaking", "shocked vibration", false, "Shaking face", "Faces"),
+    FamiliarArt("🤞", "crossed-fingers", "good luck hope fingers crossed", true, "Crossed fingers", "Hands"),
+    FamiliarArt("🤝", "handshake", "deal agreement", true, "Handshake", "Hands"),
+    FamiliarArt("🙌", "raised-hands", "hooray celebrate praise", true, "Raising hands", "Hands"),
+    FamiliarArt("🫫", "cracking", "crumbling stress cracking", false, "Cracking face", "Faces"),
+    FamiliarArt("🫪", "distorted", "anxious panic distorted", false, "Distorted face", "Faces"),
+    FamiliarArt("🫹", "left-thumb", "left point this", true, "Leftwards thumb sign", "Hands"),
+    FamiliarArt("🫺", "right-thumb", "right point that", true, "Rightwards thumb sign", "Hands"),
 )
 val HUMAN_SKIN_TONES = listOf("", "🏻", "🏼", "🏽", "🏾", "🏿")
 fun withSkinTone(emoji: String, tone: Int): String {

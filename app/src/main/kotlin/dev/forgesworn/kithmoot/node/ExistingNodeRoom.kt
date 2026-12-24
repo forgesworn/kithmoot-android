@@ -82,14 +82,21 @@ internal suspend fun prepareExistingNodeRoom(source: SavedRoom, identity: RoomId
     val initialKeeper = NodeKeeperState(known, removed.distinct().sorted(), emptyList())
     val secret = source.secret
     try {
-        val custody = NodeCustody.read(buildJsonObject {
-            existing?.wire?.forEach { (k,v) -> put(k,v) }
-            put("v",1); put("node",node.wire); put("participant",identity.participant)
-            put("deviceKey",identity.deviceSecretKey.toHex()); put("credential",identity.credential.toJson())
-            put("secret",secret.toHex()); put("rootKey",rootKey.toHex()); put("epochHint",epoch)
-            if(existing == null)put("phase","creating")
-            if(existing?.keeper == null)put("keeper",initialKeeper.toJson())
-        })
+        val idSeals = identity.sealKeys; val idPqs = identity.pqSealKeys
+        val curSeals = existing?.sealKeys.orEmpty(); val curPqs = existing?.pqSealKeys.orEmpty()
+        val custody = try {
+            NodeCustody.read(buildJsonObject {
+                existing?.wire?.forEach { (k,v) -> put(k,v) }
+                put("v",1); put("node",node.wire); put("participant",identity.participant)
+                put("deviceKey",identity.deviceSecretKey.toHex()); put("credential",identity.credential.toJson())
+                put("secret",secret.toHex()); put("rootKey",rootKey.toHex()); put("epochHint",epoch)
+                if(existing == null)put("phase","creating")
+                if(existing?.keeper == null)put("keeper",initialKeeper.toJson())
+                putNodeSealKeys(idSeals, idPqs, curSeals, curPqs)
+            })
+        } finally {
+            zeroSealKeys(idSeals, idPqs); zeroSealKeys(curSeals, curPqs)
+        }
         store.save(custody)
     } finally { secret.fill(0) }
     client.enrol(pair,node,owner); check(allowed())
@@ -118,12 +125,19 @@ internal fun acceptExistingNodeDestination(source: SavedRoom, identity: RoomIden
     try {
         store.admit(identity.participant,source.id) { current ->
             require(current == null || current.node.event.id == node.event.id && current.device == identity.devicePubkey && current.pendingClose == null)
-            NodeCustody.read(buildJsonObject {
-                current?.wire?.forEach { (k,v) -> put(k,v) }
-                put("v",1);put("node",node.wire);put("participant",identity.participant)
-                put("deviceKey",identity.deviceSecretKey.toHex());put("credential",identity.credential.toJson())
-                put("secret",secret.toHex());put("epochHint",epoch);put("phase","admitted");put("grant",grant)
-            })
+            val idSeals = identity.sealKeys; val idPqs = identity.pqSealKeys
+            val curSeals = current?.sealKeys.orEmpty(); val curPqs = current?.pqSealKeys.orEmpty()
+            try {
+                NodeCustody.read(buildJsonObject {
+                    current?.wire?.forEach { (k,v) -> put(k,v) }
+                    put("v",1);put("node",node.wire);put("participant",identity.participant)
+                    put("deviceKey",identity.deviceSecretKey.toHex());put("credential",identity.credential.toJson())
+                    put("secret",secret.toHex());put("epochHint",epoch);put("phase","admitted");put("grant",grant)
+                    putNodeSealKeys(idSeals, idPqs, curSeals, curPqs)
+                })
+            } finally {
+                zeroSealKeys(idSeals, idPqs); zeroSealKeys(curSeals, curPqs)
+            }
         }
     } finally { secret.fill(0) }
     return destination

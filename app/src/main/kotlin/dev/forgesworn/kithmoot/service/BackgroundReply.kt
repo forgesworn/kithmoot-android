@@ -145,7 +145,8 @@ private suspend fun sendNodeReply(application: KithMootApplication, saved: Saved
         val answer = dev.forgesworn.kithmoot.session.requestFreshRootEpoch(room, node.authority,
             signing.deviceSecretKey, signing.credential, live.transport,
             { application.roomEpochs.get(saved.id)?.currentEpoch ?: 0 }, at, 8000,
-            ends = minOf(at() + dev.forgesworn.kithmoot.protocol.NODE_HORIZON_SECONDS, node.endsAt ?: Long.MAX_VALUE))
+            ends = minOf(at() + dev.forgesworn.kithmoot.protocol.NODE_HORIZON_SECONDS, node.endsAt ?: Long.MAX_VALUE),
+            sealKeys = signing.sealKeys, pqSealKeys = signing.pqSealKeys, pqSeal = signing.activePqSealEk)
         val grant = answer.grant
         try {
             val current = requireNotNull(application.roomEpochs.get(saved.id))
@@ -174,9 +175,19 @@ private suspend fun sendNodeReply(application: KithMootApplication, saved: Saved
             runCatching { BackgroundInboxVault(application, saved.id, saved.participant, saved.devicePubkey).inbox.markRead(sentAt) }
             return if (flushPending(outbox, epoch.id, live.transport, REPLY_CONFIRM_MS) == FlushOutcome.SENT) ReplyOutcome.SENT else ReplyOutcome.KEPT
         } finally { epoch.key.fill(0) }
-    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        if (cancelled is kotlinx.coroutines.TimeoutCancellationException && kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false) {
+            return ReplyOutcome.FAILED
+        }
+        throw cancelled
+    }
     catch (_: Exception) { return ReplyOutcome.FAILED }
-    finally { background?.close(); scope.cancel(); signing.deviceSecretKey.fill(0); room.roomKey.fill(0) }
+    finally {
+        background?.close(); scope.cancel(); signing.deviceSecretKey.fill(0)
+        signing.sealKeys.forEach { it.fill(0) }
+        signing.pqSealKeys.forEach { it.pqSeed.fill(0); it.sealSk?.fill(0); it.pqEk?.fill(0) }
+        room.roomKey.fill(0)
+    }
 }
 
 /** The service does not watch this room: one short-lived pool on the room's own relays. */

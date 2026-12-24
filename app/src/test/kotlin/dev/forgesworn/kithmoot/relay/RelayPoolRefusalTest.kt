@@ -261,4 +261,62 @@ class RelayPoolRefusalTest {
         assertEquals(setOf(two), pool.acknowledgedBy(retirement.id))
         pool.stop()
     }
+
+    @Test fun `only a reason that means nothing was kept, from every relay asked, counts as refused outright`() = runTest {
+        suspend fun answered(vararg answers: String): Boolean {
+            val sockets = FakeSocketFactory()
+            val pool = RelayPool(listOf(one, two).take(answers.size), sockets, backgroundScope, now = { currentTime }, random = Random(1), gate = RelayGate())
+            pool.start(); runCurrent(); sockets.openAll(); runCurrent()
+            val rekey = event("0a".repeat(32), 1462)
+            return supervisorScope {
+                val result = async { pool.publishConfirmed(rekey, 15_000) }
+                runCurrent()
+                answers.forEachIndexed { at, answer ->
+                    sockets.forUrl(listOf(one, two)[at]).single().deliverRaw("""["OK","${rekey.id}",$answer]""")
+                }
+                runCurrent()
+                assertFalse(result.await())
+                pool.refusedOutright(rekey.id).also { pool.stop() }
+            }
+        }
+        for (prefix in listOf("auth-required", "blocked", "banned", "invalid", "pow", "rate-limited", "restricted"))
+            assertTrue(answered("false,\"$prefix: no\""), prefix)
+        assertTrue(answered("false,\"ERROR: blocked: no\""))
+        assertTrue(answered("false,\"blocked: no\"", "false,\"rate-limited: no\""))
+        // The relay may hold it, or does not say.
+        assertFalse(answered("false,\"error: could not write\""))
+        assertFalse(answered("false,\"duplicate: have it\""))
+        assertFalse(answered("false,\"no thanks\""))
+        assertFalse(answered("false,\"\""))
+        assertFalse(answered("false,\"blocked: no\"", "false,\"error: could not write\""))
+    }
+
+    @Test fun `a key change that ends the wait, no answer, and a new offer are not an outright refusal`() = runTest {
+        val sockets = FakeSocketFactory()
+        val pool = RelayPool(listOf(one, two), sockets, backgroundScope, now = { currentTime }, random = Random(1), gate = RelayGate())
+        pool.start(); runCurrent(); sockets.openAll(); runCurrent()
+        val rekey = event("0b".repeat(32), 1462)
+        fun refuse(url: String) = sockets.forUrl(url).single().deliverRaw("""["OK","${rekey.id}",false,"invalid: no"]""")
+        supervisorScope {
+            val interrupted = async { pool.publishConfirmed(rekey, 15_000) }
+            runCurrent(); refuse(one); runCurrent()
+            pool.beginRekey(); runCurrent()
+            assertFalse(interrupted.await())
+            assertFalse(pool.refusedOutright(rekey.id), "one relay had not answered when the key change began")
+            pool.completeRekey()
+
+            val refused = async { pool.publishConfirmed(rekey, 15_000) }
+            runCurrent(); refuse(one); refuse(two); runCurrent()
+            assertFalse(refused.await())
+            assertTrue(pool.refusedOutright(rekey.id))
+
+            val again = async { pool.publishConfirmed(rekey, 15_000) }
+            runCurrent()
+            assertFalse(pool.refusedOutright(rekey.id), "offered again, so the old answer no longer stands")
+            advanceTimeBy(15_001); runCurrent()
+            assertTrue(again.isCancelled)
+            assertFalse(pool.refusedOutright(rekey.id))
+        }
+        pool.stop()
+    }
 }

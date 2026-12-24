@@ -206,6 +206,7 @@ data class RosterEntry(
     val callAway: Boolean = false,
     val callDeclined: String? = null,
     val fleetwing: Int? = null,
+    val pqSeal: String? = null,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("participant", participant)
@@ -248,6 +249,8 @@ data class RosterEntry(
         if (call != null && !left) sanitiseCallJoin(callJoin)?.let { put("callJoin", it) }
         if (call != null && !left && callAway) put("callAway", true)
         if (!left) sanitiseCallJoin(callDeclined)?.let { put("callDeclined", it) }
+        val validPq = verifiedPqSealEk(pqSeal, credential, allowUncommitted = credentialPqSeal(credential) == null)
+        if (validPq != null) put("pqSeal", base64UrlEncode(validPq))
     }
 
     companion object {
@@ -316,6 +319,7 @@ data class RosterEntry(
                 callJoin = if (call != null && !left) sanitiseCallJoin(
                     (json["callJoin"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
                 ) else null,
+                pqSeal = (json["pqSeal"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
             )
         }
 
@@ -415,7 +419,10 @@ fun decodeRosterEvent(
                 !credential.device.hexEquals(entry.device) -> null
                 !credential.participant.hexEquals(entry.participant) -> null
                 entry.updatedAt > horizon -> null
-                else -> entry.copy(claims = entry.claims.filterValues { it <= horizon })
+                else -> {
+                    val validPq = entry.pqSeal?.let { verifiedPqSealEk(it, entry.credential) }?.let(::base64UrlEncode)
+                    entry.copy(claims = entry.claims.filterValues { it <= horizon }, pqSeal = validPq)
+                }
             }
         }
     }

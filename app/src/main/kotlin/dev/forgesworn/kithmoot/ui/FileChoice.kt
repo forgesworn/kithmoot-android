@@ -14,11 +14,11 @@ data class FileChoice(
     val destination: FileDestination = FileDestination.Off(chosen = false),
     /** The person's own server, when they typed one, for the Settings field. */
     val ownServer: String = "",
-    /** A stored choice of ForgeSworn's storage was removed when the app started: the notice says so once. */
-    val retired: Boolean = false,
+    /** Why a stored choice was removed when the app started, its server no longer taking files: the notice says it once. */
+    val retired: String? = null,
 )
 
-fun fileChoiceOf(prefs: SharedPreferences, retired: Boolean): FileChoice {
+fun fileChoiceOf(prefs: SharedPreferences, retired: String?): FileChoice {
     val stored = storedFileServer(prefs)
     val own = stored?.takeIf { it.via == FileServerVia.TYPED && publicFileServer(it.origin) == null }?.origin.orEmpty()
     return FileChoice(resolveFileDestination(prefs), own, retired)

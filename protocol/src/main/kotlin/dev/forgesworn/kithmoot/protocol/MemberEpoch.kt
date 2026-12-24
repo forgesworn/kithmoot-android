@@ -71,7 +71,18 @@ fun deriveMemberEpochRequestKey(roomKey: ByteArray): ByteArray {
     return Digests.hkdfSha256(roomKey, null, MEMBER_EPOCH_REQUEST_KEY_INFO.toByteArray(Charsets.UTF_8), 32)
 }
 
-data class MemberEpochRequest(val device: String, val participant: String, val request: String, val have: Int)
+data class MemberEpochRequest(
+    val device: String,
+    val participant: String,
+    val request: String,
+    val have: Int,
+    val pqSeal: String? = null,
+)
+
+class VerifiedMemberEpochRequest(
+    val request: MemberEpochRequest,
+    val credential: NostrEvent,
+)
 
 /** A member grant, verified. */
 class MemberEpochGrant(
@@ -108,11 +119,13 @@ fun encodeMemberEpochRequest(
     auxRand: ByteArray = Entropy.bytes(32),
     /** A conference room's end; see [withRoomExpiration]. */
     roomEnds: Long? = null,
+    pqSeal: Any? = null,
 ): NostrEvent {
     require(deviceSecretKey.size == 32) { "device secret key must be 32 bytes" }
     val room = requireEpochHex(roomId, "room id")
     val peer = requireEpochHex(authority, "authority pubkey")
     require(have in 0..MAX_EPOCH) { "have must be a small non-negative integer" }
+    val pqEk = pqSeal?.let { parsePqSealEk(it) ?: throw IllegalArgumentException("invalid ML-KEM-768 encapsulation key") }
     val admission = epochRequestAdmission(roomKey, room, peer, Schnorr.publicKeyHex(deviceSecretKey), now)
     val body = buildJsonObject {
         put("v", 1)
@@ -120,6 +133,7 @@ fun encodeMemberEpochRequest(
         if (proof != null) put("proof", proof.toJson())
         put("admission", admission)
         put("have", have)
+        if (pqEk != null) put("pq", base64UrlEncode(pqEk))
     }
     val key = deriveMemberEpochRequestKey(roomKey)
     return try {
@@ -142,7 +156,17 @@ fun decodeMemberEpochRequest(
     now: Long,
     policy: RoomPolicy? = null,
     maxAgeSeconds: Long = EPOCH_MAX_AGE_SECONDS,
-): MemberEpochRequest? = runCatching {
+): MemberEpochRequest? = decodeVerifiedMemberEpochRequest(event, roomId, authority, roomKey, now, policy, maxAgeSeconds)?.request
+
+fun decodeVerifiedMemberEpochRequest(
+    event: NostrEvent,
+    roomId: String,
+    authority: String,
+    roomKey: ByteArray,
+    now: Long,
+    policy: RoomPolicy? = null,
+    maxAgeSeconds: Long = EPOCH_MAX_AGE_SECONDS,
+): VerifiedMemberEpochRequest? = runCatching {
     if (event.kind != KIND_MEMBER_EPOCH_REQUEST || !Events.verify(event) || !epochFresh(event.createdAt, now, maxAgeSeconds)) return null
     val room = requireEpochHex(roomId, "room id")
     if (event.tagValue("d")?.hexEquals(room) != true) return null
@@ -161,7 +185,8 @@ fun decodeMemberEpochRequest(
         val proof = (body["proof"] as? JsonObject)?.let(KindredProof::fromJson)
         if (!evaluateAccess(policy, verdict.participant, proof, now, room).admitted) return null
     }
-    MemberEpochRequest(verdict.device, verdict.participant, event.id, have)
+    val pqEk = (body["pq"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::parsePqSealEk)?.let(::base64UrlEncode)
+    VerifiedMemberEpochRequest(MemberEpochRequest(verdict.device, verdict.participant, event.id, have, pqEk), credential)
 }.getOrNull()
 
 /** An event in nostr-tools' field order (`id, pubkey, created_at, kind, tags, content, sig`), as a grant inlines it. */
@@ -198,6 +223,10 @@ fun encodeMemberEpochGrant(
     auxRand: ByteArray = Entropy.bytes(32),
     /** A conference room's end; see [withRoomExpiration]. */
     roomEnds: Long? = null,
+    credential: NostrEvent? = null,
+    pqSeal: Any? = null,
+    allowUncommittedPq: Boolean = false,
+    kemSeed: ByteArray = Entropy.bytes(32),
 ): NostrEvent {
     val room = requireEpochHex(roomId, "room id")
     val recipient = requireEpochHex(device, "device pubkey")
@@ -216,15 +245,14 @@ fun encodeMemberEpochGrant(
         put("secrets", buildJsonArray { epochs.forEach { add(JsonPrimitive(base64UrlEncode(it.secret))) } })
         put("rekeys", JsonArray(rekeys.map(::plainEvent)))
     }
-    val key = Nip44.conversationKey(signer, recipient.hexToBytes())
     return try {
+        val content = sealTo(body.toString(), signer, recipient, credential, pqSeal, allowUncommittedPq, kemSeed, nonce)
         Events.sign(
             signer, KIND_MEMBER_EPOCH_GRANT, now,
             withRoomExpiration(listOf(listOf("d", room), listOf("p", recipient)), roomEnds),
-            Nip44.encrypt(body.toString(), key, nonce), auxRand,
+            content, auxRand,
         )
     } finally {
-        key.fill(0)
         signer.fill(0)
     }
 }
@@ -260,6 +288,8 @@ fun decodeMemberEpochGrant(
     /** The highest epoch this device has seen an authority-signed rekey for. */
     expected: Int? = null,
     maxAgeSeconds: Long = EPOCH_MAX_AGE_SECONDS,
+    sealSks: List<ByteArray> = emptyList(),
+    pqSealKeys: List<PqSealDecryptKey> = emptyList(),
 ): MemberEpochGrant? = runCatching {
     require(deviceSecretKey.size == 32)
     if (event.kind != KIND_MEMBER_EPOCH_GRANT || !Events.verify(event) || !epochFresh(event.createdAt, now, maxAgeSeconds)) return null
@@ -267,8 +297,7 @@ fun decodeMemberEpochGrant(
     if (event.tagValue("d")?.hexEquals(room) != true) return null
     val device = Schnorr.publicKeyHex(deviceSecretKey)
     if (event.tagValue("p")?.hexEquals(device) != true) return null
-    val key = Nip44.conversationKey(deviceSecretKey, event.pubkey.hexToBytes())
-    val body = try { Json.parseToJsonElement(Nip44.decrypt(event.content, key)).jsonObject } finally { key.fill(0) }
+    val body = Json.parseToJsonElement(openSealed(event.content, event.pubkey, deviceSecretKey, sealSks, pqSealKeys)).jsonObject
     if (body["v"].exactInt() != 1) return null
     val request = (body["request"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(HEX64::matches) ?: return null
     if (requests.none { it.hexEquals(request) }) return null

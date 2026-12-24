@@ -65,7 +65,7 @@ class FileDestinationTest {
     // where a file goes
 
     @Test fun `an empty store resolves to the first public server, to be accepted by the person`() {
-        assertEquals(FileDestination.Default(default, 209_715_200L), resolveFileDestination(fresh()))
+        assertEquals(FileDestination.Default(default, 268_435_456L), resolveFileDestination(fresh()))
     }
 
     @Test fun `a version 2 consent is a typed server`() {
@@ -93,13 +93,13 @@ class FileDestinationTest {
         val prefs = fresh(); acceptDefaultFileServer(prefs, "https://old-default.example")
         assertEquals(FileDestination.Default(default, defaultLimit), resolveFileDestination(prefs))
         // The same consent follows a default that is still the same.
-        val stillDefault = listOf(PublicFileServer("https://old-default.example", "Old", 1_000L, "2026-10-01"))
+        val stillDefault = listOf(PublicFileServer("https://old-default.example", "Old", "Old", 1_000L, "2026-10-01"))
         assertEquals(FileDestination.Server("https://old-default.example", FileServerVia.DEFAULT), resolveFileDestination(prefs, stillDefault))
     }
 
     @Test fun `a typed consent never falls through when the default changes`() {
         val prefs = fresh(); chooseFileServer(prefs, "https://mine.example")
-        val other = listOf(PublicFileServer("https://other.example", "Other", 1_000L, "2026-10-01"))
+        val other = listOf(PublicFileServer("https://other.example", "Other", "Other", 1_000L, "2026-10-01"))
         assertEquals(FileDestination.Server("https://mine.example", FileServerVia.TYPED), resolveFileDestination(prefs, other))
     }
 
@@ -107,7 +107,7 @@ class FileDestinationTest {
         for (version in listOf(1, 2, 3)) {
             val prefs = FakePreferences("mode" to "shared", "disclosure" to version, "origin" to "https://kithmoot.forgesworn.dev", "via" to "typed")
             assertTrue(resolveFileDestination(prefs) is FileDestination.Default, "version $version")
-            assertTrue(retireForgeSwornStorage(prefs), "version $version")
+            assertEquals(FORGESWORN_STORAGE_CLOSED, retireClosedFileServer(prefs), "version $version")
             assertTrue(prefs.stored.isEmpty(), "version $version")
         }
     }
@@ -129,24 +129,49 @@ class FileDestinationTest {
 
     @Test fun `the retired device meets the notice, accepts it, and is told again when the default changes`() {
         val prefs = FakePreferences("origin" to "https://kithmoot.forgesworn.dev", "disclosure" to 2)
-        assertTrue(retireForgeSwornStorage(prefs))
+        assertEquals(FORGESWORN_STORAGE_CLOSED, retireClosedFileServer(prefs))
         val first = resolveFileDestination(prefs)
         assertEquals(FileDestination.Default(default, defaultLimit), first)
         acceptDefaultFileServer(prefs, (first as FileDestination.Default).origin)
         assertEquals(FileDestination.Server(default, FileServerVia.DEFAULT), resolveFileDestination(prefs))
-        val moved = listOf(PublicFileServer("https://next.example", "Next Ltd", 5_000L, "2026-11-01"))
+        val moved = listOf(PublicFileServer("https://next.example", "Next Ltd", "Next Ltd", 5_000L, "2026-11-01"))
         assertEquals(FileDestination.Default("https://next.example", 5_000L), resolveFileDestination(prefs, moved))
+    }
+
+    @Test fun `picking a public server stores the default as the default and any other as picked`() {
+        for (server in PUBLIC_FILE_SERVERS) {
+            val prefs = fresh(); choosePublicFileServer(prefs, server.origin)
+            val via = if (server.origin == default) FileServerVia.DEFAULT else FileServerVia.TYPED
+            val destination = resolveFileDestination(prefs)
+            assertEquals(FileDestination.Server(server.origin, via), destination)
+            assertEquals(server.maxBytes, destinationLimit(destination))
+            assertFalse(isOwnFileServer(prefs, server.origin), "a public server is never the person's own")
+        }
+        val prefs = fresh()
+        assertFailsWith<IllegalArgumentException> { choosePublicFileServer(prefs, "https://files.example") }
+        assertTrue(prefs.stored.isEmpty())
+        chooseFileServer(prefs, "https://files.example")
+        assertTrue(isOwnFileServer(prefs, "https://files.example"))
+        assertFalse(isOwnFileServer(prefs, "https://other.example"))
+    }
+
+    @Test fun `a full file still fits a server that counts the padded envelope`() {
+        // Nostria's 20 MiB is for what it is sent: the longest name and type
+        // record goes in with the file, then padding, then the header and tags.
+        val largest = PUBLIC_FILE_SERVERS.first { it.name == "Nostria" }.maxBytes
+        assertEquals(19L * 1_048_576L, paddedPlaintextLength(4_100L + largest))
+        assertEquals(20L * 1_048_576L, paddedPlaintextLength(4_100L + largest + 1))
     }
 
     // words
 
     @Test fun `the notice says where files go and who runs the server, in the web's words`() {
-        assertEquals("Files you send are stored on blossom.yakihonne.com", fileNoticeTitle(default))
-        assertEquals("It’s a public server run by Yakihonne. Files are encrypted on this device first, so the server can’t open them, but anyone in this chat can. " +
+        assertEquals("Files you send are stored on blossom.ditto.pub", fileNoticeTitle(default))
+        assertEquals("It’s a public server run by Soapbox. Files are encrypted on this device first, so the server can’t open them, but anyone in this chat can. " +
             "The server sees your IP address, a key made for this device, when files are sent and opened, and how big they are. It decides how long to keep them.",
             fileNoticeBody(default))
         assertTrue(fileNoticeBody("https://files.deployer.example").startsWith("It’s the server chosen by whoever runs this copy of KithMoot."))
-        assertEquals("Yakihonne", plainOperator("Yakihonne LLC"))
+        assertEquals("Soapbox", plainOperator("Soapbox"))
         assertEquals("Example", plainOperator("Example, Ltd."))
     }
 
@@ -161,7 +186,7 @@ class FileDestinationTest {
     }
 
     @Test fun `upload failures in the web's words, and only for what is recognised`() {
-        val host = "blossom.yakihonne.com"
+        val host = "blossom.ditto.pub"
         fun words(error: Throwable, own: Boolean = false, limit: String? = "200 MB") = describeUploadFailure(error, host, "cat.png", "2.4 MB", limit, own)
         assertEquals("$host didn’t take cat.png. Check your connection and try again.", words(java.net.SocketTimeoutException("timeout")))
         assertEquals("$host takes files up to 200 MB. cat.png is 2.4 MB.", words(IllegalStateException("Storage refused this upload (413).")))

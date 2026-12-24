@@ -9,7 +9,7 @@ import dev.forgesworn.kithmoot.protocol.MemberEpochRequest
 import dev.forgesworn.kithmoot.protocol.NostrEvent
 import dev.forgesworn.kithmoot.protocol.RoomEpoch
 import dev.forgesworn.kithmoot.protocol.RoomPolicy
-import dev.forgesworn.kithmoot.protocol.decodeMemberEpochRequest
+import dev.forgesworn.kithmoot.protocol.decodeVerifiedMemberEpochRequest
 import dev.forgesworn.kithmoot.protocol.deriveEpoch
 import dev.forgesworn.kithmoot.protocol.encodeMemberEpochGrant
 import dev.forgesworn.kithmoot.protocol.peekRekeyEpoch
@@ -135,6 +135,8 @@ class MemberEpochResponder(
     private val mine = Bounded()
     /** When each unknown participant was last reported: a requester asks afresh every few seconds. */
     private val reported = LinkedHashMap<String, Long>()
+    /** Request id -> verified credential, bounded alongside [answered]. */
+    private val credentials = LinkedHashMap<String, NostrEvent>()
 
     /** A 20472 seen on the room: notes that somebody answered its device, unless it was this desk. */
     @Synchronized fun onGrant(event: NostrEvent) {
@@ -145,7 +147,8 @@ class MemberEpochResponder(
 
     @Synchronized fun onRequest(event: NostrEvent, inStep: Int?): MemberDeskDecision {
         if (event.pubkey.hexEquals(self)) return MemberDeskDecision.Ignore
-        val request = decodeMemberEpochRequest(event, stableRoom, authority, roomKey, now(), policy) ?: return MemberDeskDecision.Ignore
+        val verified = decodeVerifiedMemberEpochRequest(event, stableRoom, authority, roomKey, now(), policy) ?: return MemberDeskDecision.Ignore
+        val request = verified.request
         if (request.request in answered) return MemberDeskDecision.Ignore
         answered += request.request
         if (closed()) return MemberDeskDecision.Refused(request, "closed")
@@ -164,6 +167,8 @@ class MemberEpochResponder(
         reported.remove(request.participant)
         val here = inStepCurrent(inStep) ?: return MemberDeskDecision.Ignore
         if (request.have >= here.epoch) return MemberDeskDecision.Ignore
+        credentials[request.request] = verified.credential
+        if (credentials.size > 256) credentials.remove(credentials.keys.first())
         grantSeen -= request.device
         val delay = if (jitterMs <= 0) 0L else (random() * jitterMs).toLong().coerceIn(0, jitterMs - 1)
         return MemberDeskDecision.Answer(request, delay)
@@ -181,8 +186,10 @@ class MemberEpochResponder(
         val here = inStepCurrent(inStep) ?: return null
         if (request.have >= here.epoch) return null
         val chain = memberGrantChain(stableRoom, authority, roomKey, request.have, here, secretAt, rekeyAt) ?: return null
+        val credential = credentials.remove(request.request)
         val grant = runCatching {
-            encodeMemberEpochGrant(stableRoom, request.device, request.request, chain.epochs, chain.rekeys, now(), roomEnds = ends)
+            encodeMemberEpochGrant(stableRoom, request.device, request.request, chain.epochs, chain.rekeys, now(),
+                roomEnds = ends, credential = credential, pqSeal = request.pqSeal)
         }.getOrNull() ?: return null
         if (grant.toCompactJson().toByteArray(Charsets.UTF_8).size > maxGrantBytes) return null
         mine += grant.id

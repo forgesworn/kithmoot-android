@@ -49,10 +49,21 @@ class NativeDeviceRegistryTest {
             val requests = mutableListOf<String>()
             r.create().use { source ->
                 source.bind { true }; r.approve(source); r.at++
-                for ((device, credential) in listOf(r.member.deviceSecretKey to r.member.credential, offlineKey to offline)) {
-                    val ask = r.request(device, credential); requests += ask.id
+                for ((device, credential, seals, pqs) in listOf(
+                    listOf(r.member.deviceSecretKey, r.member.credential, r.member.sealKeys, r.member.pqSealKeys),
+                    listOf(offlineKey, offline, emptyList<ByteArray>(), emptyList<dev.forgesworn.kithmoot.protocol.PqSealDecryptKey>()),
+                )) {
+                    @Suppress("UNCHECKED_CAST")
+                    val devKey = device as ByteArray
+                    val cred = credential as dev.forgesworn.kithmoot.protocol.NostrEvent
+                    @Suppress("UNCHECKED_CAST")
+                    val sealList = seals as List<ByteArray>
+                    @Suppress("UNCHECKED_CAST")
+                    val pqList = pqs as List<dev.forgesworn.kithmoot.protocol.PqSealDecryptKey>
+                    val ask = r.request(devKey, cred); requests += ask.id
                     val grant = assertNotNull(source.answerEpoch(ask, RekeyLane.INTERNET))
-                    assertIs<EpochGrant.Current>(decodeEpochGrant(grant.event, r.room.roomId, r.binding.authority, device, ask.id, r.at))
+                    assertIs<EpochGrant.Current>(decodeEpochGrant(grant.event, r.room.roomId, r.binding.authority, devKey, ask.id, r.at,
+                        sealSks = sealList, pqSealKeys = pqList))
                     assertTrue(source.canHandoff(grant)); source.offered(grant)
                 }
                 assertEquals(3, r.devices().size)

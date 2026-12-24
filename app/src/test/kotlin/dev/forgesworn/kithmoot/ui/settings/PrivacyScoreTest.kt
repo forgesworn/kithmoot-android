@@ -36,6 +36,6 @@ class PrivacyScoreTest {
     @Test fun `public storage stays public inside a room's configured list`() {
         assertEquals(PrivacyTrust.OFF, privacyRoomFiles(emptyList()).trust)
         assertEquals(PrivacyTrust.CHOSEN, privacyRoomFiles(listOf("https://files.example.test")).trust)
-        assertEquals(PrivacyTrust.PUBLIC, privacyRoomFiles(listOf("https://files.example.test", "https://blossom.yakihonne.com")).trust)
+        assertEquals(PrivacyTrust.PUBLIC, privacyRoomFiles(listOf("https://files.example.test", "https://blossom.ditto.pub")).trust)
     }
 }
