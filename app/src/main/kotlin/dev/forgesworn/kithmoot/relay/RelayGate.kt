@@ -45,6 +45,12 @@ object RelayRefusal {
         }
     }
 
+    private val OUTRIGHT = listOf("auth-required:", "banned:", "blocked:", "invalid:", "pow:", "rate-limited:", "restricted:")
+
+    /** Whether an OK false reason means the relay kept nothing. `error:`, `duplicate:` and a reason in
+     *  words alone prove nothing: the relay may hold the event all the same. */
+    fun keptNothing(reason: String): Boolean = strip(reason).let { bare -> OUTRIGHT.any(bare::startsWith) }
+
     /** Word boundaries matter: "moderate" and "operate" turn up in relay notices. */
     private val RATE_NOTICE = Regex("""(?i)(\brate\b|\bratelimit|\brate-limit|\btoo many\b|\bslow down\b)""")
 

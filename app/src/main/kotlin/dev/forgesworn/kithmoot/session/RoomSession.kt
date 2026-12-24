@@ -532,6 +532,16 @@ class RoomSession(
     private val rekeysReplayed = CompletableDeferred<Unit>()
     /** The authority's rekey this session followed into each epoch, by event id. Under [epochMutex]. */
     private val followed = HashMap<Int, String>()
+
+    /** A rekey this session signed, from just before its first offer until this device has followed it. */
+    private class HeldRekey(val epoch: Int, val epochId: String, val primary: NostrEvent, val parts: List<NostrEvent>) {
+        /** A relay is known to have kept [primary]. */
+        @Volatile var confirmed = false
+    }
+
+    /** Replaced under [epochMutex], set and let go on leaving under [lock]. In memory only. */
+    @Volatile private var heldRekey: HeldRekey? = null
+    internal val holdsUnconfirmedRekey: Boolean get() = heldRekey != null
     /**
      * Epochs this session has left and still reads chat on. A member whose
      * device has not followed the rekey yet, or a relay slow to deliver, still
@@ -1206,7 +1216,12 @@ class RoomSession(
                 transport.subscribeReplayed(listOf(rekeyFilter())) {
                     replayed.complete(Unit)
                     rekeysReplayed.complete(Unit)
-                }.collect(::onRekeyEvent)
+                }.collect { event ->
+                    // Before [epochMutex], which [rekeyScheduled] holds while it waits for this very answer.
+                    heldRekey?.takeIf { it.primary.id == event.id && transport.receivedEventConfirmsPublication(event.id) }
+                        ?.confirmed = true
+                    onRekeyEvent(event)
+                }
             }
             jobs += scope.launch {
                 delay(REKEY_REPLAY_WAIT_MS)
@@ -1394,6 +1409,7 @@ class RoomSession(
         val farewell: Boolean
         var offCall: CallMembership? = null
         lock.withStateLock {
+            heldRekey = null
             if (!joined) return
             farewell = trafficAllowed()
             joined = false
@@ -3649,10 +3665,82 @@ class RoomSession(
      * the room's member list ([members] with everybody in the roster and this participant,
      * less the removed). Published, then followed as any rekey is, through the same gate and
      * vault, so a restart finds it as it would a rekey from anybody else. The new epoch.
+     *
+     * Every part a large room needs is kept by a relay before the event that names them is
+     * offered. Without a relay's word that it kept that event, this throws
+     * [RekeyUnconfirmedException]: one may hold it all the same, and members may have followed
+     * it, so the next call sends the same signed event again, whatever [members] says by then.
+     * A second key for the epoch would split the room. It is signed afresh only when the first
+     * offer reached no relay or every relay refused it outright, or once another rekey took its
+     * epoch. The signed event is held in memory: leaving or a restart lets go of it, and joining
+     * again follows it if a relay did keep it. One no relay will be offered again (see RelayGate)
+     * stays unconfirmed until then.
      */
-    suspend fun rekeyScheduled(authoritySecretKey: ByteArray, members: Collection<String>): Int {
+    suspend fun rekeyScheduled(authoritySecretKey: ByteArray, members: Collection<String>): Int =
+        rekeyScheduled(authoritySecretKey, members, MAX_REKEY_EVENT_BYTES)
+
+    /** [maxBytes] is the size past which a rekey is split into parts; tests lower it. */
+    internal suspend fun rekeyScheduled(authoritySecretKey: ByteArray, members: Collection<String>, maxBytes: Int): Int {
         val trusted = requireNotNull(authority) { "This room has no authority" }
         require(Schnorr.publicKeyHex(authoritySecretKey).equals(trusted, ignoreCase = true)) { "Only the room's authority can turn its key" }
+        val rekey = epochMutex.withLock {
+            val state = _epochState.value
+            if (state is RoomEpochState.Closed || state is RoomEpochState.Removed) {
+                heldRekey = null
+                error("This device is no longer in the room")
+            }
+            val again = heldRekey?.takeIf { epochKeys().epoch < it.epoch || followedInto(it) }
+            if (again != null) again.also { offerHeldRekey(it, first = false) }
+            else {
+                heldRekey = null
+                val signed = signScheduledRekey(authoritySecretKey, members, maxBytes)
+                try { for (part in signed.parts) if (!keptByRelay(part)) throw RekeyUnconfirmedException() }
+                catch (none: PublicationNotOfferedException) { throw RekeyUnconfirmedException(none) }
+                // Held before it is offered: from then on a relay may have it.
+                lock.withStateLock {
+                    check(joined) { "This device has left the room" }
+                    heldRekey = signed
+                }
+                signed.also { offerHeldRekey(it, first = true) }
+            }
+        }
+        rekey.parts.forEach { onRekeyEvent(it) }
+        onRekeyEvent(rekey.primary)
+        epochMutex.withLock {
+            check(followedInto(rekey)) { "This device could not follow the room's new key" }
+            if (heldRekey === rekey) heldRekey = null
+        }
+        return rekey.epoch
+    }
+
+    /** Whether this device went into [rekey]'s epoch by it, not by another rekey. Under [epochMutex]. */
+    private fun followedInto(rekey: HeldRekey): Boolean =
+        followed[rekey.epoch] == rekey.primary.id || epochKeys().id == rekey.epochId
+
+    /** Offer [rekey] unless a relay is known to have it. Returns only once one is. */
+    private suspend fun offerHeldRekey(rekey: HeldRekey, first: Boolean) {
+        if (rekey.confirmed || transport.relayAccepted(rekey.primary.id)) { rekey.confirmed = true; return }
+        try {
+            if (keptByRelay(rekey.primary) || rekey.confirmed) { rekey.confirmed = true; return }
+        } catch (none: PublicationNotOfferedException) {
+            if (first) heldRekey = null
+            throw RekeyUnconfirmedException(none)
+        }
+        // A later refusal says nothing about where an earlier offer of the same event went.
+        if (first && transport.refusedOutright(rekey.primary.id)) heldRekey = null
+        throw RekeyUnconfirmedException()
+    }
+
+    /** Whether a relay is known to have kept [event]. No answer in time is a no, not a cancellation. */
+    private suspend fun keptByRelay(event: NostrEvent): Boolean {
+        val answered = try { transport.publishConfirmed(event) }
+        catch (_: TimeoutCancellationException) { currentCoroutineContext().ensureActive(); false }
+        catch (_: PublicationUnconfirmedException) { false }
+        return answered || transport.relayAccepted(event.id)
+    }
+
+    /** Sign the next key for everybody here. Under [epochMutex]. */
+    private fun signScheduledRekey(authoritySecretKey: ByteArray, members: Collection<String>, maxBytes: Int): HeldRekey {
         check(_epochState.value is RoomEpochState.Active) { "This device is still catching up with the room" }
         val current = epochKeys()
         val since = now() - HISTORY_WINDOW_SECONDS
@@ -3679,16 +3767,11 @@ class RoomSession(
                 }
             }
         }
-        val (primary, shards) = try {
-            encodeRekeyEvents(room.roomId, authoritySecretKey, current, next, recipientSpecs, emptyList(), now(),
-                commit = true, members = listed, scheduled = true, maxBytes = MAX_REKEY_EVENT_BYTES)
+        return try {
+            val (primary, parts) = encodeRekeyEvents(room.roomId, authoritySecretKey, current, next, recipientSpecs, emptyList(), now(),
+                commit = true, members = listed, scheduled = true, maxBytes = maxBytes)
+            HeldRekey(next.epoch, deriveEpoch(next).id, primary, parts)
         } finally { next.secret.fill(0) }
-        check(transport.publishConfirmed(primary)) { "No relay took the room's new key" }
-        shards.forEach { transport.publish(it) }
-        onRekeyEvent(primary)
-        shards.forEach { onRekeyEvent(it) }
-        check(epochKeys().epoch >= next.epoch) { "This device could not follow the room's new key" }
-        return next.epoch
     }
 
     @Volatile private var memberDeskOff = false

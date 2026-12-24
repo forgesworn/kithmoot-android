@@ -1,3 +1,8 @@
+## Unreleased
+
+- When you change a room to ask before letting people in and no relay confirms the room's new key, trying again sends the same key. Before, the second try made another key, which could leave people in the room on different ones. The phone keeps the unconfirmed key only while the room stays open on it.
+- Show an error when the relays do not answer that change in time. Before, the switch could wait with nothing said.
+
 ## 0.6.268 (23 December 2026)
 
 - Persist post-quantum and classical seal keys in node room custody and asking identities so newly created node rooms open immediately and heal automatically if an earlier build omitted persisted seal keys.
