@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -125,7 +126,10 @@ class ForwardedRoomAppTest {
         // Otherwise this may read a copy of the screen that is many seconds old.
         automation.serviceInfo = automation.serviceInfo
         // Android's own questions too: they cover the app until they are answered.
-        for (window in automation.windows) add(window.root)
+        // Not the bars with the clock and the way back.
+        val windows = automation.windows.map { it to Rect().also(it::getBoundsInScreen) }
+        val tallest = windows.maxOfOrNull { (_, at) -> at.height() } ?: 0
+        for ((window, at) in windows) if (window.type != AccessibilityWindowInfo.TYPE_SYSTEM || at.height() > tallest / 6) add(window.root)
         return all
     }
 
@@ -139,7 +143,7 @@ class ForwardedRoomAppTest {
     }
 
     /** What a person could read, and what a screen reader would say. */
-    private fun screen() = nodes().filter { it.isVisibleToUser && it.packageName != "com.android.systemui" }.flatMap(::said).distinct()
+    private fun screen() = nodes().filter { it.isVisibleToUser }.flatMap(::said).distinct()
 
     private fun AccessibilityNodeInfo.bounds() = Rect().also(::getBoundsInScreen)
 

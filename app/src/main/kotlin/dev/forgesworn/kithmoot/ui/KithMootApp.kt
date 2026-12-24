@@ -789,7 +789,7 @@ fun KithMootApp(
                     } else manager.createScreenCaptureIntent()
                     projection.launch(consent)
                 }
-                if (protectedShare || android.provider.Settings.canDrawOverlays(context)) request()
+                if (protectedShare || !model.drawsOnShares || android.provider.Settings.canDrawOverlays(context)) request()
                 else { pendingDrawingShare = request; askDrawingOverlay = true }
             }
         }
@@ -894,7 +894,7 @@ fun KithMootApp(
             title = if (tile?.isSelf == true) "Your screen" else "${tile?.let { dev.forgesworn.kithmoot.ui.room.ownName(it, roomState.profiles, it.participant) } ?: dev.forgesworn.kithmoot.ui.room.NAMELESS}’s screen",
             inPictureInPicture = inPictureInPicture, onPopOut = onPopOut,
             shareId = meta?.trackId, marks = roomState.shareMarks[meta?.trackId].orEmpty(),
-            onAnnotation = model::drawOnShare,
+            onAnnotation = model::drawOnShare, draws = model.drawsOnShares,
             onClose = { expandedScreen = null },
         )
         return

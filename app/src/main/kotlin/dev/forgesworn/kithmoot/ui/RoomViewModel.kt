@@ -9898,8 +9898,13 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Drawings go to each device in turn over the room's own relay, whose
+     *  allowance a call that the room's node forwards also needs. */
+    val drawsOnShares: Boolean get() = engine?.forwards != true
+
     fun drawOnShare(annotation: dev.forgesworn.kithmoot.protocol.ScreenAnnotation) {
         val live = session ?: return
+        if (!drawsOnShares) return
         val scope = sessionScope ?: return
         if (!dev.forgesworn.kithmoot.protocol.isValidScreenAnnotation(annotation) ||
             _room.value.tiles.none { tile -> tile.videos.any { it.role == Roles.SCREEN && it.trackId == annotation.shareId } }) return
@@ -12438,7 +12443,7 @@ class RoomViewModel @JvmOverloads constructor(
             if (started.getOrNull() == null) {
                 ScreenShareService.stop(getApplication())
                 note("Screen sharing did not start: " + (started.exceptionOrNull()?.message ?: "the capture was refused"))
-            } else if (!redact && !composeAreas && session === live && engine?.localMedia === media) {
+            } else if (!redact && !composeAreas && drawsOnShares && session === live && engine?.localMedia === media) {
                 val id = started.getOrThrow()!!.id()
                 shareDrawingOverlay.start(id,
                     draw = { annotation -> if (session === live && media.localScreenTrack?.id() == id) drawOnShare(annotation) },
