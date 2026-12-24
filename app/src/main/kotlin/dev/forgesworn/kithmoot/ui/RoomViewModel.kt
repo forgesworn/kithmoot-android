@@ -9552,7 +9552,8 @@ class RoomViewModel @JvmOverloads constructor(
                         var made: dev.forgesworn.kithmoot.node.NodeManagedCall? = null
                         try {
                             val managed = withContext(Dispatchers.Default) {
-                                runtime.call(getApplication(), live) { act { rebuildEndedNodeCall(live) } }.also { made = it }
+                                runtime.call(getApplication(), live, { act { rebuildEndedNodeCall(live) } }, visible = { appVisible },
+                                    permits = { meetingAllows(meetingState.value.meeting, it) }).also { made = it }
                             }
                             if (session !== live || nodeLiveRoom !== runtime) { managed.dispose(); return@make null }
                             check(!managed.ended) { "Node call ended during setup" }

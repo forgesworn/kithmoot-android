@@ -6,25 +6,37 @@ import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.crypto.hexToBytes
 import dev.forgesworn.kithmoot.media.ForwardedRtpAnswer
 import dev.forgesworn.kithmoot.protocol.NodeRoomRecord
+import dev.forgesworn.kithmoot.protocol.RtpRoutes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.add
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlin.random.Random
 
-/** A member's side of a group call that the room's own node forwards. The
- * node checks each request against the room's grants. No other service is
- * ever tried. */
+/** The room's side of a group call that its own node forwards. The keeper
+ * opens, renews and withdraws each approved audience. A member exchanges one
+ * description, then chooses pages. The node checks each request against the
+ * room's grants. No other service is ever tried. */
 internal object NodeCallRoutes {
     const val IDENTITY = "/node/v1/call/identity"
     const val OFFER = "/node/v1/call/offer"
     const val SELECT = "/node/v1/call/select"
-    val all = setOf(IDENTITY, OFFER, SELECT)
+    const val MEMBERS = "/node/v1/call/members"
+    const val OPEN = "/node/v1/call/open"
+    const val RENEW = "/node/v1/call/renew"
+    const val WITHDRAW = "/node/v1/call/withdraw"
+    val all = setOf(IDENTITY, OFFER, SELECT, MEMBERS, OPEN, RENEW, WITHDRAW)
     /** Room for 32 people and a kept connection's retired sections. */
     const val OFFER_BYTES = 262_144
     const val ANSWER_BYTES = 131_072
@@ -76,6 +88,64 @@ internal suspend fun nodeCallOperator(client: NodeClient, node: NodeRoomRecord, 
     return operator
 }
 
+/** What the keeper of a call may tell the room's node. */
+internal interface ForwardedCallNode {
+    /** Everybody the node would let into a call, and when that ends. */
+    suspend fun members(): Map<String, Long>
+    /** Before any member hears of the approval, so that nobody asks early. */
+    suspend fun open(routes: RtpRoutes)
+    /** Before any member receives the later permit. */
+    suspend fun renew(digest: String, expires: Long)
+    suspend fun withdraw(digest: String)
+}
+
+/** Keeper's instructions, one at a time and in order, signed with the room's
+ * key. The node refuses any with a number no higher than the last, so
+ * [sequence] must keep rising when this device restarts. */
+internal class NodeCallKeeper(
+    private val client: NodeClient, private val node: NodeRoomRecord, private val authority: ParticipantSigner,
+    private val sequence: () -> Long, private val monotonic: () -> Long = { System.nanoTime() / 1_000_000 },
+) : ForwardedCallNode {
+    private val turn = Mutex()
+    init { require(authority.pubkey == node.authority) }
+
+    private suspend fun instruct(path: String, value: Map<String, JsonElement>, done: String) = turn.withLock {
+        // One number for one instruction, however often it has to be sent.
+        val numbered = JsonObject(value + ("sequence" to JsonPrimitive(sequence())))
+        val yes = JsonPrimitive(true)
+        var unanswered = false
+        val answer = repeated(WITHIN_MS, monotonic) {
+            try { client.call(node, path, numbered, authority) }
+            catch (late: CancellationException) { unanswered = true; throw late }
+            catch (refused: NodeRequestException) {
+                // The node took it, and only its reply was lost.
+                if (unanswered && refused.code in TAKEN) JsonObject(mapOf(done to yes))
+                else { if (refused.code == null && refused.retryable) unanswered = true; throw refused }
+            }
+        }
+        if (answer[done] != yes) throw NodeRequestException(-1)
+    }
+
+    override suspend fun members(): Map<String, Long> {
+        val rows = repeated(WITHIN_MS, monotonic) { client.call(node, NodeCallRoutes.MEMBERS, buildJsonObject {}, authority) }.getValue("members").jsonArray
+        require(rows.size <= 4096)
+        return rows.associate { row -> row.jsonObject.let {
+            NodeEvidence.string(it, "device").also { device -> require(NodeEvidence.key.matches(device)) } to NodeEvidence.number(it, "expires")
+        } }
+    }
+    override suspend fun open(routes: RtpRoutes) = instruct(NodeCallRoutes.OPEN, mapOf("digest" to JsonPrimitive(routes.digest),
+        "expires" to JsonPrimitive(routes.expires), "devices" to JsonArray(routes.devices.map(::JsonPrimitive)), "sources" to routes.sources), "opened")
+    override suspend fun renew(digest: String, expires: Long) =
+        instruct(NodeCallRoutes.RENEW, mapOf("digest" to JsonPrimitive(digest), "expires" to JsonPrimitive(expires)), "renewed")
+    override suspend fun withdraw(digest: String) = instruct(NodeCallRoutes.WITHDRAW, mapOf("digest" to JsonPrimitive(digest)), "withdrawn")
+    override fun toString() = "NodeCallKeeper(redacted)"
+
+    private companion object {
+        const val WITHIN_MS = 10_000L
+        val TAKEN = setOf("stale-call-instruction", "call-already-open")
+    }
+}
+
 /** One device's place in one approved audience. */
 internal class NodeCallMember(
     private val client: NodeClient, private val node: NodeRoomRecord, private val device: ParticipantSigner,
@@ -84,7 +154,7 @@ internal class NodeCallMember(
 ) {
     init { require(NodeEvidence.key.matches(digest) && NodeEvidence.key.matches(label)) }
 
-    private suspend fun send(path: String, withinMs: Long, fields: Map<String, kotlinx.serialization.json.JsonElement>): JsonObject {
+    private suspend fun send(path: String, withinMs: Long, fields: Map<String, JsonElement>): JsonObject {
         val body = JsonObject(mapOf("digest" to JsonPrimitive(digest), "label" to JsonPrimitive(label)) + fields)
         return repeated(withinMs, monotonic) { client.call(node, path, body, device) }
     }

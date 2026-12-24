@@ -69,7 +69,9 @@ internal class ForwardedRtpMember(
 
     private var closed = false
     private var epoch = requireNotNull(room.presence()).epoch
-    private var serial = 0L
+    /** The latest round that this device has a place in. */
+    @Volatile var serial = 0L
+        private set
     private var asked: Asked? = null
     private var last: Round? = null
     /** An invitation that came before this device was ready to answer. */

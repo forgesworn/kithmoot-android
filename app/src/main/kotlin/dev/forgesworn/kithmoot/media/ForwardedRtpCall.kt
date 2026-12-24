@@ -118,6 +118,9 @@ internal class ForwardedRtpCall(
     private val member = ForwardedRtpMember(room, approvals, operator, scope, { if (route == null) emptySet() else wants() },
         ::enter, seconds, monotonic)
 
+    /** The latest round that this device has a place in. */
+    val serial get() = member.serial
+
     fun start() {
         state()
         show(sending, holding)

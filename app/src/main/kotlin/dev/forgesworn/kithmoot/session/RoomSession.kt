@@ -1924,19 +1924,27 @@ class RoomSession(
 
     /** Share one authenticated view between keeper requests and ongoing
      * membership checks. No caller supplies a session or join identifier. */
-    internal fun signedRtpPresence(): RtpPresence? = lock.withStateLock {
-        if (nodeRoom == null) return@withStateLock null
-        val on = call ?: return@withStateLock null
-        val self = callJoin ?: return@withStateLock null
+    internal fun signedRtpPresence(): RtpPresence? = lock.withStateLock { call?.takeIf { callJoin != null }?.let { rtpRosterLocked(it.id) } }
+
+    /** Everybody on [id] who could take part in it, for a device that keeps
+     * the call and may not be on it itself. */
+    internal fun forwardedRoster(id: String): RtpPresence? = lock.withStateLock { if (forwardsCalls) rtpRosterLocked(id) else null }
+
+    /** The call that this device is on, or could join. */
+    internal fun forwardedCall(): String? = lock.withStateLock { call?.id } ?: calls().firstOrNull()?.id
+
+    private fun rtpRosterLocked(id: String): RtpPresence? {
+        if (nodeRoom == null) return null
         if (!joined || !requireFleetwing || !CALL_PROFILE_2_ENABLED || heldForMove ||
             !recordingAdmissionCurrent() || _epochState.value !is RoomEpochState.Active ||
             // An authenticated successor may still be awaiting storage or
             // missing a local committer. Neither case permits the old call.
             rekeyFloor.get() > activeEpoch.epoch || _movedOn.value != null ||
-            identity.participant in removedParticipants) return@withStateLock null
-        val devices = mutableMapOf(identity.devicePubkey to RtpPresence.Join(identity.participant, rosterSessionId, self))
+            identity.participant in removedParticipants) return null
+        val devices = mutableMapOf<String, RtpPresence.Join>()
+        callJoin?.takeIf { call?.id == id }?.let { devices[identity.devicePubkey] = RtpPresence.Join(identity.participant, rosterSessionId, it) }
         for (entry in roster.values) {
-            if (entry.device == identity.devicePubkey || entry.left || entry.call?.id != on.id) continue
+            if (entry.device == identity.devicePubkey || entry.left || entry.call?.id != id) continue
             // Leave out whoever cannot be in an approved audience. If the
             // keeper has approved one of them, that audience ends. One person
             // on an older version must not end it for the rest.
@@ -1945,10 +1953,10 @@ class RoomSession(
             if (entry.agent || entry.fleetwing != 1 || entry.callProfile != CALL_PROFILE_2 ||
                 !heardRecentlyLocked(entry) || entry.participant in removedParticipants ||
                 credentialExpiresAt(entry.credential) <= now() || blockedParticipant(entry.participant)) continue
-            if (devices.containsKey(entry.device)) return@withStateLock null
+            if (devices.containsKey(entry.device)) return null
             devices[entry.device] = RtpPresence.Join(entry.participant, sid, join)
         }
-        RtpPresence(room.roomId, activeEpoch.epoch.toLong(), on.id, devices)
+        return RtpPresence(room.roomId, activeEpoch.epoch.toLong(), id, devices)
     }
 
     internal fun broadcastGuest(meeting: StateFlow<MeetingSnapshot>, visible: () -> Boolean): RoomBroadcastGuest? {

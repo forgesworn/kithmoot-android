@@ -31,13 +31,15 @@ internal class ForwardedFixture {
         val shown = mutableListOf<Person>()
         var lose: (NostrEvent, String) -> Boolean = { _, _ -> false }
         val toKeeper = mutableListOf<NostrEvent>()
+        /** A keeper of the test's own reads them instead. */
+        var keep: ((NostrEvent) -> Unit)? = null
         var serial = 0L
         fun now() = start + test.currentTime / 1000
         fun roster() = RtpPresence(roomId, epoch, call, shown.associate { it.device to it.join })
         fun deliver(event: NostrEvent) {
             val to = event.tags.single { it.first() == "p" }[1]
             if (lose(event, to)) return
-            if (to == node.authority) toKeeper += event else people.single { it.device == to }.receive(event)
+            if (to == node.authority) keep?.invoke(event) ?: toKeeper.add(event) else people.single { it.device == to }.receive(event)
         }
         fun person(n: Int, wants: Set<String> = setOf(Roles.MIC, Roles.CAMERA)) = Person(this, n, wants).also { people += it; shown += it }
 

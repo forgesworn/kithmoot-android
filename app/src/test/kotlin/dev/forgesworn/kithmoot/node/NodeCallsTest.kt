@@ -6,6 +6,10 @@ import dev.forgesworn.kithmoot.crypto.Entropy
 import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.protocol.NodeRooms
+import dev.forgesworn.kithmoot.protocol.RtpAdmission
+import dev.forgesworn.kithmoot.protocol.RtpEndpoint
+import dev.forgesworn.kithmoot.protocol.RtpPlan
+import dev.forgesworn.kithmoot.protocol.projectRtpRoutes
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import okhttp3.MediaType.Companion.toMediaType
@@ -95,6 +99,50 @@ class NodeCallsTest {
             statement(service.secretKeyForStorage(), named = "33".repeat(32)))) {
             replies += 200 to bad
             assertFailsWith<IllegalArgumentException> { nodeCallOperator(client, node, device) }
+        }
+    }
+
+    private val plan = RtpPlan(room, "cd".repeat(16), 0, "11".repeat(32), now, "ab".repeat(16), listOf(4, 6).map { n ->
+        RtpEndpoint(LocalSigner(ByteArray(32) { n.toByte() }).pubkey, "$n".repeat(64), "$n".repeat(8), "$n".repeat(32), "signed-rtp-v1", mapOf("mic" to "a$n".repeat(16)))
+    })
+    private val routes = projectRtpRoutes(node, plan, RtpAdmission.sign(node, plan, root.secretKeyForStorage(), now, now + 200), now)
+    private var sequence = 40L
+    private val keeper = NodeCallKeeper(client, node, root, { ++sequence })
+
+    @Test fun `the keeper gives each instruction one number however often it is sent`(): Unit = runBlocking {
+        refuse("node-busy", 503); replies += 503 to "{}"; refuse("stale-call-instruction")
+        keeper.open(routes)
+        assertEquals(3, asked.size); assertEquals(1, asked.toSet().size)
+        val (path, body) = asked.first()
+        assertEquals("/node/v1/call/open", path)
+        assertEquals(setOf("room", "digest", "expires", "devices", "sources", "sequence"), body.keys)
+        assertEquals(listOf(41L, now + 200), listOf("sequence", "expires").map { body.getValue(it).jsonPrimitive.long })
+        assertEquals(routes.devices, body.getValue("devices").jsonArray.map { it.jsonPrimitive.content })
+        asked.clear()
+        replies += 200 to """{"renewed":true}"""
+        keeper.renew(routes.digest, now + 300)
+        assertEquals("/node/v1/call/renew" to 42L, asked.single().let { it.first to it.second.getValue("sequence").jsonPrimitive.long })
+        replies += 200 to """{"withdrawn":false}"""
+        assertFailsWith<NodeRequestException> { keeper.withdraw(routes.digest) }
+    }
+
+    @Test fun `an instruction that the node never took is not counted as taken`(): Unit = runBlocking {
+        // Another of the owner's devices was there first. Nothing was lost.
+        refuse("stale-call-instruction")
+        assertEquals("stale-call-instruction", assertFailsWith<NodeRequestException> { keeper.open(routes) }.code)
+        refuse("node-busy", 503); refuse("call-already-open")
+        assertEquals("call-already-open", assertFailsWith<NodeRequestException> { keeper.open(routes) }.code)
+        refuse("call-not-open")
+        assertTrue(assertFailsWith<NodeRequestException> { keeper.renew(routes.digest, now + 300) }.callEnded)
+        assertFailsWith<IllegalArgumentException> { NodeCallKeeper(client, node, device, { 1 }) }
+    }
+
+    @Test fun `the keeper learns whose access ends when`(): Unit = runBlocking {
+        replies += 200 to """{"members":[{"device":"${device.pubkey}","expires":${now + 60}}]}"""
+        assertEquals(mapOf(device.pubkey to now + 60), keeper.members())
+        for (bad in listOf("""{"members":[{"device":"x","expires":1}]}""", """{"members":[{"device":"${device.pubkey}"}]}""")) {
+            replies += 200 to bad
+            assertFailsWith<IllegalArgumentException> { keeper.members() }
         }
     }
 

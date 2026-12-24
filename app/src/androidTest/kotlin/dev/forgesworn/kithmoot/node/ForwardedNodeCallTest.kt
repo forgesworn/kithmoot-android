@@ -4,14 +4,24 @@ import android.os.Bundle
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.forgesworn.kithmoot.account.LocalSigner
-import dev.forgesworn.kithmoot.session.EpochGateResult
+import dev.forgesworn.kithmoot.crypto.hexToBytes
+import dev.forgesworn.kithmoot.media.ForwardedKeeperAccess
 import dev.forgesworn.kithmoot.media.WebRtcEngine
 import dev.forgesworn.kithmoot.media.effects.BackgroundChoice
 import dev.forgesworn.kithmoot.media.remoteAudioPlayback
 import dev.forgesworn.kithmoot.protocol.CallMembership
+import dev.forgesworn.kithmoot.protocol.NodeRoomRecord
 import dev.forgesworn.kithmoot.protocol.NodeRooms
+import dev.forgesworn.kithmoot.protocol.RtpAdmission
+import dev.forgesworn.kithmoot.protocol.RtpPlan
+import dev.forgesworn.kithmoot.protocol.RtpPresence
 import dev.forgesworn.kithmoot.protocol.deriveRoom
+import dev.forgesworn.kithmoot.protocol.readRtpRequest
+import dev.forgesworn.kithmoot.protocol.requestRtpSlots
+import dev.forgesworn.kithmoot.protocol.sealRtpChallenges
+import dev.forgesworn.kithmoot.protocol.sealRtpDecisions
 import dev.forgesworn.kithmoot.relay.OkHttpRelaySockets
+import dev.forgesworn.kithmoot.session.EpochGateResult
 import dev.forgesworn.kithmoot.session.Roles
 import dev.forgesworn.kithmoot.session.RoomSession
 import kotlinx.coroutines.CoroutineScope
@@ -106,8 +116,13 @@ class ForwardedNodeCallTest {
             val access = NodeDeviceAccess(node, identity.participant, identity.devicePubkey, store,
                 { id -> client.access(node, id, signer) }, { true }, {}, { store.forgetRoom(node.room) }, {}, now)
             teardown += access::close
+            // The throwaway room's key, when this phone also has to keep the call.
+            val authority = config["authority"]?.jsonPrimitive?.content?.hexToBytes()
+            authority?.let { tell(buildJsonObject { putJsonObject("cost") { keeperCost(node, it, now()).forEach { (what, ms) -> put(what, ms) } } }) }
+            val keeping = authority?.let { key -> ForwardedKeeperAccess(client, { key.copyOf() },
+                { owner -> NodeRoomTransport.create(node, signer, NodeDoor.ROOM, sockets, owner, now) }, { true }, { true }) }
             val call = NodeManagedCall.create(context, live, signer, access, client, scope, { out.set(true) },
-                reconnectSignalling = transport::reconnect, awaitSignalling = transport::awaitReady)
+                reconnectSignalling = transport::reconnect, awaitSignalling = transport::awaitReady, keeping = keeping)
             teardown += call::dispose
             assertTrue("The node must forward this room's calls", access.forwards && live.forwardsCalls)
             val engine = call.engine
@@ -129,6 +144,10 @@ class ForwardedNodeCallTest {
                         put("at", SystemClock.elapsedRealtime()); put("out", out.get())
                         put("notice", engine.fleetwingNotice.value ?: "")
                         put("connected", connections.values.count { it == "connected" }); put("others", connections.size)
+                        engine.forwardedKeeper?.let { kept -> putJsonObject("keeper") {
+                            put("phase", kept.phase.name); put("people", kept.members.size); put("trouble", kept.trouble ?: "")
+                            putJsonArray("outside") { kept.outside.values.forEach { add(JsonPrimitive(it.name)) } }
+                        } }
                         putJsonArray("routes") { routes.forEach { add(JsonPrimitive(it)) } }
                         putJsonObject("received") {
                             // Only those whose tracks the call offers now. A device's name here is a few letters of a throwaway key.
@@ -190,6 +209,24 @@ class ForwardedNodeCallTest {
             scope.cancel(); http.connectionPool.evictAll(); identity.deviceSecretKey.fill(0)
             orders.delete()
         }
+    }
+
+    /** What a round for a full call costs this device's processor, in ms. */
+    private fun keeperCost(node: NodeRoomRecord, authority: ByteArray, now: Long): Map<String, Long> {
+        val operator = LocalSigner(ByteArray(32) { 9 }).pubkey; val nonce = "ab".repeat(16)
+        val keys = (1..32).map { n -> ByteArray(32) { (n + 20).toByte() } }
+        val people = keys.mapIndexed { n, key -> LocalSigner(key).pubkey to RtpPresence.Join("%064x".format(n + 1), "%08x".format(n + 1), "%032x".format(n + 1)) }.toMap()
+        val roster = RtpPresence(node.room, 0, "cd".repeat(16), people)
+        fun <T> timed(into: MutableMap<String, Long>, what: String, action: () -> T): T { val from = SystemClock.elapsedRealtime(); return action().also { into[what] = SystemClock.elapsedRealtime() - from } }
+        val cost = linkedMapOf<String, Long>()
+        repeat(2) {
+            timed(cost, "invite 32") { sealRtpChallenges(node, roster, operator, now, nonce, people.mapValues { setOf(Roles.MIC, Roles.CAMERA) }, authority, now) }
+            val replies = keys.mapIndexed { n, key -> requestRtpSlots(node, roster, operator, now, nonce, mapOf(Roles.MIC to "%032x".format(n + 100), Roles.CAMERA to "%032x".format(n + 200)), key, now) }
+            val asked = timed(cost, "read 32") { replies.map { requireNotNull(readRtpRequest(node, it, authority, now)) } }
+            val plan = RtpPlan(node.room, roster.call, 0, operator, now, nonce, asked.map { it.endpoint })
+            timed(cost, "approve 32") { sealRtpDecisions(node, plan, RtpAdmission.sign(node, plan, authority, now, now + 200), authority, now) }
+        }
+        return cost
     }
 
     /** Play and draw what arrives, as the room does, and count it. */

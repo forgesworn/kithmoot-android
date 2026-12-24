@@ -79,6 +79,60 @@ class RtpAdmissionTest {
         assertThrows(IllegalArgumentException::class.java) { request(mapOf("camera" to plan.nonce, "mic" to plan.nonce)) }
     }
 
+    private val browser = javaClass.getResourceAsStream("/forwarded-rtp-keeper.json")!!
+        .bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
+
+    @Test fun theNodeIsToldTheSameRoutesInTheSameOrderAsByABrowserKeeper() {
+        val routes = projectRtpRoutes(node, plan, permit, now)
+        val expected = browser.getValue("routes").jsonObject
+        assertEquals(expected.string("digest"), routes.digest)
+        assertEquals(expected.getValue("lease").jsonObject.number("expires"), routes.expires)
+        assertEquals(browser.getValue("devices").jsonArray.map { it.jsonPrimitive.content }, routes.devices)
+        assertEquals(expected.getValue("sources").toString(), routes.sources.toString())
+        assertThrows(IllegalArgumentException::class.java) { projectRtpRoutes(node, plan.copy(serial = 9), permit, now) }
+    }
+
+    @Test fun theKeeperReadsABrowsersRequestAndRefusesOneThatIsOutOfShape() {
+        val row = browser.getValue("request").jsonObject
+        val event = NostrEvent.fromJson(row.getValue("event").jsonObject)
+        val request = readRtpRequest(node, event, authority, now)!!
+        val expected = row.getValue("endpoint").jsonObject
+        assertEquals(listOf(plan.call, plan.epoch, plan.operator, plan.serial, plan.nonce),
+            listOf(request.call, request.epoch, request.operator, request.serial, request.nonce))
+        assertEquals(expected.string("device"), request.endpoint.device)
+        assertEquals(expected.getValue("tracks").jsonObject.mapValues { it.value.jsonPrimitive.content }, request.endpoint.tracks)
+        assertNull(readRtpRequest(node, event, ByteArray(32) { 2 }, now))
+        assertNull(readRtpRequest(node, event, authority, now + SIGNAL_MAX_AGE_SECONDS + 1))
+        val secret = ByteArray(32) { 85 }
+        val body = readSignalPayload(event, authority, node.room, now, SIGNAL_MAX_AGE_SECONDS) { _, value -> value }!!
+        fun sent(key: ByteArray = secret, change: (JsonObject) -> JsonObject = { it }) = readRtpRequest(node,
+            wrapSignalPayload(node.room, change(body), key, node.authority, ByteArray(32) { 7 }, now, ByteArray(32), ByteArray(32), ByteArray(32), node.endsAt).wrap, authority, now)
+        fun endpoint(field: String, value: JsonElement) = { it: JsonObject ->
+            JsonObject(it + ("endpoint" to JsonObject(it.getValue("endpoint").jsonObject + (field to value)))) }
+        assertNotNull(sent())
+        // Somebody else's device, another room's node, a surplus field, one name for two sources, sound of no screen.
+        assertNull(sent(ByteArray(32) { 86 }))
+        assertNull(sent { JsonObject(it + ("nodeId" to JsonPrimitive("0".repeat(64)))) })
+        assertNull(sent { JsonObject(it + ("more" to JsonPrimitive(1))) })
+        assertNull(sent(change = endpoint("tracks", buildJsonObject { put("mic", plan.nonce); put("camera", plan.nonce) })))
+        assertNull(sent(change = endpoint("tracks", buildJsonObject { put("screen-audio", plan.nonce) })))
+        assertNull(sent(change = endpoint("profile", JsonPrimitive("mesh"))))
+    }
+
+    @Test fun theOwnersDevicesTellEachOtherWhoKeepsTheCall() {
+        val row = browser.getValue("keeping").jsonObject
+        val expected = RtpKeeping(row.string("device"), row.number("since"))
+        assertEquals(expected, readRtpKeeping(node, plan.call, NostrEvent.fromJson(row.getValue("event").jsonObject), authority, now))
+        val own = sealRtpKeeping(node, plan.call, expected.copy(done = true), authority, now)
+        assertEquals(expected.copy(done = true), readRtpKeeping(node, plan.call, own, authority, now))
+        assertNull(readRtpKeeping(node, plan.nonce, own, authority, now))
+        assertNull(readRtpKeeping(node, plan.call, own, authority, now + SIGNAL_MAX_AGE_SECONDS + 1))
+        // Anybody can write to the room's key, but not in its name.
+        val body = readSignalPayload(own, authority, node.room, now, SIGNAL_MAX_AGE_SECONDS) { _, value -> value }!!
+        val forged = wrapSignalPayload(node.room, body, ByteArray(32) { 86 }, node.authority, ByteArray(32) { 7 }, now, ByteArray(32), ByteArray(32), ByteArray(32), node.endsAt).wrap
+        assertNull(readRtpKeeping(node, plan.call, forged, authority, now))
+    }
+
     @Test fun anotherMemberCanSayThatThisDevicesKeysAreMissing() {
         val asking = ByteArray(32) { 85 }; val asked = ByteArray(32) { 86 }
         val device = dev.forgesworn.kithmoot.crypto.Schnorr.publicKeyHex(asking)

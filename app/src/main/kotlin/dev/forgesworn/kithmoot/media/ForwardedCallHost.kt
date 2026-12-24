@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
@@ -43,7 +44,9 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 
 /** The room's own node, as its open runtime holds it. */
-class ForwardingNode internal constructor(internal val access: NodeDeviceAccess, internal val client: NodeClient, internal val device: ParticipantSigner)
+class ForwardingNode internal constructor(internal val access: NodeDeviceAccess, internal val client: NodeClient, internal val device: ParticipantSigner,
+    /** On a device that holds the room's key. */
+    internal val keeping: ForwardedKeeperAccess? = null)
 
 /** The references that others see for what this device shows on the roster.
  * They are nobody's track or publication, and change with the room's key,
@@ -78,14 +81,16 @@ internal class ForwardedAdverts {
 internal fun forwardedCameras(cameras: List<ForwardedRtpLine>, hidden: Set<String>, on: Set<String>, limit: Int = 9): List<String> =
     cameras.filter { it.device !in hidden }.sortedBy { it.device !in on }.take(limit).map { it.id }
 
-/** What to tell the person, or nothing while all is well. */
-internal fun forwardedNotice(state: ForwardedCallState?, others: Boolean, remainingMs: Long?): String? = when {
+/** What to tell the person, or nothing while all is well. [keeper]: this
+ * device can open the call itself. */
+internal fun forwardedNotice(state: ForwardedCallState?, others: Boolean, remainingMs: Long?, keeper: Boolean = false): String? = when {
     state == null || state.phase == ForwardedCallState.Phase.ENDED ||
         state.phase == ForwardedCallState.Phase.FINDING_ROUTE && state.trouble == null -> "Connecting to the call…"
     state.trouble == ForwardedCallState.Trouble.ROUTE -> "This network is not letting the call through. Still trying."
     state.trouble != null -> "The call was interrupted. Reconnecting…"
     state.phase == ForwardedCallState.Phase.WAITING ->
-        if (others) "Waiting for the call to open. Somebody who manages this room must have it open." else null
+        if (!others) null else if (keeper) "Connecting to the call…"
+        else "Waiting for the call to open. Somebody who manages this room must have it open."
     state.phase == ForwardedCallState.Phase.CONNECTING -> "Connecting to the call…"
     // The keeper renews it with 110 seconds left.
     remainingMs != null && remainingMs < 75_000 ->
@@ -126,6 +131,13 @@ internal class ForwardedCallHost(
     @Volatile private var arriving = emptyMap<String, Long>()
     @Volatile private var place: Media? = null
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    /** The latest round that this device has had a place in, on any call here. */
+    @Volatile private var taken = 0L
+    private val keeping = on.keeping?.let { ForwardedKeeping(session, it, { withContext(serial.coroutineContext) { forwarder() } },
+        { event -> serial.launch { guarded { joined?.call?.receive(event) } } }, { taken }) }
+
+    /** What this device keeps for the others, if it does. */
+    val keeps get() = keeping?.state?.value
 
     init { require(on.access.node.event.id == node.event.id && on.device.pubkey == session.identity.devicePubkey) }
 
@@ -156,7 +168,8 @@ internal class ForwardedCallHost(
 
     private fun look() = guarded {
         follow()
-        joined?.call?.changed()
+        joined?.call?.let { it.changed(); taken = maxOf(taken, it.serial) }
+        keeping?.follow()
         tell()
     }
 
@@ -207,7 +220,7 @@ internal class ForwardedCallHost(
 
     /** Every connection is gone when this returns. Never call it from here. */
     fun stop() = runBlocking(serial.coroutineContext.minusKey(Job)) { leave() }
-    fun close() = runBlocking(serial.coroutineContext.minusKey(Job)) { closed = true; leave() }
+    fun close() = runBlocking(serial.coroutineContext.minusKey(Job)) { closed = true; leave(); keeping?.close() }
 
     /** A capture, a volume or whether the person is on the call changed. */
     fun update() { wake.trySend(Unit) }
@@ -246,7 +259,7 @@ internal class ForwardedCallHost(
         val own = joined ?: return
         val state = own.state
         val others = session.signedRtpPresence()?.devices.orEmpty().keys - on.device.pubkey
-        notice.value = forwardedNotice(state, others.isNotEmpty(), own.call?.remainingMillis)
+        notice.value = forwardedNotice(state, others.isNotEmpty(), own.call?.remainingMillis, keeping != null)
         connections.value = others.associateWith { device ->
             if (state?.phase == ForwardedCallState.Phase.CONNECTED && device in state.members && device !in state.unheard) "connected" else "connecting"
         }

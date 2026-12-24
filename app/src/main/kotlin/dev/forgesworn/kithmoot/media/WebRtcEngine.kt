@@ -1273,6 +1273,9 @@ class WebRtcEngine(
         if (held) nativeMicrophoneOwners.add(owner) else nativeMicrophoneOwners.remove(owner)
         Unit
     }
+    /** What this device keeps of a call that the room's node forwards. */
+    internal val forwardedKeeper: ForwardedKeeperState? get() = forwarded?.keeps
+
     internal fun forwardedNetworkChanged() { forwarded?.networkChanged() }
 
     private fun updateMicrophoneCapture(tracks: List<LocalTrack>) = synchronized(microphoneCaptureLock) {

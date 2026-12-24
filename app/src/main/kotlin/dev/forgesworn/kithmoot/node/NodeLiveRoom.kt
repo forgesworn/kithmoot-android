@@ -3,6 +3,7 @@ package dev.forgesworn.kithmoot.node
 import android.content.Context
 import dev.forgesworn.kithmoot.account.LocalSigner
 import dev.forgesworn.kithmoot.epoch.*
+import dev.forgesworn.kithmoot.media.ForwardedKeeperAccess
 import dev.forgesworn.kithmoot.protocol.*
 import dev.forgesworn.kithmoot.relay.RelaySocketFactory
 import dev.forgesworn.kithmoot.session.RoomSession
@@ -30,6 +31,7 @@ internal class NodeLiveRoom private constructor(
     private val participant: String,
     private val ledger: RoomRekeyLedger?,
     private val allowed: () -> Boolean,
+    private val sockets: RelaySocketFactory,
 ) {
     private val closed = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
@@ -49,11 +51,17 @@ internal class NodeLiveRoom private constructor(
         access.start(scope); inbox?.start()
     }
     /** [onCallUnavailable] is told when this call alone has ended itself: its credentials ran
-     * out or could not be renewed. The room may be perfectly well. */
-    suspend fun call(context: Context, session: RoomSession, onCallUnavailable: () -> Unit = onUnavailable): NodeManagedCall {
+     * out or could not be renewed. The room may be perfectly well. If the node forwards the
+     * room's calls, a device with the room's key can also keep them: [visible] says whether the
+     * app is on the screen, and [permits] whom the room lets speak or be seen. */
+    suspend fun call(context: Context, session: RoomSession, onCallUnavailable: () -> Unit = onUnavailable,
+        visible: () -> Boolean = { true }, permits: (participant: String) -> Boolean = { true }): NodeManagedCall {
         check(permitted())
+        val keeping = if (keeper == null) null else ForwardedKeeperAccess(client,
+            authority = { store.custody(participant, node.room)?.takeIf { it.pendingClose == null }?.rootKey },
+            connect = { owner -> NodeRoomTransport.create(node, device, NodeDoor.ROOM, sockets, owner, now, ::permitted) }, permits, visible)
         return NodeManagedCall.create(context, session, device, access, client, scope, onCallUnavailable, now,
-            reconnectSignalling = { transport.reconnect(); inbox?.reconnect() }, awaitSignalling = transport::awaitReady)
+            reconnectSignalling = { transport.reconnect(); inbox?.reconnect() }, awaitSignalling = transport::awaitReady, keeping = keeping)
     }
     fun close() {
         if (!closed.compareAndSet(false, true)) return
@@ -88,7 +96,7 @@ internal class NodeLiveRoom private constructor(
                     catch (error: Throwable) { journal.close(); throw error }
                 }
                 return NodeLiveRoom(node, access, transport, keeper, inbox, desk, device, key, client, scope, onUnavailable, now,
-                    store, vault, saved.participant, ledger, allowed)
+                    store, vault, saved.participant, ledger, allowed, sockets)
             } catch (error: Throwable) { access.close(); key.fill(0); throw error }
         }
     }

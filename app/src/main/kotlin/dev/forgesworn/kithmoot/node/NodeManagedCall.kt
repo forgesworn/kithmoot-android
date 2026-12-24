@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import dev.forgesworn.kithmoot.account.ParticipantSigner
+import dev.forgesworn.kithmoot.media.ForwardedKeeperAccess
 import dev.forgesworn.kithmoot.media.ForwardingNode
 import dev.forgesworn.kithmoot.media.NodeCallLease
 import dev.forgesworn.kithmoot.media.WebRtcEngine
@@ -33,12 +34,13 @@ internal class NodeManagedCall private constructor(val engine: WebRtcEngine, pri
     companion object {
         suspend fun create(context: Context, session: RoomSession, device: ParticipantSigner, access: NodeDeviceAccess, client: NodeClient,
             scope: CoroutineScope, onUnavailable: () -> Unit, now: () -> Long = { System.currentTimeMillis() / 1000 },
-            reconnectSignalling: () -> Unit = {}, awaitSignalling: suspend () -> Boolean = { true }): NodeManagedCall {
+            reconnectSignalling: () -> Unit = {}, awaitSignalling: suspend () -> Boolean = { true },
+            keeping: ForwardedKeeperAccess? = null): NodeManagedCall {
             val node = requireNotNull(session.nodeRoom)
             require(device.pubkey == session.identity.devicePubkey && access.node.event.id == node.event.id)
             val active = retryNodeRead { access.refresh() } as? NodeAccess.Active ?: throw NodeRequestException(403)
             // The room's own node carries its calls, and nothing else may.
-            if (access.forwards) return forwarded(context, session, device, access, client, scope, onUnavailable, reconnectSignalling)
+            if (access.forwards) return forwarded(context, session, device, access, client, scope, onUnavailable, reconnectSignalling, keeping)
             val login = retryNodeRead { client.turn(node, active, device) }
             val lease = NodeCallLease(node, device.pubkey, access::mayCallDirectly, now)
             lease.install(login)
@@ -101,13 +103,13 @@ internal class NodeManagedCall private constructor(val engine: WebRtcEngine, pri
         /** Each approved audience has its own relay login. This owner only
          * watches the network and this device's access to the room. */
         private fun forwarded(context: Context, session: RoomSession, device: ParticipantSigner, access: NodeDeviceAccess, client: NodeClient,
-            scope: CoroutineScope, onUnavailable: () -> Unit, reconnectSignalling: () -> Unit): NodeManagedCall {
+            scope: CoroutineScope, onUnavailable: () -> Unit, reconnectSignalling: () -> Unit, keeping: ForwardedKeeperAccess?): NodeManagedCall {
             session.forwardCalls()
             val ready = CompletableDeferred<() -> Unit>()
             val unwatch = watchNodeRoute(context) { scope.launch { ready.await().invoke() } }
             val engine = try {
                 WebRtcEngine(context, session, scope, emptyList(), relayOnly = true, nodeRouteWatched = unwatch != null,
-                    forwarding = ForwardingNode(access, client, device))
+                    forwarding = ForwardingNode(access, client, device, keeping))
             } catch (error: Throwable) {
                 ready.cancel()
                 unwatch?.invoke()
