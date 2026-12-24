@@ -1,5 +1,10 @@
 package dev.forgesworn.kithmoot.media
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.os.Build
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
@@ -111,16 +116,65 @@ class ForwardedRtpEmulatorTest {
         override fun onRenegotiationNeeded() = Unit
     }
 
-    private class Picture(factory: PeerConnectionFactory, index: Int, val role: String) : AutoCloseable {
+    /** Monochrome generated slide. Both viewers compare the decoded text with
+     * this source before compression. Never sample the device display. */
+    private class Slide(index: Int) {
+        private val plane = ByteArray(1280 * 720) { 235.toByte() }
+        private val neutral = ByteArray(640 * 360) { 128.toByte() }
+        val reference: String
+
+        init {
+            val row = Bitmap.createBitmap(600, 24, Bitmap.Config.ARGB_8888)
+            val paint = Paint().apply {
+                color = Color.BLACK
+                typeface = Typeface.MONOSPACE
+                textSize = 18f
+            }
+            Canvas(row).apply {
+                drawColor(Color.WHITE)
+                drawText("Presenter $index    Shared document    0123456789    AaBbCc", 0f, 19f, paint)
+            }
+            reference = buildString {
+                for (y in 0 until 24) for (x in 0 until 600) {
+                    val ink = Color.red(row.getPixel(x, y)) < 128
+                    if (ink) plane[(72 + y) * 1280 + x + 20] = 16
+                    append(if (ink) '1' else '0')
+                }
+            }
+            row.recycle()
+            check(reference.count { it == '1' } > 500)
+            // Preserve the per-presenter identification patch used by the normal probe.
+            for (y in 0 until 48) plane.fill((124 + index * 36).toByte(), y * 1280, y * 1280 + 48)
+        }
+
+        fun render(tick: Int): JavaI420Buffer {
+            val left = 672 + tick % 47 * 12
+            for (y in 220 until 280) {
+                val start = 1280 * y
+                plane.fill(235.toByte(), start + 660, start + 1280)
+                plane.fill(50, start + left, start + left + 24)
+            }
+            return JavaI420Buffer.allocate(1280, 720).apply {
+                dataY.put(plane)
+                dataU.put(neutral)
+                dataV.put(neutral)
+            }
+        }
+    }
+
+    private class Picture(
+        factory: PeerConnectionFactory, index: Int, val role: String, private val slide: Slide? = null,
+    ) : AutoCloseable {
         private val source = factory.createVideoSource(role == Roles.SCREEN)
         val track = factory.createVideoTrack("fixture-$role-$index", source)
         private val shade = 24 + index * 36 + if (role == Roles.SCREEN) 100 else 0
         init { source.capturerObserver.onCapturerStarted(true) }
         fun send(tick: Int) {
-            val buffer = JavaI420Buffer.allocate(320, 240)
-            buffer.dataY.put(ByteArray(320 * 240) { (shade + (it / 320 + tick) % 24).toByte() })
-            buffer.dataU.put(ByteArray(160 * 120) { 115 })
-            buffer.dataV.put(ByteArray(160 * 120) { 125 })
+            val buffer = slide?.render(tick) ?: JavaI420Buffer.allocate(320, 240).apply {
+                dataY.put(ByteArray(320 * 240) { (shade + (it / 320 + tick) % 24).toByte() })
+                dataU.put(ByteArray(160 * 120) { 115 })
+                dataV.put(ByteArray(160 * 120) { 125 })
+            }
             val frame = VideoFrame(buffer, 0, SystemClock.elapsedRealtimeNanos())
             try { source.capturerObserver.onFrameCaptured(frame) } finally { frame.release() }
         }
@@ -224,7 +278,7 @@ class ForwardedRtpEmulatorTest {
                     if (dark && ink) common++
                     if (dark || ink) union++
                 }
-                // The pointer is a red bar to the right of the text.
+                // The pointer is a dark bar to the right of the text.
                 val left = (660..1248).firstOrNull { x ->
                     (luma.get(250 * stride + x).toInt() and 255) < 170
                 }
@@ -818,6 +872,9 @@ class ForwardedRtpEmulatorTest {
             }
 
             check(exchange(JSONObject().put("verified", true).toString()).getBoolean("confirmed"))
+            val slides = if (config.optBoolean("presenterUpload")) {
+                members.indices.filter { Roles.SCREEN in members[it].tracks }.associateWith { Slide(it) }
+            } else emptyMap()
             val tracks = members.indices.map { i ->
                 val factory = factories[i]
                 val source = factory.createAudioSource(MediaConstraints()).also { audioSources.add(it) }
@@ -825,7 +882,7 @@ class ForwardedRtpEmulatorTest {
                 buildList {
                     add(LocalTrack(mic, Roles.MIC, microphoneOn = true))
                     for (role in listOf(Roles.CAMERA, Roles.SCREEN)) if (role in members[i].tracks) {
-                        val picture = Picture(factory, i, role)
+                        val picture = Picture(factory, i, role, if (role == Roles.SCREEN) slides[i] else null)
                         pictures.add(picture)
                         add(LocalTrack(picture.track, role))
                     }
@@ -833,6 +890,7 @@ class ForwardedRtpEmulatorTest {
             }
             val decoded = mutableMapOf<Pair<Int, String>, AtomicInteger>()
             val wrong = AtomicInteger()
+            val charts = mutableMapOf<Pair<Int, String>, Chart>()
             val sinks = members.indices.map { viewer ->
                 buildMap {
                     for (i in members.indices) if (i != viewer) {
@@ -841,7 +899,14 @@ class ForwardedRtpEmulatorTest {
                             val count = AtomicInteger()
                             decoded[viewer to publication] = count
                             val shade = 24 + i * 36 + if (role == Roles.SCREEN) 100 else 0
+                            val chart = if (role == Roles.SCREEN) slides[i]?.let { slide ->
+                                Chart().also {
+                                    it.reset(slide.reference)
+                                    charts[viewer to publication] = it
+                                }
+                            } else null
                             put(publication, VideoSink { frame ->
+                                chart?.observe(frame)
                                 val buffer = frame.buffer.toI420() ?: return@VideoSink
                                 try {
                                     val tone = buffer.dataY.get(0).toInt() and 255
@@ -921,6 +986,59 @@ class ForwardedRtpEmulatorTest {
                     check(counts[viewer].getValue(hidden) == 0L)
                 }
                 phases.put(result)
+            }
+            if (slides.isNotEmpty()) {
+                check(slides.size == 2 && charts.size == 4)
+                val presenter = slots.first()
+                presenter.audioFeedback()
+                check(exchange(JSONObject().put("presenterReady", true).toString()).getBoolean("ready"))
+                var complete = false
+                for (second in 1..62) {
+                    val before = slots.map { it.frameCounts() }
+                    val views = decoded.mapValues { it.value.get() }
+                    val priorHd = charts.mapValues { it.value.sample().getInt("hdFrames") }
+                    frames(10)
+                    val counts = slots.mapIndexed { i, slot ->
+                        slot.frameCounts().mapValues { (id, n) -> n - before[i].getValue(id) }
+                    }
+                    val (reception, feedback) = presenter.receptionAndFeedback()
+                    if (feedback.changed) {
+                        check(presenter.syncMedia(tracks.first(), true, true,
+                            gains = microphones.drop(1).associateWith { 0.5 }, video = sinks.first()) == null)
+                    }
+                    val mode = if (feedback.upload.paused) "PAUSED" else feedback.upload.limit?.name ?: "NORMAL"
+                    val video = decoded.mapValues { (key, value) -> value.get() - views.getValue(key) }
+                    val audio = counts.flatMapIndexed { i, values -> (microphones - microphones[i]).map(values::getValue) }
+                    val others = video.filterKeys { it.second != hidden }
+                    val camera = video.filterKeys { it.second == hidden }
+                    check(wrong.get() == 0 && counts.all { row -> unused.all { row.getValue(it) == 0L } })
+                    check(audio.size == 6 && camera.size == 2 && others.size == 8)
+                    val samples = charts.map { (key, chart) ->
+                        val sample = chart.sample()
+                        sample.put("hdFrames", sample.getInt("hdFrames") - priorHd.getValue(key))
+                    }
+                    val report = JSONObject().put("second", second).put("mode", mode)
+                        .put("relay", reception.relayConfirmed).put("loss", feedback.reportedLoss ?: -1L)
+                        .put("voice", audio.min()).put("charts", JSONArray(samples))
+                        .put("otherDecoded", others.values.min())
+                        .put("otherSigned", others.keys.minOf { (i, pub) -> counts[i].getValue(pub) })
+                        .put("cameraDecoded", JSONArray(camera.values))
+                        .put("cameraSigned", JSONArray(camera.keys.map { (i, pub) -> counts[i].getValue(pub) }))
+                    val response = exchange(JSONObject().put("presenter", report).toString())
+                    check(response.getBoolean("recorded"))
+                    if (response.optBoolean("measurePointer")) {
+                        // Count distinct positions only while the camera is paused.
+                        for ((index, slide) in slides) {
+                            val id = members[index].tracks.getValue(Roles.SCREEN)
+                            charts.filterKeys { it.second == id }.values.forEach { it.reset(slide.reference) }
+                        }
+                    }
+                    if (response.getBoolean("complete")) {
+                        complete = true
+                        break
+                    }
+                }
+                check(complete)
             }
             val leaving = SystemClock.elapsedRealtime()
             rooms.depart()
