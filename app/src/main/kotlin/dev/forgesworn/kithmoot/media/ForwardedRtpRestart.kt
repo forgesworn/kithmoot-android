@@ -87,7 +87,7 @@ private fun mediaBinding(sdp: String): List<List<String>> {
                 sections.add(mutableListOf(fields[0], (fields[1] == "0").toString(), fields[2]))
             }
             line.startsWith("a=fingerprint:") -> sections.last().add(line.lowercase())
-            line.startsWith("a=mid:") || line in directions -> sections.last().add(line)
+            line.startsWith("a=mid:") || line.startsWith("a=ptime:") || line in directions -> sections.last().add(line)
         }
     }
     return sections.map { it.sorted() }

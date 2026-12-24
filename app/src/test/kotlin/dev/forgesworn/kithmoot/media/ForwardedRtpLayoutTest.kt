@@ -37,6 +37,21 @@ class ForwardedRtpLayoutTest {
     private val gains = (1..31).associate { "mic$it" to 1.0 } + mapOf("sound1" to .5, "sound2" to .5)
     private val own = setOf("dev0")
 
+    @Test fun packetDurationFollowsOnlyTheLocalMicrophoneInTheAnswer() {
+        val tracks = roster(3)
+        val offer = description(tracks, "dev1", false)
+        val answer = description(tracks, "dev1", true)
+        fun duration(offerSdp: String, answerSdp: String) =
+            forwardedRtpLayout(tracks, "dev1", order(tracks), offerSdp, answerSdp)
+                .mapNotNull { line -> line.microphonePacketMs?.let { line.id to it } }
+        val timed = answer.replace("a=mid:", "a=ptime:40\r\na=mid:")
+        assertEquals(listOf("mic1" to 40), duration(offer, timed))
+        assertEquals(listOf("mic1" to 60), duration(offer, timed.replace("a=ptime:40", "a=ptime:60")))
+        assertTrue(duration(offer.replace("a=mid:", "a=ptime:40\r\na=mid:"), answer).isEmpty())
+        assertTrue(duration(offer, timed.replace("a=ptime:40", "a=ptime:20\r\na=ptime:40")).isEmpty())
+        assertTrue(duration(offer, timed.replace("a=ptime:40", "a=fmtp:111 minptime=40")).isEmpty())
+    }
+
     @Test fun all32LayoutsKeepPublisherCountsAndBothPresentersAcrossPages() {
         var mics = 0
         var screens = 0

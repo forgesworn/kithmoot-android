@@ -3,7 +3,7 @@ package dev.forgesworn.kithmoot.media
 /** Sender decisions are per admitted transport. A new track forgets
  * observations, not a decision to protect speech. Only a fresh local
  * capture snapshot can apply a changed budget. */
-internal class ForwardedRtpUpload {
+internal class ForwardedRtpUpload(private val microphonePacketMs: Int? = null) {
     private val speech = SpeechPriority()
     private var microphone: String? = null
     private var camera: String? = null
@@ -36,7 +36,7 @@ internal class ForwardedRtpUpload {
             if (stat.type !in speechTypes) return@mapNotNull null
             SpeechStat(stat.id, stat.type, time, stat.members)
         }
-        val report = speechReport(rows, SpeechTracks(mic, camera.orEmpty()))
+        val report = speechReport(rows, SpeechTracks(mic, camera.orEmpty(), microphonePacketMs))
         reportedLoss = report?.loss?.lost
         val reports = if (report == null) emptyMap() else mapOf(PUBLISHER to report)
         val pauses = speech.sample(now, mapOf(PUBLISHER to source), reports, sending = true)

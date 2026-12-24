@@ -6,11 +6,12 @@ import dev.forgesworn.kithmoot.session.Roles
  * only identifies an already bound transceiver within this connection. */
 internal class ForwardedRtpLine(
     val id: String, val mid: String, val device: String, val role: String, val send: Boolean,
+    val microphonePacketMs: Int? = null,
 ) {
     val video = role == Roles.CAMERA || role == Roles.SCREEN
 }
 
-private class RtpDescriptionLine(val mid: String, val kind: String, val direction: String)
+private class RtpDescriptionLine(val mid: String, val kind: String, val direction: String, val ptime: String?)
 
 private fun descriptionLines(sdp: String): List<RtpDescriptionLine> {
     require(relayDescription(sdp))
@@ -32,7 +33,8 @@ private fun descriptionLines(sdp: String): List<RtpDescriptionLine> {
         require(section.none { it.startsWith("a=group:") })
         val mid = section.single { it.startsWith("a=mid:") }.substringAfter(':')
         require(mid.isNotEmpty() && mid.length <= 64 && mid.none(Char::isWhitespace))
-        RtpDescriptionLine(mid, media[0].removePrefix("m="), section.single { it in directions }.removePrefix("a="))
+        val ptime = section.singleOrNull { it.startsWith("a=ptime:") }
+        RtpDescriptionLine(mid, media[0].removePrefix("m="), section.single { it in directions }.removePrefix("a="), ptime)
     }
     require(bundle.size == bundle.toSet().size && bundle == lines.map { it.mid })
     return lines
@@ -59,7 +61,14 @@ internal fun forwardedRtpLayout(
         val (device, role) = tracks.getValue(id)
         val a = offered[i]
         val b = answered[i]
-        val line = ForwardedRtpLine(id, a.mid, device, role, device == local)
+        // Stats may omit a media-level packet duration from the codec fmtp.
+        // Never borrow it from another device, an offer or presentation sound.
+        val packetMs = if (device != local || role != Roles.MIC) null else when (b.ptime) {
+            "a=ptime:40" -> 40
+            "a=ptime:60" -> 60
+            else -> null
+        }
+        val line = ForwardedRtpLine(id, a.mid, device, role, device == local, packetMs)
         require(a.mid == b.mid && a.kind == b.kind && a.kind == if (line.video) "video" else "audio")
         require(a.direction == if (line.send) "sendonly" else "recvonly")
         require(b.direction == if (line.send) "recvonly" else "sendonly")

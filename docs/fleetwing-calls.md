@@ -1258,3 +1258,25 @@ by 38,157 ms from the start of loss. Android subsequently lost permission
 and its renewal also returned 403. Both disposable API 35 emulators were
 removed. This is generated media with a silent native recorder. Physical
 GrapheneOS, human speech and ordinary product rooms remain unqualified.
+
+### Microphone packet duration on a forwarded call
+
+An authenticated answer may request 40 or 60 ms microphone packets in
+the matching audio section. Native codec statistics can omit this
+media-level attribute. In the forwarded path, the uploader now uses
+the local microphone section as a fallback when the codec gives no
+duration. At 40 ms, a healthy microphone sends about 25 packets per
+second. At 60 ms it sends about 17. Expecting 50 would incorrectly
+pause the camera and reduce the presentation frame rate.
+
+The default remains 20 ms. The approved layout binds the duration to
+the sending microphone. Share sound, other senders, an offer alone,
+duplicate durations and a minimum duration cannot set it. A relay
+restart must preserve the media attributes used by this check.
+Discontinuous transmission still suppresses the packet-rate test.
+Slow sending and fresh reports of loss still protect speech.
+
+The layout, restart and upload tests use synthetic descriptions and
+counters. The longer durations have no physical GrapheneOS or
+conversational speech result. The earlier emulator measurements did
+not exercise this change.

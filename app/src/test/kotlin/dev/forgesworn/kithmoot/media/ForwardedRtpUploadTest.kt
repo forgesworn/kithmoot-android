@@ -5,15 +5,38 @@ import kotlin.test.*
 class ForwardedRtpUploadTest {
     private val upload = ForwardedRtpUpload().also { it.bind("microphone", "camera") }
     private val normal = SpeechCamera()
-    private fun report(n: Int, lost: Long, track: String, time: Long? = n * 2000L) = listOf(
+    private fun report(n: Int, lost: Long, track: String, time: Long? = n * 2000L, packets: Long = n * 100L) = listOf(
         CallRouteStat("source", "media-source", mapOf("kind" to "audio", "trackIdentifier" to track), n * 2000L),
         CallRouteStat("sender", "outbound-rtp", mapOf("kind" to "audio", "mediaSourceId" to "source",
-            "packetsSent" to n * 100L), n * 2000L),
+            "packetsSent" to packets), n * 2000L),
         CallRouteStat("feedback", "remote-inbound-rtp", mapOf("kind" to "audio",
             "localId" to "sender", "packetsLost" to lost), time),
     )
     private fun poll(n: Int, lost: Long, track: String = "microphone") =
         upload.sample(upload.source, n * 2000L, report(n, lost, track))
+
+    @Test fun fortyMillisecondMicStaysLiveAt25PacketsPerSecondAndStillProtectsSlowSpeech() {
+        val paired = ForwardedRtpUpload(40).also { it.bind("microphone", "camera") }
+        fun send(n: Int, packets: Long) {
+            val sample = report(n, 0, "microphone", packets = packets)
+            for (path in listOf(upload, paired)) path.sample(path.source, n * 2000L, sample)
+        }
+        for (n in 0..4) send(n, 50L * n)
+        assertTrue(upload.camera(normal).paused)
+        assertEquals(normal, paired.camera(normal))
+        for (n in 5..8) send(n, 200L + 20L * (n - 4))
+        assertTrue(paired.camera(normal).paused)
+    }
+
+    @Test fun longerPacketDurationDoesNotSuppressLossProtection() {
+        val path = ForwardedRtpUpload(60).also { it.bind("microphone", "camera") }
+        fun read(n: Int, lost: Long) =
+            path.sample(path.source, n * 2000L, report(n, lost, "microphone", packets = n * 33L))
+        for (n in 0..4) read(n, 0)
+        assertEquals(normal, path.camera(normal))
+        for (n in 5..7) read(n, (n - 4) * 6L)
+        assertTrue(path.camera(normal).paused)
+    }
 
     @Test fun onlyFreshMicReportsCanReduceOrRestoreVideo() {
         for (n in 0..2) poll(n, n * 10L, "presentation-sound")

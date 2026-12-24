@@ -82,6 +82,8 @@ class ForwardedRtpRestartTest {
     @Test fun requiresAFreshBundledRelayAndToleratesBrowserAttributeOrdering() {
         assertTrue(sameRtpTransport(first, fresh.replace("a=mid:0\r\na=recvonly", "a=recvonly\r\na=mid:0")))
         assertFalse(sameRtpTransport(first, first))
+        assertFalse(sameRtpTransport(first, fresh + "a=ptime:40\r\n"))
+        assertTrue(sameRtpTransport(first + "a=ptime:40\r\n", fresh + "a=ptime:40\r\n"))
         assertFalse(sameRtpTransport(first, fresh.substringBefore("a=candidate")))
         assertFalse(sameRtpTransport(first, fresh + "a=ice-ufrag:more\r\n"))
         assertFalse(sameRtpTransport(first, fresh + " a=CANDIDATE:1 1 udp 10 192.0.2.2 12346 typ host\r\n"))

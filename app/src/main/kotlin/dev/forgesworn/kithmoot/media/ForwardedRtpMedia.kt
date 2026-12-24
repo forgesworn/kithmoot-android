@@ -26,7 +26,7 @@ internal class ForwardedRtpMedia(
     private val allowPublication: (String, Boolean) -> Unit,
 ) : AutoCloseable {
     private val publishing = mutableMapOf<String, MediaStreamTrack>()
-    private val upload = ForwardedRtpUpload()
+    private val upload = ForwardedRtpUpload(lines.singleOrNull { it.send && it.role == Roles.MIC }?.microphonePacketMs)
     val source get() = upload.source
     private var applied = SpeechCamera()
     private var cameraPaused = false
