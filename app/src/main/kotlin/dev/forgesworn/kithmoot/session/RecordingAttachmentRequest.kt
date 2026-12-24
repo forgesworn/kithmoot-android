@@ -23,6 +23,7 @@ class RecordingAttachmentRequest(
     private val cache: File,
     client: OkHttpClient = recordingTransferHttp,
     private val groupSource: GroupFileSource? = null,
+    private val beforeFetch: (() -> Unit)? = null,
 ) : Closeable {
     private val lock = Any()
     private var started = false
@@ -47,6 +48,7 @@ class RecordingAttachmentRequest(
         }
         var complete = false
         try {
+            beforeFetch?.invoke()
             val result = fetchFileAttachment(attachment, File(directory, "recording"), http, groupSource)
             require(recordingPlaybackMime(result.type) != null) { "This attachment is not a supported recording" }
             synchronized(lock) {

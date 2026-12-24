@@ -163,11 +163,10 @@ class AppUpdates(private val app: Application) {
                 idle.report(RELAY_SOURCE, if (relayBlocks(relay?.phase, relay?.wanted == true)) setOf(Busy.RELAY) else emptySet())
             }
         }
-        // Whatever an earlier run downloaded is either installed by now or stale,
-        // and so is any installer session it left behind (the process can die
-        // between creating one and committing it).
+        // Prune stale update files and earlier installer sessions, while keeping
+        // any valid in-progress .part download for a version newer than this one.
         scope.launch(Dispatchers.IO) {
-            dir.deleteRecursively()
+            pruneStaleUpdateFiles(dir, packageInfo.longVersionCode)
             runCatching {
                 val installer = app.packageManager.packageInstaller
                 installer.mySessions.forEach { session -> runCatching { installer.abandonSession(session.sessionId) } }
@@ -599,6 +598,7 @@ class AppUpdates(private val app: Application) {
 
     /** An update that failed verification is not offered again until a check offers it afresh. */
     private fun forget() {
+        offered?.let { File(dir, partFileName(it)).delete() }
         offered = null
         apk?.delete()
         apk = null
@@ -731,5 +731,18 @@ class AppUpdates(private val app: Application) {
         const val DOWNLOAD_FAILED = "The update could not be downloaded. Try again."
         const val INSTALL_FAILED = "The update could not be installed. Try again."
         const val PERMISSION = "Allow KithMoot to install apps in Android settings, then try again."
+    }
+}
+
+private val PART_FILE_NAME = Regex("^apk-(\\d+)-[0-9a-f]{64}\\.part$")
+
+/** Removes old partial downloads and leftover APKs while preserving partials for versions newer than [currentVersionCode]. */
+internal fun pruneStaleUpdateFiles(dir: File, currentVersionCode: Long) {
+    if (!dir.isDirectory) return
+    dir.listFiles().orEmpty().forEach { entry ->
+        val match = PART_FILE_NAME.matchEntire(entry.name)
+        val version = match?.groupValues?.get(1)?.toLongOrNull()
+        val keep = entry.isFile && version != null && version > currentVersionCode
+        if (!keep) entry.deleteRecursively()
     }
 }

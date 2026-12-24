@@ -97,9 +97,13 @@ fun FileAttachmentDialog(attachment: ChatAttachment, onClose: () -> Unit, client
     /** Reads a share held on the room's own storage; null for a room that names none. */
     groupSource: GroupFileSource? = null,
     /** Who sent it, for the warning's wording. */
-    sender: String? = null) {
+    sender: String? = null,
+    senderPubkey: String? = null,
+    isBlocked: ((String) -> Boolean)? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val currentSenderPubkey by rememberUpdatedState(senderPubkey)
+    val currentIsBlocked by rememberUpdatedState(isBlocked)
     // Sweeping the cache folder and making this file's private directory touch the disk, so they happen
     // off the main thread. Nothing can be saved or opened until the request exists, which is at once in practice.
     var request by remember(attachment, client, groupSource) { mutableStateOf<Result<FileAttachmentRequest>?>(null) }
@@ -108,8 +112,9 @@ fun FileAttachmentDialog(attachment: ChatAttachment, onClose: () -> Unit, client
         val created = withContext(Dispatchers.IO + NonCancellable) {
             runCatching {
                 val root = File(context.cacheDir, OPENED_FILES)
-                if (client == null) FileAttachmentRequest(attachment, root, groupSource = groupSource)
-                else FileAttachmentRequest(attachment, root, client, groupSource)
+                val guard = { requireUnblockedAttachment(currentSenderPubkey, currentIsBlocked) }
+                if (client == null) FileAttachmentRequest(attachment, root, groupSource = groupSource, beforeFetch = guard)
+                else FileAttachmentRequest(attachment, root, client, groupSource, beforeFetch = guard)
             }
         }
         request = created
@@ -142,7 +147,10 @@ fun FileAttachmentDialog(attachment: ChatAttachment, onClose: () -> Unit, client
         busy = true; error = null; status = null
         scope.launch {
             try {
-                val file = opened ?: runInterruptible(Dispatchers.IO) { owner.download() }.also { opened = it }
+                val file = opened ?: run {
+                    requireUnblockedAttachment(currentSenderPubkey, currentIsBlocked)
+                    runInterruptible(Dispatchers.IO) { owner.download() }.also { opened = it }
+                }
                 val verdict = decision ?: withContext(Dispatchers.IO) { classifyReceivedFile(file, attachment.name, sender) }.also { decision = it }
                 if (verdict.tier == AttachmentTier.BLOCK) { error = verdict.message ?: "KithMoot won’t open or save this file."; return@launch }
                 if (verdict.save == SaveTier.WARN && !accepted) { warned = then; return@launch }

@@ -72,9 +72,11 @@ fun AttachmentViewer(attachment: ChatAttachment, onClose: () -> Unit,
     fetchGroup: (suspend (ChatAttachment) -> ByteArray?)? = null,
     groupSource: GroupFileSource? = null,
     sender: String? = null,
-    copyOnOpen: CopyOnOpen? = null) {
+    copyOnOpen: CopyOnOpen? = null,
+    senderPubkey: String? = null,
+    isBlocked: ((String) -> Boolean)? = null) {
     if (recordingPlaybackMime(attachment.type) != null) {
-        RecordingAttachmentViewer(attachment, onClose, groupSource = groupSource)
+        RecordingAttachmentViewer(attachment, onClose, groupSource = groupSource, senderPubkey = senderPubkey, isBlocked = isBlocked)
         return
     }
     val context = LocalContext.current
@@ -129,27 +131,30 @@ fun AttachmentViewer(attachment: ChatAttachment, onClose: () -> Unit,
         }
         copyPending = false
     }
-    LaunchedEffect(attachment, sender) {
+    LaunchedEffect(attachment, sender, senderPubkey) {
         var decrypted: OpenedAttachment? = null
         var decoded: DecodedAttachment? = null
         var assessed: AttachmentDecision? = null
         try {
             val result = withContext(Dispatchers.IO) {
+                requireUnblockedAttachment(senderPubkey, isBlocked)
                 require(attachment.size == null || attachment.size <= MAX_IMAGE_ENVELOPE_BYTES) { "This attachment exceeds the 32 MiB image viewing limit." }
                 val file = run {
-                    val bytes = fetchGroup?.invoke(attachment) ?: call.execute().use { response ->
-                        check(response.isSuccessful) { goneFileNote(attachment.url, response.code) ?: "The attachment host could not supply the image." }
-                        val body = checkNotNull(response.body)
-                        require(body.contentLength() <= MAX_IMAGE_ENVELOPE_BYTES)
-                        body.byteStream().use { input ->
-                            val output = ByteArrayOutputStream()
-                            val buffer = ByteArray(8192)
-                            while (true) {
-                                val read = input.read(buffer); if (read < 0) break
-                                require(output.size() + read <= MAX_IMAGE_ENVELOPE_BYTES) { "Image attachment exceeds 32 MiB." }
-                                output.write(buffer, 0, read)
+                    val bytes = downloadAttachmentEnvelope(attachment, senderPubkey, isBlocked, fetchGroup) {
+                        call.execute().use { response ->
+                            check(response.isSuccessful) { goneFileNote(attachment.url, response.code) ?: "The attachment host could not supply the image." }
+                            val body = checkNotNull(response.body)
+                            require(body.contentLength() <= MAX_IMAGE_ENVELOPE_BYTES)
+                            body.byteStream().use { input ->
+                                val output = ByteArrayOutputStream()
+                                val buffer = ByteArray(8192)
+                                while (true) {
+                                    val read = input.read(buffer); if (read < 0) break
+                                    require(output.size() + read <= MAX_IMAGE_ENVELOPE_BYTES) { "Image attachment exceeds 32 MiB." }
+                                    output.write(buffer, 0, read)
+                                }
+                                output.toByteArray()
                             }
-                            output.toByteArray()
                         }
                     }
                     try { openAttachment(bytes, attachment) } finally { bytes.fill(0) }

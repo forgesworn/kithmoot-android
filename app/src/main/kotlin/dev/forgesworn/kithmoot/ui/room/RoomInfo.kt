@@ -119,6 +119,9 @@ internal fun roomInfoEnds(endsAt: Long?, destruct: Boolean, endsLine: (Long) -> 
     return listOf(ends, if (destruct) "Self-destructs" else "").filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
+internal fun roomInfoDisappearingNotice(seconds: Long): String? =
+    if (seconds > 0L) dev.forgesworn.kithmoot.protocol.disappearingRoomNotice(seconds) else null
+
 /** How the room's messages travel, for the Privacy and connection row. */
 internal fun roomInfoRoute(state: RoomState): String = "Encrypted · " + when {
     state.nodeHosted!=null -> "KithMoot node"
@@ -358,6 +361,10 @@ internal fun RoomInfo(
                                 "Applies to every conversation on this device.", checked = deliveryReceipts,
                             ) { pin(); onDeliveryReceipts(it) }
                         }
+                    }
+                    roomInfoDisappearingNotice(state.disappearingSeconds)?.let { notice ->
+                        Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 4.dp))
                     }
                     PrivacyDetails(details) { details = it }
                     if (details) Column(Modifier.bringIntoViewRequester(detailAnchor),

@@ -234,6 +234,7 @@ fun ChatPane(
     onCompareHistory: () -> Unit = {},
     onFetchHistory: () -> Unit = {},
     onPoll: ((ChatPoll, () -> Unit) -> Unit)? = null,
+    isParticipantBlocked: (String) -> Boolean = { false },
 ) {
     var expandedImage by remember { mutableStateOf<ExpandedAttachment?>(null) }
     var voice by remember { mutableStateOf<ExpandedAttachment?>(null) }
@@ -792,7 +793,8 @@ fun ChatPane(
                                                     onDispose { if (voice == selection) voice = null }
                                                 }
                                                 RecordingAttachmentViewer(attachment, { voice = null },
-                                                    groupSource = groupFileSource, inline = true)
+                                                    groupSource = groupFileSource, inline = true,
+                                                    senderPubkey = message.participant, isBlocked = isParticipantBlocked)
                                             } else TextButton(enabled = internetAllowed && voicePlaybackAllowed,
                                                 onClick = { voice = selection }) {
                                                 Text("Play voice note · " + android.net.Uri.parse(attachment.url).host.orEmpty(),
@@ -1172,9 +1174,11 @@ fun ChatPane(
             key(selection.message.key, selection.index) {
                 if (attachmentPresentation(selection.attachment) == AttachmentPresentation.FILE) {
                     FileAttachmentDialog(selection.attachment, onClose = { expandedImage = null }, groupSource = groupFileSource,
-                        sender = message.shown.name ?: nameIn(message.shown.participant))
+                        sender = message.shown.name ?: nameIn(message.shown.participant),
+                        senderPubkey = message.shown.participant, isBlocked = isParticipantBlocked)
                 } else AttachmentViewer(selection.attachment, onClose = { expandedImage = null }, fetchGroup = fetchGroupAttachment, groupSource = groupFileSource,
-                    sender = message.shown.name ?: nameIn(message.shown.participant), copyOnOpen = selection.copy)
+                    sender = message.shown.name ?: nameIn(message.shown.participant), copyOnOpen = selection.copy,
+                    senderPubkey = message.shown.participant, isBlocked = isParticipantBlocked)
             }
         } else LaunchedEffect(selection) { expandedImage = null }
     }
