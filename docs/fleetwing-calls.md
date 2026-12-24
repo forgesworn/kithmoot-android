@@ -1280,3 +1280,30 @@ The layout, restart and upload tests use synthetic descriptions and
 counters. The longer durations have no physical GrapheneOS or
 conversational speech result. The earlier emulator measurements did
 not exercise this change.
+
+### Independent room update timing
+
+[Attempt 75](evidence/forwarded-rtp-presence-20261224.json) repeated
+the private TCP removal and upload test on the M1 with one disposable
+API 35 emulator, a packaged Electron presenter and Chromium. Set
+`RTP_LOCAL_PRESENCE=1` as well. Each test client advances its first
+periodic presence message by an independently chosen zero to eight
+seconds. Android confirms the configured window during the handshake.
+This leaves the initial join, subsequent 20-second interval, credential
+checks and lapse times unchanged. Ordinary rooms keep zero advance.
+The JVM tests check exact deadlines, invalid advances and cancellation.
+
+The fourth guest's queued renewal returned 403. Its incoming counters
+stayed flat for 1,153 ms. Android verified TCP on the private relay
+before and after removal. Presenter silence reached 1,160 ms and the
+replacement group was confirmed at 2,163 ms. All three pages displayed
+both 720p charts on Android with at least 95.7% overlap and 31 pointer
+positions. The hidden camera had zero decoded frames on the middle
+page. A later upload test omitted 51 of 259 microphone packets. The
+camera paused at 2,076 ms and the test observed recovery at 38,591 ms.
+Each measured interval still had at least 45 frames on each incoming
+sound stream and 11 pictures per presentation.
+
+Both debug probe packages built and 97 focused JVM tests passed.
+The emulator was removed. This is a compatibility check using generated
+media. It does not measure 32 devices, real speech or physical GrapheneOS.
