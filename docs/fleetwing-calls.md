@@ -1221,3 +1221,40 @@ The test used picture requests during recovery. It later omitted 51 of
 257 outgoing microphone packets and the camera paused after 2,052 ms.
 Both viewers saw fresh camera pictures at full settings by 39,664 ms
 from the start of loss. No personal device was involved.
+
+### Private node with native TURN/TCP
+
+[Attempts 73 and 74](evidence/forwarded-rtp-private-tcp-20261224.json)
+used Android d2a18f01 and web 8c133b2f on one Mac. Follow the paired
+mixed trial with continuing Android, relay preparation and upload
+feedback. Set `RTP_NATIVE_TCP=1` and `RTP_FORWARDER_GRANT=1` as well.
+The keeper reserves a TURN-only forwarder with no room read or write
+permission. Standalone STUN must be declined. The debug emulator maps
+only the test node's specific signed TCP route to the host. The normal
+app does not use that mapping. No public service is needed.
+
+The optional lease selection can only narrow a verified room record
+and a complete current login. Renewal cannot silently switch to another
+route. Withdrawal ends the lease, including cached allocations. Existing
+calls without a selection retain the ordered fallback routes. The native
+probe checks the local relay protocol on a succeeded relay pair before
+allowing media and again after replacing the group. The controller also
+checks that both stream and UDP byte counters rise on every page.
+
+Attempt 73 had no stable Wi-Fi route before launch. In 74 the selected
+protocol was TCP in both generations. The fourth guest remained connected
+with no incoming packets for 1,174 ms. Its queued renewal returned 403.
+The two presenters had up to 1,003 ms of quiet. The replacement group
+was confirmed at 1,762 ms. Each of the three pages showed both generated
+720p screens with at least 95.8% chart overlap and 28 pointer positions
+on Android. The hidden camera received no frames on the middle page.
+
+During a separate upload test the forwarder omitted 53 of 265 microphone
+packets. The Android camera paused after 2,143 ms and sent zero packets in
+13 complete pause intervals after draining. Across 37 intervals every
+incoming audio track advanced by at least 50 frames and each slide by
+at least 11 pictures per interval. Both viewers saw the recovered camera
+by 38,157 ms from the start of loss. Android subsequently lost permission
+and its renewal also returned 403. Both disposable API 35 emulators were
+removed. This is generated media with a silent native recorder. Physical
+GrapheneOS, human speech and ordinary product rooms remain unqualified.
