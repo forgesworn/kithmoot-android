@@ -11,6 +11,11 @@ import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
 import java.net.URI
 
+private const val ASK_CONFIRM_MS = 6000L
+/** The node's relay said no to the request itself, so waiting for the keeper would not help. */
+internal const val ASK_REFUSED_BY_NODE = "This room's node did not take the request. Check this phone's date and time are set automatically, then ask again."
+internal const val ASK_UNANSWERED_BY_NODE = "This room's node did not answer. Check your connection, then ask again."
+
 /** A link permits only one bounded encrypted ask. The waiting socket has no
  * room grant; a validated root answer is persisted before room access begins.
  * Decline is silent and never deletes data or chooses another relay. */
@@ -19,7 +24,8 @@ internal suspend fun joinNodeAsGuest(record: NodeRoomRecord, identity: RoomIdent
     onWaiting: (Long) -> Unit = {}): NodeCustody = coroutineScope {
     check(allowed())
     val node = requireNotNull(NodeRooms.read(record.wire, now(), record.authority))
-    val ask = NodeAdmissions.request(node, identity.deviceSecretKey, identity.credential.toJson(), now(), name)
+    val ask = NodeAdmissions.request(node, identity.deviceSecretKey, identity.credential.toJson(), now(), name,
+        lifetime = NODE_ASK_SECONDS - NODE_ASK_CLOCK_MARGIN_SECONDS)
     val transport = NodeRoomTransport.create(node, LocalSigner(identity.deviceSecretKey), NodeDoor.ASK, sockets, this, now, allowed)
     val admitted = CompletableDeferred<NodeCustody>()
     var receiving: Job? = null
@@ -61,9 +67,13 @@ internal suspend fun joinNodeAsGuest(record: NodeRoomRecord, identity: RoomIdent
             }
         }
         check(allowed())
-        val published = transport.publishConfirmed(ask.event, 6000)
-        android.util.Log.i("KithMootJoin", "node ask published: $published")
-        if (!published) throw NodeRequestException(403)
+        val began = android.os.SystemClock.elapsedRealtime()
+        val published = transport.publishConfirmed(ask.event, ASK_CONFIRM_MS)
+        val waited = android.os.SystemClock.elapsedRealtime() - began
+        // An answer of no comes back at once; silence runs to the end of the wait.
+        val refused = !published && waited < ASK_CONFIRM_MS - 500
+        android.util.Log.i("KithMootJoin", "node ask published: $published${if (published) "" else " outcome=${if (refused) "refused" else "no answer"} after=${waited}ms"}")
+        if (!published) throw NodeJoinRefusal(if (refused) ASK_REFUSED_BY_NODE else ASK_UNANSWERED_BY_NODE)
         onWaiting(ask.expiresAt)
         withTimeout(maxOf(1, minOf(NODE_ASK_SECONDS, ask.expiresAt - now())) * 1000) { admitted.await() }
     } finally { transport.close(); receiving?.cancel(); permissionWatch.cancel() }
