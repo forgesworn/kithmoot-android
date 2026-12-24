@@ -1,3 +1,9 @@
+## 0.6.269 (24 December 2026)
+
+- Recover outgoing camera video gradually after speech stabilises in a call.
+- Rate-limit public-relay chat floods before signature verification and decryption, and refuse profile and attachment fetches for blocked contacts while keeping files you already opened.
+- Resume interrupted in-app APK downloads cleanly with full-file SHA-256 verification, reset relay reconnect backoff after network changes, and clarify offline-recipient limits in disappearing-message notices.
+
 ## 0.6.268 (23 December 2026)
 
 - Persist post-quantum and classical seal keys in node room custody and asking identities so newly created node rooms open immediately and heal automatically if an earlier build omitted persisted seal keys.
