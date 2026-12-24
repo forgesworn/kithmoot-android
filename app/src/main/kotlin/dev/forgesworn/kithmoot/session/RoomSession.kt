@@ -1810,12 +1810,13 @@ class RoomSession(
         val expected = checkNotNull(signedRtpPresence())
         check(transport is NodeRoomTransport && owner.nodeId == nodeRoom?.event?.id && trafficAllowed())
         check(owner.admits(local, expected) && available())
-        val recipients = expected.devices.keys - local
+        // Never anybody who has come since the keeper approved this.
+        val recipients = owner.tracks.keys - local
         val issued = seal()
         fun current(): Boolean {
             if (!available() || !publicationAllowed || keeperStartupHeld ||
                 now() >= _credentialExpiry.value || !lock.tryLock()) return false
-            return try { signedRtpPresence() == expected } finally { lock.unlock() }
+            return try { owner.shownBy(signedRtpPresence()) } finally { lock.unlock() }
         }
         return publishRtpGrantBatch(recipients, issued, ::current) { event, permit ->
             check(transport.publicationGeneration() == generation)
@@ -1836,7 +1837,7 @@ class RoomSession(
         check(next.map { it.role }.distinct().size == next.size)
         check(next.all { it.role in approved && it.trackId !in approved.values })
         lock.withStateLock {
-            check(signedRtpPresence() == expected)
+            check(owner.shownBy(signedRtpPresence()))
             check(rtpTrackOwner === owner || (rtpTrackOwner == null && tracks.isEmpty()))
             rtpTrackOwner = owner
             tracks = next.toList()
@@ -1871,12 +1872,15 @@ class RoomSession(
         val devices = mutableMapOf(identity.devicePubkey to RtpPresence.Join(identity.participant, rosterSessionId, self))
         for (entry in roster.values) {
             if (entry.device == identity.devicePubkey || entry.left || entry.call?.id != on.id) continue
-            val sid = entry.sid ?: return@withStateLock null
-            val join = entry.callJoin ?: return@withStateLock null
+            // Leave out whoever cannot be in an approved audience. If the
+            // keeper has approved one of them, that audience ends. One person
+            // on an older version must not end it for the rest.
+            val sid = entry.sid ?: continue
+            val join = entry.callJoin ?: continue
             if (entry.agent || entry.fleetwing != 1 || entry.callProfile != CALL_PROFILE_2 ||
                 !heardRecentlyLocked(entry) || entry.participant in removedParticipants ||
-                credentialExpiresAt(entry.credential) <= now() || blockedParticipant(entry.participant) ||
-                devices.containsKey(entry.device)) return@withStateLock null
+                credentialExpiresAt(entry.credential) <= now() || blockedParticipant(entry.participant)) continue
+            if (devices.containsKey(entry.device)) return@withStateLock null
             devices[entry.device] = RtpPresence.Join(entry.participant, sid, join)
         }
         RtpPresence(room.roomId, activeEpoch.epoch.toLong(), on.id, devices)

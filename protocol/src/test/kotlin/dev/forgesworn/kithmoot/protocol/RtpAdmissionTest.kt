@@ -79,6 +79,22 @@ class RtpAdmissionTest {
         assertThrows(IllegalArgumentException::class.java) { request(mapOf("camera" to plan.nonce, "mic" to plan.nonce)) }
     }
 
+    @Test fun anotherMemberCanSayThatThisDevicesKeysAreMissing() {
+        val asking = ByteArray(32) { 85 }; val asked = ByteArray(32) { 86 }
+        val device = dev.forgesworn.kithmoot.crypto.Schnorr.publicKeyHex(asking)
+        val other = dev.forgesworn.kithmoot.crypto.Schnorr.publicKeyHex(asked)
+        val mine = presence(plan).devices.getValue(local)
+        val tracks = plan.members.first().tracks
+        val event = requestRtpSlots(node, presence(plan).copy(devices = mapOf(device to mine)), plan.operator, plan.serial,
+            plan.nonce, tracks, asking, now, recipient = other)
+        val repeat = readRtpRepeat(node, event, asked, now)!!
+        assertEquals(listOf(device, mine.join, plan.serial, plan.nonce, tracks),
+            listOf(repeat.device, repeat.join, repeat.serial, repeat.nonce, repeat.tracks))
+        assertNull(readRtpRepeat(node, event, authority, now))
+        assertNull(readRtpRepeat(node, event, asked, now + SIGNAL_MAX_AGE_SECONDS + 1))
+        assertNull(rtpGrantSender(event, asked, node.room, now))
+    }
+
     @Test fun invitationRequiresTheKeeperCurrentJoinPinnedOperatorAndLocalRoleChoice() {
         val secret = ByteArray(32) { 85 }
         val device = dev.forgesworn.kithmoot.crypto.Schnorr.publicKeyHex(secret)
@@ -107,7 +123,9 @@ class RtpAdmissionTest {
         fun read(event: NostrEvent = wrap, pinned: String = plan.operator, previous: Long = 0,
                  role: String = "mic", at: Long = now) =
             readRtpChallenge(node, state, pinned, previous, setOf(role), event, secret, at)
-        assertEquals(RtpChallenge(plan.serial, plan.nonce), read())
+        assertEquals(RtpChallenge(plan.serial, plan.nonce, setOf("mic", "camera"), now), read())
+        // Without a choice made in advance, the invitation says what it allows.
+        assertEquals(setOf("mic", "camera"), readRtpChallenge(node, state, plan.operator, 0, null, wrap, secret, now)?.roles)
         assertNull(unwrapSignal(wrap, secret, node.room, now))
         assertNull(read(make(signer = secret)))
         assertNull(read(make(join = "0".repeat(32))))
@@ -200,6 +218,8 @@ class RtpAdmissionTest {
         assertThrows(IllegalArgumentException::class.java) { call.open(otherEpoch, issue(otherEpoch), plan.operator) }
         assertTrue(group.current())
         val next = plan.copy(serial = 9, members = plan.members.take(2))
+        // One of the two is not shown on the join that the keeper approved.
+        room = presence(plan).let { it.copy(devices = it.devices - next.members.last().device) }
         assertThrows(IllegalStateException::class.java) { call.open(next, issue(next), plan.operator) }
         assertEquals(1, stopped)
         assertFalse(group.current())
@@ -217,6 +237,32 @@ class RtpAdmissionTest {
         wall -= 15_000
         ns += 180_000_000_000L
         assertFalse(expiring.current())
+        call.close()
+    }
+
+    @Test fun somebodyNewInTheRoomEndsNothingAndIsGivenNothing() {
+        val two = plan.copy(serial = 9, members = plan.members.filter { it.device == local } + plan.members.first { it.device != local })
+        var room = presence(two)
+        val call = SignedRtpCall(node, local, { room }, { now * 1000 })
+        val active = call.open(two, issue(two), plan.operator)
+        room = presence(plan)
+        assertTrue(active.current())
+        assertTrue(active.admits(local, room))
+        assertEquals(two.members.map { it.device }.toSet(), active.tracks.keys)
+        // Leaving, or coming back on another join, still ends it.
+        val other = two.members.last().device
+        for (change in listOf<(RtpPresence) -> RtpPresence>({ it.copy(devices = it.devices - other) },
+            { it.copy(devices = it.devices + (other to it.devices.getValue(other).copy(join = "15".repeat(16)))) },
+            { it.copy(epoch = it.epoch + 1) }, { it.copy(call = "11".repeat(16)) })) {
+            val later = two.copy(serial = two.serial + 1)
+            val fresh = SignedRtpCall(node, local, { room }, { now * 1000 })
+            room = presence(plan)
+            val open = fresh.open(later, issue(later), plan.operator)
+            assertTrue(open.current())
+            room = change(room)
+            assertFalse(open.current())
+            fresh.close()
+        }
         call.close()
     }
 

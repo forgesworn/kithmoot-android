@@ -32,7 +32,8 @@ internal fun forwardedRtpAudio(
     local: String, current: RtpPresence, approved: Map<String, Map<String, String>>, people: List<Participant>,
     retired: Map<String, Set<String>> = emptyMap(),
 ): ForwardedRtpAudio {
-    require(approved.keys == current.devices.keys)
+    // Somebody who has just come is not in the audience, and stays silent.
+    require(current.devices.keys.containsAll(approved.keys))
     val mine = current.devices.getValue(local).participant
     val byAccount = people.associateBy { it.participant }
     require(byAccount.size == people.size)
@@ -40,7 +41,7 @@ internal fun forwardedRtpAudio(
     val monitor = owner.monitorDevice == local
     val audible = mutableSetOf<String>()
     val presentations = mutableMapOf<String, String>()
-    for ((device, member) in current.devices) {
+    for ((device, member) in current.devices.filterKeys { it in approved }) {
         val person = byAccount.getValue(member.participant)
         val entry = person.devices.single { it.device == device }
         require(!person.agent && !entry.left && entry.participant == member.participant &&

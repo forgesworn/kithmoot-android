@@ -58,6 +58,14 @@ class ForwardedRtpAudioTest {
         assertEquals(2, forwardedRtpAudio("self-computer", current, approved, groupByParticipant(rows), otherDevice).audible.size)
     }
 
+    @Test fun somebodyWhoIsNotInTheAudienceYetIsNotPlayed() {
+        val early = approved - "guest-computer"
+        val roles = forwardedRtpAudio("self-computer", current, early, groupByParticipant(roster()))
+        assertEquals(setOf("guest-phone"), roles.audible)
+        assertTrue(roles.presentations.isEmpty())
+        assertFails { forwardedRtpAudio("self-computer", current.copy(devices = current.devices - "guest-phone"), approved, groupByParticipant(roster())) }
+    }
+
     @Test fun separateOwnershipAndRemoteHandover() {
         val rows = roster()
         val phone = read(rows, "self-phone")

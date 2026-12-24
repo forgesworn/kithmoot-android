@@ -22,6 +22,9 @@ data class RtpPlan(
     override fun toString() = "RtpPlan(redacted)"
 }
 
+/** What the room has to show for this plan to hold. */
+fun RtpPlan.roster() = RtpPresence(room, epoch, call, members.associate { it.device to RtpPresence.Join(it.participant, it.sid, it.join) })
+
 data class RtpPermit(val issued: Long, val expires: Long, val signature: String) {
     override fun toString() = "RtpPermit(redacted)"
 }
@@ -119,6 +122,11 @@ data class RtpPresence(val room: String, val epoch: Long, val call: String, val 
     data class Join(val participant: String, val sid: String, val join: String) {
         override fun toString() = "Join(redacted)"
     }
+    /** Whether this roster has everybody in [approved], on the same join.
+     * Say nothing about anybody who has since come: they hold no key and no
+     * place at the forwarder until the keeper approves an audience with them. */
+    fun shows(approved: RtpPresence): Boolean = room == approved.room && epoch == approved.epoch && call == approved.call &&
+        approved.devices.all { (device, join) -> devices[device] == join }
     override fun toString() = "RtpPresence(redacted)"
 }
 
@@ -162,9 +170,7 @@ class SignedRtpCall(
     }
 
     inner class Active internal constructor(private val plan: RtpPlan, private val digest: String, expires: Long) : AutoCloseable {
-        private val expected = RtpPresence(plan.room, plan.epoch, plan.call, plan.members.associate {
-            it.device to RtpPresence.Join(it.participant, it.sid, it.join)
-        })
+        private val expected = plan.roster()
         val nodeId = node.event.id
         val binding get() = digest
         val label = RtpAdmission.routingLabel(digest, local, join.join)
@@ -186,13 +192,15 @@ class SignedRtpCall(
         fun remainingMillis() = minOf((until - monotonic()) / 1_000_000, expiresAt * 1000 - nowMillis()).coerceAtLeast(0)
         fun current(): Boolean {
             if (!closed && active === this && expected.devices[local] == join && remainingMillis() > 0 &&
-                runCatching { presence() == expected }.getOrDefault(false)) return true
+                runCatching { shownBy(presence()) }.getOrDefault(false)) return true
             close()
             return false
         }
         /** The room audio controller must use this exact device and generation. */
         fun admits(device: String, snapshot: RtpPresence): Boolean =
-            device == local && snapshot == expected && current()
+            device == local && shownBy(snapshot) && current()
+        /** Compares only, so it is safe under the session's or relay's lock. */
+        fun shownBy(snapshot: RtpPresence?): Boolean = snapshot != null && snapshot.shows(expected)
 
         fun renew(permit: RtpPermit): Boolean {
             if (!current() || permit.expires <= expiresAt) return false

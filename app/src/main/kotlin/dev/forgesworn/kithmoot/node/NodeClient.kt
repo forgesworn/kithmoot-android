@@ -165,7 +165,7 @@ internal class NodeClient(
     private val allowed: () -> Boolean = { true },
 ) {
     private fun permitted() { if (!allowed()) throw NodeRequestException(403) }
-    private suspend fun exchange(request: Request): JsonObject {
+    private suspend fun exchange(request: Request, limit: Int = 65536): JsonObject {
         permitted()
         try {
             val result = withTimeout(6500) { suspendCancellableCoroutine { waiting ->
@@ -179,11 +179,11 @@ internal class NodeClient(
                             require(it.request.url == request.url && it.priorResponse == null)
                             require(it.header("Content-Type")?.matches(Regex("^application/json(?:;.*)?$", RegexOption.IGNORE_CASE)) == true)
                             val bytes = requireNotNull(it.body).byteStream().use { input ->
-                                val buffer = ByteArray(65537); var count = 0
+                                val buffer = ByteArray(limit + 1); var count = 0
                                 while (count < buffer.size) { val read = input.read(buffer, count, buffer.size - count); if (read < 0) break; count += read }
                                 buffer.copyOf(count)
                             }
-                            require(bytes.size <= 65536)
+                            require(bytes.size <= limit)
                             val text = NodeEvidence.utf8(bytes)
                             Json.parseToJsonElement(text).jsonObject.also { obj -> require(obj.toString() == text) }
                         } }
@@ -197,10 +197,11 @@ internal class NodeClient(
         catch (failure: NodeRequestException) { throw failure }
         catch (_: Exception) { throw NodeRequestException() }
     }
-    private suspend fun request(origin: String, path: String, body: JsonObject, signer: ParticipantSigner): JsonObject {
+    private suspend fun request(origin: String, path: String, body: JsonObject, signer: ParticipantSigner,
+        sendLimit: Int = 65536, readLimit: Int = 65536): JsonObject {
         permitted(); require(path in PATHS && NodeEvidence.key.matches(signer.pubkey))
         val url = NodeRooms.canonicalOrigin(origin) + path
-        val text = body.toString(); require(text.toByteArray().size <= 65536)
+        val text = body.toString(); require(text.toByteArray().size <= sendLimit)
         val tags = listOf(listOf("u", url), listOf("method", "POST"), listOf("payload", Digests.sha256(text.toByteArray(Charsets.UTF_8)).toHex()),
             listOf("nonce", Base64.getUrlEncoder().withoutPadding().encodeToString(Entropy.bytes(32))))
         val event = signer.sign(27235, now(), tags.map { it.toList() }, "")
@@ -209,7 +210,15 @@ internal class NodeClient(
             && event.createdAt in now() - 60..now() + 30 && Events.verify(event))
         return exchange(Request.Builder().url(url).post(text.toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaType()))
             .header("Authorization", "Nostr " + Base64.getEncoder().encodeToString(event.toCompactJson().toByteArray(Charsets.UTF_8)))
-            .header("Cache-Control", "no-store").build())
+            .header("Cache-Control", "no-store").build(), readLimit)
+    }
+    /** Only a room with an end has forwarded calls, and only until then. */
+    suspend fun call(record: NodeRoomRecord, path: String, fields: JsonObject, device: ParticipantSigner): JsonObject {
+        val node = NodeEvidence.pinned(record, now())
+        require(path in NodeCallRoutes.all && node.existing == null && now() < requireNotNull(node.endsAt) && "room" !in fields)
+        val body = buildJsonObject { put("room", node.room); fields.forEach { (key, value) -> put(key, value) } }
+        return if (path == NodeCallRoutes.OFFER) request(node.origin, path, body, device, NodeCallRoutes.OFFER_BYTES, NodeCallRoutes.ANSWER_BYTES)
+            else request(node.origin, path, body, device)
     }
     suspend fun pair(link: NodePairLink, owner: ParticipantSigner): NodePair {
         permitted(); require(link.expiresAt > now() && link.expiresAt <= now() + 360 && Regex("^[A-Za-z0-9_-]{43}$").matches(link.code))
@@ -411,7 +420,7 @@ internal class NodeClient(
     companion object {
         private const val POLL_MANAGE = "/node/v1/polls/manage"
         private val PATHS = setOf("/node/v1/claim", "/node/v1/enrol", "/groups/v1/events", "/node/v1/access", "/node/v1/close",
-            "/node/v1/operation", "/node/v1/status", "/node/v1/veil/challenge", "/node/v1/veil/admit", POLL_MANAGE, "/v1/credentials")
+            "/node/v1/operation", "/node/v1/status", "/node/v1/veil/challenge", "/node/v1/veil/admit", POLL_MANAGE, "/v1/credentials") + NodeCallRoutes.all
         private val defaultHttp by lazy { OkHttpClient.Builder().callTimeout(6, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).cookieJar(CookieJar.NO_COOKIES).authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE).dns(PublicOnlyDns()).build() }
     }
