@@ -1059,3 +1059,22 @@ The presenters experienced 728 and 739 ms of quiet. These two runs
 cannot establish why the earlier access check took a second, or why
 the two M1 checks failed. They do not measure audible phone playout,
 physical GrapheneOS performance or capacity across independent hosts.
+
+### Mixed attempt 64 on 24 December
+
+[Attempt 64](evidence/forwarded-rtp-guest-recovery-20261223.json)
+used the same Android test APK and paired node as attempts 62 and 63.
+The web clients now waited for a verified relay pair before reporting
+answer completion. On one M4 the Android emulator was ready for approval
+at 260 ms. The controller checked both presenter routes independently at
+669 ms. Publishing restarted at 691 ms and the controller received
+Android confirmation at 1,157 ms. The presenters experienced up to
+669 ms of quiet. This falls within the previous two results.
+
+The queued renewal received HTTP 403. All ten incoming guest counters
+stayed flat for 1,122 ms while the transport still appeared connected.
+All 48 previous directions retired. In each replacement window all four
+audio counters advanced. Android requested camera pictures at 424 ms
+during warm-up. All four pictures decoded at least 39 frames in the first
+window. Both 1280 × 720 shares reached at least 95.7% chart overlap.
+The emulator counters cannot establish physical phone playback.
