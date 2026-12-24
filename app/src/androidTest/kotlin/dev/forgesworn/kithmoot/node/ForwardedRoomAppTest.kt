@@ -104,6 +104,7 @@ class ForwardedRoomAppTest {
                     when {
                         order == "look" -> labels()
                         order == "invitation" -> tell(buildJsonObject { put("invitation", requireNotNull(runBlocking { model.inviteLinkFor(model.room.value.roomId) })) })
+                        order == "recording" -> tell(buildJsonObject { putJsonArray("recording") { loudness(context).forEach { add(JsonPrimitive(it)) } } })
                         // Behind other apps, as when somebody looks something up.
                         order == "home" -> check(automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME))
                         // The background effect's own engine cannot run on this emulated processor.
@@ -120,6 +121,24 @@ class ForwardedRoomAppTest {
             }
         } catch (error: Throwable) { throw AssertionError("The app stopped at: $stage", error) }
         finally { scope.cancel(); orders.delete() }
+    }
+
+    /** How loud the finished recording is, twice a second, out of 32767. */
+    private fun loudness(context: android.content.Context): List<Int> {
+        val file = requireNotNull((context.applicationContext as dev.forgesworn.kithmoot.KithMootApplication).recordings.export.value)
+        val halves = mutableListOf<Int>()
+        var sum = 0.0
+        var count = 0
+        dev.forgesworn.kithmoot.media.recording.AvRecordingTest().decode(file, android.media.MediaFormat.MIMETYPE_AUDIO_AAC, expectedDurationUs = null, expectedTrackCount = 1) { codec, index, info ->
+            val samples = requireNotNull(codec.getOutputBuffer(index)).order(java.nio.ByteOrder.nativeOrder()).apply { position(info.offset); limit(info.offset + info.size) }.asShortBuffer()
+            val each = codec.outputFormat.run { getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) * getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) } / 2
+            while (samples.hasRemaining()) {
+                val value = samples.get().toDouble()
+                sum += value * value
+                if (++count == each) { halves += kotlin.math.sqrt(sum / count).toInt(); sum = 0.0; count = 0 }
+            }
+        }
+        return halves
     }
 
     private fun nodes(): List<AccessibilityNodeInfo> {
