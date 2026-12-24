@@ -44,7 +44,7 @@ internal fun stunServerExplanation(defaults: List<String> = CallIceServers.DEFAU
         defaults == listOf(CallIceServers.CLOUDFLARE_STUN) -> "The default is Cloudflare (stun.cloudflare.com:3478)."
         else -> "The default servers are " + defaults.joinToString(", ") + "."
     }
-    return "STUN helps calls connect directly. The server sees your public IP address, port and when you connect to it. " +
+    return "STUN helps calls connect directly. The server sees your public IP address and when you connect to it. " +
         "It carries no call audio or video. $fallback A call relay you choose can supply its own STUN server. " +
         "A public STUN server scores no points in your privacy score. Your own server scores some, and STUN off scores them all."
 }
