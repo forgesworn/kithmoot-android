@@ -10434,6 +10434,736 @@
         "recoveredBothViewers": true
       },
       "preparedRelay": false
+    },
+    {
+      "attempt": 70,
+      "host": "M4",
+      "web": "db00cbbe",
+      "android": "0ec5b22b",
+      "outcome": "passed",
+      "chromium": "151.0.7922.34",
+      "electron": "44.9.3",
+      "pairedNode": {
+        "nodeEvents": true,
+        "privateBinding": true,
+        "turnOnlyOperator": true,
+        "memberLogins": 5,
+        "operatorLogins": 7,
+        "removals": 2,
+        "readmissions": 0,
+        "nativeVerified": 2,
+        "lateLoginStatus": 403,
+        "survivors": {
+          "baseline": {
+            "signed": [
+              91,
+              21,
+              91,
+              22,
+              90,
+              21,
+              91,
+              21,
+              90,
+              18,
+              91,
+              21
+            ],
+            "decoded": [
+              22,
+              22,
+              22,
+              22,
+              22
+            ],
+            "sounds": 5,
+            "pairStatus": "CONFIRMED",
+            "counterCount": 5,
+            "audioComplete": true,
+            "initialFeedback": [
+              {
+                "wanted": [
+                  1
+                ],
+                "copies": [
+                  6,
+                  6,
+                  6,
+                  65,
+                  62
+                ]
+              }
+            ]
+          },
+          "controllerMs": {
+            "withdrawn": 31,
+            "refused": 35,
+            "epoch": 46,
+            "removed": 52,
+            "retired": 52,
+            "cleared": 56,
+            "continuing": 56,
+            "present": 59,
+            "nativeReady": 283,
+            "decision": 326
+          },
+          "nativeMs": {
+            "ack": 319,
+            "retired": 553,
+            "release": 554,
+            "roster": 554,
+            "access": 572,
+            "login": 590,
+            "committed": 411,
+            "request": {
+              "start": 556,
+              "headers": 562,
+              "tls": 560,
+              "response": 566
+            }
+          },
+          "cleared": 48,
+          "confirmedMs": 1098,
+          "gathered": {
+            "relays": 1,
+            "other": 0,
+            "errors": [],
+            "first": 1,
+            "completions": 1,
+            "waitMs": 232,
+            "prepareMs": 360,
+            "grantOverlapMs": 51
+          },
+          "preparingRelayMs": 341,
+          "offersReadyMs": 467,
+          "answersReadyMs": 476,
+          "presentersVerifiedMs": 642,
+          "pairsCheckedMs": 644,
+          "activatedMs": 644,
+          "presentersStartedMs": 665,
+          "nativeVerifiedMs": 1097,
+          "answerMs": 53,
+          "verifyMs": 290,
+          "pending": {
+            "holdMs": 0,
+            "microphones": [
+              15,
+              15
+            ],
+            "toNative": 0,
+            "fromNative": 0
+          },
+          "listeners": [
+            {
+              "renderMs": 6293,
+              "wallMs": 6296,
+              "signalMs": 5651,
+              "quietMs": 643
+            },
+            {
+              "renderMs": 6288,
+              "wallMs": 6290,
+              "signalMs": 5656,
+              "quietMs": 632
+            }
+          ]
+        },
+        "removedPacketsDuringSample": 0,
+        "exclusionMs": 1125,
+        "guestSamples": 12,
+        "replacementEpoch": 1,
+        "guestTracksBefore": 10,
+        "guestTransportAfter": "connected",
+        "nativeRenewalRefused": 403
+      },
+      "delayed": true,
+      "buffered": 3,
+      "authenticatedDevices": 4,
+      "roomLogins": 9,
+      "gathered": {
+        "relays": 1,
+        "other": 0,
+        "errors": [
+          3
+        ],
+        "first": 0,
+        "completions": 1,
+        "waitMs": 651,
+        "prepareMs": 946
+      },
+      "publications": 10,
+      "relayPairs": 3,
+      "cleared": 30,
+      "roles": {
+        "mutedFrames": 0,
+        "microphonePackets": [
+          0,
+          0
+        ],
+        "cameraPackets": [
+          22,
+          22
+        ],
+        "incomingSound": [
+          36,
+          35,
+          36,
+          35
+        ],
+        "adverts": [
+          "live",
+          "muted",
+          "live"
+        ],
+        "resumedFrames": 54,
+        "resumedPackets": [
+          54,
+          54
+        ]
+      },
+      "presentation": {
+        "browserDetachMs": 63,
+        "observed": {
+          "detachMs": 63,
+          "pictures": [
+            0,
+            10
+          ],
+          "sound": [
+            41,
+            41,
+            40
+          ]
+        },
+        "stoppedPackets": [
+          0,
+          0
+        ],
+        "browserScore": 0.92,
+        "markerMs": 70,
+        "replacement": {
+          "cleared": [
+            1,
+            0
+          ],
+          "pictures": [
+            20,
+            22
+          ],
+          "charts": [
+            {
+              "overlapPermille": 968,
+              "pointerPositions": 16,
+              "hdFrames": 20
+            },
+            {
+              "overlapPermille": 959,
+              "pointerPositions": 49,
+              "hdFrames": 763
+            }
+          ],
+          "signals": [
+            true,
+            true,
+            true,
+            true
+          ]
+        }
+      },
+      "pressure": {
+        "updates": [
+          1,
+          0,
+          1,
+          2
+        ],
+        "omitted": 40,
+        "pinnedSecond": true,
+        "samples": [
+          {
+            "page": 2,
+            "androidCameraPackets": [
+              13,
+              13
+            ],
+            "otherCameraPackets": [
+              13,
+              13
+            ]
+          },
+          {
+            "page": 2,
+            "androidCameraPackets": [
+              12,
+              13
+            ],
+            "otherCameraPackets": [
+              12,
+              13
+            ]
+          },
+          {
+            "page": 1,
+            "androidCameraPackets": [
+              0,
+              12
+            ],
+            "otherCameraPackets": [
+              12,
+              12
+            ]
+          },
+          {
+            "page": 1,
+            "androidCameraPackets": [
+              0,
+              14
+            ],
+            "otherCameraPackets": [
+              13,
+              14
+            ]
+          },
+          {
+            "page": 0,
+            "androidCameraPackets": [
+              0,
+              0
+            ],
+            "otherCameraPackets": [
+              12,
+              12
+            ]
+          },
+          {
+            "page": 0,
+            "androidCameraPackets": [
+              0,
+              0
+            ],
+            "otherCameraPackets": [
+              13,
+              12
+            ]
+          },
+          {
+            "page": 0,
+            "androidCameraPackets": [
+              0,
+              0
+            ],
+            "otherCameraPackets": [
+              12,
+              12
+            ]
+          },
+          {
+            "page": 0,
+            "androidCameraPackets": [
+              0,
+              0
+            ],
+            "otherCameraPackets": [
+              12,
+              13
+            ]
+          },
+          {
+            "page": 0,
+            "androidCameraPackets": [
+              0,
+              0
+            ],
+            "otherCameraPackets": [
+              13,
+              12
+            ]
+          },
+          {
+            "page": 1,
+            "androidCameraPackets": [
+              0,
+              16
+            ],
+            "otherCameraPackets": [
+              13,
+              16
+            ]
+          },
+          {
+            "page": 1,
+            "androidCameraPackets": [
+              0,
+              12
+            ],
+            "otherCameraPackets": [
+              12,
+              12
+            ]
+          },
+          {
+            "page": 1,
+            "androidCameraPackets": [
+              0,
+              12
+            ],
+            "otherCameraPackets": [
+              12,
+              12
+            ]
+          },
+          {
+            "page": 1,
+            "androidCameraPackets": [
+              0,
+              12
+            ],
+            "otherCameraPackets": [
+              13,
+              12
+            ]
+          },
+          {
+            "page": 1,
+            "androidCameraPackets": [
+              0,
+              13
+            ],
+            "otherCameraPackets": [
+              13,
+              13
+            ]
+          }
+        ]
+      },
+      "pages": [
+        {
+          "phase": 0,
+          "durationMs": 3225,
+          "relayConfirmed": [
+            true,
+            true
+          ],
+          "audioFrames": [
+            161,
+            162,
+            161,
+            162
+          ],
+          "decodedVideo": [
+            40,
+            40,
+            40,
+            40
+          ],
+          "charts": [
+            {
+              "overlapPermille": 974,
+              "pointerPositions": 31,
+              "hdFrames": 40
+            },
+            {
+              "overlapPermille": 960,
+              "pointerPositions": 31,
+              "hdFrames": 40
+            }
+          ],
+          "screenWidths": [
+            1280,
+            1280
+          ],
+          "sawRetired": false,
+          "initialScreenFrames": [
+            21,
+            22
+          ],
+          "screenClears": [
+            0,
+            0
+          ],
+          "sameScreens": true,
+          "pairStatus": [
+            "CONFIRMED",
+            "CONFIRMED"
+          ],
+          "signedVideo": [
+            39,
+            39,
+            40,
+            39
+          ],
+          "routesConfirmed": true,
+          "pictureRequests": [
+            0,
+            0
+          ],
+          "feedback": [
+            {
+              "wanted": [
+                2,
+                3
+              ],
+              "afterMs": 416,
+              "sounds": [
+                21,
+                21,
+                21,
+                20
+              ],
+              "pictures": [
+                43,
+                37
+              ],
+              "cameras": [
+                6,
+                6
+              ]
+            }
+          ],
+          "omittedPicturePackets": 0,
+          "omittedCameraPackets": 0
+        },
+        {
+          "phase": 1,
+          "durationMs": 3220,
+          "relayConfirmed": [
+            true,
+            true
+          ],
+          "audioFrames": [
+            161,
+            161,
+            161,
+            161
+          ],
+          "decodedVideo": [
+            0,
+            38,
+            38,
+            38
+          ],
+          "charts": [
+            {
+              "overlapPermille": 974,
+              "pointerPositions": 28,
+              "hdFrames": 38
+            },
+            {
+              "overlapPermille": 959,
+              "pointerPositions": 29,
+              "hdFrames": 38
+            }
+          ],
+          "screenWidths": [
+            1280,
+            1280
+          ],
+          "sawRetired": false,
+          "initialScreenFrames": [
+            83,
+            84
+          ],
+          "screenClears": [
+            0,
+            0
+          ],
+          "sameScreens": true,
+          "pairStatus": [
+            "CONFIRMED",
+            "CONFIRMED"
+          ],
+          "signedVideo": [
+            0,
+            38,
+            38,
+            38
+          ],
+          "routesConfirmed": true,
+          "pictureRequests": [
+            0,
+            0
+          ],
+          "feedback": [],
+          "omittedPicturePackets": 0,
+          "omittedCameraPackets": 0
+        },
+        {
+          "phase": 2,
+          "durationMs": 3219,
+          "relayConfirmed": [
+            true,
+            true
+          ],
+          "audioFrames": [
+            161,
+            161,
+            161,
+            161
+          ],
+          "decodedVideo": [
+            40,
+            40,
+            39,
+            40
+          ],
+          "charts": [
+            {
+              "overlapPermille": 974,
+              "pointerPositions": 30,
+              "hdFrames": 39
+            },
+            {
+              "overlapPermille": 959,
+              "pointerPositions": 30,
+              "hdFrames": 40
+            }
+          ],
+          "screenWidths": [
+            1280,
+            1280
+          ],
+          "sawRetired": false,
+          "initialScreenFrames": [
+            143,
+            144
+          ],
+          "screenClears": [
+            0,
+            0
+          ],
+          "sameScreens": true,
+          "pairStatus": [
+            "CONFIRMED",
+            "CONFIRMED"
+          ],
+          "signedVideo": [
+            40,
+            40,
+            40,
+            40
+          ],
+          "routesConfirmed": true,
+          "pictureRequests": [
+            0,
+            0
+          ],
+          "feedback": [],
+          "omittedPicturePackets": 0,
+          "omittedCameraPackets": 0
+        }
+      ],
+      "recoveryMs": {
+        "Android survivor approval": 283,
+        "encrypted grants": 367,
+        "mixed offers": 385,
+        "replacement presenters started": 665,
+        "mixed relay pairs": 800,
+        "operator route confirmation": 1097,
+        "mixed page 0": 1215
+      },
+      "stalePageRefused": true,
+      "admissions": [
+        {
+          "phase": "grants-1",
+          "counts": [
+            2,
+            2,
+            1,
+            2
+          ]
+        },
+        {
+          "phase": "before-removal",
+          "counts": [
+            2,
+            2,
+            1,
+            2
+          ]
+        },
+        {
+          "phase": "after-removal",
+          "counts": [
+            2,
+            2,
+            1,
+            2
+          ]
+        },
+        {
+          "phase": "grants-2",
+          "counts": [
+            3,
+            3,
+            1,
+            2
+          ]
+        },
+        {
+          "phase": "end",
+          "counts": [
+            3,
+            3,
+            1,
+            2
+          ]
+        }
+      ],
+      "date": "2026-12-24",
+      "spryNodeSha256": "b8ba397f419ad527cd2c5991f87e74745609735770b15786a55fc2c65e4c7bc4",
+      "upload": {
+        "stages": [
+          {
+            "mode": "LOW",
+            "ms": 1021,
+            "second": 1,
+            "loss": 7
+          },
+          {
+            "mode": "PAUSED",
+            "ms": 2052,
+            "second": 2,
+            "loss": 18
+          },
+          {
+            "mode": "LOW",
+            "ms": 16328,
+            "second": 16,
+            "loss": 51
+          },
+          {
+            "mode": "MEDIUM",
+            "ms": 27489,
+            "second": 27,
+            "loss": 51
+          },
+          {
+            "mode": "NORMAL",
+            "ms": 38645,
+            "second": 38,
+            "loss": 51
+          }
+        ],
+        "loss": {
+          "seen": 257,
+          "omitted": 51
+        },
+        "clearedMs": 5157,
+        "recoveredMs": 39664,
+        "samples": 39,
+        "pausedSamples": 12,
+        "minimumVoiceFrames": 49,
+        "minimumVoicePackets": 40,
+        "minimumInboundSoundFrames": 50,
+        "minimumSlideFrames": 11,
+        "confirmedRelaySamples": 39,
+        "pausedCameraFrames": 0,
+        "pausedCameraPackets": 0,
+        "finalCameraFrames": 10,
+        "finalCameraPackets": 23,
+        "recoveredBothViewers": true
+      },
+      "preparedRelay": true
     }
   ]
 }

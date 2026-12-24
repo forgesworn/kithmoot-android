@@ -1208,3 +1208,16 @@ later publisher test. Neither attempt establishes a speed advantage.
 The Android room access step alone took 564 ms in attempt 67 and 7 ms
 in attempt 69, before relay preparation could begin. These samples
 do not establish physical GrapheneOS capacity or audible continuity.
+
+Attempt 70 repeated early preparation on Android 0ec5b22b with web
+db00cbbe. The keeper processed its own sealed invitation and decision
+locally. Other devices received their encrypted messages over the node.
+The presenters restarted at 665 ms, with up to 643 ms of measured
+quiet. Android overlapped 51 ms of grant exchange and confirmed the
+relay at 1,098 ms. The removed guest could not renew and its counters
+were flat for 1,125 ms. On all three measured pages Android decoded
+both generated 1280-pixel-wide slides with at least 95.9% chart overlap.
+The test used picture requests during recovery. It later omitted 51 of
+257 outgoing microphone packets and the camera paused after 2,052 ms.
+Both viewers saw fresh camera pictures at full settings by 39,664 ms
+from the start of loss. No personal device was involved.
