@@ -1485,6 +1485,10 @@ class RelayPool(
             withTimeoutOrNull(retryMs - policy.minDelayMs) {
                 networkGeneration.first { it != networkAtDial }
             }
+            if (networkGeneration.value != networkAtDial) {
+                attempt = 0
+                unopened = 0
+            }
             observed?.record(RelayTraceEvent.RETRY_STARTED)
         }
     }.also { job ->

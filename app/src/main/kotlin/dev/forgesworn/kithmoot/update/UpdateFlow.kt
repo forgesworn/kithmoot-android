@@ -2,8 +2,13 @@ package dev.forgesworn.kithmoot.update
 
 import dev.forgesworn.kithmoot.protocol.BoundedDigest
 import dev.forgesworn.kithmoot.protocol.UpdateManifest
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * The part of an update that decides what to trust: fetch the manifest and its
@@ -85,33 +90,117 @@ class UpdateFlow(
     }
 
     /**
-     * Streams the APK [update] pins into [dir], refusing anything that is not
-     * exactly its size with its SHA-256. Deletes what it wrote on any failure;
-     * a mismatch or an overrun throws [UpdateUnverified].
+     * Streams the APK [update] pins into [dir], resuming an earlier partial
+     * download when present, and verifying the full file size and SHA-256
+     * before publishing [UpdateManifest.AndroidUpdate.downloadFilename].
+     *
+     * Partial downloads are preserved across transient [IOException] or
+     * cancellation, deleted on size/hash verification failure, and automatically
+     * restarted from byte zero on HTTP 416 / Content-Range mismatch.
      */
     suspend fun download(update: UpdateManifest.AndroidUpdate, dir: File, onProgress: (Long) -> Unit = {}): File {
         check(installedFrom != InstalledFrom.ZAPSTORE) { "Zapstore installs update through Zapstore" }
         dir.mkdirs()
-        val file = File(dir, update.downloadFilename)
-        file.delete()
-        val digest = BoundedDigest(update.apkBytes)
-        try {
-            FileOutputStream(file).use { out ->
-                network.stream(apkUrl(update)) { chunk, length ->
-                    digest.update(chunk, 0, length)
-                    out.write(chunk, 0, length)
-                    onProgress(digest.bytes)
+        val partFile = File(dir, partFileName(update))
+        val finalFile = File(dir, update.downloadFilename)
+        finalFile.delete()
+        dir.listFiles()?.forEach { candidate ->
+            if (candidate.isFile && candidate.name.endsWith(".part") && candidate.name != partFile.name) {
+                candidate.delete()
+            }
+        }
+        if (partFile.isFile && partFile.length() > update.apkBytes) {
+            partFile.delete()
+        }
+        for (attempt in 0..1) {
+            val existing = if (partFile.isFile) partFile.length() else 0L
+            if (existing < update.apkBytes) {
+                var out: FileOutputStream? = null
+                var written = 0L
+                try {
+                    try {
+                        network.streamRange(
+                            url = apkUrl(update),
+                            offset = existing,
+                            expectedTotal = update.apkBytes,
+                            onResponse = { response ->
+                                val append = response is StreamResponse.Resumed
+                                written = when (response) {
+                                    is StreamResponse.Resumed -> response.fromOffset
+                                    StreamResponse.Full -> 0L
+                                }
+                                out = FileOutputStream(partFile, append)
+                                if (written > 0L) onProgress(written)
+                            },
+                            sink = { chunk, length ->
+                                if (written + length > update.apkBytes) {
+                                    throw BoundedDigest.TooLong()
+                                }
+                                val stream = checkNotNull(out) { "stream callback arrived before response header" }
+                                stream.write(chunk, 0, length)
+                                written += length
+                                onProgress(written)
+                            },
+                        )
+                        out?.fd?.sync()
+                    } finally {
+                        runCatching { out?.fd?.sync() }
+                        runCatching { out?.close() }
+                    }
+                } catch (e: RangeNotSatisfiableException) {
+                    partFile.delete()
+                    if (existing > 0L && attempt == 0) continue
+                    throw e
+                } catch (e: RangeMismatchException) {
+                    partFile.delete()
+                    if (existing > 0L && attempt == 0) continue
+                    throw e
+                } catch (e: BoundedDigest.TooLong) {
+                    partFile.delete()
+                    finalFile.delete()
+                    throw UpdateUnverified(e.message ?: "download is too large")
+                } catch (e: IOException) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    partFile.delete()
+                    finalFile.delete()
+                    throw e
                 }
-                out.fd.sync()
+            } else {
+                onProgress(update.apkBytes)
             }
-            if (digest.bytes != update.apkBytes || digest.finish() != update.apkSha256) {
-                throw UpdateUnverified("download does not match the signed manifest")
+            val digest = BoundedDigest(update.apkBytes)
+            try {
+                partFile.inputStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        digest.update(buffer, 0, read)
+                    }
+                }
+                if (digest.bytes != update.apkBytes || digest.finish() != update.apkSha256) {
+                    throw UpdateUnverified("download does not match the signed manifest")
+                }
+            } catch (e: Throwable) {
+                partFile.delete()
+                finalFile.delete()
+                if (e is BoundedDigest.TooLong) throw UpdateUnverified(e.message ?: "download is too large")
+                throw e
             }
-            return file
-        } catch (e: Throwable) {
-            file.delete()
-            if (e is BoundedDigest.TooLong) throw UpdateUnverified(e.message ?: "download is too large")
-            throw e
+            moveReplacing(partFile, finalFile)
+            return finalFile
+        }
+        error("unreachable")
+    }
+
+    private fun moveReplacing(from: File, to: File) {
+        try {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
     }
 
@@ -123,8 +212,20 @@ class UpdateFlow(
     }
 }
 
+internal fun partFileName(update: UpdateManifest.AndroidUpdate): String =
+    "apk-${update.versionCode}-${update.apkSha256.lowercase()}.part"
+
 /** How this copy was installed, which decides who updates it. */
 enum class InstalledFrom { ZAPSTORE, DIRECT }
+
+sealed interface StreamResponse {
+    data object Full : StreamResponse
+    data class Resumed(val fromOffset: Long) : StreamResponse
+}
+
+class RangeNotSatisfiableException(message: String) : IOException(message)
+
+class RangeMismatchException(message: String) : IOException(message)
 
 /** The network, as the update flow needs it. */
 interface UpdateNetwork {
@@ -134,6 +235,21 @@ interface UpdateNetwork {
     /** Streams [url]'s body to [sink] a chunk at a time, refusing a failed answer.
      *  [sink] may throw to stop the download. */
     suspend fun stream(url: String, sink: (ByteArray, Int) -> Unit)
+
+    /**
+     * Streams [url], sending `Range: bytes=<offset>-` when [offset] > 0.
+     * Default implementation falls back to full-body [stream].
+     */
+    suspend fun streamRange(
+        url: String,
+        offset: Long,
+        expectedTotal: Long,
+        onResponse: (StreamResponse) -> Unit,
+        sink: (ByteArray, Int) -> Unit,
+    ) {
+        onResponse(StreamResponse.Full)
+        stream(url, sink)
+    }
 }
 
 /** Something offered as an update that the app could not verify, so did not install. */

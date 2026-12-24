@@ -1735,6 +1735,8 @@ fun KithMootApp(
                             ),
                             fetchGroupAttachment = model::fetchGroupAttachment,
                             groupFileSource = model.roomFileSource(roomState.roomId),
+                            isParticipantBlocked = model::isContactBlocked,
+                            disappearingSeconds = roomState.disappearingSeconds,
                             onRemoveAttachment = model::removeChatAttachment,
                             memberPackAvailable = model::memberPackAvailable,
                             unlockMemberPacks = model::unlockMemberPacks,

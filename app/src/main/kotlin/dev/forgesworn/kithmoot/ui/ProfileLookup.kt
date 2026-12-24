@@ -78,8 +78,15 @@ internal const val PROFILE_BATCH_MS = 1_500L
  * lives for the room and asks only for these, rather than opening a new pool
  * and asking for every participant again each time somebody joins.
  */
-internal fun profileAuthorsToAsk(authors: Collection<String>, known: Set<String>, givenUp: Set<String>): List<String> =
-    authors.filter { it !in known && it !in givenUp }.distinct().take(500)
+internal fun profileAuthorsToAsk(
+    authors: Collection<String>,
+    known: Set<String>,
+    givenUp: Set<String>,
+    blocked: Set<String> = emptySet(),
+): List<String> {
+    val blockedLower = if (blocked.isEmpty()) emptySet() else blocked.mapTo(HashSet()) { it.lowercase() }
+    return authors.filter { it !in known && it !in givenUp && it.lowercase() !in blockedLower }.distinct().take(500)
+}
 
 /**
  * The private-chat list's profiles to keep: none when the account changed,

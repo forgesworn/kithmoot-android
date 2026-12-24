@@ -995,6 +995,90 @@ class RelayPoolTest {
     }
 
     @Test
+    fun `network change resets unreachable backoff to base delay while preserving minDelay and jitter`() = runTest {
+        val relay = relays.first()
+        val observedPostChangeDelays = mutableListOf<Long>()
+        for (seed in listOf(1, 2, 3, 4)) {
+            val sockets = FakeSocketFactory()
+            val traceBuffer = RelayTraceBuffer()
+            val policy = RelayPolicy(
+                baseDelayMs = 1_000,
+                maxDelayMs = 30_000,
+                minDelayMs = 1_000,
+                unreachableAfterAttempts = 6,
+                unreachableMaxDelayMs = 300_000,
+                openTimeoutMs = 60_000,
+            )
+            val pool = RelayPool(
+                listOf(relay),
+                sockets,
+                backgroundScope,
+                policy,
+                now = { currentTime },
+                random = Random(seed),
+                trace = traceBuffer.session(),
+            )
+            pool.start()
+            runCurrent()
+
+            // Drive 6 unopened offline failures so the relay enters the 5-minute unreachable ceiling.
+            repeat(6) { index ->
+                val countBefore = sockets.opened.size
+                sockets.opened.last().drop()
+                runCurrent()
+                if (index < 5) {
+                    val scheduled = traceBuffer.snapshot(32).entries.last { it.event == RelayTraceEvent.RETRY_SCHEDULED }.value
+                    advanceTimeBy(scheduled + 1)
+                    runCurrent()
+                    assertEquals(countBefore + 1, sockets.opened.size, "Expected offline retry ${index + 1}")
+                }
+            }
+
+            // Advance past minDelayMs so a network change wakes the 5-minute sleep immediately.
+            advanceTimeBy(policy.minDelayMs)
+            runCurrent()
+            val beforeWake = sockets.opened.size
+            pool.reconnect(networkChanged = true)
+            runCurrent()
+            assertEquals(beforeWake + 1, sockets.opened.size, "Network change should wake unreachable wait")
+
+            // Fail the first post-change dial once before opening.
+            val retriesBeforePostFail = traceBuffer.snapshot(1).entries
+                .count { it.event == RelayTraceEvent.RETRY_SCHEDULED }
+            sockets.opened.last().drop()
+            runCurrent()
+
+            val postChangeDelay = traceBuffer.snapshot(2).entries
+                .filter { it.event == RelayTraceEvent.RETRY_SCHEDULED }
+                .drop(retriesBeforePostFail)
+                .single()
+                .value
+            observedPostChangeDelays += postChangeDelay
+
+            // Must honour minDelayMs and remain within base backoff (not the 5-minute unreachable ceiling).
+            val baseCeiling = policy.minDelayMs + policy.delayFor(1)
+            assertTrue(
+                postChangeDelay in policy.minDelayMs..baseCeiling,
+                "Expected post-change retry in [${policy.minDelayMs}, $baseCeiling], got $postChangeDelay",
+            )
+
+            // Never fires before minDelayMs; always fires by baseCeiling.
+            val countAfterDrop = sockets.opened.size
+            advanceTimeBy(policy.minDelayMs - 1)
+            runCurrent()
+            assertEquals(countAfterDrop, sockets.opened.size, "Retry bypassed minDelayMs")
+
+            advanceTimeBy(baseCeiling - (policy.minDelayMs - 1) + 1)
+            runCurrent()
+            assertEquals(countAfterDrop + 1, sockets.opened.size, "Retry did not fire on base backoff")
+            pool.stop()
+        }
+
+        // Different RNG seeds must still produce jitter rather than a fixed minDelayMs.
+        assertTrue(observedPostChangeDelays.distinct().size > 1, "Jitter was bypassed: $observedPostChangeDelays")
+    }
+
+    @Test
     fun `backoff grows and is capped`() {
         val policy = RelayPolicy(baseDelayMs = 500, maxDelayMs = 30_000)
         assertEquals(500, policy.delayFor(0))

@@ -543,6 +543,18 @@ class RoomSession(
     private val pastEpochs = TreeMap<Int, PastEpoch>()
     /** Everybody a rekey this session followed removed, lower case: refused on the epochs left. Under [lock]. */
     private val removedParticipants = mutableSetOf<String>()
+    private val chatIngestGuard = dev.forgesworn.kithmoot.protocol.ChatIngestGuard().apply {
+        markKnownDevice(identity.devicePubkey)
+    }
+    private val chatDedupLock = Any()
+    private val decodedChatEvents = object : LinkedHashMap<String, Boolean>(256, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>): Boolean =
+            size > (timing.chatHistory * 4).coerceAtLeast(2_000)
+    }
+    private val rejectedChatEvents = object : LinkedHashMap<String, Boolean>(256, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>): Boolean =
+            size > dev.forgesworn.kithmoot.protocol.ChatIngestGuard.REJECTED_EVENT_CAP
+    }
 
     init {
         lock.withStateLock {
@@ -2833,15 +2845,38 @@ class RoomSession(
         } finally { roots.forEach { it.key.fill(0) } }
     }
 
+    internal var chatEventDecoder: (
+        NostrEvent, String, ByteArray, Long, RoomPolicy?, String?, String, dev.forgesworn.kithmoot.protocol.RoomMessageTimers?,
+    ) -> ChatMessage? = ::decodeChatEvent
+
     internal fun onChatEvent(event: NostrEvent) {
         // Receipts are not chat: none of chat's retention, rate or log rules apply to them.
         if (event.kind == KIND_DELIVERY_RECEIPT) { onDeliveryReceipt(event); return }
+        if (event.kind != KIND_CHAT) return
+        val at = now()
+        if (chatEventDeadline(event)?.let { it == 0L || it <= at } == true) return
         val tag = event.tagValue("d")
         val (epoch, left) = lock.withStateLock {
             if (tag == activeEpoch.id) activeEpoch to false
             else pastEpochs.values.firstOrNull { it.keys.id == tag }?.let { it.keys to true }
         } ?: return
-        val message = decodeChatEvent(event, epoch.id, epoch.key, now(), policy, credentialRoomId = room.roomId, messageTimers = messageTimers) ?: return
+        val seenBefore = synchronized(chatDedupLock) {
+            event.id in decodedChatEvents || event.id in rejectedChatEvents
+        }
+        if (seenBefore) return
+        val via = transport.receivedViaRelays(event.id).firstOrNull()
+        val externalKnown = event.pubkey.equals(identity.devicePubkey, ignoreCase = true) || lock.withStateLock {
+            roster.containsKey(event.pubkey) || roster.keys.any { it.equals(event.pubkey, ignoreCase = true) }
+        }
+        if (!chatIngestGuard.admit(event.pubkey, via, at, externalKnown)) return
+        val message = chatEventDecoder(event, epoch.id, epoch.key, at, policy, null, room.roomId, messageTimers)
+        if (message == null) {
+            synchronized(chatDedupLock) { rejectedChatEvents[event.id] = true }
+            chatIngestGuard.recordInvalid(event.pubkey, via, at)
+            return
+        }
+        synchronized(chatDedupLock) { decodedChatEvents[event.id] = true }
+        chatIngestGuard.recordValid(event.pubkey)
         // Somebody removed from the room still holds the keys of the epochs
         // before their removal: on those, what they write now is refused.
         if (left && lock.withStateLock { message.participant.lowercase() in removedParticipants }) return

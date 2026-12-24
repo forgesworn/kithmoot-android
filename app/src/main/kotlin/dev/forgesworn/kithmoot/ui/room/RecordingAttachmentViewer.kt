@@ -36,15 +36,20 @@ internal val LocalRecordingAttachmentHttpClient = staticCompositionLocalOf<OkHtt
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RecordingAttachmentViewer(attachment: ChatAttachment, onClose: () -> Unit, client: OkHttpClient? = null,
-    groupSource: GroupFileSource? = null, inline: Boolean = false) {
+    groupSource: GroupFileSource? = null, inline: Boolean = false,
+    senderPubkey: String? = null, isBlocked: ((String) -> Boolean)? = null) {
     val http = client ?: LocalRecordingAttachmentHttpClient.current
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val request = remember(attachment, http) {
+    val currentSenderPubkey by rememberUpdatedState(senderPubkey)
+    val currentIsBlocked by rememberUpdatedState(isBlocked)
+    val request = remember(attachment, http, senderPubkey) {
         runCatching {
+            requireUnblockedAttachment(senderPubkey, isBlocked)
             val cache = (context.applicationContext as KithMootApplication).recordingPlaybackCache
-            if (http == null) RecordingAttachmentRequest(attachment, cache, groupSource = groupSource)
-            else RecordingAttachmentRequest(attachment, cache, http, groupSource)
+            val guard = { requireUnblockedAttachment(currentSenderPubkey, currentIsBlocked) }
+            if (http == null) RecordingAttachmentRequest(attachment, cache, groupSource = groupSource, beforeFetch = guard)
+            else RecordingAttachmentRequest(attachment, cache, http, groupSource, beforeFetch = guard)
         }
     }
     var opened by remember(attachment) { mutableStateOf<OpenedFile?>(null) }
@@ -59,6 +64,7 @@ fun RecordingAttachmentViewer(attachment: ChatAttachment, onClose: () -> Unit, c
     LaunchedEffect(request) {
         val download = request.getOrNull() ?: return@LaunchedEffect
         try {
+            requireUnblockedAttachment(currentSenderPubkey, currentIsBlocked)
             val file = withContext(Dispatchers.IO) { download.download() }
             opened = file
             val isolated = IsolatedRecordingPlayer(context,

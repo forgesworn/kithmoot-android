@@ -54,6 +54,7 @@ class RoadmapProtocolVectorsTest {
         assertTrue(live.accepts(roomId, 1_800_000_010L, 1_800_000_310L))
         assertTrue(live.accepts(roomId, 1_800_000_070L, null))
         assertTrue(disappearingRoomNotice(300L).contains(DISAPPEARING_LIMITS_NOTE))
+        assertTrue(DISAPPEARING_LIMITS_NOTE.contains("Members who stay offline past the timer may never receive the message."))
 
         val nip09 = buildNip09DeletionEvent(listOf("ab".repeat(32)), sk, 1_800_000_400L, expiresAt = 1_800_001_000L)
         assertEquals(5, nip09.kind)

@@ -29,7 +29,7 @@ data class ExpiryPurgeReport(
 )
 
 const val DISAPPEARING_LIMITS_NOTE =
-    "People can keep copies. We cannot verify removal from other devices or services."
+    "People can keep copies. We cannot verify removal from other devices or services. Members who stay offline past the timer may never receive the message."
 
 fun formatTimerDuration(seconds: Long): String = when (seconds) {
     0L -> "Off"
