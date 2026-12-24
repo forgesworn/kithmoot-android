@@ -11,6 +11,18 @@ class ForwardedRtpRestartTest {
         "a=candidate:1 1 udp 10 192.0.2.1 12345 typ relay\r\n"
     private val fresh = first.replace("before", "after").replace("12345", "54321")
 
+    @Test
+    fun `has lost sound sent again, and changes nothing else`() {
+        val sound = "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=rtpmap:111 opus/48000/2\r\na=rtcp-fb:111 transport-cc\r\n"
+        val picture = "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\na=rtpmap:96 VP8/90000\r\n"
+        val offer = "v=0\r\n" + sound + picture + sound.replace("111", "109").replace("mid:0", "mid:2")
+        val changed = repairSound(offer)
+        assertEquals(listOf("a=rtcp-fb:111 nack", "a=rtcp-fb:109 nack"), changed.split("\r\n") - offer.split("\r\n").toSet())
+        assertEquals(offer, changed.replace(Regex("a=rtcp-fb:\\d+ nack\r\n"), ""))
+        assertEquals(changed, repairSound(changed))
+        assertEquals("v=0\r\n" + picture, repairSound("v=0\r\n" + picture))
+    }
+
     @Test fun anEmptyFirstGatherCanAcquireALateRelayBeforeSigning() = runTest {
         var reads = 0
         val sdp = initialForwardedOffer {

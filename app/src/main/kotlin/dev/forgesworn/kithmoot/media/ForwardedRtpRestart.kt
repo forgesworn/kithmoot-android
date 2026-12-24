@@ -4,6 +4,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.webrtc.MediaConstraints
 import org.webrtc.PeerConnection
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
@@ -25,6 +26,26 @@ internal fun relayDescription(sdp: String): Boolean {
     }
     return seen
 }
+
+private val opusLine = Regex("^a=rtpmap:(\\d+) opus/48000/2\r?$", setOf(RegexOption.MULTILINE, RegexOption.IGNORE_CASE))
+
+/** Have lost sound sent again, as lost pictures are. WebRTC does not offer
+ * that by itself for Opus, but does it once both descriptions say so. */
+internal fun repairSound(offer: String): String = offer.split(Regex("(?=^m=)", RegexOption.MULTILINE)).joinToString("") { section ->
+    val line = if (section.startsWith("m=audio ")) opusLine.find(section) else null
+    val ask = "a=rtcp-fb:${line?.groupValues?.get(1)} nack"
+    if (line == null || section.lineSequence().any { it.trim() == ask }) section
+    else section.replaceRange(line.range, line.value.trimEnd() + "\r\n" + ask + if (line.value.endsWith("\r")) "\r" else "")
+}
+
+/** Make this peer's offer, with lost sound repaired, and stand by it. */
+internal fun PeerConnection.offerRepairingSound(local: SdpObserver) = createOffer(object : SdpObserver {
+    override fun onCreateSuccess(description: SessionDescription) =
+        setLocalDescription(local, SessionDescription(description.type, repairSound(description.description)))
+    override fun onCreateFailure(error: String?) = local.onSetFailure(error)
+    override fun onSetSuccess() = Unit
+    override fun onSetFailure(error: String?) = Unit
+}, MediaConstraints())
 
 /** Whether a peer still stands by the offer it released. Gathering may go on
  * after that and add relay candidates, which nobody else is told of. It also
@@ -166,7 +187,7 @@ internal class NativeRtpRestart(
     override suspend fun restart() {
         check(peer.setConfiguration(configuration))
         peer.restartIce()
-        setDescription { peer.setLocalDescription(it) }
+        setDescription { peer.offerRepairingSound(it) }
     }
     override suspend fun apply(answer: String) {
         setDescription { peer.setRemoteDescription(it, SessionDescription(SessionDescription.Type.ANSWER, answer)) }

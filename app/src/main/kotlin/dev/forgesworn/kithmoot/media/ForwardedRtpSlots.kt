@@ -329,7 +329,7 @@ internal class ForwardedRtpSlots(
             if (slot.send) transceiver.sender.setFrameEncryptor { slot.handle }
             else transceiver.receiver.setFrameDecryptor { slot.handle }
         }
-        peer.setLocalDescription(local)
+        peer.offerRepairingSound(local)
     }
 
     private fun relaySdp(sdp: String): String {
