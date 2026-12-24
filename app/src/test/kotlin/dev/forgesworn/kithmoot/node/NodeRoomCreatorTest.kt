@@ -97,6 +97,19 @@ class NodeRoomCreatorTest {
         assertTrue(made.custody.callForwarding); assertNull(made.custody.forwarderGrant)
     }
 
+    @Test fun `a room whose calls the node forwards keeps its seal keys when it is read again`(): Unit = runBlocking {
+        val prepared = creator().prepare(pair, owner, endsAt = now + 1_800, forwardCalls = true)
+        val saved = requireNotNull(store.custody(owner.pubkey, prepared.node.room))
+        assertTrue(saved.callForwarding); assertNotNull(saved.forwarderGrant)
+        assertTrue(saved.sealKeys.isNotEmpty()); assertTrue(saved.pqSealKeys.isNotEmpty())
+        val made = creator().complete(prepared.node.room, owner)
+        val again = NodeCustody.read(Json.parseToJsonElement(requireNotNull(store.custody(owner.pubkey, prepared.node.room)).wire.toString()))
+        assertTrue(again.callForwarding); assertNull(again.forwarderGrant)
+        assertEquals(saved.sealKeys.map { it.toHex() }, again.sealKeys.map { it.toHex() })
+        assertEquals(saved.pqSealKeys.map { it.pqSeed.toHex() }, again.pqSealKeys.map { it.pqSeed.toHex() })
+        assertEquals(saved.sealKeys.map { it.toHex() }, made.identity.sealKeys.map { it.toHex() })
+    }
+
     @Test fun `only a timed room on a node that offers it has its calls forwarded`(): Unit = runBlocking {
         assertFalse(creator().prepare(pair, owner, forwardCalls = true).callForwarding)
         assertFalse(creator().prepare(pair, owner, endsAt = now + 1_800).callForwarding)
