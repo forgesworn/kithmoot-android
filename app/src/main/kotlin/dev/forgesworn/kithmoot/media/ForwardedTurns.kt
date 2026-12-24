@@ -50,6 +50,7 @@ internal class ForwardedTurns(
     /** Whether this device has asked who keeps the call, and may take a turn
      * if nobody answers. Until the relay has taken the question, nobody can. */
     private var asked = Asked.NO
+    private var askedAt = -ASK_MS
     private var closed = false
     private var clock: Job? = null
 
@@ -58,7 +59,7 @@ internal class ForwardedTurns(
     fun start() { clock = scope.launch { while (isActive && !closed) { look(); delay(250) } } }
 
     private fun say(claim: RtpKeeping, then: (Boolean) -> Unit = {}) {
-        val event = sealRtpKeeping(node, call, claim, authority, wall() / 1000)
+        val event = try { sealRtpKeeping(node, call, claim, authority, wall() / 1000) } catch (_: IllegalArgumentException) { return then(false) }
         val began = monotonic()
         scope.launch {
             val taken = send(event) { claim.done || turn?.claim === claim }
@@ -68,8 +69,9 @@ internal class ForwardedTurns(
     }
 
     /** Whoever keeps the call answers a device that says it does not. */
-    private fun ask() {
-        asked = Asked.ASKING
+    private fun ask(now: Long) {
+        if (now - askedAt < ASK_MS) return
+        asked = Asked.ASKING; askedAt = now
         say(RtpKeeping(device, wall(), done = true)) { taken -> if (asked == Asked.ASKING) asked = if (taken) Asked.YES else Asked.NO }
     }
 
@@ -92,7 +94,8 @@ internal class ForwardedTurns(
             others.clear()
             asked = Asked.NO
         }
-        others.values.removeAll { now - it.heard > if (present(it.claim.device)) SILENT_MS else UNSEEN_MS }
+        // It may still keep the call. Perhaps this device is the one cut off.
+        if (others.values.removeAll { now - it.heard > if (present(it.claim.device)) SILENT_MS else UNSEEN_MS }) asked = Asked.NO
         val wait = patience()
         turn?.let { own ->
             if (wait == null) stop(true)
@@ -100,7 +103,7 @@ internal class ForwardedTurns(
             else if (now - own.said >= REPEAT_MS) { own.said = now; say(own.claim) }
             return
         }
-        if (asked == Asked.NO && wait != null) ask()
+        if (asked == Asked.NO && wait != null) ask(now)
         if (others.isNotEmpty() || wait == null || asked != Asked.YES) { free = null; return }
         val since = free ?: now.also { free = it }
         if (now - since < wait) return
@@ -123,14 +126,15 @@ internal class ForwardedTurns(
 
     override fun close() {
         if (closed) return
-        stop(true)
         closed = true
+        stop(true)
         clock?.cancel()
     }
 
     private companion object {
         const val REPEAT_MS = 8000L
         const val SILENT_MS = 25_000L
+        const val ASK_MS = 3000L
         /** The room can hear of a device a little after its first message. */
         const val UNSEEN_MS = 3000L
         /** Whoever has kept the call longest goes on keeping it. */

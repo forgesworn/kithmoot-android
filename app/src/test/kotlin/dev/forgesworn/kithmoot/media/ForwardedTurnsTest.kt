@@ -23,11 +23,12 @@ class ForwardedTurnsTest {
             var slept = 0L
             var reaches = true
             var confirmed = true
+            var tried = 0
             var here = true
             var begun = 0
             var keeping = false
             val turns = ForwardedTurns(fixture.node, "cd".repeat(16), key, fixture.authority, test.backgroundScope,
-                { event: NostrEvent, current -> if (current()) deliver(this, event); confirmed }, { patience }, { other -> devices.single { it.key == other }.here },
+                { event: NostrEvent, current -> if (current()) deliver(this, event); tried++; confirmed }, { patience }, { other -> devices.single { it.key == other }.here },
                 { begun++; keeping = true; most = maxOf(most, devices.count { it.keeping }); try { awaitCancellation() } finally { keeping = false } },
                 { 1_900_000_000_000 + test.currentTime }, { test.currentTime + slept })
         }
@@ -75,6 +76,20 @@ class ForwardedTurnsTest {
             assertEquals(1, b.begun)
             o.devices.forEach { it.turns.close() }
         }
+    }
+
+    @Test fun `a device that was cut off itself does not take a turn`() = runTest {
+        val o = Owner(this); val a = o.device(0); val b = o.device(500)
+        o.pass(10_000)
+        val before = b.tried
+        b.reaches = false; b.confirmed = false
+        o.pass(60_000)
+        // It keeps trying, and leaves room for everything else that the relay takes.
+        assertTrue(b.tried - before in 8..15)
+        b.reaches = true; b.confirmed = true
+        o.pass(20_000)
+        assertEquals(listOf(true, false), o.keeping)
+        assertEquals(listOf(1, 0, 1), listOf(a.begun, b.begun, o.most))
     }
 
     @Test fun `nobody waits for a device that has left the room, and one that may not keep never does`() = runTest {

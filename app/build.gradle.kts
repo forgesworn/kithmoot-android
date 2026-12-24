@@ -68,6 +68,8 @@ val adminInvitationBundle = explicitBoolean("kithmoot.adminInvitationBundle")
 val invitationPreview = explicitBoolean("kithmoot.experimentalInvitationMls")
 val callProbe = explicitBoolean("kithmoot.callProbe")
 val labMetadataObserver = explicitBoolean("kithmoot.labMetadataObserver")
+// New timed rooms ask a node that offers it to forward their calls.
+val forwardedCalls = explicitBoolean("kithmoot.forwardedCalls")
 if (labMetadataObserver) gradle.taskGraph.whenReady {
     require(allTasks.none { it.project == project && it.name.contains("Release", ignoreCase = true) }) {
         "Lab metadata observer cannot build release tasks."
@@ -206,6 +208,7 @@ android {
         buildConfigField("String", "INVITATION_PROFILE", "\"$invitationProfile\"")
         buildConfigField("boolean", "EXPERIMENTAL_INVITATION_MLS", "false")
         buildConfigField("boolean", "LAB_METADATA_OBSERVER", "false")
+        buildConfigField("boolean", "FORWARDED_CALLS", "false")
         buildConfigField("boolean", "EXPERIMENTAL_ADMIN_INVITATION_MLS", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -247,6 +250,7 @@ android {
             // Explicit local opt-in; release always retains default false.
             buildConfigField("boolean", "EXPERIMENTAL_INVITATION_MLS", invitationPreview.toString())
             buildConfigField("boolean", "LAB_METADATA_OBSERVER", labMetadataObserver.toString())
+            buildConfigField("boolean", "FORWARDED_CALLS", forwardedCalls.toString())
             buildConfigField("boolean", "EXPERIMENTAL_ADMIN_INVITATION_MLS", (invitationPreview && adminInvitationBundle).toString())
         }
         release {

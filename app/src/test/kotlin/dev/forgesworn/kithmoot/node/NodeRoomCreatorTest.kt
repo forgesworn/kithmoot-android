@@ -1,6 +1,9 @@
 package dev.forgesworn.kithmoot.node
 
 import dev.forgesworn.kithmoot.account.LocalSigner
+import dev.forgesworn.kithmoot.crypto.Digests
+import dev.forgesworn.kithmoot.crypto.Schnorr
+import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.protocol.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
@@ -17,13 +20,22 @@ class NodeRoomCreatorTest {
     private val store = NodeStore(NodeMemoryStorage(), NodeMemoryStorage(), NodeMemoryStorage())
     private val identities = NodeJoinIdentityStore(NodeMemoryStorage())
     private val grants = mutableListOf<JsonObject>(); private var enrolments = 0; private var fail = false
+    private var offers = true; private var reserves = true; private val reserved = mutableListOf<String?>()
+    private val operator = LocalSigner(ByteArray(32) { 7 }).pubkey; private val relayDevice = LocalSigner(ByteArray(32) { 8 }).pubkey
     private val api = NodeClient(OkHttpClient.Builder().addInterceptor { chain ->
-        val request = chain.request(); val body = Json.parseToJsonElement(Buffer().also { requireNotNull(request.body).writeTo(it) }.readUtf8()).jsonObject
+        val request = chain.request(); val body = request.body?.let { sent -> Json.parseToJsonElement(Buffer().also(sent::writeTo).readUtf8()).jsonObject } ?: JsonObject(emptyMap())
         var status = 200
         val result = when (request.url.encodedPath) {
-            "/node/v1/enrol" -> { enrolments++; assertNotNull(store.custody(owner.pubkey, NodeEvidence.string(body, "room"))); buildJsonObject { put("enrolled", true) } }
+            "/node/v1/info" -> buildJsonObject { put("v", 1); put("profile", "kithmoot-node/1"); put("origin", pair.origin); put("serviceKey", service.pubkey); if (offers) put("callForwarding", 1) }
+            "/node/v1/call/identity" -> { val room = NodeEvidence.string(body, "room")
+                val vouched = buildJsonArray { add("kithmoot-node-call-v1"); add(pair.origin); add(room); add(operator); add(relayDevice) }
+                buildJsonObject { put("v", 1); put("operator", operator); put("relayDevice", relayDevice)
+                    put("sig", Schnorr.sign(Digests.sha256(vouched.toString().encodeToByteArray()), ByteArray(32) { 5 }).toHex()) } }
+            "/node/v1/enrol" -> { enrolments++; assertNotNull(store.custody(owner.pubkey, NodeEvidence.string(body, "room")))
+                reserved += (body["forwarderDevice"] as? JsonPrimitive)?.content
+                buildJsonObject { put("enrolled", true); if (reserves && "forwarderDevice" in body) put("forwarderReserved", true) } }
             "/groups/v1/events" -> { grants += body; val room = NostrEvent.fromJson(body).tags.single { it[0] == "d" }[1]
-                assertTrue(NodeKeeperState.read(requireNotNull(store.custody(owner.pubkey, room)).keeper, requireNotNull(store.custody(owner.pubkey, room)).node).devices.any { it.grant.event.id == NodeEvidence.string(body, "id") })
+                if (NostrEvent.fromJson(body).tags.single { it[0] == "device" }[1] != relayDevice) assertTrue(NodeKeeperState.read(requireNotNull(store.custody(owner.pubkey, room)).keeper, requireNotNull(store.custody(owner.pubkey, room)).node).devices.any { it.grant.event.id == NodeEvidence.string(body, "id") })
                 if (fail) status = 503; buildJsonObject { put("accepted", true) } }
             else -> error("Unexpected request")
         }
@@ -65,6 +77,45 @@ class NodeRoomCreatorTest {
         assertTrue(saved.pendingLiveAudio)
         assertFalse(saved.withPendingModeration(null).pendingLiveAudio)
         assertEquals(2, enrolments)
+    }
+
+    @Test fun `a room whose calls the node forwards keeps one reservation through a lost answer`(): Unit = runBlocking {
+        val custody = creator().prepare(pair, owner, endsAt = now + 1_800, forwardCalls = true)
+        assertTrue(custody.callForwarding); assertEquals(0, enrolments)
+        val grant = requireNotNull(custody.forwarderGrant)
+        assertEquals(listOf(relayDevice, listOf("turn"), now + 1_800), listOf(grant.device, grant.scopes, grant.expiration))
+        fail = true
+        assertFailsWith<NodeRequestException> { creator().complete(custody.node.room, owner) }
+        fail = false
+        val made = creator().complete(custody.node.room, owner)
+        assertEquals(listOf<String?>(relayDevice, relayDevice), reserved)
+        // The forwarder's grant, again after the lost answer, then this device's own.
+        assertEquals(listOf(grant.event.toJson(), grant.event.toJson()), grants.take(2)); assertEquals(3, grants.size)
+        assertEquals("admitted", made.custody.phase)
+        assertTrue(made.custody.callForwarding); assertNull(made.custody.forwarderGrant)
+    }
+
+    @Test fun `only a timed room on a node that offers it has its calls forwarded`(): Unit = runBlocking {
+        assertFalse(creator().prepare(pair, owner, forwardCalls = true).callForwarding)
+        assertFalse(creator().prepare(pair, owner, endsAt = now + 1_800).callForwarding)
+        offers = false
+        val custody = creator().prepare(pair, owner, endsAt = now + 1_800, forwardCalls = true)
+        assertFalse(custody.callForwarding)
+        assertFalse(creator().complete(custody.node.room, owner).custody.callForwarding)
+        assertEquals(listOf<String?>(null), reserved)
+    }
+
+    @Test fun `a node that did not reserve the forwarder makes no room`(): Unit = runBlocking {
+        reserves = false
+        val custody = creator().prepare(pair, owner, endsAt = now + 1_800, forwardCalls = true)
+        assertFails { creator().complete(custody.node.room, owner) }
+        assertTrue(grants.isEmpty())
+        assertEquals("creating", store.custody(owner.pubkey, custody.node.room)!!.phase)
+        // Nor may the saved room lose its grant and be made as an ordinary one.
+        store.update(owner.pubkey, custody.node.room) { it.without("forwarderGrant") }
+        reserves = true
+        assertFailsWith<IllegalStateException> { creator().complete(custody.node.room, owner) }
+        assertEquals(1, enrolments)
     }
 
     @Test fun `the keeper's signed link resumes this device without enrolling or granting it again`(): Unit = runBlocking {

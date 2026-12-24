@@ -94,11 +94,11 @@ class NodeCallsTest {
             return """{"v":1,"operator":"$named","relayDevice":"$relay","sig":"$sig"}"""
         }
         replies += 200 to statement(service.secretKeyForStorage())
-        assertEquals(operator, nodeCallOperator(client, node, device))
+        assertEquals(operator, nodeCallIdentity(client, node, device).operator)
         for (bad in listOf(statement(root.secretKeyForStorage()), statement(service.secretKeyForStorage(), "https://other.example"),
             statement(service.secretKeyForStorage(), named = "33".repeat(32)))) {
             replies += 200 to bad
-            assertFailsWith<IllegalArgumentException> { nodeCallOperator(client, node, device) }
+            assertFailsWith<IllegalArgumentException> { nodeCallIdentity(client, node, device) }
         }
     }
 

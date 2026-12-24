@@ -27,6 +27,8 @@ internal class NodeCustody private constructor(val wire: JsonObject, val node: N
     val pendingRemoval get() = wire["pendingRemoval"]?.jsonPrimitive?.content
     val pendingModerationAt get() = wire["pendingModerationAt"]?.let { NodeEvidence.number(wire, "pendingModerationAt") }
     val callForwarding get() = wire["callForwarding"] == JsonPrimitive(true)
+    /** Kept only until the room is made, so that a retry sends the same one. */
+    val forwarderGrant get() = wire["forwarderGrant"]?.let { requireNotNull(forwarderGrant(it, node)) }
     val pendingLiveAudio get() = wire["pendingLiveAudio"] == JsonPrimitive(true)
     fun without(vararg fields: String): NodeCustody = read(JsonObject(wire.filterKeys { it !in fields }))
     fun changed(block: JsonObjectBuilder.() -> Unit): NodeCustody = read(buildJsonObject { wire.forEach { (key, value) -> put(key, value) }; block() })
@@ -35,7 +37,7 @@ internal class NodeCustody private constructor(val wire: JsonObject, val node: N
         fun read(raw: JsonElement): NodeCustody {
             val value = raw.jsonObject
             require(value.keys.containsAll(setOf("v", "node", "participant", "deviceKey", "credential", "secret", "phase"))
-                && value.keys.all { it in setOf("v", "node", "participant", "deviceKey", "credential", "secret", "phase", "rootKey", "grant", "epochHint", "receiver", "keeper", "pendingClose", "pendingRekey", "rekeyJournal", "pendingRemoval", "pendingModerationAt", "pendingLiveAudio", "veil", "callForwarding") }
+                && value.keys.all { it in setOf("v", "node", "participant", "deviceKey", "credential", "secret", "phase", "rootKey", "grant", "epochHint", "receiver", "keeper", "pendingClose", "pendingRekey", "rekeyJournal", "pendingRemoval", "pendingModerationAt", "pendingLiveAudio", "veil", "callForwarding", "forwarderGrant") }
                 && NodeEvidence.number(value, "v") == 1L && NodeEvidence.string(value, "phase") in listOf("creating", "admitted"))
             val record = NostrEvent.fromJson(value.getValue("node"))
             val node = requireNotNull(NodeRooms.read(value["node"], record.createdAt))
@@ -59,6 +61,7 @@ internal class NodeCustody private constructor(val wire: JsonObject, val node: N
             value["pendingModerationAt"]?.let { require(value["rootKey"] != null && NodeEvidence.number(value, "pendingModerationAt") > 0) }
             value["pendingLiveAudio"]?.let { require(value["pendingModerationAt"] != null && it == JsonPrimitive(true)) }
             value["callForwarding"]?.let { require(it == JsonPrimitive(true)) }
+            value["forwarderGrant"]?.let { require(value["callForwarding"] != null && value["rootKey"] != null && forwarderGrant(it, node) != null) }
             value["veil"]?.let {
                 require(it is JsonObject && value["rootKey"] != null && node.existing == null)
                 require(NodeVeilPolicy.read(it, node.endsAt).toJson() == it)
@@ -76,6 +79,14 @@ internal class NodeCustody private constructor(val wire: JsonObject, val node: N
             return NodeCustody(value, node, participant, device)
         }
     }
+}
+
+/** The relay-only grant that a room's keeper signs for the node's forwarder. */
+private fun forwarderGrant(raw: JsonElement, node: NodeRoomRecord): ParsedGrant? {
+    val event = NostrEvent.fromJson(raw)
+    val grant = (parseGroupEvent(event.toJson(), event.createdAt, listOf(node.authority), listOf(java.net.URI(node.origin).host)) as? GroupEventVerdict.Ok)?.parsed as? ParsedGrant
+    return grant?.takeIf { it.roomId == node.room && it.status == "active" && it.scopes == listOf("turn") && it.expiration == node.endsAt
+        && it.device !in listOf(node.authority, node.serviceKey) }
 }
 
 internal data class NodeOperationRef(val pair: NodePair, val operation: String) {

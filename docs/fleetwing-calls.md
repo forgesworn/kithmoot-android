@@ -176,6 +176,16 @@ key. Its input buffer is cleared when the callback returns. A future
 media owner must also retire installed receivers when the group closes.
 The tests run locally without a room, relay or handset.
 
+## Rooms whose node forwards their calls
+
+A debug build made with `-Pkithmoot.forwardedCalls=true` asks for this when it
+creates a timed room on a node that offers it. The room then reserves the node's
+forwarder for its whole life. Release builds never ask. A device admitted to
+such a room uses the forwarder whatever its build, and nothing else.
+
+`scripts/check-rtp-emulator.py` runs the trials. KithMoot web's
+`docs/forwarded-calls.md` describes them and the design.
+
 ## Signed RTP forwarding trial
 
 This trial is separate from both the ordinary mesh and the experimental

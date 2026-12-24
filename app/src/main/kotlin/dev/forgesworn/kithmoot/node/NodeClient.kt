@@ -232,11 +232,24 @@ internal class NodeClient(
         require(NodeEvidence.bool(request(origin, "/node/v1/claim", buildJsonObject { put("code", link.code) }, owner), "paired"))
         return NodePair(origin, service, owner.pubkey, ports)
     }
-    suspend fun enrol(pair: NodePair, record: NodeRoomRecord, owner: ParticipantSigner, veil: NodeVeilPolicy? = null) {
+    /** Whether the room's own node offers to forward private group calls. */
+    suspend fun forwardsCalls(record: NodeRoomRecord): Boolean {
+        val node = NodeEvidence.pinned(record, now())
+        val info = exchange(Request.Builder().url("${node.origin}/node/v1/info").header("Cache-Control", "no-store").build())
+        return info["v"] == JsonPrimitive(1) && info["profile"] == JsonPrimitive("kithmoot-node/1") && info["origin"] == JsonPrimitive(node.origin)
+            && info["serviceKey"] == JsonPrimitive(node.serviceKey) && info["callForwarding"] == JsonPrimitive(1)
+    }
+    /** [forwarderDevice] reserves a separate relay registration for the node's
+     * own forwarder in this room. It needs its own signed relay grant. */
+    suspend fun enrol(pair: NodePair, record: NodeRoomRecord, owner: ParticipantSigner, veil: NodeVeilPolicy? = null, forwarderDevice: String? = null) {
         val node = NodeEvidence.pinned(record, now()); require(pair.owner == owner.pubkey && pair.origin == node.origin && pair.serviceKey == node.serviceKey && pair.turnPorts == node.turnPorts)
-        require(NodeEvidence.bool(request(node.origin, "/node/v1/enrol", buildJsonObject { put("room", node.room); put("authority", node.authority); put("inviter", node.authority); if (node.existing != null) put("existing", true); node.endsAt?.let { put("ends", it) }
+        require(forwarderDevice == null || NodeEvidence.key.matches(forwarderDevice) && node.existing == null && node.endsAt != null && veil == null
+            && forwarderDevice !in listOf(pair.owner, pair.serviceKey, node.authority))
+        val answer = request(node.origin, "/node/v1/enrol", buildJsonObject { put("room", node.room); put("authority", node.authority); put("inviter", node.authority); if (node.existing != null) put("existing", true); node.endsAt?.let { put("ends", it) }
+            forwarderDevice?.let { put("forwarderDevice", it) }
             veil?.let { put("veil", NodeVeilPolicy.read(it.toJson(), node.endsAt).toJson()) }
-        }, owner), "enrolled"))
+        }, owner)
+        require(NodeEvidence.bool(answer, "enrolled") && (forwarderDevice == null || NodeEvidence.bool(answer, "forwarderReserved")))
     }
     suspend fun status(pair: NodePair, owner: ParticipantSigner): NodeStatus {
         require(pair.owner == owner.pubkey)

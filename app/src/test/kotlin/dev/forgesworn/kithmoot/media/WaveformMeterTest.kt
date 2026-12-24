@@ -70,4 +70,17 @@ class WaveformMeterTest {
         assertNull(meter.drain().level)
         assertTrue(meter.drain().waveform.isEmpty())
     }
+
+    @Test fun `a reading outlasts a short gap in the sound and no more`() {
+        val steady = SteadyReading(gap = 2)
+        val heard = AudioReading(0.2, listOf(0.1f, 0.2f)); val nothing = AudioReading(null)
+        assertEquals(nothing, steady.next(nothing))
+        assertEquals(heard, steady.next(heard))
+        assertEquals(listOf(heard, heard, nothing, nothing), List(4) { steady.next(nothing) })
+        steady.next(heard); steady.next(nothing)
+        // Silence is a reading of its own.
+        assertEquals(AudioReading(0.0), steady.next(AudioReading(0.0)))
+        steady.next(heard); steady.forget()
+        assertEquals(nothing, steady.next(nothing))
+    }
 }

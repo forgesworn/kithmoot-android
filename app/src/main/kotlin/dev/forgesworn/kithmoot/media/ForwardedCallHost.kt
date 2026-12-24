@@ -9,7 +9,7 @@ import dev.forgesworn.kithmoot.node.NodeClient
 import dev.forgesworn.kithmoot.node.NodeDeviceAccess
 import dev.forgesworn.kithmoot.node.NodeRequestException
 import dev.forgesworn.kithmoot.node.NodeTurnLogin
-import dev.forgesworn.kithmoot.node.nodeCallOperator
+import dev.forgesworn.kithmoot.node.nodeCallIdentity
 import dev.forgesworn.kithmoot.node.retryNodeRead
 import dev.forgesworn.kithmoot.protocol.NostrEvent
 import dev.forgesworn.kithmoot.protocol.RtpPlan
@@ -173,7 +173,7 @@ internal class ForwardedCallHost(
         tell()
     }
 
-    private suspend fun forwarder(): String = operator ?: nodeCallOperator(on.client, node, on.device).also { operator = it }
+    private suspend fun forwarder(): String = operator ?: nodeCallIdentity(on.client, node, on.device).operator.also { operator = it }
 
     private fun follow() {
         if (closed) return
@@ -453,8 +453,17 @@ internal class ForwardedCallHost(
             return feedback.changed || uncertain > 0
         }
 
+        /** How each person's sound has arrived lately. One connection brings everybody's. */
+        private val health = java.util.concurrent.ConcurrentHashMap<String, IncomingAudioHealth>()
+        fun incomingAudio(now: Long): Map<String, IncomingAudioWindow> =
+            if (over) emptyMap() else health.mapNotNull { (device, sound) -> sound.window(now)?.let { device to it } }.toMap()
+
         private fun count(stats: List<CallRouteStat>) {
             val lines = slots.received().associateBy { it.mid }
+            val at = android.os.SystemClock.elapsedRealtime()
+            stats.filter { it.type == "inbound-rtp" }.groupBy { lines[it.members["mid"] as? String]?.device }.forEach { (device, own) ->
+                if (device != null) health.getOrPut(device, ::IncomingAudioHealth).update(at, own.asSequence())
+            }
             val now = System.nanoTime() / 1_000_000
             val counts = mutableMapOf<String, Long>()
             for (stat in stats) if (stat.type == "inbound-rtp") {
@@ -503,6 +512,8 @@ internal class ForwardedCallHost(
     suspend fun speech(): ForwardedSpeech? = kotlinx.coroutines.withContext(serial.coroutineContext.minusKey(Job)) {
         place?.let { media -> runCatching { media.speech() }.getOrNull() }
     }
+    fun incomingAudio(now: Long): Map<String, IncomingAudioWindow> = place?.incomingAudio(now).orEmpty()
+
     suspend fun details(): Map<String, CallConnection> = kotlinx.coroutines.withContext(serial.coroutineContext.minusKey(Job)) {
         place?.details() ?: connections.value.mapValues { (_, state) -> observedCallConnection(state, emptyList()) }
     }

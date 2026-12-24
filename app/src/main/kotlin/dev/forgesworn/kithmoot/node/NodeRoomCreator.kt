@@ -1,11 +1,13 @@
 package dev.forgesworn.kithmoot.node
 
+import dev.forgesworn.kithmoot.account.LocalSigner
 import dev.forgesworn.kithmoot.account.ParticipantSigner
 import dev.forgesworn.kithmoot.crypto.Entropy
 import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.protocol.*
 import dev.forgesworn.kithmoot.session.PrimaryIdentity
 import dev.forgesworn.kithmoot.storage.SavedRoom
+import java.net.URI
 import kotlinx.serialization.json.*
 
 internal data class NodeCreatedRoom(val custody: NodeCustody, val identity: PrimaryIdentity) {
@@ -31,9 +33,11 @@ internal class NodeRoomCreator(
     private val now: () -> Long = { System.currentTimeMillis() / 1000 },
     private val veilController: NodeVeilController? = null,
 ) {
+    /** [forwardCalls]: have the node forward this room's calls, if it offers to
+     * and the room can have it. That is settled for good before it exists. */
     suspend fun prepare(pair: NodePair, owner: ParticipantSigner, endsAt: Long? = null, membersPolicy: JsonObject? = null,
         pendingModerationAt: Long? = null, pendingLiveAudio: Boolean = false,
-        veilMembers: List<String>? = null): NodeCustody {
+        veilMembers: List<String>? = null, forwardCalls: Boolean = false): NodeCustody {
         check(allowed()); require(pair.owner == owner.pubkey)
         require(!pendingLiveAudio || pendingModerationAt != null)
         val at = now()
@@ -48,6 +52,10 @@ internal class NodeRoomCreator(
                 turnPorts = pair.turnPorts, existing = membersPolicy?.let { NodeExistingRoomPolicy(false, it) }) }
             finally { derived.roomKey.fill(0) }
             val node = requireNotNull(NodeRooms.read(record.toJson(), now()))
+            val forwarder = if (forwardCalls && endsAt != null && membersPolicy == null && veil == null && client.forwardsCalls(node)) {
+                val device = nodeCallIdentity(client, node, owner).relayDevice
+                buildGrant(key, node.room, device, URI(node.origin).host, listOf("turn"), null, Entropy.bytes(16).toHex(), at, endsAt)
+            } else null
             val identity = identities.identity(node, owner, now, allowed)
             check(allowed())
             val custody = NodeCustody.read(buildJsonObject { put("v", 1); put("node", node.wire); put("participant", owner.pubkey)
@@ -55,6 +63,7 @@ internal class NodeRoomCreator(
                 pendingModerationAt?.let { put("pendingModerationAt", it) }
                 if (pendingLiveAudio) put("pendingLiveAudio", true)
                 veil?.let { put("veil", it.toJson()) }
+                forwarder?.let { put("callForwarding", true); put("forwarderGrant", it.toJson()) }
             })
             store.save(custody); return custody
         } finally { secret.fill(0); key.fill(0) }
@@ -76,14 +85,22 @@ internal class NodeRoomCreator(
                 val pair = NodePair(saved.node.origin, saved.node.serviceKey, owner.pubkey, saved.node.turnPorts)
                 val veil = saved.veil
                 val proof = veil?.let { requireNotNull(veilController) }
-                client.enrol(pair, saved.node, owner, veil)
+                // The same reservation and grant each time, or a retry would be refused.
+                val forwarder = saved.forwarderGrant
+                check(forwarder != null || !saved.callForwarding)
+                client.enrol(pair, saved.node, owner, veil, forwarder?.device)
                 check(allowed())
+                if (forwarder != null) {
+                    val authority = requireNotNull(saved.rootKey)
+                    try { client.postGrant(saved.node, forwarder.event, LocalSigner(authority)) } finally { authority.fill(0) }
+                    check(allowed())
+                }
                 if (proof != null) proof.authoriseRoomDevice(saved.node, identity, client, allowed, now, veil)
                 check(allowed())
                 val keeper = NodeKeeperAdmissions(saved.node, owner.pubkey, store, { event, authority -> client.postGrant(saved.node, event, authority) }, allowed, now)
                 val admitted = requireNotNull(keeper.admit(identity.credential.toJson(), manuallyApproved = true))
                 check(allowed())
-                saved = store.update(owner.pubkey, room) { current -> current.changed { put("phase", "admitted"); put("grant", admitted.grant.event.toJson()) } }
+                saved = store.update(owner.pubkey, room) { current -> current.changed { put("phase", "admitted"); put("grant", admitted.grant.event.toJson()) }.without("forwarderGrant") }
             }
             released = true; return NodeCreatedRoom(saved, identity)
         } finally { if (!released) key.fill(0) }

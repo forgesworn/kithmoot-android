@@ -73,10 +73,12 @@ private suspend fun repeated(withinMs: Long, monotonic: () -> Long, send: suspen
     }
 }
 
-/** The key that will sign this room's forwarded answers, vouched for by the
- * service key that the room's keeper already pinned. */
-internal suspend fun nodeCallOperator(client: NodeClient, node: NodeRoomRecord, device: ParticipantSigner,
-    withinMs: Long = 10_000, monotonic: () -> Long = { System.nanoTime() / 1_000_000 }): String {
+/** The key that will sign this room's forwarded answers and the device its
+ * forwarder uses at the relay, vouched for by the service key that the room's
+ * keeper already pinned. */
+internal class NodeCallIdentity(val operator: String, val relayDevice: String)
+internal suspend fun nodeCallIdentity(client: NodeClient, node: NodeRoomRecord, device: ParticipantSigner,
+    withinMs: Long = 10_000, monotonic: () -> Long = { System.nanoTime() / 1_000_000 }): NodeCallIdentity {
     val body = repeated(withinMs, monotonic) { client.call(node, NodeCallRoutes.IDENTITY, buildJsonObject {}, device) }
     val operator = NodeEvidence.string(body, "operator")
     val relayDevice = NodeEvidence.string(body, "relayDevice")
@@ -85,7 +87,7 @@ internal suspend fun nodeCallOperator(client: NodeClient, node: NodeRoomRecord, 
         && setOf(operator, relayDevice, node.serviceKey, node.authority).size == 4 && Regex("^[0-9a-f]{128}$").matches(signature))
     val message = buildJsonArray { add("kithmoot-node-call-v1"); add(node.origin); add(node.room); add(operator); add(relayDevice) }
     require(Schnorr.verify(signature.hexToBytes(), Digests.sha256(message.toString().encodeToByteArray()), node.serviceKey.hexToBytes()))
-    return operator
+    return NodeCallIdentity(operator, relayDevice)
 }
 
 /** What the keeper of a call may tell the room's node. */

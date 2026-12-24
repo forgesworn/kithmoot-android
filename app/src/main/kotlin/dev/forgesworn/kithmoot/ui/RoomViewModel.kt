@@ -2503,7 +2503,8 @@ class RoomViewModel @JvmOverloads constructor(
             val ends = length.endsFrom(at, duration) ?: (at + 3600).takeIf { group != null }
             val room = choice.pendingRoom ?: creator.prepare(pair, actor, ends,
                 pendingModerationAt = System.currentTimeMillis().takeIf { choice.mode.moderated },
-                pendingLiveAudio = choice.mode == NewRoomCallMode.LIVE_AUDIO, veilMembers = group?.members).node.room
+                pendingLiveAudio = choice.mode == NewRoomCallMode.LIVE_AUDIO, veilMembers = group?.members,
+                forwardCalls = dev.forgesworn.kithmoot.BuildConfig.FORWARDED_CALLS).node.room
             val created = creator.complete(room, actor)
             check(current())
             val saved = created.saved(selectedWebApp.joinBase, name, epochSeconds())

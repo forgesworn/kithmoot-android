@@ -13,6 +13,7 @@ import dev.forgesworn.kithmoot.relay.Filter
 import dev.forgesworn.kithmoot.session.RoomSession
 import dev.forgesworn.kithmoot.session.Roles
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -54,7 +55,9 @@ internal class ForwardedKeeping(
     private val node = requireNotNull(session.nodeRoom)
     private val device = session.identity.devicePubkey
     /** Its own, because it still has something to say when the call's is over. */
-    private val serial = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+    private val serial = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1) +
+        // Losing the keeper loses the call at worst, never the app.
+        CoroutineExceptionHandler { _, failure -> android.util.Log.e("KithMootMedia", "forwarded call keeper stopped: ${whereItFailed(failure)}") })
     private var kept: Kept? = null
     private var closed = false
     /** Null while this device does not keep a call. */

@@ -197,6 +197,7 @@ class WebRtcEngine(
 
     internal fun incomingAudioWindows(): Map<String, IncomingAudioWindow> {
         val now = android.os.SystemClock.elapsedRealtime()
+        forwarded?.let { return if (callActive) it.incomingAudio(now) else emptyMap() }
         return synchronized(lock) {
             if (!callActive) emptyMap()
             else links.snapshot().mapNotNull { (device, link) ->
@@ -860,7 +861,7 @@ class WebRtcEngine(
                 val byDevice = visible.groupBy({ it.device }, { it.track as AudioTrack })
                 forwardedMeters.keys.filter { it !in byDevice }.forEach { forwardedMeters.remove(it)?.setTracks(emptyList()) }
                 byDevice.map { (device, tracks) -> device to forwardedMeters.getOrPut(device) { TrackAudioActivity(::metersVisible) }
-                    .drain(tracks, microphones.filter { it.device == device }.map { it.track as AudioTrack }) }
+                    .also { it.setTracks(tracks) }.drain(tracks, microphones.filter { it.device == device }.map { it.track as AudioTrack }) }
             }
             fun loudest(select: (PeerAudioActivity) -> AudioReading?) = readings.mapNotNull { (device, reading) ->
                 select(reading)?.let { device to it }
