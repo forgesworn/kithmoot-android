@@ -1078,3 +1078,53 @@ audio counters advanced. Android requested camera pictures at 424 ms
 during warm-up. All four pictures decoded at least 39 frames in the first
 window. Both 1280 × 720 shares reached at least 95.7% chart overlap.
 The emulator counters cannot establish physical phone playback.
+
+### Android microphone feedback in a private room
+
+The forwarded sender now follows the local microphone from its media
+source to its outbound RTP and receiver report. It uses the timestamps
+on individual statistics, ignores reports from a retired source and
+leaves presentation sound out of the microphone decision. Sampling the
+reception diagnostics alone makes no change. On changed audio feedback
+the call owner passes fresh captures, gains and room claims to
+`syncRoomMedia`. A local pause or tighter limit survives automatic
+recovery. A paused camera keeps its local capture, loses permission to
+sign frames and disappears from the room's active sources. Presentation
+motion can slow to two frames per second with resolution prioritised.
+
+Both standard and call probe builds passed 82 focused tests. The
+standard packages were correctly rejected before emulator creation in
+[attempt 65](evidence/forwarded-rtp-guest-recovery-20261223.json).
+Use the separate call probe packages above and set RTP_NATIVE_UPLOAD=1
+on the paired mixed run to exercise the following additional step.
+
+[Attempt 66](evidence/forwarded-rtp-guest-recovery-20261223.json) used
+Android 6df3746f and web 582a1993 on one M4. The keeper removed a fourth
+guest. The queued renewal returned HTTP 403. All ten received packet
+counters stayed flat for 1,121 ms while the guest remained connected.
+Both presenters restarted by 747 ms and the controller received Android
+confirmation at 1,723 ms. The longest measured presenter quiet was
+728 ms. Both 1,280 × 720 shares reached at least 95.5% chart overlap.
+
+After gallery recovery the lab operator omitted every fifth microphone
+packet before native sender feedback. It dropped 51 out of 255. Android
+observed this loss through normal RTCP reports and limited its camera at
+1,024 ms. The camera paused at 2,051 ms. The lab ended loss at 5,100 ms.
+Android tried the low setting at 16,285 ms, intermediate at 26,533 ms
+and normal at 36,744 ms. Both viewers saw the camera advance at full
+settings by 37,771 ms. All times start at the upload test.
+
+Across 37 intervals the route remained confirmed and every interval
+carried at least 50 signed microphone frames out, 40 microphone packets
+into the operator and 50 signed frames on each incoming sound stream.
+Both incoming slides advanced by at least 11 pictures per interval.
+Across 12 complete pause intervals after draining, the camera signed
+zero frames and the operator received zero camera packets. Later,
+releasing the microphone claim stopped both outgoing microphone paths
+while camera packets continued. Reclaiming alone sent no sound until a
+fresh capture update. Both viewers then received 55 microphone packets.
+
+The silent Android recorder measures transport. This does not measure
+audible speech or a physical GrapheneOS device. The web and desktop
+clients presented in this run. The native screen sender needs its own
+test under upload pressure.
