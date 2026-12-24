@@ -1307,3 +1307,46 @@ sound stream and 11 pictures per presentation.
 Both debug probe packages built and 97 focused JVM tests passed.
 The emulator was removed. This is a compatibility check using generated
 media. It does not measure 32 devices, real speech or physical GrapheneOS.
+
+### Forwarder withdrawal and independent guest access
+
+[Attempt 76](evidence/forwarded-rtp-withdrawal-20261224.json)
+used the same probe packages and options as attempt 75, adding
+`RTP_EARLY_WITHDRAWAL=1`. After the node confirmed guest removal
+at 113 ms, the controller ordered the forwarding service to stop
+the old group alongside delivery of the signed membership change.
+All 48 directions were cleared by 171 ms. The web clients retired
+the previous group by 182 ms. A delayed withdrawal of that group
+was rejected once the replacement connected. The guest's renewal
+returned 403 and its counters remained unchanged for 1,163 ms.
+
+Android on the disposable API 35 emulator confirmed private TURN/TCP
+before and after removal. The longest monitored presenter gap was
+1,379 ms and the controller confirmed replacement at 2,518 ms.
+All three Android pages displayed both 720p charts with at least
+95.7% overlap and 30 pointer positions. The hidden camera decoded
+zero frames on page two. During a separate upload check 62 of
+311 microphone packets were omitted. The camera paused at 3,086 ms
+and recovery was observed at 40,442 ms. Each interval retained at
+least 48 incoming frames on each sound stream and 11 pictures per
+presentation. The emulator was removed. This single mixed run uses
+generated media and does not measure physical handset capacity.
+
+The separate opt-in `NodeRealBackendTest` runs on the JVM. Against
+one local supervisor, Spry and Shelter, the same guest asked the
+same keeper for a second room. Both approvals used the same private
+TURN addresses and distinct room device keys. The second login's
+access deadline matched the timed room's end. Removal and rekeying
+in the first room caused its pending access to return 403 on TURN
+renewal. The timed room retained its local grant and renewed after
+removal and again after the first room's signed purge receipt.
+Closing it separately produced a second receipt and left zero rooms
+and devices. The test covers admission, signalling and credentials.
+It does not allocate WebRTC media in the two rooms.
+
+Run the web workspace's compiled `test/kithmoot-node-native-fixture`
+with local Spry and Shelter binaries and an absolute path inside a
+private temporary directory. Set `E2E_NODE_NATIVE_CONFIG` to that path
+for `:app:testDebugUnitTest --tests dev.forgesworn.kithmoot.node.NodeRealBackendTest --rerun`.
+Check that the test ran with zero skips. Stop the fixture afterwards
+and verify it removed its single-use pairing file.
