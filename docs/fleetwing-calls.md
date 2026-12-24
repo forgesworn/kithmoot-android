@@ -1128,3 +1128,41 @@ The silent Android recorder measures transport. This does not measure
 audible speech or a physical GrapheneOS device. The web and desktop
 clients presented in this run. The native screen sender needs its own
 test under upload pressure.
+
+### Two native presenters under microphone loss
+
+[Native publisher trials 1 and 2](evidence/forwarded-rtp-native-publishers-20261224.json)
+used three separate peer factories and room sessions in one disposable
+API 35 emulator on the M4. A local test keeper authorised the group.
+All three native sessions verified a relay pair through local Spry.
+Both runs hid and restored a single camera at one viewer, withdrew and
+restored a microphone, then retired all three sessions on departure.
+The first used the small moving patterns. The second added two
+generated 1280 × 720 slides and a separate loss interval before departure.
+
+To repeat the second run use Android 242f1e2a and web aac6db34 or later.
+Use the isolated call probe builds and local relay binary from the
+emulator instructions above. Run the native fixture with these flags.
+
+```sh
+RTP_WIFI_ONLY=1 RTP_ANDROID_MIXED=0 RTP_ANDROID_PRESENTER_UPLOAD=1 \
+  python3 scripts/check-rtp-emulator.py /absolute/path/to/kithmoot
+```
+
+The operator omitted 51 of 255 microphone packets before receiver
+accounting. The first presenter's camera paused after 2,062 ms. Over
+twelve complete pause windows the operator saw no camera packets from
+that presenter. Neither viewer accepted or decoded any frames from
+that camera. Each viewer decoded two or three frames of the affected
+slide per roughly one-second window, and ten of the other slide. All
+four views showed at least six pointer positions by the end of the
+injected loss. All six microphone paths advanced by at least 40 signed
+frames per interval throughout the 38 intervals. No unbound presentation
+sound was transmitted. The recovered camera reached both viewers at full
+settings 33,994 ms after loss stopped. On departure the room watchers
+retired all three sessions in 313 ms and the operator cleared 30 directions.
+
+For each interval the last decoded HD text sample on each view matched
+the original thresholded 600 × 24 mask. This narrow comparison checks
+18-pixel generated monochrome text. Real capture, human readability,
+intelligibility and independent physical devices remain untested here.

@@ -1,0 +1,406 @@
+{
+  "date": "2026-12-24",
+  "host": "M4",
+  "fixture": "One disposable arm64 API 35 emulator, three native RoomSessions in one process, separate peer factories, local test keeper and operator, local Spry TURN over UDP. Generated audio and video only.",
+  "limits": "No human listening or reading, real capture, independent devices, paired service capacity or physical GrapheneOS result.",
+  "phases": [
+    "All sources",
+    "Hide first camera at third viewer",
+    "Restore camera",
+    "Mute first microphone",
+    "Restore microphone"
+  ],
+  "trials": [
+    {
+      "attempt": 1,
+      "android": "84771cf7",
+      "web": "582a1993",
+      "outcome": "passed",
+      "roomLogins": 3,
+      "relayPairs": 3,
+      "phases": [
+        {
+          "phase": 0,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 164,
+          "minVideoFrames": 32,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "reservedPacketsSinceOpen": 0,
+          "elapsedMs": 4603
+        },
+        {
+          "phase": 1,
+          "micPaths": 6,
+          "videoPaths": 9,
+          "minMicFrames": 164,
+          "minVideoFrames": 32,
+          "minDecoded": 32,
+          "wrongPicture": 0,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "reservedPacketsSinceOpen": 0,
+          "elapsedMs": 4504
+        },
+        {
+          "phase": 2,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 162,
+          "minVideoFrames": 32,
+          "minDecoded": 32,
+          "wrongPicture": 0,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "reservedPacketsSinceOpen": 0,
+          "elapsedMs": 4477
+        },
+        {
+          "phase": 3,
+          "micPaths": 4,
+          "videoPaths": 10,
+          "minMicFrames": 162,
+          "minVideoFrames": 32,
+          "minDecoded": 32,
+          "wrongPicture": 0,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "reservedPacketsSinceOpen": 0,
+          "elapsedMs": 4469
+        },
+        {
+          "phase": 4,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 161,
+          "minVideoFrames": 32,
+          "minDecoded": 32,
+          "wrongPicture": 0,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "reservedPacketsSinceOpen": 0,
+          "elapsedMs": 4463
+        }
+      ],
+      "retired": 3,
+      "retiredMs": 284,
+      "cleared": 30,
+      "screen": "320 x 240 identification patterns"
+    },
+    {
+      "attempt": 2,
+      "android": "242f1e2a",
+      "web": "aac6db34",
+      "outcome": "passed",
+      "roomLogins": 3,
+      "relayPairs": 3,
+      "phases": [
+        {
+          "phase": 0,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 167,
+          "minVideoFrames": 32,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "reservedPacketsSinceOpen": 0,
+          "elapsedMs": 4597
+        },
+        {
+          "phase": 1,
+          "micPaths": 6,
+          "videoPaths": 9,
+          "minMicFrames": 166,
+          "minVideoFrames": 31,
+          "minDecoded": 32,
+          "wrongPicture": 0,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "reservedPacketsSinceOpen": 0,
+          "elapsedMs": 4574
+        },
+        {
+          "phase": 2,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 164,
+          "minVideoFrames": 32,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "reservedPacketsSinceOpen": 0,
+          "elapsedMs": 4495
+        },
+        {
+          "phase": 3,
+          "micPaths": 4,
+          "videoPaths": 10,
+          "minMicFrames": 162,
+          "minVideoFrames": 32,
+          "minDecoded": 32,
+          "wrongPicture": 0,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "reservedPacketsSinceOpen": 0,
+          "elapsedMs": 4475
+        },
+        {
+          "phase": 4,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 162,
+          "minVideoFrames": 32,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "reservedPacketsSinceOpen": 0,
+          "elapsedMs": 4451
+        }
+      ],
+      "retired": 3,
+      "retiredMs": 313,
+      "cleared": 30,
+      "screen": "Two synthetic monochrome 1280 x 720 charts with a moving bar, 18 pixel text and a presenter patch. Last thresholded text mask per interval on each of four displays.",
+      "upload": {
+        "loss": {
+          "seen": 255,
+          "omitted": 51
+        },
+        "stages": [
+          {
+            "mode": "LOW",
+            "ms": 1031,
+            "second": 1,
+            "loss": 6
+          },
+          {
+            "mode": "PAUSED",
+            "ms": 2062,
+            "second": 2,
+            "loss": 13
+          },
+          {
+            "mode": "LOW",
+            "ms": 16323,
+            "second": 16,
+            "loss": 51
+          },
+          {
+            "mode": "MEDIUM",
+            "ms": 26648,
+            "second": 26,
+            "loss": 51
+          },
+          {
+            "mode": "NORMAL",
+            "ms": 38065,
+            "second": 37,
+            "loss": 51
+          }
+        ],
+        "clearedMs": 5108,
+        "recoveredMs": 39102,
+        "recoveryAfterLossMs": 33994,
+        "reports": 38,
+        "relayReports": 38,
+        "micPaths": 6,
+        "screenViews": 4,
+        "minSignedMicFrames": 40,
+        "minPresenterMicPackets": 40,
+        "minDecodedHdFrames": 2,
+        "minOverlapPermille": 1000,
+        "minPointerPositionsWhenLossStopped": 6,
+        "completePauseWindows": 12,
+        "pausedCameraPackets": 0,
+        "pausedCameraForwarded": 0,
+        "pausedCameraSigned": 0,
+        "pausedCameraDecoded": 0,
+        "unboundScreenAudioPackets": 0,
+        "otherMovingPictures": 8,
+        "minOtherSigned": 2,
+        "minOtherDecoded": 2,
+        "recoveredCameraDecoded": [
+          10,
+          9
+        ],
+        "recoveredCameraSigned": [
+          10,
+          10
+        ],
+        "pauseViews": [
+          {
+            "second": 4,
+            "elapsedMs": 4093,
+            "firstPresenterHdFrames": [
+              2,
+              2
+            ],
+            "secondPresenterHdFrames": [
+              10,
+              10
+            ]
+          },
+          {
+            "second": 5,
+            "elapsedMs": 5108,
+            "firstPresenterHdFrames": [
+              2,
+              2
+            ],
+            "secondPresenterHdFrames": [
+              10,
+              10
+            ]
+          },
+          {
+            "second": 6,
+            "elapsedMs": 6128,
+            "firstPresenterHdFrames": [
+              2,
+              2
+            ],
+            "secondPresenterHdFrames": [
+              10,
+              10
+            ]
+          },
+          {
+            "second": 7,
+            "elapsedMs": 7145,
+            "firstPresenterHdFrames": [
+              2,
+              2
+            ],
+            "secondPresenterHdFrames": [
+              10,
+              10
+            ]
+          },
+          {
+            "second": 8,
+            "elapsedMs": 8159,
+            "firstPresenterHdFrames": [
+              2,
+              2
+            ],
+            "secondPresenterHdFrames": [
+              10,
+              10
+            ]
+          },
+          {
+            "second": 9,
+            "elapsedMs": 9177,
+            "firstPresenterHdFrames": [
+              2,
+              2
+            ],
+            "secondPresenterHdFrames": [
+              10,
+              10
+            ]
+          },
+          {
+            "second": 10,
+            "elapsedMs": 10198,
+            "firstPresenterHdFrames": [
+              2,
+              2
+            ],
+            "secondPresenterHdFrames": [
+              10,
+              10
+            ]
+          },
+          {
+            "second": 11,
+            "elapsedMs": 11214,
+            "firstPresenterHdFrames": [
+              2,
+              2
+            ],
+            "secondPresenterHdFrames": [
+              10,
+              10
+            ]
+          },
+          {
+            "second": 12,
+            "elapsedMs": 12227,
+            "firstPresenterHdFrames": [
+              2,
+              2
+            ],
+            "secondPresenterHdFrames": [
+              10,
+              10
+            ]
+          },
+          {
+            "second": 13,
+            "elapsedMs": 13247,
+            "firstPresenterHdFrames": [
+              3,
+              3
+            ],
+            "secondPresenterHdFrames": [
+              10,
+              10
+            ]
+          },
+          {
+            "second": 14,
+            "elapsedMs": 14259,
+            "firstPresenterHdFrames": [
+              2,
+              2
+            ],
+            "secondPresenterHdFrames": [
+              10,
+              10
+            ]
+          },
+          {
+            "second": 15,
+            "elapsedMs": 15276,
+            "firstPresenterHdFrames": [
+              2,
+              2
+            ],
+            "secondPresenterHdFrames": [
+              10,
+              10
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
