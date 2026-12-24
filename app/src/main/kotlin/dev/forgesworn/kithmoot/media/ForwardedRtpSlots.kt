@@ -44,6 +44,8 @@ internal class ForwardedRtpSlots(
     private class Slot(val handle: Long, val send: Boolean, val video: Boolean)
     private val active = mutableMapOf<String, Slot>()
     private var connection: PeerConnection? = null
+    private var preparation: AutoCloseable? = null
+    private var preGatherRelay = false
     private var closed = false
     private var verified = false
     private var releasedOffer: String? = null
@@ -181,9 +183,46 @@ internal class ForwardedRtpSlots(
         PeerConnection.RTCConfiguration(forwardedRtpServers(servers)).apply {
             cryptoOptions = CryptoOptions.builder().setRequireFrameEncryption(true).createCryptoOptions()
             iceTransportsType = PeerConnection.IceTransportsType.RELAY
+            iceCandidatePoolSize = if (preGatherRelay) 1 else 0
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+        }
+
+    private fun emptyPeer(factory: PeerConnectionFactory, observer: PeerConnection.Observer,
+        servers: List<PeerConnection.IceServer>): PeerConnection {
+        check(connection == null)
+        val peer = checkNotNull(factory.createPeerConnection(configuration(servers), observer))
+        connection = peer
+        // Reserved audio slots can start the device before negotiation.
+        peer.setAudioRecording(false)
+        peer.setAudioPlayout(false)
+        return peer
+    }
+
+    /** Only the signed approval can start fresh relay gathering. Keep the
+     * peer private and empty until this exact group has all its grants.
+     * A roster change, lease expiry or a stalled exchange retires it. */
+    fun prepareRelay(factory: PeerConnectionFactory, observer: PeerConnection.Observer): (List<String>, SdpObserver) -> Unit =
+        authorised { servers ->
+            check(!group.ready() && watcher?.isActive == true && watchedRoom != null)
+            val started = System.nanoTime()
+            preGatherRelay = true
+            val peer = emptyPeer(factory, observer, servers)
+            preparation = schedule(10_000L) {
+                if (preparation != null && !closed) close()
+            }
+            val finish: (List<String>, SdpObserver) -> Unit = { ids, local ->
+                authorised {
+                    check(preparation != null && connection === peer && group.ready() && watcher?.isActive == true)
+                    check(System.nanoTime() - started in 0L until 10_000_000_000L)
+                    check(peer.localDescription == null && peer.remoteDescription == null && peer.transceivers.isEmpty())
+                    preparation?.close()
+                    preparation = null
+                    negotiate(factory, peer, ids, local)
+                }
+            }
+            finish
         }
 
     /** The approved publication order, never a remote SDP, assigns identity.
@@ -191,33 +230,32 @@ internal class ForwardedRtpSlots(
      * attachment of the first track. Do not retain Java transceiver wrappers. */
     fun open(factory: PeerConnectionFactory, observer: PeerConnection.Observer, order: List<String>, local: SdpObserver) =
         authorised { servers ->
-            check(connection == null && group.ready())
-            require(order.size == active.size && order.toSet() == active.keys)
-            val codecs = FleetwingCodecs(factory)
-            val peer = checkNotNull(factory.createPeerConnection(configuration(servers), observer))
-            connection = peer
-            // Reserved audio slots can start the device before negotiation.
-            peer.setAudioRecording(false)
-            peer.setAudioPlayout(false)
-            this.order = order.toList()
-            for (id in this.order) {
-                val slot = active.getValue(id)
-                val kind = if (slot.video) MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO else MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO
-                val direction = if (slot.send) RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
-                    else RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
-                // Native audio can emit packets for an unbound sender when
-                // another sender starts the shared recorder. No encoding is
-                // authorised by reserving a transceiver or receiving a grant.
-                val encodings = if (slot.send) listOf(RtpParameters.Encoding(null, false, null)) else emptyList()
-                val transceiver = checkNotNull(peer.addTransceiver(kind,
-                    RtpTransceiver.RtpTransceiverInit(direction, emptyList(), encodings)))
-                check(transceiver.mediaType == kind && transceiver.direction == direction)
-                check(transceiver.setCodecPreferences(codecs.forVideo(slot.video)).isSuccess)
-                if (slot.send) transceiver.sender.setFrameEncryptor { slot.handle }
-                else transceiver.receiver.setFrameDecryptor { slot.handle }
-            }
-            peer.setLocalDescription(local)
+            check(group.ready())
+            negotiate(factory, emptyPeer(factory, observer, servers), order, local)
         }
+
+    private fun negotiate(factory: PeerConnectionFactory, peer: PeerConnection, order: List<String>, local: SdpObserver) {
+        require(order.size == active.size && order.toSet() == active.keys)
+        val codecs = FleetwingCodecs(factory)
+        this.order = order.toList()
+        for (id in this.order) {
+            val slot = active.getValue(id)
+            val kind = if (slot.video) MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO else MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO
+            val direction = if (slot.send) RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
+                else RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+            // Native audio can emit packets for an unbound sender when
+            // another sender starts the shared recorder. No encoding is
+            // authorised by reserving a transceiver or receiving a grant.
+            val encodings = if (slot.send) listOf(RtpParameters.Encoding(null, false, null)) else emptyList()
+            val transceiver = checkNotNull(peer.addTransceiver(kind,
+                RtpTransceiver.RtpTransceiverInit(direction, emptyList(), encodings)))
+            check(transceiver.mediaType == kind && transceiver.direction == direction)
+            check(transceiver.setCodecPreferences(codecs.forVideo(slot.video)).isSuccess)
+            if (slot.send) transceiver.sender.setFrameEncryptor { slot.handle }
+            else transceiver.receiver.setFrameDecryptor { slot.handle }
+        }
+        peer.setLocalDescription(local)
+    }
 
     private fun relaySdp(sdp: String): String {
         require(relayDescription(sdp))
@@ -423,7 +461,9 @@ internal class ForwardedRtpSlots(
         connection = null
         // Retire the transforms even if WebRTC still owns a native reference.
         try {
-            try { deadline?.close() } finally { admission.close() }
+            try {
+                try { preparation?.close() } finally { deadline?.close() }
+            } finally { admission.close() }
         } finally {
             try {
                 try { group.close() } finally { media?.close() }

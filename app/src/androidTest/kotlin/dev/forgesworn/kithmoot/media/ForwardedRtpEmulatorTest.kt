@@ -379,6 +379,10 @@ class ForwardedRtpEmulatorTest {
         val picture = Picture(factory, 2, Roles.CAMERA)
         try {
             val watcher = slots.watchRoom(this, rooms.sessions.single())
+            val connection = Connection()
+            val gatheringStart = SystemClock.elapsedRealtime()
+            val prepared = if (recovery != null && config.optBoolean("prepareRelay"))
+                slots.prepareRelay(factory, connection) else null
             rooms.publish(slots.publish(key).values)
             val report = JSONObject().put("published", true).put("buffered", pending.size)
             check(exchange(report.toString()).getBoolean("published"))
@@ -390,15 +394,16 @@ class ForwardedRtpEmulatorTest {
             pending.drain(approval, ::receive)
             withTimeout(12_000) { while (remaining.isNotEmpty()) receive(rooms.next()) }
             check(remaining.isEmpty())
-            val connection = Connection()
             val local = Description()
             val opening = SystemClock.elapsedRealtime()
-            slots.open(factory, connection, order, local)
+            if (prepared == null) slots.open(factory, connection, order, local)
+            else prepared(order, local)
             withTimeout(18_000) { local.done.await(); connection.gathered.await() }
             var announced = false
             fun announce(summary: JSONObject) {
                 announced = true
                 summary.put("prepareMs", SystemClock.elapsedRealtime() - opening)
+                if (prepared != null) summary.put("grantOverlapMs", opening - gatheringStart)
                 val gathering = JSONObject().put("gathered", summary).put("network", NetworkCounts.snapshot())
                 check(exchange(gathering.toString()).getBoolean("recorded"))
             }
