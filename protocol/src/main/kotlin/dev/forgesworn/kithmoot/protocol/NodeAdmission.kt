@@ -72,11 +72,12 @@ object NodeAdmissions {
         return Unwrapped(rumor, expiration)
     }
     fun request(node: NodeRoomRecord, deviceSk: ByteArray, credential: JsonObject, now: Long, name: String? = null,
-        random: (Int) -> ByteArray = { size -> Entropy.bytes(size) }): EncodedNodeAsk {
+        random: (Int) -> ByteArray = { size -> Entropy.bytes(size) }, lifetime: Long = NODE_ASK_SECONDS): EncodedNodeAsk {
+        require(lifetime in 1..NODE_ASK_SECONDS)
         val pinned = NodeRooms.record(node, now); val device = Schnorr.publicKeyHex(deviceSk)
         val proof = NodeWire.event(credential, 8192); val verified = verifyDeviceCredential(proof, pinned.room, now)
         require(verified is CredentialCheck.Valid && verified.device == device && device != pinned.authority && device != pinned.serviceKey)
-        val shown = DisplayName.sanitise(name); val expiration = minOf(now + NODE_ASK_SECONDS, pinned.endsAt ?: Long.MAX_VALUE)
+        val shown = DisplayName.sanitise(name); val expiration = minOf(now + lifetime, pinned.endsAt ?: Long.MAX_VALUE)
         val body = buildJsonObject { put("v", 1); put("profile", NODE_ROOM_LABELS[1]); put("descriptor", pinned.event.id); put("nonce", NodeWire.base64(random(32)))
             put("room", pinned.room); put("credential", credential); if (shown != null) put("name", shown) }
         val (event, id) = gift(20466, body, deviceSk, pinned.authority, now, expiration, random)
