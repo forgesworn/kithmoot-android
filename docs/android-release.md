@@ -1,3 +1,11 @@
+## 0.6.268 (291) — Reliable node room creation and recovery
+
+Newly created rooms on a KithMoot node now keep their post-quantum and classical seal keys so they open immediately without waiting for background credential renewal.
+
+Existing node rooms missing persisted seal keys heal automatically on reopen or renewal, and notification replies pass seal keys when refreshing room epochs.
+
+Timed-out room openings now show a clear error and release the room's keeper courier cleanly instead of returning silently to Chats or blocking later removal.
+
 ## 0.6.267 (290) — Emoji shortcuts and favourite reactions
 
 Type :brb for Back soon or start a name with a colon to find emoji, stickers and GIFs. Choosing artwork adds it to the draft for you to send.

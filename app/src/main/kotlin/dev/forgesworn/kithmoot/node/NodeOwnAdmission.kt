@@ -48,11 +48,17 @@ internal suspend fun admitOwnNodeDevice(record: NodeRoomRecord, identity: RoomId
         // A kept grant ahead of this clock cannot be sent yet, and the node may hold it, so a fresh
         // one would be refused. Nothing is signed until the clock reaches it; the guest path stays open.
         check(sent == null || sent.grant.createdAt <= now() + GRANT_FUTURE_SKEW_SECONDS) { "This device's clock is behind the grant it sent" }
-        NodeCustody.read(buildJsonObject {
-            put("v", 1); put("node", node.wire); put("participant", identity.participant); put("deviceKey", identity.deviceSecretKey.toHex())
-            put("credential", identity.credential.toJson()); put("secret", secretHex); put("rootKey", owner.key); put("phase", "creating")
-            put("keeper", NodeKeeperState(members, emptyList(), listOfNotNull(sent)).toJson())
-        })
+        val idSeals = identity.sealKeys; val idPqs = identity.pqSealKeys
+        try {
+            NodeCustody.read(buildJsonObject {
+                put("v", 1); put("node", node.wire); put("participant", identity.participant); put("deviceKey", identity.deviceSecretKey.toHex())
+                put("credential", identity.credential.toJson()); put("secret", secretHex); put("rootKey", owner.key); put("phase", "creating")
+                put("keeper", NodeKeeperState(members, emptyList(), listOfNotNull(sent)).toJson())
+                putNodeSealKeys(idSeals, idPqs)
+            })
+        } finally {
+            zeroSealKeys(idSeals, idPqs)
+        }
     }
     val held = try {
         check(allowed())

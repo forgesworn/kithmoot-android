@@ -64,4 +64,29 @@ class NodeJoinIdentityStoreTest {
         store.forgetRoom(node.room)
         assertTrue(Json.parseToJsonElement(memory.bytes!!.toString(Charsets.UTF_8)).jsonObject.isEmpty())
     }
+
+    @Test fun `reused asking identity retains seal keys and heals seal-less legacy rows`(): Unit = runBlocking {
+        val memory = NodeMemoryStorage(); val store = NodeJoinIdentityStore(memory); val owner = LocalSigner(ByteArray(32) { 2 })
+        val first = store.identity(node, owner, { now })
+        assertTrue(first.sealKeys.isNotEmpty())
+        assertTrue(first.pqSealKeys.isNotEmpty())
+        assertNotNull(first.activePqSealEk)
+
+        val reused = store.identity(node, owner, { now + 1 })
+        assertEquals(first.credential, reused.credential)
+        assertTrue(reused.sealKeys.isNotEmpty(), "reused asking identity must retain classical seal keys")
+        assertTrue(reused.pqSealKeys.isNotEmpty(), "reused asking identity must retain PQ seal keys")
+        assertEquals(first.activePqSealEk, reused.activePqSealEk)
+
+        val raw = Json.parseToJsonElement(memory.bytes!!.toString(Charsets.UTF_8)).jsonObject
+        val rowKey = "${owner.pubkey}:${node.room}"
+        val stripped = JsonObject(raw.getValue(rowKey).jsonObject.filterKeys { it != "sealKeys" && it != "pqSealKeys" })
+        memory.bytes = JsonObject(raw + (rowKey to stripped)).toString().toByteArray(Charsets.UTF_8)
+
+        val healed = store.identity(node, owner, { now + 2 })
+        assertNotEquals(first.credential, healed.credential, "seal-less asking row must re-mint a credential with persisted seal keys")
+        assertTrue(healed.sealKeys.isNotEmpty())
+        assertTrue(healed.pqSealKeys.isNotEmpty())
+        assertNotNull(healed.activePqSealEk)
+    }
 }

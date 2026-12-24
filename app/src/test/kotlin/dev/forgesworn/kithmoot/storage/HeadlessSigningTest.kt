@@ -7,6 +7,7 @@ import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.protocol.NostrEvent
 import dev.forgesworn.kithmoot.protocol.createRoomInvitation
 import dev.forgesworn.kithmoot.protocol.deriveRoom
+import kotlinx.serialization.json.*
 import dev.forgesworn.kithmoot.protocol.encodeInvitationUrl
 import dev.forgesworn.kithmoot.session.PendingChatOutbox
 import dev.forgesworn.kithmoot.session.PrimaryIdentity
@@ -91,5 +92,35 @@ class HeadlessSigningTest {
         val secret = Entropy.bytes(32)
         val room = saved(secret, PrimaryIdentity.create(deriveRoom(secret).roomId, now + 3600, now))
         assertEquals("HeadlessSigning(redacted)", room.headlessSigning(now).toString())
+    }
+
+    @Test fun `saved account room heals credential missing persisted seal keys`() = runTest {
+        val secret = Entropy.bytes(32)
+        val signer = CountingSigner(Entropy.bytes(32))
+        val who = PrimaryIdentity.createWith(signer, deriveRoom(secret).roomId, now + SAVED_CREDENTIAL_TTL, now)
+        val room = saved(secret, who)
+        val rawId = room.json.getValue("identity").jsonObject
+        val strippedId = JsonObject(rawId.filterKeys { it != "sealKeys" && it != "pqSealKeys" })
+        val broken = SavedRoom.decode(JsonObject(room.json + ("identity" to strippedId)))
+
+        assertNull(broken.keptCredentialExpiry(now), "credential without matching persisted seal keys must require renewal")
+        val healed = broken.identity(now, signer) as PrimaryIdentity
+        assertNotEquals(who.credential.id, healed.credential.id)
+        assertTrue(healed.sealKeys.isNotEmpty())
+        assertTrue(healed.pqSealKeys.isNotEmpty())
+        val updated = broken.keepingCredential(healed)
+        assertTrue(updated.sealSecretKeys().isNotEmpty())
+        assertTrue(updated.pqSealDecryptKeys().isNotEmpty())
+    }
+
+    @Test fun `headlessSigning carries persisted seal keys and activePqSealEk`() = runTest {
+        val secret = Entropy.bytes(32)
+        val signer = CountingSigner(Entropy.bytes(32))
+        val who = PrimaryIdentity.createWith(signer, deriveRoom(secret).roomId, now + SAVED_CREDENTIAL_TTL, now)
+        val room = saved(secret, who)
+        val signing = room.headlessSigning(now)!!
+        assertTrue(signing.sealKeys.isNotEmpty())
+        assertTrue(signing.pqSealKeys.isNotEmpty())
+        assertEquals(who.activePqSealEk, signing.activePqSealEk)
     }
 }
