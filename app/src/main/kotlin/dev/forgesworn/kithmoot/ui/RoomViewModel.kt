@@ -8608,9 +8608,10 @@ class RoomViewModel @JvmOverloads constructor(
                 roomWork?.rekey(next.id, next.key, next.epoch)
                 _roomBoard.value?.rekey(next)
             },
-            onEpochBlocked = ::stopMediaForEpoch,
+            onEpochBlocked = ::holdMediaForEpoch,
             onEpochReady = {
                 if (!anonymousProfile && !chatOnly && standaloneConsent == null) session?.let { current -> startMedia(current, scope, who) }
+                engine?.resumeForwarded()
             },
             epochResponder = recoveryResponder,
             memberEpochDesk = memberDesk,
@@ -9944,6 +9945,22 @@ class RoomViewModel @JvmOverloads constructor(
         else { runCatching { media.stop() }; runCatching { media.dispose() } }
     }
 
+    /** A call that the room's node forwards leaves its old audience here and
+     * takes a place in the next one by itself. The person goes on speaking and
+     * sharing with whoever is still in the room, without touching anything,
+     * even with the app in the background, where Android would not give the
+     * microphone back. A removal, a closure or a key that cannot be had still
+     * stops everything: see [stopForwardedMedia]. */
+    private fun holdMediaForEpoch() {
+        val media = engine
+        if (media == null || !media.forwards || mediaBuild.inFlight || nodeManagedCall?.ended != false) return stopMediaForEpoch()
+        stopNativeRecording()
+        media.holdForwarded()
+    }
+
+    /** This device has no part in the room's next key, so nothing may stay on. */
+    private fun stopForwardedMedia() { if (engine?.forwards == true) stopMediaForEpoch() }
+
     private fun stopMediaForEpoch() {
         nodeCallWaitingFor = null
         stopNativeRecording()
@@ -10043,6 +10060,7 @@ class RoomViewModel @JvmOverloads constructor(
                     is dev.forgesworn.kithmoot.session.RoomEpochState.Active -> _room.update { it.withEpochProgress(state) }
                     is dev.forgesworn.kithmoot.session.RoomEpochState.Updating -> _room.update { it.withEpochProgress(state) }
                     is dev.forgesworn.kithmoot.session.RoomEpochState.RecoveryNeeded -> {
+                        stopForwardedMedia()
                         savedRoom?.takeIf { it.ownerApprovedEpoch != null }?.let { record ->
                             withContext(Dispatchers.IO) { persistLiveRoom(record.id) { it.withEpochHint(state.expectedEpoch) } }
                         }
@@ -10054,11 +10072,13 @@ class RoomViewModel @JvmOverloads constructor(
                         }
                     }
                     is dev.forgesworn.kithmoot.session.RoomEpochState.Removed -> {
+                        stopForwardedMedia()
                         stopRoomSharing()
                         roomWork?.close(); invitationHostJob?.cancel(); roomInvitationHost = null
                         _room.update { it.copy(movedOn = state.epoch, roomUpdate = "removed", canRotateInvitation = false, notice = "You were removed from this room") }
                     }
                     is dev.forgesworn.kithmoot.session.RoomEpochState.Closed -> {
+                        stopForwardedMedia()
                         stopRoomSharing()
                         roomWork?.close(); invitationHostJob?.cancel(); roomInvitationHost = null
                         _room.update { it.copy(movedOn = state.epoch, roomUpdate = "closed", canRotateInvitation = false, notice = "This room was closed") }

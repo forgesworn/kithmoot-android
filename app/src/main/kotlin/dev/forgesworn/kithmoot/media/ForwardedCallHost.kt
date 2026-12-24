@@ -125,6 +125,8 @@ internal class ForwardedCallHost(
     val notice = MutableStateFlow<String?>(null)
     private var joined: Joined? = null
     private var closed = false
+    /** The room's key is being replaced, so nobody may be on a call here. */
+    private var held = false
     private var operator: String? = null
     @Volatile private var hidden = emptySet<String>()
     /** Somebody else's media has come this lately. Read under the room's lock. */
@@ -179,7 +181,7 @@ internal class ForwardedCallHost(
     private suspend fun forwarder(): String = operator ?: nodeCallIdentity(on.client, node, on.device).operator.also { operator = it }
 
     private fun follow() {
-        if (closed) return
+        if (closed || held) return
         val join = session.forwardedJoin()?.takeIf { active() && on.access.permitted() }
         if (joined != null && joined?.join != join) leave()
         if (join != null && joined == null && session.signedRtpPresence() != null) enter(join)
@@ -221,6 +223,16 @@ internal class ForwardedCallHost(
         notice.value = null
         facts = null
     }
+
+    /** Nothing more is sent under the room's old key once this returns. The
+     * person's microphone, camera and screen stay as they are, and so does what
+     * this device keeps for the others. Never call it from here. */
+    fun hold() = runBlocking(serial.coroutineContext.minusKey(Job)) {
+        held = true
+        if (joined != null) { leave(); notice.value = forwardedNotice(null, true, null) }
+    }
+    /** The new key is in use: take a place again. */
+    fun resume() { serial.launch { held = false; look() } }
 
     /** Every connection is gone when this returns. Never call it from here. */
     fun stop() = runBlocking(serial.coroutineContext.minusKey(Job)) { leave() }

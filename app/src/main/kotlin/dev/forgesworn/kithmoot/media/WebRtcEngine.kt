@@ -1279,6 +1279,10 @@ class WebRtcEngine(
     internal val forwardedKeeper: ForwardedKeeperState? get() = forwarded?.keeps
 
     internal fun forwardedNetworkChanged() { forwarded?.networkChanged() }
+    /** Whether this engine can sit out a change of the room's key: see [ForwardedCallHost.hold]. */
+    internal fun holdForwarded(): Boolean { (forwarded ?: return false).hold(); return true }
+    internal fun resumeForwarded() { forwarded?.resume() }
+    internal val forwards get() = forwarded != null
 
     private fun updateMicrophoneCapture(tracks: List<LocalTrack>) = synchronized(microphoneCaptureLock) {
         val requested = callActive && nativeMicrophoneOwners.isEmpty() && tracks.any { it.microphoneOn && !it.microphoneMuted }
