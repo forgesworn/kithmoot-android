@@ -146,14 +146,14 @@ class NodeDeviceAccessTest {
         prepare(); val access = controller(); val plain = result as NodeAccess.Active
         access.refreshForCall(); assertTrue(access.mayCallDirectly())
         result = plain.copy(callForwarding = true)
-        assertFailsWith<ForwardedCallUnsupported> { access.refreshForCall() }
+        assertFailsWith<CallMustBeForwarded> { access.refreshForCall() }
         assertTrue(access.permitted()); assertFalse(access.mayCallDirectly())
         // The room itself still opens, and an answer without the flag does not undo it.
         result = plain
         assertIs<NodeAccess.Active>(access.refresh()); assertFalse(access.mayCallDirectly())
         assertTrue(requireNotNull(store.custody(person.pubkey, room)).callForwarding)
         val restarted = controller()
-        assertFailsWith<ForwardedCallUnsupported> { restarted.refreshForCall() }
+        assertFailsWith<CallMustBeForwarded> { restarted.refreshForCall() }
         assertFalse(restarted.mayCallDirectly()); assertTrue(restarted.permitted())
         assertEquals(0, removed + closed + unavailable)
     }
@@ -162,6 +162,6 @@ class NodeDeviceAccessTest {
         result = (result as NodeAccess.Active).copy(callForwarding = true); memory.refuse = true
         assertFailsWith<IllegalStateException> { access.refresh() }
         memory.refuse = false
-        assertFailsWith<ForwardedCallUnsupported> { access.refreshForCall() }
+        assertFailsWith<CallMustBeForwarded> { access.refreshForCall() }
     }
 }

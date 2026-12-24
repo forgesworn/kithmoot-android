@@ -16,6 +16,12 @@ internal interface ForwardedPresentationSink : VideoSink {
     fun clearPresentation()
 }
 
+/** Asks for a picture that the app's own tiles draw, from [ForwardedRtpMedia.pictures]. */
+internal class ForwardedTile : ForwardedPresentationSink {
+    override fun onFrame(frame: org.webrtc.VideoFrame) = Unit
+    override fun clearPresentation() = Unit
+}
+
 /** Serial call dispatcher only. Borrow local tracks. Own independent
  * references for displayed receivers, never a WebRTC transceiver wrapper. */
 internal class ForwardedRtpMedia(
@@ -104,7 +110,11 @@ internal class ForwardedRtpMedia(
             restrict(room)
             require(permitted.video.all { (id, sink) -> id in cameras || sink is ForwardedPresentationSink })
         }
-        val chosen = ForwardedMedia(permitted.outgoing, permitted.gains,
+        // A capture can stop or be muted while this runs. Its owner says so
+        // next, and it goes silent here meanwhile.
+        val chosen = ForwardedMedia(permitted.outgoing.filterValues { track ->
+            runCatching { track.state() == MediaStreamTrack.State.LIVE && track.enabled() }.getOrDefault(false)
+        }, permitted.gains,
             permitted.video.filterKeys { if (it in cameras) it in page else room == null || it in room.presentations })
         val live = peer.transceivers
         val byMid = live.associateBy { it.mid }
@@ -158,7 +168,6 @@ internal class ForwardedRtpMedia(
             if (line.send) {
                 val track = chosen.outgoing[line.id] ?: continue
                 check(if (line.video) track is VideoTrack else track is AudioTrack)
-                check(track.state() == MediaStreamTrack.State.LIVE && track.enabled())
                 if (publishing[line.id] !== track) {
                     check(slot.sender.setTrack(track, false))
                     publishing[line.id] = track
@@ -240,6 +249,10 @@ internal class ForwardedRtpMedia(
             displays.remove(line.id)?.close()
         }
     }
+
+    /** The pictures that are arriving for display, by publication. A picture
+     * that is withdrawn leaves here, and a new presentation is a new object. */
+    fun pictures(): Map<String, VideoTrack> = displays.mapValues { it.value.track }
 
     fun feedback(before: Any, nowMs: Long, stats: List<CallRouteStat>): ForwardedAudioFeedback {
         check(!closed)

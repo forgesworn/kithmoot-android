@@ -1054,8 +1054,8 @@ data class RoomState(
     // An open room can already be receiving media before joining a call.
     internal val joinBusy get() = onCall || callChanging || callJoinPending
 
-    internal fun nodeMediaFailed(forwarded: Boolean = false) = copy(mediaStarting = false, pendingCallAudio = null,
-        mediaFault = if (forwarded) dev.forgesworn.kithmoot.ui.room.NODE_CALL_FORWARDED else dev.forgesworn.kithmoot.ui.room.NODE_CALL_UNREACHABLE)
+    internal fun nodeMediaFailed() = copy(mediaStarting = false, pendingCallAudio = null,
+        mediaFault = dev.forgesworn.kithmoot.ui.room.NODE_CALL_UNREACHABLE)
 
     internal fun retryNodeMedia(join: CallJoinAudio?) = copy(mediaFault = null, mediaStarting = true,
         pendingCallAudio = join ?: pendingCallAudio)
@@ -9565,9 +9565,8 @@ class RoomViewModel @JvmOverloads constructor(
                             Log.w(JOIN_LOG, "node call not built: ${failure::class.java.simpleName}")
                             made?.dispose()
                             if (session === live && nodeLiveRoom === runtime) {
-                                val forwarded = failure is dev.forgesworn.kithmoot.node.ForwardedCallUnsupported
-                                nodeCallWaitingFor = live.takeUnless { forwarded }
-                                _room.update { it.nodeMediaFailed(forwarded) }
+                                nodeCallWaitingFor = live
+                                _room.update { it.nodeMediaFailed() }
                             }
                             return@make null
                         }
@@ -9669,7 +9668,7 @@ class RoomViewModel @JvmOverloads constructor(
                         // A Join pressed while there was nothing to join with.
                         // It was remembered rather than refused, and this is
                         // where it happens - no second tap, no timer.
-                        if (_room.value.callJoinPending && live.requireFleetwing != display.getBoolean(REQUIRE_FLEETWING, false)) {
+                        if (_room.value.callJoinPending && !live.forwardsCalls && live.requireFleetwing != display.getBoolean(REQUIRE_FLEETWING, false)) {
                             _room.update { it.copy(pendingCallAudio = null) }
                             note(FLEETWING_REOPEN)
                         }
@@ -11893,7 +11892,7 @@ class RoomViewModel @JvmOverloads constructor(
         if (_room.value.joinBusy || memberRelayAsk != null || _room.value.recordingConsent != null) return@act
         if (expectedRevision != null && expectedRevision != joinRevision.get()) return@act
         val live = session ?: return@act
-        if (live.requireFleetwing != display.getBoolean(REQUIRE_FLEETWING, false)) return@act note(FLEETWING_REOPEN)
+        if (!live.forwardsCalls && live.requireFleetwing != display.getBoolean(REQUIRE_FLEETWING, false)) return@act note(FLEETWING_REOPEN)
         val revision = joinRevision.incrementAndGet()
         if (audio == CallJoinAudio.WITHOUT_AUDIO) {
             // Silence an already open room before any consent or relay question.

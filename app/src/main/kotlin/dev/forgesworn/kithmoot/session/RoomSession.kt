@@ -41,6 +41,7 @@ import dev.forgesworn.kithmoot.protocol.MemberEpochGrant
 import dev.forgesworn.kithmoot.protocol.decodeMemberEpochGrant
 import dev.forgesworn.kithmoot.protocol.encodeMemberEpochRequest
 import dev.forgesworn.kithmoot.protocol.KIND_SIGNAL_WRAP
+import dev.forgesworn.kithmoot.protocol.SIGNAL_MAX_AGE_SECONDS
 import dev.forgesworn.kithmoot.protocol.NostrEvent
 import dev.forgesworn.kithmoot.protocol.DecodeDeliveryReceiptOptions
 import dev.forgesworn.kithmoot.protocol.DeliveryReceiptStream
@@ -479,7 +480,7 @@ class RoomSession(
     private val blockedParticipant: (String) -> Boolean = { false },
     /** Signed node profile; requires its sole scoped transport as one unit. */
     val nodeRoom: NodeRoomRecord? = null,
-    val requireFleetwing: Boolean = false,
+    requireFleetwing: Boolean = false,
     /** A separate, authority-signed store may serve a node room. */
     private val allowNodeAttachment: (ChatAttachment) -> Boolean = { false },
     private val mlsChatHeld: () -> Boolean = { false },
@@ -720,12 +721,45 @@ class RoomSession(
     private var freshProofExpiresAt: Long? = null
     @Volatile private var transportBlocked = false
 
+    private val signedMediaChosen = requireFleetwing
+    /** The room's node forwards its calls. Once known it stays so: this
+     * device never connects to anybody here directly again. */
+    @Volatile internal var forwardsCalls: Boolean = false
+        private set
+    /** Every device on the call has to sign and encrypt its media, by this
+     * person's own choice or because a node forwards it. */
+    val requireFleetwing: Boolean get() = signedMediaChosen || forwardsCalls
+
+    internal fun forwardCalls() {
+        val changed = lock.withStateLock {
+            check(nodeRoom != null && nodeRoom.existing == null)
+            if (forwardsCalls) return@withStateLock false
+            forwardsCalls = true
+            tracks = emptyList()
+            claimsWithheld = true
+            refreshRecordingCaptureStateLocked()
+            true
+        }
+        if (changed) { recompute(); announceIfPublishing() }
+    }
+
+    /** Sealed call messages for this device, just as they came. Only the
+     * forwarded call reads them, and it checks each one for itself. The buffer
+     * holds the keys of a full call arriving at once, several times over. */
+    private val _callWraps = MutableSharedFlow<NostrEvent>(replay = 0, extraBufferCapacity = 256)
+    internal val callWraps: SharedFlow<NostrEvent> = _callWraps.asSharedFlow()
+
     private var tracks: List<TrackRef> = emptyList()
     private var rtpTrackOwner: SignedRtpCall.Active? = null
     private var retiredRtpReferences = emptyMap<String, Set<String>>()
 
     internal fun retiredRtpReferences(): Map<String, Set<String>> = lock.withStateLock { retiredRtpReferences }
     private var claims: Map<String, Long> = emptyMap()
+    /** Kept, and not shown, while this device has no place in a forwarded
+     * call. Another of the same person's devices that has one keeps the
+     * microphone and the sound until then. */
+    private var claimsWithheld = false
+    private fun shownClaimsLocked() = if (claimsWithheld) emptyMap() else claims
 
     /**
      * The call this device says it is on, restated on every announcement
@@ -750,7 +784,7 @@ class RoomSession(
         // Local track/claim changes take effect before their asynchronous
         // announcement or UI collectors can run.
         recordingRosterAuthority.update(roster.values.map {
-            if (it.device == identity.devicePubkey) it.copy(tracks = tracks, claims = claims, call = call) else it
+            if (it.device == identity.devicePubkey) it.copy(tracks = tracks, claims = shownClaimsLocked(), call = call) else it
         })
         recordingCaptureState = RecordingCaptureState(call?.id, roster.values.mapNotNull {
             if (!it.left && it.recordingProfile !in listOf(3, 4)) it.call?.id else null
@@ -1565,7 +1599,7 @@ class RoomSession(
                 credential = identity.credential,
                 proof = proof,
                 tracks = tracks,
-                claims = claims,
+                claims = shownClaimsLocked(),
                 updatedAt = now(),
                 reply = reply,
                 left = left,
@@ -1767,9 +1801,10 @@ class RoomSession(
             if (next?.id != previous?.id) {
                 callJoin = next?.let { Entropy.bytes(16).toHex() }
                 retiredRtpReferences = emptyMap()
-                if (rtpTrackOwner != null) {
+                if (rtpTrackOwner != null || forwardsCalls) {
                     tracks = emptyList()
                     rtpTrackOwner = null
+                    claimsWithheld = forwardsCalls
                 }
             }
             call = next
@@ -1844,6 +1879,36 @@ class RoomSession(
             refreshRecordingCaptureStateLocked()
         }
         announceIfPublishing()
+    }
+
+    /** What a device in a forwarded call shows of itself, for the join it
+     * belongs to. The references are nobody's track or publication. */
+    internal fun showForwarded(join: String, next: List<TrackRef>, holding: Boolean) {
+        val changed = lock.withStateLock {
+            if (!forwardsCalls || !joined || callJoin != join || tracks == next && claimsWithheld == !holding) return@withStateLock false
+            check(next.map { it.role }.distinct().size == next.size)
+            tracks = next.toList()
+            claimsWithheld = !holding
+            refreshRecordingCaptureStateLocked()
+            true
+        }
+        if (changed) announceIfPublishing()
+    }
+
+    /** This device's own join of the call it is on. */
+    internal fun forwardedJoin(): String? = lock.withStateLock { callJoin.takeIf { forwardsCalls && joined && call != null } }
+
+    /** Send one sealed call message on the room's own connection, unless the
+     * room has moved on. The last check runs under the relay's lock, so it
+     * reads only what needs no other. */
+    internal suspend fun publishCallWrap(event: NostrEvent): Boolean {
+        check(forwardsCalls && event.kind == KIND_SIGNAL_WRAP && transport is NodeRoomTransport && trafficAllowed())
+        val generation = transport.publicationGeneration()
+        val epoch = activeEpoch.epoch
+        val limit = minOf(event.tagValue("expiration")?.toLongOrNull() ?: Long.MAX_VALUE, event.createdAt + SIGNAL_MAX_AGE_SECONDS, _credentialExpiry.value)
+        return transport.publishConfirmedGuarded(event, generation, {
+            now() < limit && publicationAllowed && !keeperStartupHeld && rekeyFloor.get() <= epoch && _movedOn.value == null
+        }, 4000)
     }
 
     internal fun clearSignedRtpTracks(owner: SignedRtpCall.Active) {
@@ -2909,6 +2974,7 @@ class RoomSession(
 
     internal fun onSignalEvent(event: NostrEvent) {
         val at = now()
+        if (forwardsCalls) _callWraps.tryEmit(event)
 
         // Deduplication first, because it is the cheapest check and the most
         // common case it catches - the same wrap arriving from every relay we

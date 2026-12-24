@@ -162,6 +162,23 @@ internal class ForwardedMedia<T : Any, V : Any>(
     val outgoing: Map<String, T>, val gains: Map<String, Double>, val video: Map<String, V>,
 )
 
+/** Connections take the approved devices in order. Each pairs sound with the
+ * picture it belongs to. The forwarder uses the same order. */
+internal fun forwardedRtpOrder(members: List<dev.forgesworn.kithmoot.protocol.RtpEndpoint>): List<String> =
+    members.flatMap { member -> listOf(Roles.MIC, Roles.CAMERA, Roles.SCREEN_AUDIO, Roles.SCREEN).mapNotNull { member.tracks[it] } }
+
+/** What this device's captures are in a forwarded call.
+ *
+ * This phone has one path for sound. While it shares a screen's sound, that
+ * path carries the microphone too if it is on. Speech must stay speech, so
+ * that sound then takes the microphone's place. While the microphone is off or
+ * muted the path holds only the shared sound, and goes with the screen. */
+internal fun forwardedCaptures(tracks: List<LocalTrack>): List<LocalTrack> = tracks.map { track ->
+    if (track.role != Roles.SCREEN_AUDIO) track
+    else if (track.microphoneOn && !track.microphoneMuted) track.copy(role = Roles.MIC, muted = false)
+    else track.copy(microphoneOn = false)
+}
+
 /** Callers pass only explicitly enabled captures and the current role
  * claims. Gallery paging never changes speaker or presentation rights. */
 internal fun <T : Any, V : Any> forwardedMedia(
@@ -192,7 +209,7 @@ internal fun <T : Any, V : Any> forwardedMedia(
     val audible = buildMap {
         for ((id, gain) in gains) {
             val line = requireNotNull(incoming[id])
-            require(!line.video && gain in 0.0..1.0)
+            require(!line.video && gain in 0.0..CallVolume.MAX_GAIN.toDouble())
             if (monitorOwner && line.device !in ownDevices && gain > 0) put(id, gain)
         }
     }

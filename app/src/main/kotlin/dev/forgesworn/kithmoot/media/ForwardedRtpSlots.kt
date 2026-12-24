@@ -30,24 +30,31 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.VideoSink
 
-/** Isolated trial only. One connection per approved generation. The room
- * controller owns admission, operator pinning, signalling, capture and
- * immediate withdrawal on change. A TURN login alone never admits a group.
- * Use on the call executor. No ordinary mesh entry point invokes this. */
+/** One connection per approved generation. The room controller owns admission,
+ * operator pinning, signalling, capture and immediate withdrawal on change. A
+ * TURN login alone never admits a group. Use on the call executor. No ordinary
+ * mesh entry point invokes this. */
 internal class ForwardedRtpSlots(
     private val admission: SignedRtpCall.Active,
     private val node: NodeRoomRecord,
-    private val lease: NodeCallLease,
+    lease: NodeCallLease?,
+    /** However it ended. Its keys and its connection are gone. */
+    private val onClosed: () -> Unit = {},
     // Schedule and cancel on the same serial call executor as the peer.
     private val schedule: (Long, () -> Unit) -> AutoCloseable,
 ) : AutoCloseable {
-    private class Slot(val handle: Long, val send: Boolean, val video: Boolean)
+    /** The keys come first, so that others need not wait for this device's
+     * relay login. Nothing can connect until it is here. */
+    private var relay: NodeCallLease? = lease
+    private val lease get() = checkNotNull(relay)
+    private class Slot(val handle: Long, val send: Boolean, val video: Boolean, var installed: Boolean = false)
     private val active = mutableMapOf<String, Slot>()
     private var connection: PeerConnection? = null
     private var preparation: AutoCloseable? = null
     private var preGatherRelay = false
     @Volatile private var closed = false
     private var grantsDelivered = false
+    private var sealed = false
     private var verified = false
     private var releasedOffer: String? = null
     private var order = emptyList<String>()
@@ -80,6 +87,34 @@ internal class ForwardedRtpSlots(
         require(admission.nodeId == node.event.id)
         admission.onRetire(::close)
         recheck()
+    }
+
+    /** This device's login for the relay, for this generation alone. */
+    fun attach(next: NodeCallLease) {
+        check(!closed && relay == null)
+        relay = next
+        recheck()
+    }
+
+    /** This device's media keys, each sealed for one approved member. The
+     * caller sends them, and may repeat them. There is no second set. */
+    fun seal(deviceSecret: ByteArray): Map<String, NostrEvent> = keyed {
+        check(!sealed)
+        // Every receiver is bound before the offer and refuses all media
+        // until its publisher's own keys arrive, whenever that is.
+        for ((device, tracks) in admission.tracks) if (device != audience.local) for ((role, publication) in tracks)
+            reserve(publication, false, role == Roles.CAMERA || role == Roles.SCREEN)
+        group.publish(deviceSecret, roomEnds = admission.expiresAt).also { sealed = true }
+    }
+
+    /** Whose keys these are, once their media can be opened here. */
+    fun open(event: NostrEvent, deviceSecret: ByteArray): String? = keyed { group.receiveFrom(event, deviceSecret) }
+
+    private inline fun <T> keyed(action: () -> T): T {
+        try {
+            check(!closed && node.room == audience.room && admission.current())
+            return action()
+        } catch (failure: Throwable) { close(); throw failure }
     }
 
     /** Attach on the serial call scope before exchanging grants. Room
@@ -121,10 +156,13 @@ internal class ForwardedRtpSlots(
         try {
             deadline?.close()
             deadline = null
-            check(admission.current() && lease.permitted())
-            if (!::bound.isInitialized) bound = lease.allocation()
-            lease.assertConfiguration(node, audience.local, (rotating ?: bound).servers, relayOnly = true)
-            val left = minOf(admission.remainingMillis(), lease.remainingMillis(), bound.remainingMillis())
+            check(admission.current())
+            val left = relay?.let { lease ->
+                check(lease.permitted())
+                if (!::bound.isInitialized) bound = lease.allocation()
+                lease.assertConfiguration(node, audience.local, (rotating ?: bound).servers, relayOnly = true)
+                minOf(admission.remainingMillis(), lease.remainingMillis(), bound.remainingMillis())
+            } ?: admission.remainingMillis()
             check(left > 0L)
             deadline = schedule(left) {
                 deadline = null
@@ -138,20 +176,25 @@ internal class ForwardedRtpSlots(
 
     private fun install(publication: String, send: Boolean, video: Boolean, epoch: Int,
         record: ByteArray, metadata: ByteArray): AutoCloseable {
-        check(!closed && publication !in active)
+        check(!closed)
+        val slot = active[publication] ?: reserve(publication, send, video)
+        check(slot.send == send && slot.video == video && !slot.installed)
+        // A slot that cannot be used is retired with the rest, on close.
+        check(FleetwingNative.initialise(slot.handle, send, epoch, record, metadata))
+        slot.installed = true
+        return AutoCloseable { retire(publication) }
+    }
+
+    private fun reserve(publication: String, send: Boolean, video: Boolean): Slot {
+        check(publication !in active)
         val handle = if (send) FleetwingNative.createDormantSender(video) else FleetwingNative.create(false, video)
         check(handle != 0L)
-        try {
-            check(FleetwingNative.initialise(handle, send, epoch, record, metadata))
-            active[publication] = Slot(handle, send, video)
-            return AutoCloseable {
-                active.remove(publication)
-                FleetwingNative.retire(handle, send)
-            }
-        } catch (failure: Throwable) {
-            FleetwingNative.retire(handle, send)
-            throw failure
-        }
+        return Slot(handle, send, video).also { active[publication] = it }
+    }
+
+    private fun retire(publication: String) {
+        val slot = active.remove(publication) ?: return
+        FleetwingNative.retire(slot.handle, slot.send)
     }
 
     private inline fun <T> authorised(action: (List<PeerConnection.IceServer>) -> T): T {
@@ -240,7 +283,7 @@ internal class ForwardedRtpSlots(
             }
             val finish: (List<String>, SdpObserver) -> Unit = { ids, local ->
                 authorised {
-                    check(preparation != null && connection === peer && grantsDelivered && group.ready() && watcher?.isActive == true)
+                    check(preparation != null && connection === peer && grantsDelivered && watcher?.isActive == true)
                     check(System.nanoTime() - started in 0L until 10_000_000_000L)
                     check(peer.localDescription == null && peer.remoteDescription == null && peer.transceivers.isEmpty())
                     preparation?.close()
@@ -256,7 +299,7 @@ internal class ForwardedRtpSlots(
      * attachment of the first track. Do not retain Java transceiver wrappers. */
     fun open(factory: PeerConnectionFactory, observer: PeerConnection.Observer, order: List<String>, local: SdpObserver) =
         authorised { servers ->
-            check(grantsDelivered && group.ready())
+            check(grantsDelivered || sealed)
             negotiate(factory, emptyPeer(factory, observer, servers), order, local)
         }
 
@@ -368,8 +411,7 @@ internal class ForwardedRtpSlots(
         }
     }
 
-    internal fun roomRoles(): ForwardedRtpAudio {
-        val room = checkNotNull(watchedRoom)
+    internal fun roomRoles(room: RoomSession = checkNotNull(watchedRoom)): ForwardedRtpAudio {
         val current = checkNotNull(room.signedRtpPresence())
         check(admission.admits(room.identity.devicePubkey, current))
         return forwardedRtpAudio(audience.local, current, admission.tracks, room.participants.value,
@@ -382,6 +424,46 @@ internal class ForwardedRtpSlots(
         val approved = authorised { check(media != null); lines }
         return forwardedCameraPage(approved, index, size, pin)
     }
+
+    /** The same for a room controller that already knows the current roles. */
+    fun sync(captures: List<LocalTrack>, roles: ForwardedRtpAudio, gains: Map<String, Double>, video: Set<String>): ForwardedCameraSelection? = authorised {
+        check(connection?.connectionState() == PeerConnection.PeerConnectionState.CONNECTED)
+        checkNotNull(media).apply(captures, roles.microphoneOwner, roles.monitorOwner, captures.any { it.role == Roles.SCREEN_AUDIO },
+            gains.filterKeys { it in roles.audible }, video.associateWith { id -> tiles.getOrPut(id, ::ForwardedTile) }, SpeechCamera(), roles)
+    }
+
+    private val tiles = mutableMapOf<String, ForwardedTile>()
+
+    /** What this device is really sending, by role. */
+    fun sending(): Set<String> = if (closed) emptySet() else media?.sendingRoles().orEmpty()
+    fun pictures(): Map<String, org.webrtc.VideoTrack> = if (closed) emptyMap() else media?.pictures().orEmpty()
+    fun received(): List<ForwardedRtpLine> = lines.filter { !it.send }
+    fun cameras(): List<ForwardedRtpLine> = received().filter { it.role == Roles.CAMERA }
+    fun screens(): List<String> = received().filter { it.role == Roles.SCREEN }.map { it.id }
+
+    /** Once a second: whether pressure has changed what can be sent or shown,
+     * and the report that says so. Null once this generation is over. */
+    suspend fun look(): Pair<ForwardedAudioFeedback, List<CallRouteStat>?>? = if (closed) null else sample(route = false) { active, source, stats ->
+        active.feedback(source, System.nanoTime() / 1_000_000, stats.orEmpty()) to stats
+    }
+
+    /** Everybody else's sound, silent until the room asks for it. */
+    fun sounds(changed: () -> Unit): Map<ForwardedRtpLine, ForwardedSound> = authorised {
+        check(media != null)
+        val receivers = checkNotNull(connection).transceivers.associateBy { it.mid }
+        lines.filter { !it.send && !it.video && it.device !in admission.ownDevices }.associateWith {
+            ForwardedSound.retain(receivers.getValue(it.mid).receiver.track() as org.webrtc.AudioTrack, it.id, changed)
+        }
+    }
+
+    /** Null once this generation is over. */
+    suspend fun stats(): List<CallRouteStat>? {
+        val peer = connection?.takeUnless { closed } ?: return null
+        return kotlinx.coroutines.withTimeoutOrNull(1_000L) { forwardedStats(peer) }?.takeIf { !closed && connection === peer }
+    }
+    val connected: Boolean get() = !closed && connection?.connectionState() == PeerConnection.PeerConnectionState.CONNECTED
+    /** Until the login that carries this connection runs out. */
+    val loginRemainingMillis: Long get() = if (closed || !::bound.isInitialized) 0 else bound.remainingMillis()
 
     /** Read only the admitted room on the call executor. Stop the old
      * source and sinks on a handover before applying local volume choices.
@@ -500,10 +582,12 @@ internal class ForwardedRtpSlots(
             } finally { admission.close() }
         } finally {
             try {
-                try { group.close() } finally { media?.close() }
+                try {
+                    try { group.close() } finally { active.keys.toList().forEach(::retire) }
+                } finally { media?.close() }
             } finally {
                 media = null
-                try { peer?.dispose() } finally { room?.clearSignedRtpTracks(admission) }
+                try { peer?.dispose() } finally { try { room?.clearSignedRtpTracks(admission) } finally { onClosed() } }
             }
         }
     }

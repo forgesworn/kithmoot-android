@@ -9,9 +9,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.put
 import java.net.URI
 
-/** The node forwards this room's calls and this app cannot take part in them
- * yet. Connecting to people directly instead would undo what the room chose. */
-internal class ForwardedCallUnsupported : IllegalStateException("This app cannot join this room's calls yet")
+/** The node forwards this room's calls. Connecting to people directly instead
+ * would undo what the room chose. */
+internal class CallMustBeForwarded : IllegalStateException("This room's calls go through its node")
 
 /** Persists grant ordering before use or local removal. A transport failure,
  * signed reset or completion receipt cannot authorise destruction. */
@@ -36,11 +36,13 @@ internal class NodeDeviceAccess(
     private var poller: Job? = null
     fun permitted(): Boolean = !closed && allowed() && (node.endsAt?.let { now() < it } ?: true) &&
         (_state.value as? NodeAccess.Active)?.let { it.grant.expiration > now() && it.expiresAt > now() } == true
+    /** Whether this room's calls go through its node, and no other way. */
+    val forwards: Boolean get() = forwarded
     /** Whether this app's own connections may carry a call here. */
     fun mayCallDirectly(): Boolean = !forwarded && permitted()
     suspend fun refreshForCall(): NodeAccess.Active {
         val active = refresh() as? NodeAccess.Active ?: throw NodeRequestException(403)
-        if (forwarded) throw ForwardedCallUnsupported()
+        if (forwarded) throw CallMustBeForwarded()
         return active
     }
     private fun block() { _state.value = null; onUnavailable() }
