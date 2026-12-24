@@ -185,6 +185,22 @@ internal fun privacyChecks(state: StartState, call: CallPrivacy): List<PrivacyCh
 
 private val publicStunHosts = setOf("stun.l.google.com", "stun.cloudflare.com")
 
+/** Who tells this phone its public address on a direct call. [off] is the
+ * person's own choice, which is not the same as knowing of no server. */
+internal fun privacyStunRoute(urls: List<String>, off: Boolean): PrivacyRoute {
+    if (off) return PrivacyRoute(PrivacyTrust.OFF, "STUN is off on this device.")
+    val hosts = urls.mapNotNull(CallPathWords::hostOf).map { it.lowercase().trimEnd('.') }.distinct()
+    if (hosts.isEmpty()) return CallPrivacy().stun
+    val label = hosts.joinToString { host -> when (host) {
+        "stun.cloudflare.com" -> "Cloudflare ($host)"
+        "stun.l.google.com" -> "Google ($host)"
+        else -> host
+    } }
+    val public = hosts.any { it in publicStunHosts }
+    return PrivacyRoute(if (public) PrivacyTrust.PUBLIC else PrivacyTrust.CHOSEN,
+        "${if (public) "Includes public STUN" else "Configured STUN"} · $label.")
+}
+
 @Composable
 internal fun rememberCallPrivacy(state: StartState, path: CallPathView): CallPrivacy? {
     val context = LocalContext.current.applicationContext
@@ -196,17 +212,7 @@ internal fun rememberCallPrivacy(state: StartState, path: CallPathView): CallPri
             try {
                 val own = CallStunStore(context).read()
                 val relay = if (own == null) CallRelayStore(context).read() else null
-                val urls = CallIceServers.stunUrls(relay, own)
-                val hosts = urls.mapNotNull(CallPathWords::hostOf).map { it.lowercase().trimEnd('.') }.distinct()
-                val label = hosts.joinToString { host -> when (host) {
-                    "stun.cloudflare.com" -> "Cloudflare ($host)"
-                    "stun.l.google.com" -> "Google ($host)"
-                    else -> host
-                } }
-                val public = hosts.any { it in publicStunHosts }
-                if (hosts.isEmpty()) CallPrivacy().stun
-                else PrivacyRoute(if (public) PrivacyTrust.PUBLIC else PrivacyTrust.CHOSEN,
-                    "${if (public) "Includes public STUN" else "Configured STUN"} · $label.")
+                privacyStunRoute(CallIceServers.stunUrls(relay, own), own?.urls?.isEmpty() == true)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { PrivacyRoute(PrivacyTrust.UNKNOWN, "Your discovery setting could not be read.") }
         }

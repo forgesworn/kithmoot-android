@@ -235,6 +235,7 @@ fun RoomScreen(
     /** Moves the person's microphone and sound here, together or (a deliberate second choice) one alone. */
     onUseHere: (CallRoleChoice) -> Unit = {},
     onShowCameraAnyway: () -> Unit = {},
+    onOffPageCameras: (Set<String>) -> Unit = {},
     onCallDiagnostics: (() -> Unit)? = null,
     onLeaveCall: () -> Unit = {},
     onJoinCall: () -> Unit = {},
@@ -379,6 +380,7 @@ fun RoomScreen(
         onLoudspeaker = onLoudspeaker,
         onUseHere = onUseHere,
         onShowCameraAnyway = onShowCameraAnyway,
+        onOffPageCameras = onOffPageCameras,
         onCallDiagnostics = onCallDiagnostics,
         onOpenSettings = onOpenSettings,
         onLeaveCall = onLeaveCall,
@@ -493,6 +495,7 @@ private class RoomScreenActions(
     val onLoudspeaker: (Boolean) -> Unit,
     val onUseHere: (CallRoleChoice) -> Unit,
     val onShowCameraAnyway: () -> Unit,
+    val onOffPageCameras: (Set<String>) -> Unit,
     val onCallDiagnostics: (() -> Unit)?,
     val onOpenSettings: ((dev.forgesworn.kithmoot.ui.settings.SettingsPage) -> Unit)?,
     val onLeaveCall: () -> Unit,
@@ -978,7 +981,7 @@ private fun RoomScreenContent(
                     InvitationCloseRow(room, keeper, keeper in state.agentParticipants, state.invitationCloseBusy, close)
                 }
                 state.nodeHosted?.let { node ->
-                    NodeRoomPanel(node, actions.onRemoveNodeMember, actions.onCloseNodeRoom) {
+                    NodeRoomPanel(node.copy(members = removable(state, node.members)), actions.onRemoveNodeMember, actions.onCloseNodeRoom) {
                         state.roomId?.let { actions.onReadVeilRoster(it) }
                     }
                 }
@@ -1393,6 +1396,7 @@ private fun RoomScreenContent(
                         layout = callLayout,
                         swapped = swapped,
                         onSwap = { swapped = !swapped },
+                        onOffPageCameras = actions.onOffPageCameras,
                         hideSelf = selfHidden,
                         onExpandScreen = actions.onExpandScreen,
                         onSetVolume = actions.onSetVolume,
@@ -1570,7 +1574,11 @@ private fun relayLine(state: RoomState): String = when {
 internal fun CallStatusNotices(state: RoomState, onUseHere: (CallRoleChoice) -> Unit, onDiagnostics: (() -> Unit)?,
     onShowCameraAnyway: () -> Unit = {}) {
     if (state.mediaRunning && state.onCall) state.fleetwingNotice?.let {
-        Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        // On a surface of its own: behind it are the call's dark stage and tiles.
+        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+            Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite })
+        }
     }
     if (state.mediaRunning && state.onCall && state.cameraOn && state.micOn && !state.micMuted) state.speechPause?.let { reason ->
         Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer) {

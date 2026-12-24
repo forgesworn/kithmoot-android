@@ -40,7 +40,7 @@ class ExistingNodeInteropTest {
         val sourceRelay = "wss://node.example/source"
         val sourceLink = encodeJoinUrl("https://app.example/j/", secret, listOf(sourceRelay))
         var saved = SavedRoom.create(secret, identity, sourceLink, listOf(sourceRelay), "Migration fixture", now(), null, root)
-        val http = fixtureHttp(config.getValue("certificate").jsonPrimitive.content, config.getValue("port").jsonPrimitive.int)
+        val http = nodeFixtureHttp(config.getValue("certificate").jsonPrimitive.content, config.getValue("port").jsonPrimitive.int)
         val sockets = OkHttpRelaySockets(http)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val pool = RelayPool(listOf(sourceRelay), sockets, scope)
@@ -94,35 +94,35 @@ class ExistingNodeInteropTest {
             http.connectionPool.evictAll(); http.dispatcher.executorService.shutdown(); secret.fill(0); ownerKey.fill(0)
         }
     }
+}
 
-    private fun fixtureHttp(certificate: String, port: Int): OkHttpClient {
-        val cert = CertificateFactory.getInstance("X.509").generateCertificate(certificate.byteInputStream())
-        val keys = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null); setCertificateEntry("fixture", cert) }
-        val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(keys) }.trustManagers.single() as X509TrustManager
-        val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
-        val sockets = object : SocketFactory() {
-            override fun createSocket(): Socket = object : Socket() {
-                override fun connect(endpoint: SocketAddress, timeout: Int) {
-                    val target = endpoint as InetSocketAddress
-                    require(target.port == 443 && target.address.hostAddress == "10.0.2.2")
-                    super.connect(InetSocketAddress("10.0.2.2", port), timeout)
-                }
-                override fun connect(endpoint: SocketAddress) = connect(endpoint, 0)
+internal fun nodeFixtureHttp(certificate: String, port: Int): OkHttpClient {
+    val cert = CertificateFactory.getInstance("X.509").generateCertificate(certificate.byteInputStream())
+    val keys = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null); setCertificateEntry("fixture", cert) }
+    val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(keys) }.trustManagers.single() as X509TrustManager
+    val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
+    val sockets = object : SocketFactory() {
+        override fun createSocket(): Socket = object : Socket() {
+            override fun connect(endpoint: SocketAddress, timeout: Int) {
+                val target = endpoint as InetSocketAddress
+                require(target.port == 443 && target.address.hostAddress == "10.0.2.2")
+                super.connect(InetSocketAddress("10.0.2.2", port), timeout)
             }
-            override fun createSocket(host: String, port: Int) = createSocket().apply { connect(InetSocketAddress(host, port)) }
-            override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int) = createSocket().apply { bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port)) }
-            override fun createSocket(host: InetAddress, port: Int) = createSocket().apply { connect(InetSocketAddress(host, port)) }
-            override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int) = createSocket().apply { bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port)) }
+            override fun connect(endpoint: SocketAddress) = connect(endpoint, 0)
         }
-        return OkHttpClient.Builder().socketFactory(sockets).sslSocketFactory(tls.socketFactory, trust)
-            .dns(object : Dns {
-                override fun lookup(hostname: String): List<InetAddress> {
-                    require(hostname == "node.example")
-                    return listOf(InetAddress.getByAddress(hostname, byteArrayOf(10, 0, 2, 2)))
-                }
-            })
-            .followRedirects(false).followSslRedirects(false).build()
+        override fun createSocket(host: String, port: Int) = createSocket().apply { connect(InetSocketAddress(host, port)) }
+        override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int) = createSocket().apply { bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port)) }
+        override fun createSocket(host: InetAddress, port: Int) = createSocket().apply { connect(InetSocketAddress(host, port)) }
+        override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int) = createSocket().apply { bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port)) }
     }
+    return OkHttpClient.Builder().socketFactory(sockets).sslSocketFactory(tls.socketFactory, trust)
+        .dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                require(hostname == "node.example")
+                return listOf(InetAddress.getByAddress(hostname, byteArrayOf(10, 0, 2, 2)))
+            }
+        })
+        .followRedirects(false).followSslRedirects(false).build()
 }
 
 private class InteropMemoryStorage : RoomStorage {

@@ -49,13 +49,28 @@ internal data class NodePairLink(val origin: String, val code: String, val expir
 internal data class NodeStatus(val version: String, val ready: Boolean, val paired: Boolean, val rooms: Long, val devices: Long,
     val pending: Long, val turnReady: Boolean, val relayReady: Boolean, val storeBytes: Long?)
 internal sealed interface NodeAccess {
-    data class Active(val grant: ParsedGrant, val token: String, val expiresAt: Long) : NodeAccess { override fun toString() = "NodeAccess.Active(redacted)" }
+    /** [callForwarding]: the node forwards this room's calls, and nothing else may carry them. */
+    data class Active(val grant: ParsedGrant, val token: String, val expiresAt: Long, val callForwarding: Boolean = false) : NodeAccess { override fun toString() = "NodeAccess.Active(redacted)" }
     data class Removed(val grant: ParsedGrant) : NodeAccess
     data class Reset(val reset: ParsedReset) : NodeAccess
     data class Closed(val closure: NostrEvent) : NodeAccess
     data object Ended : NodeAccess
 }
-internal class NodeTurnLogin(val urls: List<String>, val username: String, val credential: String, val expiresAt: Long, val accessExpiresAt: Long, val issuedAt: Long? = null) {
+internal class NodeTurnLogin(
+    private val roomEvent: String,
+    private val device: String,
+    val urls: List<String>,
+    val username: String,
+    val credential: String,
+    val expiresAt: Long,
+    val accessExpiresAt: Long,
+    val issuedAt: Long? = null,
+) {
+    // Two rooms on the same node have identical TURN routes. Keep the
+    // verified request context locally, including across a delayed renewal.
+    internal fun belongsTo(node: NodeRoomRecord, pubkey: String) =
+        roomEvent == node.event.id && device == pubkey
+
     // An authenticated node can be slightly ahead of the device. Check the
     // issuer's actual lifetime; NodeCallLease separately caps use at 300s.
     internal fun validLifetime(now: Long): Boolean = expiresAt > now && if (issuedAt == null) expiresAt <= now + 300
@@ -150,7 +165,7 @@ internal class NodeClient(
     private val allowed: () -> Boolean = { true },
 ) {
     private fun permitted() { if (!allowed()) throw NodeRequestException(403) }
-    private suspend fun exchange(request: Request): JsonObject {
+    private suspend fun exchange(request: Request, limit: Int = 65536): JsonObject {
         permitted()
         try {
             val result = withTimeout(6500) { suspendCancellableCoroutine { waiting ->
@@ -164,11 +179,11 @@ internal class NodeClient(
                             require(it.request.url == request.url && it.priorResponse == null)
                             require(it.header("Content-Type")?.matches(Regex("^application/json(?:;.*)?$", RegexOption.IGNORE_CASE)) == true)
                             val bytes = requireNotNull(it.body).byteStream().use { input ->
-                                val buffer = ByteArray(65537); var count = 0
+                                val buffer = ByteArray(limit + 1); var count = 0
                                 while (count < buffer.size) { val read = input.read(buffer, count, buffer.size - count); if (read < 0) break; count += read }
                                 buffer.copyOf(count)
                             }
-                            require(bytes.size <= 65536)
+                            require(bytes.size <= limit)
                             val text = NodeEvidence.utf8(bytes)
                             Json.parseToJsonElement(text).jsonObject.also { obj -> require(obj.toString() == text) }
                         } }
@@ -182,10 +197,11 @@ internal class NodeClient(
         catch (failure: NodeRequestException) { throw failure }
         catch (_: Exception) { throw NodeRequestException() }
     }
-    private suspend fun request(origin: String, path: String, body: JsonObject, signer: ParticipantSigner): JsonObject {
+    private suspend fun request(origin: String, path: String, body: JsonObject, signer: ParticipantSigner,
+        sendLimit: Int = 65536, readLimit: Int = 65536): JsonObject {
         permitted(); require(path in PATHS && NodeEvidence.key.matches(signer.pubkey))
         val url = NodeRooms.canonicalOrigin(origin) + path
-        val text = body.toString(); require(text.toByteArray().size <= 65536)
+        val text = body.toString(); require(text.toByteArray().size <= sendLimit)
         val tags = listOf(listOf("u", url), listOf("method", "POST"), listOf("payload", Digests.sha256(text.toByteArray(Charsets.UTF_8)).toHex()),
             listOf("nonce", Base64.getUrlEncoder().withoutPadding().encodeToString(Entropy.bytes(32))))
         val event = signer.sign(27235, now(), tags.map { it.toList() }, "")
@@ -194,7 +210,15 @@ internal class NodeClient(
             && event.createdAt in now() - 60..now() + 30 && Events.verify(event))
         return exchange(Request.Builder().url(url).post(text.toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaType()))
             .header("Authorization", "Nostr " + Base64.getEncoder().encodeToString(event.toCompactJson().toByteArray(Charsets.UTF_8)))
-            .header("Cache-Control", "no-store").build())
+            .header("Cache-Control", "no-store").build(), readLimit)
+    }
+    /** Only a room with an end has forwarded calls, and only until then. */
+    suspend fun call(record: NodeRoomRecord, path: String, fields: JsonObject, device: ParticipantSigner): JsonObject {
+        val node = NodeEvidence.pinned(record, now())
+        require(path in NodeCallRoutes.all && node.existing == null && now() < requireNotNull(node.endsAt) && "room" !in fields)
+        val body = buildJsonObject { put("room", node.room); fields.forEach { (key, value) -> put(key, value) } }
+        return if (path == NodeCallRoutes.OFFER) request(node.origin, path, body, device, NodeCallRoutes.OFFER_BYTES, NodeCallRoutes.ANSWER_BYTES)
+            else request(node.origin, path, body, device)
     }
     suspend fun pair(link: NodePairLink, owner: ParticipantSigner): NodePair {
         permitted(); require(link.expiresAt > now() && link.expiresAt <= now() + 360 && Regex("^[A-Za-z0-9_-]{43}$").matches(link.code))
@@ -208,11 +232,24 @@ internal class NodeClient(
         require(NodeEvidence.bool(request(origin, "/node/v1/claim", buildJsonObject { put("code", link.code) }, owner), "paired"))
         return NodePair(origin, service, owner.pubkey, ports)
     }
-    suspend fun enrol(pair: NodePair, record: NodeRoomRecord, owner: ParticipantSigner, veil: NodeVeilPolicy? = null) {
+    /** Whether the room's own node offers to forward private group calls. */
+    suspend fun forwardsCalls(record: NodeRoomRecord): Boolean {
+        val node = NodeEvidence.pinned(record, now())
+        val info = exchange(Request.Builder().url("${node.origin}/node/v1/info").header("Cache-Control", "no-store").build())
+        return info["v"] == JsonPrimitive(1) && info["profile"] == JsonPrimitive("kithmoot-node/1") && info["origin"] == JsonPrimitive(node.origin)
+            && info["serviceKey"] == JsonPrimitive(node.serviceKey) && info["callForwarding"] == JsonPrimitive(1)
+    }
+    /** [forwarderDevice] reserves a separate relay registration for the node's
+     * own forwarder in this room. It needs its own signed relay grant. */
+    suspend fun enrol(pair: NodePair, record: NodeRoomRecord, owner: ParticipantSigner, veil: NodeVeilPolicy? = null, forwarderDevice: String? = null) {
         val node = NodeEvidence.pinned(record, now()); require(pair.owner == owner.pubkey && pair.origin == node.origin && pair.serviceKey == node.serviceKey && pair.turnPorts == node.turnPorts)
-        require(NodeEvidence.bool(request(node.origin, "/node/v1/enrol", buildJsonObject { put("room", node.room); put("authority", node.authority); put("inviter", node.authority); if (node.existing != null) put("existing", true); node.endsAt?.let { put("ends", it) }
+        require(forwarderDevice == null || NodeEvidence.key.matches(forwarderDevice) && node.existing == null && node.endsAt != null && veil == null
+            && forwarderDevice !in listOf(pair.owner, pair.serviceKey, node.authority))
+        val answer = request(node.origin, "/node/v1/enrol", buildJsonObject { put("room", node.room); put("authority", node.authority); put("inviter", node.authority); if (node.existing != null) put("existing", true); node.endsAt?.let { put("ends", it) }
+            forwarderDevice?.let { put("forwarderDevice", it) }
             veil?.let { put("veil", NodeVeilPolicy.read(it.toJson(), node.endsAt).toJson()) }
-        }, owner), "enrolled"))
+        }, owner)
+        require(NodeEvidence.bool(answer, "enrolled") && (forwarderDevice == null || NodeEvidence.bool(answer, "forwarderReserved")))
     }
     suspend fun status(pair: NodePair, owner: ParticipantSigner): NodeStatus {
         require(pair.owner == owner.pubkey)
@@ -361,7 +398,8 @@ internal class NodeClient(
         val offer = body.getValue("offer").jsonObject; val expiration = NodeEvidence.number(offer, "expiresAt"); val token = NodeEvidence.string(offer, "token")
         require(NodeEvidence.number(offer, "v") == 1L && NodeEvidence.string(offer, "endpoint") == node.origin && Regex("^[A-Za-z0-9_-]{43}$").matches(token)
             && expiration > now() && expiration <= now() + NODE_HORIZON_SECONDS + 30)
-        return NodeAccess.Active(parsed, token, expiration)
+        // Any value counts, so a later form of it is refused and not ignored.
+        return NodeAccess.Active(parsed, token, expiration, callForwarding = body["callForwarding"] != null)
     }
     suspend fun turn(record: NodeRoomRecord, access: NodeAccess.Active, device: ParticipantSigner): NodeTurnLogin {
         val node = NodeEvidence.pinned(record, now())
@@ -370,7 +408,8 @@ internal class NodeClient(
         val urls = body.getValue("urls").jsonArray.map { require(it is JsonPrimitive && it.isString); it.content }
         val username = NodeEvidence.string(body, "username"); val credential = NodeEvidence.string(body, "credential")
         val expiration = NodeEvidence.number(body, "expiresAt"); val accessEnd = NodeEvidence.number(body, "accessExpiresAt")
-        val login = NodeTurnLogin(urls, username, credential, expiration, accessEnd, body["issuedAt"]?.let { NodeEvidence.number(body, "issuedAt") })
+        val login = NodeTurnLogin(node.event.id, device.pubkey, urls, username, credential, expiration, accessEnd,
+            body["issuedAt"]?.let { NodeEvidence.number(body, "issuedAt") })
         require(urls.size in 1..4 && urls.distinct() == urls && urls.all { it in node.turnUrls }
             && Regex("^[0-9]{1,12}:[a-f0-9]{24}$").matches(username) && Regex("^[A-Za-z0-9+/]{27}=$").matches(credential)
             && login.validLifetime(now()) && username.substringBefore(':').toLong() == expiration
@@ -394,7 +433,7 @@ internal class NodeClient(
     companion object {
         private const val POLL_MANAGE = "/node/v1/polls/manage"
         private val PATHS = setOf("/node/v1/claim", "/node/v1/enrol", "/groups/v1/events", "/node/v1/access", "/node/v1/close",
-            "/node/v1/operation", "/node/v1/status", "/node/v1/veil/challenge", "/node/v1/veil/admit", POLL_MANAGE, "/v1/credentials")
+            "/node/v1/operation", "/node/v1/status", "/node/v1/veil/challenge", "/node/v1/veil/admit", POLL_MANAGE, "/v1/credentials") + NodeCallRoutes.all
         private val defaultHttp by lazy { OkHttpClient.Builder().callTimeout(6, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).cookieJar(CookieJar.NO_COOKIES).authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE).dns(PublicOnlyDns()).build() }
     }

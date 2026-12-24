@@ -14,7 +14,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assume.assumeTrue
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.forgesworn.kithmoot.storage.RoomStorage
 import org.webrtc.VideoTrack
 import org.webrtc.VideoSink
 import java.util.concurrent.atomic.AtomicInteger
@@ -22,12 +21,6 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import dev.forgesworn.kithmoot.media.resolveRemoteByRole
 import java.io.File
-import java.net.*
-import java.security.KeyStore
-import java.security.cert.CertificateFactory
-import java.util.concurrent.TimeUnit
-import javax.net.SocketFactory
-import javax.net.ssl.*
 import org.junit.Test
 import org.junit.Assert.*
 
@@ -413,30 +406,8 @@ class NodeNativeMediaTest {
         }
     }
 
-    private fun nativeHttp(certificate: String, port: Int): OkHttpClient {
-        require(port in 1024..65535)
-        val cert = CertificateFactory.getInstance("X.509").generateCertificate(certificate.byteInputStream())
-        val keys = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null); setCertificateEntry("task-node", cert) }
-        val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(keys) }
-            .trustManagers.single() as X509TrustManager
-        val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
-        // URL, Host, SNI and NIP-98 audiences stay node.example:443. Only the
-        // test socket destination changes; default hostname verification stays.
-        val sockets = object : SocketFactory() {
-            override fun createSocket(): Socket = object : Socket() {
-                override fun connect(endpoint: SocketAddress, timeout: Int) {
-                    val target = endpoint as InetSocketAddress
-                    require(target.port == 443 && target.address.hostAddress == "10.0.2.2")
-                    super.connect(InetSocketAddress("10.0.2.2", port), timeout)
-                }
-                override fun connect(endpoint: SocketAddress) = connect(endpoint, 0)
-            }
-            override fun createSocket(host: String, port: Int) = createSocket().apply { connect(InetSocketAddress(host, port)) }
-            override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int) = createSocket().apply { bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port)) }
-            override fun createSocket(host: InetAddress, port: Int) = createSocket().apply { connect(InetSocketAddress(host, port)) }
-            override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int) = createSocket().apply { bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port)) }
-        }
-        return OkHttpClient.Builder().addInterceptor { chain ->
+    private fun nativeHttp(certificate: String, port: Int): OkHttpClient =
+        fixtureNodeHttp(certificate, port).addInterceptor { chain ->
             if (chain.request().url.encodedPath == "/v1/credentials" && temporaryTurnFailures.getAndUpdate { (it - 1).coerceAtLeast(0) } > 0) {
                 return@addInterceptor okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
                     .code(503).message("Temporary fixture outage").body("{}".toResponseBody("application/json".toMediaType())).build()
@@ -449,24 +420,9 @@ class NodeNativeMediaTest {
                 println("Native TURN validation: ttl=${body.getValue("expiresAt").jsonPrimitive.long - now} accessTtl=${body.getValue("accessExpiresAt").jsonPrimitive.long - now} urls=${body.getValue("urls").jsonArray.size}")
             }
             response
-        }.socketFactory(sockets).sslSocketFactory(tls.socketFactory, trust)
-            .eventListener(object : EventListener() {
-                override fun callFailed(call: Call, ioe: java.io.IOException) { println("Native fixture network failure: ${ioe.javaClass.simpleName}: ${ioe.message}") }
-            })
-            .dns(object : Dns { override fun lookup(hostname: String): List<InetAddress> {
-                require(hostname == "node.example")
-                return listOf(InetAddress.getByAddress(hostname, byteArrayOf(10, 0, 2, 2)))
-            } })
-            .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
-            .callTimeout(10, TimeUnit.SECONDS).build()
-    }
-}
-
-private class NativeNodeMemoryStorage : RoomStorage {
-    private var bytes: ByteArray? = null
-    @Synchronized override fun read() = bytes?.copyOf()
-    @Synchronized override fun write(value: ByteArray) { bytes = value.copyOf() }
-    @Synchronized override fun reset() { bytes = null }
+        }.eventListener(object : EventListener() {
+            override fun callFailed(call: Call, ioe: java.io.IOException) { println("Native fixture network failure: ${ioe.javaClass.simpleName}: ${ioe.message}") }
+        }).build()
 }
 
 private inline fun <reified T> assertIs(value: Any?): T { assertTrue(value is T); return value as T }

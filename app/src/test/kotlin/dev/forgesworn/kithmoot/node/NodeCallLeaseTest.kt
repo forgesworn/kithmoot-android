@@ -11,7 +11,94 @@ class NodeCallLeaseTest {
     private val now = 1_900_000_000L
     private val root = LocalSigner(ByteArray(32) { 3 }); private val device = LocalSigner(ByteArray(32) { 4 }); private val service = LocalSigner(ByteArray(32) { 5 })
     private val node = requireNotNull(NodeRooms.read(NodeRooms.sign(root.secretKeyForStorage(), "ee".repeat(32), "https://node.example", service.pubkey, now).toJson(), now))
-    private fun login(end: Long = now + 300, urls: List<String> = node.turnUrls) = NodeTurnLogin(urls, "$end:${"ab".repeat(12)}", "a".repeat(27) + "=", end, now + 3600)
+    private fun login(end: Long = now + 300, urls: List<String> = node.turnUrls) = NodeTurnLogin(node.event.id, device.pubkey, urls, "$end:${"ab".repeat(12)}", "a".repeat(27) + "=", end, now + 3600)
+    @Test fun `overlapping rooms on one relay cannot exchange logins or renew each other`() {
+        val second = requireNotNull(NodeRooms.read(NodeRooms.sign(root.secretKeyForStorage(),
+            "ff".repeat(32), node.origin, service.pubkey, now).toJson(), now))
+        assertEquals(node.turnUrls, second.turnUrls)
+        val firstLease = NodeCallLease(node, device.pubkey, { true }, { now }, { 0 })
+        val otherDevice = LocalSigner(ByteArray(32) { 6 })
+        val secondLease = NodeCallLease(second, otherDevice.pubkey, { true }, { now }, { 0 })
+        fun response(roomEvent: String, key: String) = NodeTurnLogin(roomEvent, key, node.turnUrls,
+            "${now + 240}:${"cd".repeat(12)}", "b".repeat(27) + "=", now + 240, now + 3600)
+        val secondLogin = response(second.event.id, otherDevice.pubkey)
+        assertFailsWith<IllegalArgumentException> { firstLease.install(response(second.event.id, device.pubkey)) }
+        assertFailsWith<IllegalArgumentException> { firstLease.install(response(node.event.id, otherDevice.pubkey)) }
+        assertFalse(firstLease.permitted())
+        firstLease.install(login())
+        secondLease.install(secondLogin)
+        val remaining = secondLease.allocation()
+        assertFailsWith<IllegalArgumentException> { firstLease.install(secondLogin) }
+        assertFailsWith<IllegalArgumentException> { secondLease.install(login()) }
+        assertEquals(now + 300, firstLease.expiresAt())
+        firstLease.close()
+        assertFalse(firstLease.permitted())
+        assertEquals(240000L, remaining.remainingMillis())
+        secondLease.assertConfiguration(second, otherDevice.pubkey, remaining.servers, true)
+        secondLease.install(secondLogin)
+        assertTrue(secondLease.permitted())
+        assertEquals("NodeTurnLogin(redacted)", secondLogin.toString())
+    }
+
+    @Test fun `a private TCP selection survives renewal and network change without fallback`() {
+        val tcp = node.turnUrls.single { it.startsWith("turn:") && it.endsWith("?transport=tcp") }
+        val lease = NodeCallLease(node, device.pubkey, { true }, { now }, { 0 }, requiredTurnUrl = tcp)
+        lease.install(login(now + 120))
+        val original = lease.allocation()
+        assertEquals(listOf(tcp), original.servers.single().urls)
+        assertFalse(lease.advanceRoute(tcp))
+        assertFalse(lease.advanceRoute(node.turnUrls.first()))
+        lease.accessUnavailable()
+        lease.resetRoutes()
+        lease.install(login())
+        assertEquals(listOf(tcp), lease.servers().single().urls)
+        assertEquals(120000L, original.remainingMillis())
+        assertEquals(300000L, lease.remainingMillis())
+        lease.assertConfiguration(node, device.pubkey, lease.servers(), true)
+    }
+
+    @Test fun `a route selection cannot broaden the signed list or conceal an invalid login`() {
+        val outside = "turn:other.example:3478?transport=tcp"
+        for (url in listOf(outside, node.iceUrls.single(), "")) {
+            assertFailsWith<IllegalArgumentException> {
+                NodeCallLease(node, device.pubkey, { true }, { now }, { 0 }, requiredTurnUrl = url)
+            }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            NodeCallLease(node.copy(turnUrls = listOf(outside)), device.pubkey, { true }, { now }, { 0 }, requiredTurnUrl = outside)
+        }
+        val selected = node.turnUrls.last()
+        val lease = NodeCallLease(node, device.pubkey, { true }, { now }, { 0 }, requiredTurnUrl = selected)
+        assertFailsWith<IllegalArgumentException> { lease.install(login(urls = listOf(selected, outside))) }
+        assertFailsWith<IllegalArgumentException> { lease.install(login(urls = listOf(selected, selected))) }
+        assertFalse(lease.permitted())
+        assertFailsWith<IllegalArgumentException> { lease.install(login(urls = node.turnUrls.dropLast(1))) }
+        assertFailsWith<IllegalStateException> { lease.servers() }
+    }
+
+    @Test fun `withdrawal of the selected route ends the lease and cached allocations`() {
+        val selected = node.turnUrls.last()
+        val lease = NodeCallLease(node, device.pubkey, { true }, { now }, { 0 }, requiredTurnUrl = selected)
+        lease.install(login(now + 120))
+        val original = lease.allocation()
+        assertFailsWith<IllegalArgumentException> { lease.install(login(urls = node.turnUrls.dropLast(1))) }
+        assertFalse(lease.permitted())
+        assertEquals(0L, original.remainingMillis())
+        assertEquals(0L, lease.remainingMillis())
+        lease.resetRoutes()
+        assertFailsWith<IllegalStateException> { lease.install(login()) }
+    }
+
+    @Test fun `a caller cannot change approved routes after installation`() {
+        val urls = node.turnUrls.toMutableList()
+        val lease = NodeCallLease(node, device.pubkey, { true }, { now }, { 0 })
+        lease.install(login(urls = urls))
+        urls.clear()
+        urls.add("turn:other.example:3478?transport=udp")
+        lease.resetRoutes()
+        assertEquals(listOf(node.turnUrls.first()), lease.servers().single().urls)
+    }
+
     @Test fun `a node peer gathers one UDP route instead of reserving all four TURN routes`() {
         val lease = NodeCallLease(node, device.pubkey, { true }, { now }, { 0 })
         lease.install(login())
@@ -37,20 +124,20 @@ class NodeCallLeaseTest {
     @Test fun `reinstalling a cached login after a clock change cannot restart its five minute ceiling`() {
         var wall = now; var ticks = 0L
         val lease = NodeCallLease(node, device.pubkey, { true }, { wall }, { ticks })
-        val cached = NodeTurnLogin(node.turnUrls, "${now + 300}:${"ab".repeat(12)}", "a".repeat(27) + "=", now + 300, now + 3600, now)
+        val cached = NodeTurnLogin(node.event.id, device.pubkey, node.turnUrls, "${now + 300}:${"ab".repeat(12)}", "a".repeat(27) + "=", now + 300, now + 3600, now)
         lease.install(cached)
         ticks = 240_000_000_000L; wall = now + 230
         lease.install(cached)
         ticks = 300_000_000_000L; wall = now + 290
         assertFalse(lease.permitted())
         assertFailsWith<IllegalStateException> { lease.install(cached) }
-        val fresh = NodeTurnLogin(node.turnUrls, "${wall + 300}:${"ab".repeat(12)}", "a".repeat(27) + "=", wall + 300, now + 3600, wall)
+        val fresh = NodeTurnLogin(node.event.id, device.pubkey, node.turnUrls, "${wall + 300}:${"ab".repeat(12)}", "a".repeat(27) + "=", wall + 300, now + 3600, wall)
         lease.install(fresh); assertTrue(lease.permitted())
     }
     @Test fun `issuer clock skew does not extend five minute monotonic use or accept overlong issued lifetimes`() {
         var ticks = 0L
         val lease = NodeCallLease(node, device.pubkey, { true }, { now }, { ticks })
-        fun issued(at: Long, end: Long) = NodeTurnLogin(node.turnUrls, "$end:${"ab".repeat(12)}", "a".repeat(27) + "=", end, now + 3600, at)
+        fun issued(at: Long, end: Long) = NodeTurnLogin(node.event.id, device.pubkey, node.turnUrls, "$end:${"ab".repeat(12)}", "a".repeat(27) + "=", end, now + 3600, at)
         lease.install(issued(now + 1, now + 301)); assertTrue(lease.permitted())
         ticks = 300_000_000_000L; assertFalse(lease.permitted())
         assertFailsWith<IllegalArgumentException> { lease.install(issued(now + 31, now + 331)) }

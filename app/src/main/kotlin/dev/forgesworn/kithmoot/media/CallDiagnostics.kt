@@ -34,6 +34,14 @@ internal fun callSample(at: Long, entries: List<StatsEntry>, fleetwingAccepted: 
 internal fun diagnosticId(value: String?): String =
     value?.takeIf { it.matches(Regex("[0-9a-fA-F]{8,128}")) }?.take(8) ?: "?"
 
+/** How this device stands in a call that the room's node forwards. It then has
+ * one connection for everybody, and none to another device. */
+internal data class ForwardedCallFacts(val phase: ForwardedCallState.Phase?, val trouble: ForwardedCallState.Trouble?,
+    /** Everybody approved as the call is now, and those not heard yet. */
+    val people: Int, val unheard: Int, val keeper: ForwardedKeeperState.Phase? = null) {
+    fun describe() = "Forwarded call ${phase ?: "STARTING"} people=$people unheard=$unheard trouble=${trouble ?: "none"} keeper=${keeper ?: "no"}"
+}
+
 internal data class CallPeerSnapshot(
     val device: String,
     val state: String?,

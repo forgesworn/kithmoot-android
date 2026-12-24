@@ -289,6 +289,16 @@ class NodeClientTest {
         answer = buildJsonObject { put("state", "removed"); put("event", grant("revoked")) }
         assertIs<NodeAccess.Removed>(api.access(node, "ab".repeat(16), device))
     }
+    @Test fun `an access answer says when the node forwards this room's calls`(): Unit = runBlocking {
+        val plain = buildJsonObject { put("state", "active"); put("event", grant()); put("offer", buildJsonObject {
+            put("v", 1); put("endpoint", node.origin); put("token", "a".repeat(43)); put("expiresAt", now + 3600) }) }
+        answer = plain
+        assertFalse(assertIs<NodeAccess.Active>(client().access(node, "ab".repeat(16), device)).callForwarding)
+        for (value in listOf(JsonPrimitive(1), JsonPrimitive(2), JsonPrimitive(true))) {
+            answer = JsonObject(plain + ("callForwarding" to value))
+            assertTrue(assertIs<NodeAccess.Active>(client().access(node, "ab".repeat(16), device)).callForwarding)
+        }
+    }
     @Test fun `a refusal carries only the node's short code, and never its text`(): Unit = runBlocking {
         val event = ((parseGroupEvent(grant(), now) as GroupEventVerdict.Ok).parsed as ParsedGrant).event
         val api = client()

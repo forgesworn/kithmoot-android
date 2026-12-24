@@ -21,7 +21,7 @@ constexpr size_t overhead = 97;
 template<class Interface>
 class Callback : public Interface {
  public:
-  explicit Callback(bool video) : video_(video) {}
+  explicit Callback(bool video, bool enabled = true) : video_(video), enabled_(enabled) {}
   void AddRef() const override { ++refs_; }
   RefCountReleaseStatus Release() const override {
     if (--refs_ != 0) return RefCountReleaseStatus::kOtherRefsRemained;
@@ -33,6 +33,15 @@ class Callback : public Interface {
     if (slot_ || retired_) return false;
     slot_ = fw_new(send, video_, epoch, record, aad, len);
     return slot_ != nullptr;
+  }
+  // The publication owner may revoke capture while retaining the signed
+  // generation. Serialize with transform and stop, including callbacks
+  // already queued on the WebRTC worker. Never revive a retired record.
+  bool setEnabled(bool enabled) {
+    std::lock_guard lock(mutex_);
+    if (!slot_ || retired_) return false;
+    enabled_ = enabled;
+    return true;
   }
   void stop() {
     std::lock_guard lock(mutex_);
@@ -47,7 +56,7 @@ class Callback : public Interface {
     if (type != (video_ ? MediaType::VIDEO : MediaType::AUDIO) ||
         in.empty() || in.size() > 8 * 1024 * 1024 || out.size() < in.size() + extra) return 0;
     std::lock_guard lock(mutex_);
-    if (!slot_) return 0;
+    if (!slot_ || !enabled_) return 0;
     // WebRTC can use overlapping views when decrypting.
     memmove(out.data(), in.data(), in.size());
     if (extra) memset(out.data() + in.size(), 0, extra);
@@ -58,6 +67,7 @@ class Callback : public Interface {
  private:
   mutable std::atomic<int> refs_{1};
   const bool video_;
+  bool enabled_;
   std::mutex mutex_;
   bool retired_ = false;
   Slot* slot_ = nullptr;
@@ -91,6 +101,15 @@ class Receiver final : public Callback<FrameDecryptorInterface> {
 extern "C" JNIEXPORT jlong JNICALL JNI(create)(JNIEnv*, jobject, jboolean send, jboolean video) {
   if (send) return reinterpret_cast<jlong>(new Sender(video));
   return reinterpret_cast<jlong>(new Receiver(video));
+}
+
+// Forwarded senders are dormant even after key installation. A negotiated
+// slot is not permission to encrypt output from a shared native recorder.
+extern "C" JNIEXPORT jlong JNICALL JNI(createDormantSender)(JNIEnv*, jobject, jboolean video) {
+  return reinterpret_cast<jlong>(new Sender(video, false));
+}
+extern "C" JNIEXPORT jboolean JNICALL JNI(allowPublication)(JNIEnv*, jobject, jlong ptr, jboolean enabled) {
+  return ptr && reinterpret_cast<Sender*>(ptr)->setEnabled(enabled);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL JNI(initialise)(JNIEnv* env, jobject, jlong ptr, jboolean send,

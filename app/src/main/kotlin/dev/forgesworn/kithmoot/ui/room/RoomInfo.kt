@@ -270,6 +270,17 @@ internal fun memberName(state: RoomState, tile: ParticipantTile): String {
     return name?.let { keyedName(it, tile.participant, sameNamed(state.tiles, state.profiles)) } ?: NAMELESS
 }
 
+/** The people whom the room's owner can remove, by the names that the room
+ * shows. A key takes the place of a name that nobody has given, and tells two
+ * of the same name apart, whether they are here now or not. */
+internal fun removable(state: RoomState, members: List<Pair<String, String>>): List<Pair<String, String>> {
+    val tiles = state.tiles.associateBy { it.participant }
+    val names = members.mapNotNull { (person, _) -> ownName(tiles[person], state.profiles, person)?.let { person to it } }.toMap()
+    val alike = sameNamed(state.tiles, state.profiles) +
+        names.entries.groupBy({ it.value.trim().lowercase() }, { it.key }).values.filter { it.size > 1 }.flatten()
+    return members.map { (person, otherwise) -> person to (names[person]?.let { keyedName(it, person, alike) } ?: otherwise) }
+}
+
 /**
  * Room info. [page] is where it is open to; back goes to the first page,
  * then closes. The slots are the room screen's existing controls for each

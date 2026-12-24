@@ -4,7 +4,9 @@ package dev.forgesworn.kithmoot.media
 data class CallConnection(val state: String, val route: String, val traffic: String, val video: String)
 data class NamedCallConnection(val name: String, val device: String, val connection: CallConnection)
 data class CallConnectionsSnapshot(val room: List<String> = emptyList(), val people: List<NamedCallConnection> = emptyList())
-internal data class CallRouteStat(val id: String, val type: String, val members: Map<String, Any?>)
+internal data class CallRouteStat(
+    val id: String, val type: String, val members: Map<String, Any?>, val timestampMs: Long? = null,
+)
 
 internal fun observedCallConnection(state: String, stats: List<CallRouteStat>): CallConnection {
     val transports = stats.filter { it.type == "transport" && it.members["selectedCandidatePairId"] is String }

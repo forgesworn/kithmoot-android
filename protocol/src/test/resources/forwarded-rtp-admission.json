@@ -1,0 +1,85 @@
+{
+  "event": {
+    "kind": 27542,
+    "created_at": 1900000000,
+    "tags": [
+      [
+        "d",
+        "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+      ],
+      [
+        "expiration",
+        "1900000900"
+      ]
+    ],
+    "content": "{\"v\":1,\"profile\":\"kithmoot/v1/node-room\",\"room\":\"a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3\",\"node\":\"https://forwarded.example\",\"service\":\"4d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766\",\"calls\":\"relay-only\",\"files\":\"off\",\"ends\":1900000900}",
+    "pubkey": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+    "id": "8dd89d8c01983f80bdb3785780d2eb063e8250c33ff7378999d197033c0c0ca3",
+    "sig": "c13b897b10653beac40e74ac60ee34262caf264bf184c416f341d282ae812b2168403e19d88e8890695d25f3efb8757bc6ee4431439d734dcf210d9784709ef3"
+  },
+  "plan": {
+    "room": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+    "call": "04040404040404040404040404040404",
+    "epoch": 7,
+    "serial": 8,
+    "nonce": "05050505050505050505050505050505",
+    "operator": "531fe6068134503d2723133227c867ac8fa6c83c537e9a44c3c5bdbdcb1fe337",
+    "members": [
+      {
+        "device": "2f1b310f4c065331bc0d79ba4661bb9822d67d7c4a1b0a1892e1fd0cd23aa68d",
+        "participant": "57eb3638f51f4dc5c8d5a7324b47df99e816cfcc5b5eb1245bc8c98029f9e674",
+        "sid": "21212121",
+        "join": "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b",
+        "profile": "signed-rtp-v1",
+        "tracks": {
+          "mic": "35353535353535353535353535353535",
+          "camera": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f"
+        }
+      },
+      {
+        "device": "552c630b64b54bf50210c9e253d38bd4949c72e22873500f6285c2bede312a84",
+        "participant": "d793631af7aa0e709439dd47fc001acd0b0727670b6670ea528ac83cb0127f4a",
+        "sid": "1f1f1f1f",
+        "join": "29292929292929292929292929292929",
+        "profile": "signed-rtp-v1",
+        "tracks": {
+          "mic": "33333333333333333333333333333333",
+          "camera": "3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
+          "screen": "47474747474747474747474747474747",
+          "screen-audio": "51515151515151515151515151515151"
+        }
+      },
+      {
+        "device": "0f0fb9a244ad31a369ee02b7abfbbb0bfa3812b9a39ed93346d03d67d412d177",
+        "participant": "a8397a935f0dfceba6ba9618f6451ef4d80637abf4e6af2669fbc9de6a8fd2ac",
+        "sid": "20202020",
+        "join": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+        "profile": "signed-rtp-v1",
+        "tracks": {
+          "mic": "34343434343434343434343434343434",
+          "camera": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e",
+          "screen": "48484848484848484848484848484848",
+          "screen-audio": "52525252525252525252525252525252"
+        }
+      }
+    ]
+  },
+  "permit": {
+    "issued": 1900000000,
+    "expires": 1900000120,
+    "signature": "cfeb2f3c1493a342fd8dc3c2c362f44ebec321368b4f1fa06b755b12bffef42ccf267b785746d9590bf726bcbd2d2dd417ca1b3aef2277a1f6929b2f927b061e"
+  },
+  "renewal": {
+    "issued": 1900000060,
+    "expires": 1900000260,
+    "signature": "2d978b8412ff63816c292b4e862e707a6597be21f372115d7f9321c6dff03780efeb8597c78cbfa1a828a457afe87ad66623c4d6ad8a120f7a43f55e95109eb1"
+  },
+  "digest": "9254f816dc8611094ca0f3cfa92408cdeb570e0e8bd24841f9575b09b94e4709",
+  "generation": "9254f816dc8611094ca0f3cfa92408cd",
+  "exchange": {
+    "label": "d53a9db820d87d0566f1db1f7ca48c60d37b4f58b2a4fa1f81efb485d0b77af8",
+    "offer": "v=0\r\na=setup:actpass\r\n",
+    "answer": "v=0\r\na=setup:active\r\n",
+    "proof": "e25033967a1dfd54431ecd4f46736303a3b33693b4057e76a221f80e1fc0e5c8bd5a9ad8110c299818ae6f4ee95586c1c9c893989a4364f754fb5c262282de5c"
+  }
+}

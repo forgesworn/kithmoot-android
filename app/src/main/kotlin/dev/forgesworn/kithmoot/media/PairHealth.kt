@@ -1,5 +1,6 @@
 package dev.forgesworn.kithmoot.media
 
+import dev.forgesworn.kithmoot.session.Roles
 import kotlin.math.min
 import kotlin.random.Random
 
@@ -282,6 +283,8 @@ class PairHealth(
         live: Set<String>,
         progress: List<RtpProgress>,
         openingNodeConnection: Boolean = false,
+        receivingCamera: Boolean = true,
+        sendingCamera: Boolean = true,
     ): List<HealthAction> {
         val primed = primedAt ?: now.also { primedAt = it }
         for (entry in progress) {
@@ -293,6 +296,15 @@ class PairHealth(
                 known.movedAt = now
             }
         }
+
+        // Keep the camera's grace period fresh while paged away. Do not
+        // interpret a deliberately idle encoder as missing RTCP feedback.
+        val cameraMid = slots.entries.firstOrNull { it.value == Roles.CAMERA }?.key
+        if (cameraMid != null && !receivingCamera) {
+            val key = cameraMid to RtpFlow.INBOUND
+            counters.getOrPut(key) { Counter(0, now) }.movedAt = now
+        }
+        if (cameraMid != null && !sendingCamera) counters[cameraMid to RtpFlow.REMOTE_INBOUND]?.movedAt = now
 
         val retryAt = restUntil
         if (retryAt != null) {
@@ -306,7 +318,7 @@ class PairHealth(
         // silence, not evidence.
         if (now - primed < timing.graceMs) return emptyList()
 
-        val watched = slots.entries.filter { it.value in live }.map { it.key to it.value }
+        val watched = slots.entries.filter { it.value in live && (it.value != Roles.CAMERA || receivingCamera) }.map { it.key to it.value }
         val dead = watched.filter { (mid, _) -> stalled(mid, RtpFlow.INBOUND, now) >= timing.deadSlotMs }
             .map { it.second }
             .toSet()
@@ -342,7 +354,7 @@ class PairHealth(
             return listOf(HealthAction.ReportDead(fresh))
         }
 
-        return backstop(now)
+        return backstop(now, cameraMid?.takeUnless { sendingCamera })
     }
 
     /** How long a direction of a media section has been silent. */
@@ -358,9 +370,9 @@ class PairHealth(
      * so that the side missing media always acts first. With the generation
      * rule a double rebuild is harmless anyway.
      */
-    private fun backstop(now: Long): List<HealthAction> {
+    private fun backstop(now: Long, pausedMid: String?): List<HealthAction> {
         if (step != LadderStep.HEALTHY) return emptyList()
-        val outbound = counters.keys.filter { it.second == RtpFlow.REMOTE_INBOUND }
+        val outbound = counters.keys.filter { it.second == RtpFlow.REMOTE_INBOUND && it.first != pausedMid }
         // Nothing is inferred from a report that does not carry the numbers:
         // an absent `remote-inbound-rtp` is silence about the far end, not
         // evidence against it.

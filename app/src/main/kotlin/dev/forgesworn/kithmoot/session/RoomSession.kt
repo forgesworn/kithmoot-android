@@ -48,6 +48,7 @@ import dev.forgesworn.kithmoot.protocol.MemberEpochGrant
 import dev.forgesworn.kithmoot.protocol.decodeMemberEpochGrant
 import dev.forgesworn.kithmoot.protocol.encodeMemberEpochRequest
 import dev.forgesworn.kithmoot.protocol.KIND_SIGNAL_WRAP
+import dev.forgesworn.kithmoot.protocol.SIGNAL_MAX_AGE_SECONDS
 import dev.forgesworn.kithmoot.protocol.NostrEvent
 import dev.forgesworn.kithmoot.protocol.DecodeDeliveryReceiptOptions
 import dev.forgesworn.kithmoot.protocol.DeliveryReceiptStream
@@ -70,6 +71,8 @@ import dev.forgesworn.kithmoot.protocol.KindredTier
 import dev.forgesworn.kithmoot.protocol.CredentialCheck
 import dev.forgesworn.kithmoot.protocol.verifyDeviceCredential
 import dev.forgesworn.kithmoot.protocol.RosterEntry
+import dev.forgesworn.kithmoot.protocol.RtpPresence
+import dev.forgesworn.kithmoot.protocol.SignedRtpCall
 import dev.forgesworn.kithmoot.protocol.RecordingNotice
 import dev.forgesworn.kithmoot.protocol.RecordingView
 import dev.forgesworn.kithmoot.protocol.recordingView
@@ -255,6 +258,8 @@ data class SessionTiming(
     val callHeardSeconds: Long = CALL_HEARD_SECONDS,
     /** How many chat lines are kept in memory. */
     val chatHistory: Int = 500,
+    /** Advance just the first restatement by up to half an interval. */
+    val heartbeatAdvanceMs: Long = 0,
 )
 
 /** Which singular roles this device holds, and who holds them if not us. */
@@ -482,7 +487,7 @@ class RoomSession(
     private val blockedParticipant: (String) -> Boolean = { false },
     /** Signed node profile; requires its sole scoped transport as one unit. */
     val nodeRoom: NodeRoomRecord? = null,
-    val requireFleetwing: Boolean = false,
+    requireFleetwing: Boolean = false,
     /** A separate, authority-signed store may serve a node room. */
     private val allowNodeAttachment: (ChatAttachment) -> Boolean = { false },
     private val mlsChatHeld: () -> Boolean = { false },
@@ -749,8 +754,45 @@ class RoomSession(
     private var freshProofExpiresAt: Long? = null
     @Volatile private var transportBlocked = false
 
+    private val signedMediaChosen = requireFleetwing
+    /** The room's node forwards its calls. Once known it stays so: this
+     * device never connects to anybody here directly again. */
+    @Volatile internal var forwardsCalls: Boolean = false
+        private set
+    /** Every device on the call has to sign and encrypt its media, by this
+     * person's own choice or because a node forwards it. */
+    val requireFleetwing: Boolean get() = signedMediaChosen || forwardsCalls
+
+    internal fun forwardCalls() {
+        val changed = lock.withStateLock {
+            check(nodeRoom != null && nodeRoom.existing == null)
+            if (forwardsCalls) return@withStateLock false
+            forwardsCalls = true
+            tracks = emptyList()
+            claimsWithheld = true
+            refreshRecordingCaptureStateLocked()
+            true
+        }
+        if (changed) { recompute(); announceIfPublishing() }
+    }
+
+    /** Sealed call messages for this device, just as they came. Only the
+     * forwarded call reads them, and it checks each one for itself. The buffer
+     * holds the keys of a full call arriving at once, several times over. */
+    private val _callWraps = MutableSharedFlow<NostrEvent>(replay = 0, extraBufferCapacity = 256)
+    internal val callWraps: SharedFlow<NostrEvent> = _callWraps.asSharedFlow()
+
     private var tracks: List<TrackRef> = emptyList()
+    private var rtpTrackOwner: SignedRtpCall.Active? = null
+    private var retiredRtpReferences = emptyMap<String, Set<String>>()
+
+    internal fun retiredRtpReferences(): Map<String, Set<String>> = lock.withStateLock { retiredRtpReferences }
     private var claims: Map<String, Long> = emptyMap()
+    /** Kept, and not shown, while this device has no place in a forwarded
+     * call. Another of the same person's devices that has one keeps the
+     * microphone and the sound until then. */
+    private var claimsWithheld = false
+    private fun shownClaimsLocked() = if (claimsWithheld) emptyMap() else claims
 
     /**
      * The call this device says it is on, restated on every announcement
@@ -775,7 +817,7 @@ class RoomSession(
         // Local track/claim changes take effect before their asynchronous
         // announcement or UI collectors can run.
         recordingRosterAuthority.update(roster.values.map {
-            if (it.device == identity.devicePubkey) it.copy(tracks = tracks, claims = claims, call = call) else it
+            if (it.device == identity.devicePubkey) it.copy(tracks = tracks, claims = shownClaimsLocked(), call = call) else it
         })
         recordingCaptureState = RecordingCaptureState(call?.id, roster.values.mapNotNull {
             if (!it.left && it.recordingProfile !in listOf(3, 4)) it.call?.id else null
@@ -1269,8 +1311,12 @@ class RoomSession(
             lock.withStateLock { publicationAllowed = true }
         }
         jobs += scope.launch {
+            val interval = timing.heartbeatIntervalMs
+            val advance = timing.heartbeatAdvanceMs.takeIf { it in 1L..(interval / 2) } ?: 0L
+            var next = interval - advance
             while (true) {
-                delay(timing.heartbeatIntervalMs)
+                delay(next)
+                next = interval
                 // The delay runs on uptime, which stands still in deep sleep;
                 // the credential's expiry does not, so the first tick after a
                 // wake is where an overdue renewal is noticed.
@@ -1418,6 +1464,8 @@ class RoomSession(
             publicationAllowed = false
             clearOutgoingLiveRecordingLocked()
             tracks = emptyList()
+            rtpTrackOwner = null
+            retiredRtpReferences = emptyMap()
             claims = emptyMap()
             // A farewell is never on a call. Leaving the room is leaving
             // everything in it. The last device off a call rings it closed,
@@ -1629,7 +1677,7 @@ class RoomSession(
                 credential = identity.credential,
                 proof = proof,
                 tracks = tracks,
-                claims = claims,
+                claims = shownClaimsLocked(),
                 updatedAt = now(),
                 reply = reply,
                 left = left,
@@ -1829,7 +1877,15 @@ class RoomSession(
         val bells = lock.withStateLock {
             val previous = call
             val next = membership?.let { CallMembership(it.id.lowercase(), it.since) }
-            if (next?.id != previous?.id) callJoin = next?.let { Entropy.bytes(16).toHex() }
+            if (next?.id != previous?.id) {
+                callJoin = next?.let { Entropy.bytes(16).toHex() }
+                retiredRtpReferences = emptyMap()
+                if (rtpTrackOwner != null || forwardsCalls) {
+                    tracks = emptyList()
+                    rtpTrackOwner = null
+                    claimsWithheld = forwardsCalls
+                }
+            }
             call = next
             if (next?.id != previous?.id) {
                 _ringDeclines.value = emptyMap()
@@ -1841,6 +1897,145 @@ class RoomSession(
         recompute()
         announce(reply = true)
         for ((state, on) in bells) ringBell(state, on)
+    }
+
+    /** Explicit trial entry only. The session owns the node and current
+     * admission view. A signed call plan cannot manufacture either one. */
+    internal fun signedRtpCall(): SignedRtpCall =
+        SignedRtpCall(checkNotNull(nodeRoom), identity.devicePubkey, ::signedRtpPresence)
+
+    /** The keeper's signed removal must already have reached this room.
+     * Bind to its own device and live permission view throughout recovery. */
+    internal fun resumeSignedRtp(owner: SignedRtpCall.Active, consent: () -> Set<String>) =
+        owner.afterRemoval({ removedParticipants() }) {
+            check(owner.nodeId == nodeRoom?.event?.id)
+            val roles = consent().toSet()
+            check(Roles.MIC !in roles || localRoles.value.holdsMic)
+            roles
+        }
+
+    /** Use the exact signed room socket throughout a grant batch. The
+     * dispatch guard runs under the relay lock, so it must never wait
+     * for the session lock or call into native media. */
+    internal suspend fun publishSignedRtpGrants(owner: SignedRtpCall.Active,
+        available: () -> Boolean, seal: () -> Map<String, NostrEvent>): Map<String, String> {
+        val generation = transport.publicationGeneration()
+        val local = identity.devicePubkey
+        val expected = checkNotNull(signedRtpPresence())
+        check(transport is NodeRoomTransport && owner.nodeId == nodeRoom?.event?.id && trafficAllowed())
+        check(owner.admits(local, expected) && available())
+        // Never anybody who has come since the keeper approved this.
+        val recipients = owner.tracks.keys - local
+        val issued = seal()
+        fun current(): Boolean {
+            if (!available() || !publicationAllowed || keeperStartupHeld ||
+                now() >= _credentialExpiry.value || !lock.tryLock()) return false
+            return try { owner.shownBy(signedRtpPresence()) } finally { lock.unlock() }
+        }
+        return publishRtpGrantBatch(recipients, issued, ::current) { event, permit ->
+            check(transport.publicationGeneration() == generation)
+            val limit = checkNotNull(event.tagValue("expiration")?.toLongOrNull())
+            transport.publishConfirmedGuarded(event, generation, { now() < limit && permit() }, 4000)
+        }.also {
+            check(transport.publicationGeneration() == generation && trafficAllowed() && owner.admits(local, expected))
+        }
+    }
+
+    /** Only an exclusive, currently admitted sender can own these adverts.
+     * Check the roster again under the lock without calling media code there.
+     * A retired owner must never clear the next call's tracks. */
+    internal fun setSignedRtpTracks(owner: SignedRtpCall.Active, next: List<TrackRef>) {
+        val expected = checkNotNull(signedRtpPresence())
+        check(owner.nodeId == nodeRoom?.event?.id && owner.admits(identity.devicePubkey, expected))
+        val approved = owner.tracks.getValue(identity.devicePubkey)
+        check(next.map { it.role }.distinct().size == next.size)
+        check(next.all { it.role in approved && it.trackId !in approved.values })
+        lock.withStateLock {
+            check(owner.shownBy(signedRtpPresence()))
+            check(rtpTrackOwner === owner || (rtpTrackOwner == null && tracks.isEmpty()))
+            rtpTrackOwner = owner
+            tracks = next.toList()
+            refreshRecordingCaptureStateLocked()
+        }
+        announceIfPublishing()
+    }
+
+    /** What a device in a forwarded call shows of itself, for the join it
+     * belongs to. The references are nobody's track or publication. */
+    internal fun showForwarded(join: String, next: List<TrackRef>, holding: Boolean) {
+        val changed = lock.withStateLock {
+            if (!forwardsCalls || !joined || callJoin != join || tracks == next && claimsWithheld == !holding) return@withStateLock false
+            check(next.map { it.role }.distinct().size == next.size)
+            tracks = next.toList()
+            claimsWithheld = !holding
+            refreshRecordingCaptureStateLocked()
+            true
+        }
+        if (changed) announceIfPublishing()
+    }
+
+    /** This device's own join of the call it is on. */
+    internal fun forwardedJoin(): String? = lock.withStateLock { callJoin.takeIf { forwardsCalls && joined && call != null } }
+
+    /** Send one sealed call message on the room's own connection, unless the
+     * room has moved on. The last check runs under the relay's lock, so it
+     * reads only what needs no other. */
+    internal suspend fun publishCallWrap(event: NostrEvent): Boolean {
+        check(forwardsCalls && event.kind == KIND_SIGNAL_WRAP && transport is NodeRoomTransport && trafficAllowed())
+        val generation = transport.publicationGeneration()
+        val epoch = activeEpoch.epoch
+        val limit = minOf(event.tagValue("expiration")?.toLongOrNull() ?: Long.MAX_VALUE, event.createdAt + SIGNAL_MAX_AGE_SECONDS, _credentialExpiry.value)
+        return transport.publishConfirmedGuarded(event, generation, {
+            now() < limit && publicationAllowed && !keeperStartupHeld && rekeyFloor.get() <= epoch && _movedOn.value == null
+        }, 4000)
+    }
+
+    internal fun clearSignedRtpTracks(owner: SignedRtpCall.Active) {
+        val changed = lock.withStateLock {
+            if (rtpTrackOwner !== owner) return@withStateLock false
+            rtpTrackOwner = null
+            tracks = emptyList()
+            refreshRecordingCaptureStateLocked()
+            true
+        }
+        if (changed) announceIfPublishing()
+    }
+
+    /** Share one authenticated view between keeper requests and ongoing
+     * membership checks. No caller supplies a session or join identifier. */
+    internal fun signedRtpPresence(): RtpPresence? = lock.withStateLock { call?.takeIf { callJoin != null }?.let { rtpRosterLocked(it.id) } }
+
+    /** Everybody on [id] who could take part in it, for a device that keeps
+     * the call and may not be on it itself. */
+    internal fun forwardedRoster(id: String): RtpPresence? = lock.withStateLock { if (forwardsCalls) rtpRosterLocked(id) else null }
+
+    /** The call that this device is on, or could join. */
+    internal fun forwardedCall(): String? = lock.withStateLock { call?.id } ?: calls().firstOrNull()?.id
+
+    private fun rtpRosterLocked(id: String): RtpPresence? {
+        if (nodeRoom == null) return null
+        if (!joined || !requireFleetwing || !CALL_PROFILE_2_ENABLED || heldForMove ||
+            !recordingAdmissionCurrent() || _epochState.value !is RoomEpochState.Active ||
+            // An authenticated successor may still be awaiting storage or
+            // missing a local committer. Neither case permits the old call.
+            rekeyFloor.get() > activeEpoch.epoch || _movedOn.value != null ||
+            identity.participant in removedParticipants) return null
+        val devices = mutableMapOf<String, RtpPresence.Join>()
+        callJoin?.takeIf { call?.id == id }?.let { devices[identity.devicePubkey] = RtpPresence.Join(identity.participant, rosterSessionId, it) }
+        for (entry in roster.values) {
+            if (entry.device == identity.devicePubkey || entry.left || entry.call?.id != id) continue
+            // Leave out whoever cannot be in an approved audience. If the
+            // keeper has approved one of them, that audience ends. One person
+            // on an older version must not end it for the rest.
+            val sid = entry.sid ?: continue
+            val join = entry.callJoin ?: continue
+            if (entry.agent || entry.fleetwing != 1 || entry.callProfile != CALL_PROFILE_2 ||
+                !heardRecentlyLocked(entry) || entry.participant in removedParticipants ||
+                credentialExpiresAt(entry.credential) <= now() || blockedParticipant(entry.participant)) continue
+            if (devices.containsKey(entry.device)) return null
+            devices[entry.device] = RtpPresence.Join(entry.participant, sid, join)
+        }
+        return RtpPresence(room.roomId, activeEpoch.epoch.toLong(), id, devices)
     }
 
     internal fun broadcastGuest(meeting: StateFlow<MeetingSnapshot>, visible: () -> Boolean): RoomBroadcastGuest? {
@@ -2033,7 +2228,11 @@ class RoomSession(
      * announcement (`applyEpoch`) and every heartbeat after it carry it.
      */
     fun setTracks(tracks: List<TrackRef>) {
-        lock.withStateLock { this.tracks = tracks; refreshRecordingCaptureStateLocked() }
+        lock.withStateLock {
+            check(rtpTrackOwner == null)
+            this.tracks = tracks
+            refreshRecordingCaptureStateLocked()
+        }
         announceIfPublishing()
     }
 
@@ -2901,6 +3100,7 @@ class RoomSession(
 
     internal fun onSignalEvent(event: NostrEvent) {
         val at = now()
+        if (forwardsCalls) _callWraps.tryEmit(event)
 
         // Deduplication first, because it is the cheapest check and the most
         // common case it catches - the same wrap arriving from every relay we
@@ -3885,6 +4085,16 @@ class RoomSession(
             val between = crossed.filter { it.epoch > from.epoch && it.epoch < next.epoch }.distinctBy { it.epoch }
             for (left in listOf(from) + between.map(::deriveEpoch)) keepPastLocked(listOf(left), leftAt[left.epoch] ?: notice.at)
             notice.removed.forEach { removedParticipants += it.lowercase() }
+            // Joins continue, and the old roster can still advertise live
+            // microphones and presentations. A signed replacement uses new
+            // private publications and new room references. Keep this local
+            // to the forwarded adapter and never modify ordinary presence.
+            val continuing = call?.id
+            if (nodeRoom != null && continuing != null && notice.removed.isNotEmpty()) {
+                retiredRtpReferences = roster.values.asSequence().filter {
+                    !it.left && it.call?.id == continuing && it.participant !in removedParticipants
+                }.associate { entry -> entry.device to entry.tracks.map { it.trackId }.toSet() }
+            }
             activeEpoch = next
             notice.removed.forEach { removed ->
                 roster.entries.removeAll { it.value.participant.equals(removed, ignoreCase = true) }

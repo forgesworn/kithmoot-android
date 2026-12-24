@@ -24,6 +24,32 @@ import kotlin.test.assertTrue
 class AnnounceAndRespondTest {
 
     @Test
+    fun `only the first restatement may move earlier and leaving cancels later ones`() = runTest {
+        val room = Fixtures.room()
+        for ((advance, first) in listOf(0L to 20_000L, 8_000L to 12_000L, 10_000L to 10_000L,
+            10_001L to 20_000L, -1L to 20_000L)) {
+            val relay = FakeRelay()
+            val alice = session(room, Fixtures.primary(room, 1, 2), relay, SessionTiming(heartbeatAdvanceMs = advance))
+            alice.join()
+            runCurrent()
+            assertEquals(1, relay.countOfKind(KIND_ROSTER))
+            advanceTimeBy(first)
+            assertEquals(1, relay.countOfKind(KIND_ROSTER))
+            runCurrent()
+            assertEquals(2, relay.countOfKind(KIND_ROSTER))
+            advanceTimeBy(20_000)
+            assertEquals(2, relay.countOfKind(KIND_ROSTER))
+            runCurrent()
+            assertEquals(3, relay.countOfKind(KIND_ROSTER))
+            alice.leave()
+            runCurrent()
+            val afterLeave = relay.countOfKind(KIND_ROSTER)
+            advanceTimeBy(40_001)
+            assertEquals(afterLeave, relay.countOfKind(KIND_ROSTER))
+        }
+    }
+
+    @Test
     fun `the second person into the room sees the first`() = runTest {
         val room = Fixtures.room()
         val relay = FakeRelay()

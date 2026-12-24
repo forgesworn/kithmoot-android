@@ -140,13 +140,18 @@ class WebRtcEngine(
     val relayOnly: Boolean = false,
     private val nodeLease: NodeCallLease? = null,
     nodeRouteWatched: Boolean = false,
+    /** The room's node forwards its calls. This engine then never connects to
+     * another person's device, whatever the roster says. */
+    forwarding: ForwardingNode? = null,
 ) {
 
     init {
         if (session.requireFleetwing) {
             try { FleetwingNative } catch (_: LinkageError) { error("Fleetwing is unavailable on this device") }
         }
-        session.nodeRoom?.let { record -> requireNotNull(nodeLease) { "Node calls require a managed login" }.assertConfiguration(record, session.identity.devicePubkey, iceServers, relayOnly) }
+        require((forwarding != null) == session.forwardsCalls) { "This room's calls go through its node" }
+        if (forwarding != null) require(relayOnly && nodeLease == null && iceServers.isEmpty())
+        else session.nodeRoom?.let { record -> requireNotNull(nodeLease) { "Node calls require a managed login" }.assertConfiguration(record, session.identity.devicePubkey, iceServers, relayOnly) }
         require(nodeLease == null || session.nodeRoom != null)
     }
     private fun assertNodeConfiguration(servers: List<PeerConnection.IceServer>) {
@@ -175,6 +180,7 @@ class WebRtcEngine(
 
     /** Stats are sampled only when the person opens Connection details. */
     suspend fun callConnections(): Map<String, CallConnection> = kotlinx.coroutines.withContext(MediaDispatcher) {
+        forwarded?.let { return@withContext it.details() }
         val result = linkedMapOf<String, CallConnection>()
         for ((device, link) in links.snapshot()) {
             val details = kotlinx.coroutines.withTimeoutOrNull(1500) { link.connectionDetails() }
@@ -188,9 +194,11 @@ class WebRtcEngine(
     // a native callback or the inbound signalling collector is stuck.
     internal fun callDiagnostics(): List<CallPeerSnapshot> =
         links.snapshot().map { (_, link) -> link.diagnosticSnapshot() }
+    internal fun forwardedFacts(): ForwardedCallFacts? = forwarded?.facts
 
     internal fun incomingAudioWindows(): Map<String, IncomingAudioWindow> {
         val now = android.os.SystemClock.elapsedRealtime()
+        forwarded?.let { return if (callActive) it.incomingAudio(now) else emptyMap() }
         return synchronized(lock) {
             if (!callActive) emptyMap()
             else links.snapshot().mapNotNull { (device, link) ->
@@ -277,6 +285,7 @@ class WebRtcEngine(
     private var recordingLocalAllowed = false
     private val audioDevice: JavaAudioDeviceModule
     val localMedia: LocalMedia
+    private val forwarded: ForwardedCallHost?
     val audioRouting = CallAudioRouting(context)
 
     /**
@@ -422,7 +431,7 @@ class WebRtcEngine(
             .setOptions(PeerConnectionFactory.Options().apply {
                 // The managed call owns handover and reopens signalling
                 // before replacing relay connections on the new route.
-                disableNetworkMonitor = useNodeRouteWatcher(nodeLease != null, relayOnly, nodeRouteWatched)
+                disableNetworkMonitor = useNodeRouteWatcher(nodeLease != null || forwarding != null, relayOnly, nodeRouteWatched)
             })
             .setAudioDeviceModule(audioDevice)
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
@@ -437,6 +446,9 @@ class WebRtcEngine(
             throw failure
         } else null
         localMedia = LocalMedia(context.applicationContext, factory, eglBase, playbackAudio)
+        forwarded = forwarding?.let { node ->
+            ForwardedCallHost(session, node, factory, localMedia, engineScope, { callActive }, ::ownMicrophone, _remoteTracks, _connections)
+        }
     }
 
     private val callActivity = MutableStateFlow(true)
@@ -451,6 +463,18 @@ class WebRtcEngine(
     }
 
     internal fun showCameraAnyway() { priority = null }
+
+    @Volatile private var offPageCameras: Set<String> = emptySet()
+
+    internal fun setOffPageCameras(devices: Set<String>) {
+        if (offPageCameras == devices) return
+        offPageCameras = devices.toSet()
+        forwarded?.let { return it.hide(offPageCameras) }
+        // A slow negotiation must not hold up the other tiles on this page.
+        for (peer in links.values()) {
+            engineScope.launch(MediaDispatcher) { peer.updateCameraView() }
+        }
+    }
 
     private fun endSpeechProtection() {
         priority = if (speechEnabled) SpeechPriority() else null
@@ -488,7 +512,9 @@ class WebRtcEngine(
 
     fun setCallActive(active: Boolean, soundOff: Boolean = false) {
         synchronized(lock) { setOutput(active, soundOff) }
-        if (active) engineScope.launch(MediaDispatcher) { reconcileRoster() } else stop()
+        if (!active) stop()
+        else if (forwarded != null) forwarded.follows()
+        else engineScope.launch(MediaDispatcher) { reconcileRoster() }
     }
 
     internal fun listenHere() = synchronized(lock) {
@@ -650,7 +676,38 @@ class WebRtcEngine(
         // A working connection keeps its device in the roster through a
         // relay's silence. A plain state read: the session calls this under
         // its own lock.
-        session.mediaConnected = { device -> _connections.value[device] == "connected" }
+        session.mediaConnected = { device -> forwarded?.hears(device) ?: (_connections.value[device] == "connected") }
+        if (forwarded != null) {
+            engineScope.launch { forwarded.notice.collect { _fleetwingNotice.value = it } }
+            forwarded.start()
+        } else startLinks()
+        engineScope.launch(MediaDispatcher) { localMedia.tracks.collect { onLocalTracksChanged(it) } }
+        engineScope.launch(MediaDispatcher) { pollSpeaking() }
+        engineScope.launch(MediaDispatcher) { pollAudioActivity() }
+        // Profile 1 also needs transport recovery after a VPN/network change.
+        // Profile 2 additionally samples media progress: whether packets move is
+        // the only honest evidence that a direction is alive: a connection can
+        // be `connected`, the signalling quiet, every object healthy, and one
+        // direction carrying nothing at all.
+        engineScope.launch(MediaDispatcher) {
+            while (isActive) {
+                callActivity.awaitCallSample(HEALTH_SAMPLE_MS)
+                // UI work must not interrupt transport recovery. A solo
+                // recorder still needs retries while its meter is parked.
+                runCatching {
+                    if (localMedia.appVisibility.value) localMedia.refreshCameraFormat()
+                    else updateMicrophoneCapture(localMedia.tracks.value)
+                }
+                if (forwarded != null) continue
+                val sampling = synchronized(lock) { if (callActive) links.values() else emptyList() }
+                for (link in sampling) runCatching { link.sampleHealth() }
+                updateFleetwingNotice()
+            }
+        }
+    }
+
+    /** One connection to each other device, for rooms without a forwarder. */
+    private fun startLinks() {
         // The set of devices to connect to is derived from the roster, so a
         // device that joins, leaves or lapses is reconciled here rather than
         // being handled as an event.
@@ -676,34 +733,12 @@ class WebRtcEngine(
                 }
             }
         }
-        engineScope.launch(MediaDispatcher) { localMedia.tracks.collect { onLocalTracksChanged(it) } }
         engineScope.launch(MediaDispatcher) {
             while (isActive) {
                 callActivity.awaitCallSample(10_000)
                 // Each link guards its native lifetime. Do not take the
                 // engine lock into the frame or stats callbacks.
                 links.values().forEach { it.reportMediaProgress() }
-            }
-        }
-        engineScope.launch(MediaDispatcher) { pollSpeaking() }
-        engineScope.launch(MediaDispatcher) { pollAudioActivity() }
-        // Profile 1 also needs transport recovery after a VPN/network change.
-        // Profile 2 additionally samples media progress: whether packets move is
-        // the only honest evidence that a direction is alive: a connection can
-        // be `connected`, the signalling quiet, every object healthy, and one
-        // direction carrying nothing at all.
-        engineScope.launch(MediaDispatcher) {
-            while (isActive) {
-                callActivity.awaitCallSample(HEALTH_SAMPLE_MS)
-                // UI work must not interrupt transport recovery. A solo
-                // recorder still needs retries while its meter is parked.
-                runCatching {
-                    if (localMedia.appVisibility.value) localMedia.refreshCameraFormat()
-                    else updateMicrophoneCapture(localMedia.tracks.value)
-                }
-                val sampling = synchronized(lock) { if (callActive) links.values() else emptyList() }
-                for (link in sampling) runCatching { link.sampleHealth() }
-                updateFleetwingNotice()
             }
         }
     }
@@ -744,6 +779,14 @@ class WebRtcEngine(
             // with shared screens' sound: what the loudspeaker sends back into
             // the microphone.
             var farEnd = 0.0
+            forwarded?.speech()?.let { reading ->
+                processed = reading.local
+                farEnd = reading.playing ?: 0.0
+                for ((device, level) in reading.people) {
+                    val gain = runCatching { speakingGain(device) }.getOrDefault(1.0)
+                    remote.update(device, if (gain > 0.01) level / gain else 0.0, now)
+                }
+            }
             for (link in sampling) {
                 val reading = withTimeoutOrNull(SPEAKING_SAMPLE_MS) { link.speechLevel(collect) } ?: continue
                 if (reading.stats != null && current != null && tracks != null) {
@@ -775,10 +818,13 @@ class WebRtcEngine(
                 nextSample = now + HEALTH_SAMPLE_MS
             }
             processed?.let { selfSpeech.updateProcessed(it, now, farEnd) }
-            remote.retain(sampling.map { it.device }.toSet())
+            remote.retain(if (forwarded != null) _connections.value.keys else sampling.map { it.device }.toSet())
             _speakingDevices.value = remote.active()
         }
     }
+
+    /** Used only by the poll below. */
+    private val forwardedMeters = mutableMapOf<String, TrackAudioActivity>()
 
     private suspend fun pollAudioActivity() {
         fun resetMeters() {
@@ -812,6 +858,11 @@ class WebRtcEngine(
                 val tracks = visible.filter { it.device == peer.device }.map { it.track as AudioTrack }
                 val micTracks = microphones.filter { it.device == peer.device }.map { it.track as AudioTrack }
                 peer.device to peer.activityLevel(tracks, micTracks)
+            } + if (forwarded == null) emptyList() else {
+                val byDevice = visible.groupBy({ it.device }, { it.track as AudioTrack })
+                forwardedMeters.keys.filter { it !in byDevice }.forEach { forwardedMeters.remove(it)?.setTracks(emptyList()) }
+                byDevice.map { (device, tracks) -> device to forwardedMeters.getOrPut(device) { TrackAudioActivity(::metersVisible) }
+                    .also { it.setTracks(tracks) }.drain(tracks, microphones.filter { it.device == device }.map { it.track as AudioTrack }) }
             }
             fun loudest(select: (PeerAudioActivity) -> AudioReading?) = readings.mapNotNull { (device, reading) ->
                 select(reading)?.let { device to it }
@@ -834,6 +885,7 @@ class WebRtcEngine(
 
     /** Tears down every connection and every capturer. */
     fun stop() {
+        offPageCameras = emptySet()
         synchronized(lock) { callActivity.value = false }
         endSpeechProtection()
         updateMicrophoneCapture(emptyList())
@@ -858,6 +910,7 @@ class WebRtcEngine(
         updateMicrophoneCapture(emptyList())
         discardProgrammeCapture()
         discardAudioRecording()
+        forwarded?.close()
         closeLinks()
         localMedia.releaseAll()
         audioRouting.close()
@@ -867,6 +920,7 @@ class WebRtcEngine(
     }
 
     private fun closeLinks() {
+        forwarded?.stop()
         _fleetwingNotice.value = null
         val closing = synchronized(lock) { links.clear() }
         retiring.clear()
@@ -1059,6 +1113,7 @@ class WebRtcEngine(
             if (relayOnly) iceTransportsType = PeerConnection.IceTransportsType.RELAY
         }
 
+    /** Never in a room whose node forwards its calls. */
     private fun openLink(
         device: String,
         gen: Long = 0,
@@ -1070,7 +1125,7 @@ class WebRtcEngine(
         binding: String? = bindings().getValue(device),
         health: PairHealth = PairHealth(),
     ): ManagedLink {
-        check(!session.requireFleetwing || binding != null && profileTwo)
+        check(!session.forwardsCalls && (!session.requireFleetwing || binding != null && profileTwo))
         val servers = nodeLease?.servers() ?: iceServers
         val configuration = rtcConfiguration(servers)
 
@@ -1129,6 +1184,7 @@ class WebRtcEngine(
         rx = body.rx,
         fleetwing = body.fleetwing,
         fleetwingGrant = body.fleetwingGrant,
+        cameraVisible = body.cameraVisible,
     )
 
     /**
@@ -1141,6 +1197,8 @@ class WebRtcEngine(
      */
     fun setAudience(rule: (String) -> Boolean) {
         audience = rule
+        // An agent never has a place in a forwarded call.
+        if (forwarded != null) return
         val tracks = localMedia.tracks.value
         synchronized(lock) {
             for ((device, link) in links.snapshot()) link.syncLocalTracks(tracksFor(device, tracks))
@@ -1203,6 +1261,7 @@ class WebRtcEngine(
                 rx = envelope.rx,
                 fleetwing = envelope.fleetwing,
                 fleetwingGrant = envelope.fleetwingGrant,
+                cameraVisible = envelope.cameraVisible,
             ),
         )
     }
@@ -1210,7 +1269,20 @@ class WebRtcEngine(
     private val microphoneCaptureLock = Any()
     private var microphoneCaptureRequested = false
     private var nextMicrophoneCaptureAttempt = 0L
-    private val nativeMicrophoneOwners = mutableSetOf<ManagedLink>()
+    private val nativeMicrophoneOwners = mutableSetOf<Any>()
+    private fun ownMicrophone(owner: Any, held: Boolean) = synchronized(microphoneCaptureLock) {
+        if (held) updateMicrophoneCapture(emptyList())
+        if (held) nativeMicrophoneOwners.add(owner) else nativeMicrophoneOwners.remove(owner)
+        Unit
+    }
+    /** What this device keeps of a call that the room's node forwards. */
+    internal val forwardedKeeper: ForwardedKeeperState? get() = forwarded?.keeps
+
+    internal fun forwardedNetworkChanged() { forwarded?.networkChanged() }
+    /** Whether this engine can sit out a change of the room's key: see [ForwardedCallHost.hold]. */
+    internal fun holdForwarded(): Boolean { (forwarded ?: return false).hold(); return true }
+    internal fun resumeForwarded() { forwarded?.resume() }
+    internal val forwards get() = forwarded != null
 
     private fun updateMicrophoneCapture(tracks: List<LocalTrack>) = synchronized(microphoneCaptureLock) {
         val requested = callActive && nativeMicrophoneOwners.isEmpty() && tracks.any { it.microphoneOn && !it.microphoneMuted }
@@ -1237,6 +1309,7 @@ class WebRtcEngine(
 
     private suspend fun onLocalTracksChanged(tracks: List<LocalTrack>) {
         updateMicrophoneCapture(tracks)
+        forwarded?.let { return it.update() }
         // Tell the room what we are publishing, so a receiver can map an
         // incoming WebRTC track back to the role we said it was for.
         // `muted` rides along: the room needs to tell somebody who is quiet
@@ -1448,8 +1521,7 @@ class WebRtcEngine(
          */
         private val statsLock = Any()
 
-        /** Last `totalAudioEnergy` and `totalSamplesDuration` per stats id. */
-        private val audioEnergy = java.util.concurrent.ConcurrentHashMap<String, Pair<Double, Double>>()
+        private val audioLevels = AudioLevels()
         private val activity = TrackAudioActivity(::metersVisible)
         fun activityLevel(tracks: List<AudioTrack>, microphones: List<AudioTrack>): PeerAudioActivity = activity.drain(tracks, microphones)
         // Read outside the engine lock by `capCamera`; written under it.
@@ -1611,7 +1683,7 @@ class WebRtcEngine(
                 // whether a repeated offer would be answered the same way.
                 localMedia = { runCatching { senders.keys.toSet() }.getOrNull() },
                 cameraBitrate = { rung.maxBitrateBps },
-                speechCamera = { speechCamera },
+                speechCamera = { effectiveCamera() },
             )
             handle.fleetwing = cipher
             this.handle = handle
@@ -1629,6 +1701,14 @@ class WebRtcEngine(
                     }
                 },
                 acceptFleetwingGrant = cipher?.let { it::accept },
+                wantsCamera = { device !in offPageCameras },
+                onCameraView = { visible ->
+                    val hidden = !visible
+                    if (!closed && cameraOffPage != hidden) {
+                        cameraOffPage = hidden
+                        applyCameraPolicy()
+                    }
+                },
                 callProfile = if (profileTwo) CALL_PROFILE_2 else 1,
                 scope = engineScope,
                 onRebuild = { generation, open -> rebuildLink(device, generation, open, expected = this@ManagedLink) },
@@ -1642,7 +1722,8 @@ class WebRtcEngine(
                 },
                 onHealthSignal = { rx ->
                     healthReports++
-                    carry(health.onHealth(rx, System.currentTimeMillis()))
+                    val expected = if (effectiveCamera().paused) rx - Roles.CAMERA else rx
+                    carry(health.onHealth(expected, System.currentTimeMillis()))
                 },
                 onRemoteRestart = { offer, candidates -> replaceForRemoteSession(device, this@ManagedLink, offer, candidates) },
                 nextOfferSequence = { legacyOffers.computeIfAbsent(device) { java.util.concurrent.atomic.AtomicLong() }.incrementAndGet() },
@@ -1682,6 +1763,19 @@ class WebRtcEngine(
             }
         }
 
+        suspend fun updateCameraView() {
+            if (!closed && profileTwo && ::link.isInitialized && links.isCurrent(device, this)) {
+                try {
+                    link.updateCameraView()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // A replacement link will send the current page in its description.
+                    Log.w("KithMootMedia", "Could not update the camera view")
+                }
+            }
+        }
+
         /**
          * One sample of this pair's health, and whatever it decided.
          *
@@ -1713,6 +1807,8 @@ class WebRtcEngine(
             val actions = health.sample(
                 System.currentTimeMillis(), slots, live, progress,
                 openingNodeConnection = nodeLease != null && !everConnected,
+                receivingCamera = link.receivingCamera,
+                sendingCamera = !effectiveCamera().paused,
             )
             carry(actions)
         }
@@ -1782,7 +1878,7 @@ class WebRtcEngine(
                                 report.statsMap.values.asSequence().map { CallRouteStat(it.id, it.type, it.members) })
                             if (!metersVisible()) {
                                 // The first visible level should not average speech over time away.
-                                audioEnergy.clear()
+                                audioLevels.clear()
                                 return@runCatching null
                             }
                             val (speech, playing) = incomingLevelsFrom(report)
@@ -1835,7 +1931,7 @@ class WebRtcEngine(
                 val advertised = bound?.trackId ?: members["trackIdentifier"] as? String
                 val role = bound?.role ?: advertised?.let { adverts[it] }
                     ?: advertised?.takeIf { it.startsWith("${Roles.SCREEN_AUDIO}-") }?.let { Roles.SCREEN_AUDIO }
-                val level = audioLevelOf(stats) ?: continue
+                val level = audioLevels.read(stats.id, stats.members) ?: continue
                 playing = maxOf(playing ?: 0.0, level)
                 if (role == Roles.SCREEN_AUDIO) continue
                 loudest = maxOf(loudest ?: 0.0, level)
@@ -1853,26 +1949,10 @@ class WebRtcEngine(
             var loudest: Double? = null
             for (stats in report.statsMap.values) {
                 if (stats.type != "media-source" || (stats.members["kind"] ?: stats.members["mediaType"]) != "audio") continue
-                val level = audioLevelOf(stats) ?: continue
+                val level = audioLevels.read(stats.id, stats.members) ?: continue
                 loudest = maxOf(loudest ?: 0.0, level)
             }
             return loudest
-        }
-
-        /**
-         * One audio stats entry's level over the interval since its last read,
-         * from the energy counters, or from the instantaneous `audioLevel`
-         * when the counters give nothing to difference.
-         */
-        private fun audioLevelOf(stats: org.webrtc.RTCStats): Double? {
-            val members = stats.members
-            val energy = (members["totalAudioEnergy"] as? Number)?.toDouble()
-            val duration = (members["totalSamplesDuration"] as? Number)?.toDouble()
-            val previous = audioEnergy[stats.id]
-            if (energy != null && duration != null) audioEnergy[stats.id] = energy to duration
-            return (if (previous != null && energy != null && duration != null) {
-                levelFromEnergy(previous.first, previous.second, energy, duration)
-            } else null) ?: (members["audioLevel"] as? Number)?.toDouble()
         }
 
         fun reportMediaProgress() {
@@ -1968,13 +2048,20 @@ class WebRtcEngine(
         // The policy may survive a mute. Never retain a disposed link through it.
         val speechGeneration = Any()
         @Volatile private var speechCamera = SpeechCamera()
-        var pendingCameraChange = false
+        @Volatile private var cameraOffPage = false
+        private fun effectiveCamera(): SpeechCamera = if (cameraOffPage) SpeechCamera(paused = true) else speechCamera
+        @Volatile var pendingCameraChange = false
             private set
 
         fun setSpeechCamera(camera: SpeechCamera): Boolean {
             if (speechCamera == camera && !pendingCameraChange) return true
             speechCamera = camera
-            pendingCameraChange = !capCamera(rung.maxBitrateBps) && (camera.paused || localMedia.localCameraTrack != null)
+            return applyCameraPolicy()
+        }
+
+        private fun applyCameraPolicy(): Boolean {
+            // A camera published later takes the latest policy when bound.
+            pendingCameraChange = !capCamera(rung.maxBitrateBps) && localMedia.localCameraTrack != null
             return !pendingCameraChange
         }
 

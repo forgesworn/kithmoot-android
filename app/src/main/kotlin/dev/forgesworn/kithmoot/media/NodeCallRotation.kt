@@ -45,7 +45,7 @@ internal fun localUfrag(sdp: String?): String? = sdp?.let { ufragLine.find(it)?.
 /** What the selected pair's local candidate says about itself. `ufrag` is
  *  null when the engine does not report `usernameFragment`. Deliberately not
  *  a data class, so no `toString` can carry the ufrag anywhere. */
-internal class SelectedLocal(val type: String?, val ufrag: String?)
+internal class SelectedLocal(val type: String?, val ufrag: String?, val relayProtocol: String? = null)
 
 /**
  * The local candidate of the transport's selected pair, or null when no pair

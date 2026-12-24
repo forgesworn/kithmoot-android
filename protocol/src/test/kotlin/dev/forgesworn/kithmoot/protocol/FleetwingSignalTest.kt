@@ -13,6 +13,24 @@ class FleetwingSignalTest {
     private val signal = SignalBody("offer", id.repeat(2), gen = 1, conn = id.take(16),
         fleetwing = binding, fleetwingGrant = grant)
 
+    @Test fun cameraRequestsArePrivateAndRequireAnAddressedSequence() {
+        val view = signal.copy(type = "camera-view", seq = 2, peerConn = "1234567890123456",
+            cameraVisible = false, fleetwingGrant = null)
+        val sender = ByteArray(32) { 7 }
+        val recipient = ByteArray(32) { 10 }
+        val wrapped = wrapSignal(view, sender, Schnorr.publicKeyHex(recipient), createdAt = 10)
+        assertFalse(wrapped.wrap.toCompactJson().contains("cameraVisible"))
+        assertEquals(view, unwrapSignal(wrapped.wrap, recipient, view.roomId, now = 10)?.body)
+        for (bad in listOf(view.copy(seq = null), view.copy(seq = 0), view.copy(peerConn = null),
+            view.copy(cameraVisible = null), view.copy(type = "ack"), view.copy(conn = null), view.copy(first = 1))) {
+            assertTrue(runCatching { SignalBody.fromJson(bad.toJson()) }.isFailure)
+        }
+        for ((field, wrongType) in mapOf("cameraVisible" to JsonPrimitive("false"),
+            "conn" to JsonPrimitive(1234567890123456L), "peerConn" to JsonPrimitive(1234567890123456L))) {
+            assertTrue(runCatching { SignalBody.fromJson(JsonObject(view.toJson() + (field to wrongType))) }.isFailure)
+        }
+    }
+
     @Test fun grantSurvivesOnlyTheDeviceAddressedWrap() {
         val me = ByteArray(32) { 7 }
         val other = ByteArray(32) { 10 }

@@ -69,6 +69,8 @@ internal fun rememberCallPathView(callRelay: CallRelayPanel?, publicCallRelays: 
         hideIp = hideIp,
         stunHost = stored.stunHost,
         stunUnreadable = stored.stunUnreadable,
+        stunOff = stored.stunOff,
+        defaultRelay = dev.forgesworn.kithmoot.media.DefaultTurn.keptLogin() != null,
         nowMs = now,
     ))
 }
@@ -79,6 +81,7 @@ private data class StoredFacts(
     val serverHost: String? = null,
     val stunHost: String? = null,
     val stunUnreadable: Boolean = false,
+    val stunOff: Boolean = false,
 )
 
 private fun readStored(context: android.content.Context, account: String?): StoredFacts {
@@ -98,7 +101,7 @@ private fun readStored(context: android.content.Context, account: String?): Stor
             defaults == CallIceServers.STOCK_STUN -> null
             else -> defaults.firstOrNull()?.let(CallPathWords::hostOf) ?: "none"
         }
-        facts.copy(stunHost = host)
+        facts.copy(stunHost = host, stunOff = own?.urls?.isEmpty() == true)
     } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { facts.copy(stunUnreadable = true) }
 }
 

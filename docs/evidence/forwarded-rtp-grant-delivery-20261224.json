@@ -1,0 +1,2997 @@
+{
+  "date": "2026-12-24",
+  "android": "cce658032c5fe7ceacf9fe34aa54c15aec642695",
+  "web": "50eb0d09c4a8f1f743c5855eee2ce2c9a03d5cd3",
+  "host": "M1",
+  "sha256": {
+    "E2E_NODE_SPRY_BINARY": "715d15dc34e399d6bcbee1f0ab21da11e66bcbc598233c9c0ced55c58c875cc3",
+    "E2E_NODE_SHELTER_BINARY": "14ff8fe132b8fc10d461191003588ed98065fd0c1e759caec5c75cc3e1667bb8",
+    "app-debug.apk": "2616dc1b088c99c4c243455b60f0e82152c91edc66718b9a10bf944be79a9c87",
+    "app-debug-androidTest.apk": "48ae1e0e2c2dab80763e7001e4d3ef13064a8853211ae989c4aa0bd88cafac1d"
+  },
+  "options": {
+    "RTP_PAIRED_NODE": "1",
+    "RTP_ANDROID_MIXED": "1",
+    "RTP_WIFI_ONLY": "1",
+    "RTP_DELAY_APPROVAL": "1",
+    "RTP_NATIVE_TCP": "1",
+    "RTP_FORWARDER_GRANT": "1",
+    "RTP_NATIVE_REMAIN": "1",
+    "RTP_PREPARE_RELAY": "1",
+    "RTP_NATIVE_UPLOAD": "1",
+    "RTP_LOCAL_PRESENCE": "1",
+    "RTP_EARLY_WITHDRAWAL": "1",
+    "RTP_PUBLISH_ON_APPROVAL": "1"
+  },
+  "trials": [
+    {
+      "trial": 77,
+      "outcome": "passed",
+      "removedEmulator": true,
+      "localPresenceWindowMs": 8000,
+      "chromium": "151.0.7922.34",
+      "electron": "44.9.3",
+      "gathered": {
+        "relays": 2,
+        "other": 0,
+        "errors": [],
+        "first": 0,
+        "completions": 1,
+        "waitMs": 1114,
+        "prepareMs": 1954
+      },
+      "relayPairs": 3,
+      "authenticatedDevices": 4,
+      "publications": 10,
+      "room": {
+        "nodeEvents": true,
+        "relayPortCount": 64,
+        "aggregateBytesPerSecond": 12000000,
+        "privateBinding": true,
+        "turnOnlyOperator": true,
+        "memberLogins": 5,
+        "operatorLogins": 7,
+        "removals": 2,
+        "readmissions": 0,
+        "forwarderGrant": true,
+        "operatorExcluded": true,
+        "nativeProtocols": [
+          "tcp",
+          "tcp"
+        ],
+        "nativeVerified": 2,
+        "lateLoginStatus": 403,
+        "relaySamples": [
+          {
+            "stage": "before-pages",
+            "ms": 12995,
+            "allocations": 11,
+            "udpForwardedBytes": 9039223,
+            "streamForwardedBytes": 1146865,
+            "forwardedPackets": 22641,
+            "droppedPackets": 17
+          },
+          {
+            "stage": "page-0",
+            "ms": 18606,
+            "allocations": 11,
+            "udpForwardedBytes": 14107591,
+            "streamForwardedBytes": 2152483,
+            "forwardedPackets": 35972,
+            "droppedPackets": 17
+          },
+          {
+            "stage": "page-1",
+            "ms": 23933,
+            "allocations": 11,
+            "udpForwardedBytes": 17064909,
+            "streamForwardedBytes": 2698309,
+            "forwardedPackets": 46791,
+            "droppedPackets": 17
+          },
+          {
+            "stage": "page-2",
+            "ms": 29230,
+            "allocations": 11,
+            "udpForwardedBytes": 19877936,
+            "streamForwardedBytes": 3261070,
+            "forwardedPackets": 57534,
+            "droppedPackets": 17
+          }
+        ],
+        "removedPacketsDuringSample": 0,
+        "exclusionMs": 1134,
+        "guestSamples": 12,
+        "replacementEpoch": 1,
+        "guestTracksBefore": 10,
+        "guestTransportAfter": "connected",
+        "exclusionEvidence": "counters-flat",
+        "nativeRenewalRefused": 403
+      },
+      "recovery": {
+        "confirmedMs": 2634,
+        "presentersStartedMs": 1609,
+        "nativeVerifiedMs": 2629,
+        "listeners": [
+          {
+            "renderMs": 8261,
+            "wallMs": 8264,
+            "signalMs": 6848,
+            "quietMs": 1413
+          },
+          {
+            "renderMs": 8261,
+            "wallMs": 8264,
+            "signalMs": 6856,
+            "quietMs": 1405
+          }
+        ],
+        "gathered": {
+          "relays": 2,
+          "other": 0,
+          "errors": [],
+          "first": 2,
+          "completions": 1,
+          "waitMs": 548,
+          "prepareMs": 716,
+          "grantOverlapMs": 214
+        },
+        "pending": {
+          "holdMs": 0,
+          "microphones": [
+            21,
+            21
+          ],
+          "toNative": 0,
+          "fromNative": 0
+        },
+        "earlyWithdrawal": true,
+        "controllerMs": {
+          "withdrawn": 138,
+          "cleared": 150,
+          "refused": 150,
+          "epoch": 208,
+          "removed": 216,
+          "retired": 219,
+          "continuing": 234,
+          "present": 241,
+          "nativeReady": 872,
+          "decision": 998
+        },
+        "cleared": 48,
+        "publishOnApproval": true,
+        "earlyGrants": 0,
+        "preparingRelayMs": 1099,
+        "offersReadyMs": 1351,
+        "answersReadyMs": 1369,
+        "presentersVerifiedMs": 1537,
+        "pairsCheckedMs": 1541,
+        "activatedMs": 1542
+      },
+      "pages": [
+        {
+          "phase": 0,
+          "durationMs": 3350,
+          "relayConfirmed": [
+            true,
+            true
+          ],
+          "audioFrames": [
+            169,
+            169,
+            169,
+            169
+          ],
+          "signedVideo": [
+            40,
+            40,
+            40,
+            40
+          ],
+          "decodedVideo": [
+            41,
+            41,
+            41,
+            40
+          ],
+          "charts": [
+            {
+              "overlapPermille": 974,
+              "pointerPositions": 32,
+              "hdFrames": 41
+            },
+            {
+              "overlapPermille": 961,
+              "pointerPositions": 32,
+              "hdFrames": 40
+            }
+          ],
+          "screenWidths": [
+            1280,
+            1280
+          ],
+          "browserOverlapPermille": [
+            986,
+            986
+          ]
+        },
+        {
+          "phase": 1,
+          "durationMs": 3305,
+          "relayConfirmed": [
+            true,
+            true
+          ],
+          "audioFrames": [
+            165,
+            165,
+            165,
+            166
+          ],
+          "signedVideo": [
+            0,
+            40,
+            40,
+            40
+          ],
+          "decodedVideo": [
+            0,
+            40,
+            40,
+            40
+          ],
+          "charts": [
+            {
+              "overlapPermille": 976,
+              "pointerPositions": 30,
+              "hdFrames": 40
+            },
+            {
+              "overlapPermille": 961,
+              "pointerPositions": 29,
+              "hdFrames": 40
+            }
+          ],
+          "screenWidths": [
+            1280,
+            1280
+          ],
+          "browserOverlapPermille": [
+            986,
+            986
+          ]
+        },
+        {
+          "phase": 2,
+          "durationMs": 3329,
+          "relayConfirmed": [
+            true,
+            true
+          ],
+          "audioFrames": [
+            167,
+            166,
+            167,
+            167
+          ],
+          "signedVideo": [
+            40,
+            40,
+            40,
+            40
+          ],
+          "decodedVideo": [
+            40,
+            40,
+            40,
+            39
+          ],
+          "charts": [
+            {
+              "overlapPermille": 976,
+              "pointerPositions": 32,
+              "hdFrames": 40
+            },
+            {
+              "overlapPermille": 962,
+              "pointerPositions": 31,
+              "hdFrames": 40
+            }
+          ],
+          "screenWidths": [
+            1280,
+            1280
+          ],
+          "browserOverlapPermille": [
+            985,
+            986
+          ]
+        }
+      ],
+      "receive": {
+        "updates": [
+          1,
+          0,
+          1,
+          2
+        ],
+        "omitted": 42
+      },
+      "publish": {
+        "stages": [
+          {
+            "mode": "LOW",
+            "ms": 1030,
+            "second": 1,
+            "loss": 7
+          },
+          {
+            "mode": "PAUSED",
+            "ms": 2066,
+            "second": 2,
+            "loss": 19
+          },
+          {
+            "mode": "LOW",
+            "ms": 15427,
+            "second": 15,
+            "loss": 51
+          },
+          {
+            "mode": "MEDIUM",
+            "ms": 25666,
+            "second": 25,
+            "loss": 51
+          },
+          {
+            "mode": "NORMAL",
+            "ms": 36875,
+            "second": 36,
+            "loss": 51
+          }
+        ],
+        "loss": {
+          "seen": 259,
+          "omitted": 51
+        },
+        "recoveredMs": 37901,
+        "clearedMs": 5183,
+        "intervals": 37,
+        "fullPauseIntervals": 12,
+        "minSoundFramesPerStream": 50,
+        "minPicturesPerScreen": 11
+      }
+    }
+  ],
+  "nativePresenter": {
+    "fixture": "Android emulator",
+    "peers": 3,
+    "relayPairs": 3,
+    "roomLogins": 3,
+    "authenticatedDevices": 3,
+    "publications": 8,
+    "retired": 3,
+    "retiredMs": 359,
+    "cleared": 30,
+    "samples": [
+      {
+        "phase": 0,
+        "micPaths": 6,
+        "videoPaths": 10,
+        "minMicFrames": 175,
+        "minVideoFrames": 29,
+        "mutedFrames": 0,
+        "unusedFrames": 0,
+        "minDecoded": 28,
+        "wrongPicture": 0,
+        "hiddenDecoded": 0,
+        "hiddenSigned": 0,
+        "elapsedMs": 5109,
+        "copies": [
+          [
+            0,
+            255,
+            255
+          ],
+          [
+            0,
+            47,
+            47
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            45,
+            45
+          ],
+          [
+            255,
+            0,
+            255
+          ],
+          [
+            48,
+            0,
+            48
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            42,
+            0,
+            42
+          ],
+          [
+            255,
+            255,
+            0
+          ],
+          [
+            52,
+            52,
+            0
+          ]
+        ],
+        "input": [
+          255,
+          47,
+          0,
+          45,
+          255,
+          48,
+          0,
+          42,
+          255,
+          52
+        ],
+        "reservedPacketsSinceOpen": 0
+      },
+      {
+        "phase": 1,
+        "micPaths": 6,
+        "videoPaths": 9,
+        "minMicFrames": 173,
+        "minVideoFrames": 31,
+        "mutedFrames": 0,
+        "unusedFrames": 0,
+        "minDecoded": 30,
+        "wrongPicture": 0,
+        "hiddenDecoded": 0,
+        "hiddenSigned": 0,
+        "elapsedMs": 4737,
+        "copies": [
+          [
+            0,
+            238,
+            238
+          ],
+          [
+            0,
+            44,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            44,
+            44
+          ],
+          [
+            238,
+            0,
+            238
+          ],
+          [
+            44,
+            0,
+            44
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            44,
+            0,
+            44
+          ],
+          [
+            237,
+            237,
+            0
+          ],
+          [
+            44,
+            44,
+            0
+          ]
+        ],
+        "input": [
+          238,
+          44,
+          0,
+          44,
+          238,
+          44,
+          0,
+          44,
+          237,
+          44
+        ],
+        "reservedPacketsSinceOpen": 0
+      },
+      {
+        "phase": 2,
+        "micPaths": 6,
+        "videoPaths": 10,
+        "minMicFrames": 168,
+        "minVideoFrames": 31,
+        "mutedFrames": 0,
+        "unusedFrames": 0,
+        "minDecoded": 31,
+        "wrongPicture": 0,
+        "hiddenDecoded": 0,
+        "hiddenSigned": 0,
+        "elapsedMs": 4642,
+        "copies": [
+          [
+            0,
+            232,
+            232
+          ],
+          [
+            0,
+            47,
+            47
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            41,
+            41
+          ],
+          [
+            232,
+            0,
+            232
+          ],
+          [
+            44,
+            0,
+            44
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            43,
+            0,
+            43
+          ],
+          [
+            232,
+            232,
+            0
+          ],
+          [
+            44,
+            44,
+            0
+          ]
+        ],
+        "input": [
+          232,
+          47,
+          0,
+          41,
+          232,
+          44,
+          0,
+          43,
+          232,
+          44
+        ],
+        "reservedPacketsSinceOpen": 0
+      },
+      {
+        "phase": 3,
+        "micPaths": 4,
+        "videoPaths": 10,
+        "minMicFrames": 167,
+        "minVideoFrames": 29,
+        "mutedFrames": 0,
+        "unusedFrames": 0,
+        "minDecoded": 30,
+        "wrongPicture": 0,
+        "hiddenDecoded": 0,
+        "hiddenSigned": 0,
+        "elapsedMs": 4600,
+        "copies": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            32,
+            32
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            29,
+            29
+          ],
+          [
+            167,
+            0,
+            167
+          ],
+          [
+            32,
+            0,
+            32
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            32,
+            0,
+            32
+          ],
+          [
+            167,
+            167,
+            0
+          ],
+          [
+            32,
+            32,
+            0
+          ]
+        ],
+        "input": [
+          0,
+          32,
+          0,
+          29,
+          167,
+          32,
+          0,
+          32,
+          167,
+          32
+        ],
+        "reservedPacketsSinceOpen": 0
+      },
+      {
+        "phase": 4,
+        "micPaths": 6,
+        "videoPaths": 10,
+        "minMicFrames": 168,
+        "minVideoFrames": 32,
+        "mutedFrames": 0,
+        "unusedFrames": 0,
+        "minDecoded": 32,
+        "wrongPicture": 0,
+        "hiddenDecoded": 0,
+        "hiddenSigned": 0,
+        "elapsedMs": 4613,
+        "copies": [
+          [
+            0,
+            231,
+            231
+          ],
+          [
+            0,
+            44,
+            44
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            44,
+            44
+          ],
+          [
+            231,
+            0,
+            231
+          ],
+          [
+            44,
+            0,
+            44
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            44,
+            0,
+            44
+          ],
+          [
+            231,
+            231,
+            0
+          ],
+          [
+            44,
+            44,
+            0
+          ]
+        ],
+        "input": [
+          231,
+          44,
+          0,
+          44,
+          231,
+          44,
+          0,
+          44,
+          231,
+          44
+        ],
+        "reservedPacketsSinceOpen": 0
+      }
+    ],
+    "options": {
+      "RTP_WIFI_ONLY": "1",
+      "RTP_ANDROID_MIXED": "0",
+      "RTP_ANDROID_PRESENTER_UPLOAD": "1"
+    },
+    "removedEmulator": true,
+    "relaySha256": "7ecb812a4088d0c0ea5f4f3107f3531d147bd70dabbd6a7e07c19a5bffd01911",
+    "scope": "Three native sessions on a single disposable API 35 emulator. Local Spry TURN and fixture signalling. Two generated HD charts. No physical phones or public relays.",
+    "upload": {
+      "loss": {
+        "seen": 310,
+        "omitted": 62
+      },
+      "stages": [
+        {
+          "mode": "LOW",
+          "ms": 2070,
+          "second": 2,
+          "loss": 10
+        },
+        {
+          "mode": "PAUSED",
+          "ms": 3124,
+          "second": 3,
+          "loss": 25
+        },
+        {
+          "mode": "LOW",
+          "ms": 17549,
+          "second": 17,
+          "loss": 62
+        },
+        {
+          "mode": "MEDIUM",
+          "ms": 27819,
+          "second": 27,
+          "loss": 62
+        },
+        {
+          "mode": "NORMAL",
+          "ms": 38173,
+          "second": 37,
+          "loss": 62
+        }
+      ],
+      "clearedMs": 6201,
+      "recoveredMs": 39217,
+      "intervals": 38,
+      "completePauseWindows": 12,
+      "minSignedMicFrames": 40,
+      "minOverlapPermille": 1000,
+      "minHdFrames": 2,
+      "minPointerPositionsWhenLossStopped": 6,
+      "recoveryAfterLossMs": 33016,
+      "intervalsObserved": [
+        {
+          "second": 1,
+          "mode": "NORMAL",
+          "relay": true,
+          "loss": 0,
+          "voice": 41,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 10,
+          "otherSigned": 10,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 1022,
+          "input": [
+            41,
+            10,
+            0,
+            10,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            10,
+            10
+          ]
+        },
+        {
+          "second": 2,
+          "mode": "LOW",
+          "relay": true,
+          "loss": 10,
+          "voice": 41,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 10,
+          "otherSigned": 10,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 2070,
+          "input": [
+            43,
+            10,
+            0,
+            10,
+            53,
+            10,
+            0,
+            10,
+            53,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            10,
+            10
+          ]
+        },
+        {
+          "second": 3,
+          "mode": "PAUSED",
+          "relay": true,
+          "loss": 25,
+          "voice": 40,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 11
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 6
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 6
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 11
+            }
+          ],
+          "otherDecoded": 6,
+          "otherSigned": 5,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 3124,
+          "input": [
+            42,
+            10,
+            0,
+            5,
+            53,
+            10,
+            0,
+            10,
+            53,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            10,
+            10
+          ]
+        },
+        {
+          "second": 4,
+          "mode": "PAUSED",
+          "relay": true,
+          "loss": 30,
+          "voice": 40,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 9,
+              "hdFrames": 9
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 2,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 2,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 9,
+              "hdFrames": 9
+            }
+          ],
+          "otherDecoded": 2,
+          "otherSigned": 2,
+          "cameraDecoded": [
+            0,
+            0
+          ],
+          "cameraSigned": [
+            0,
+            0
+          ],
+          "ms": 4150,
+          "input": [
+            41,
+            0,
+            0,
+            2,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "second": 5,
+          "mode": "PAUSED",
+          "relay": true,
+          "loss": 44,
+          "voice": 40,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 20,
+              "hdFrames": 11
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 4,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 4,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 20,
+              "hdFrames": 11
+            }
+          ],
+          "otherDecoded": 2,
+          "otherSigned": 2,
+          "cameraDecoded": [
+            0,
+            0
+          ],
+          "cameraSigned": [
+            0,
+            0
+          ],
+          "ms": 5174,
+          "input": [
+            41,
+            0,
+            0,
+            2,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "second": 6,
+          "mode": "PAUSED",
+          "relay": true,
+          "loss": 59,
+          "voice": 40,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 30,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 6,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 6,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 30,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 2,
+          "otherSigned": 2,
+          "cameraDecoded": [
+            0,
+            0
+          ],
+          "cameraSigned": [
+            0,
+            0
+          ],
+          "ms": 6201,
+          "input": [
+            40,
+            0,
+            0,
+            2,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "second": 7,
+          "mode": "PAUSED",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 40,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 8,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 8,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 40,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 2,
+          "otherSigned": 2,
+          "cameraDecoded": [
+            0,
+            0
+          ],
+          "cameraSigned": [
+            0,
+            0
+          ],
+          "ms": 7220,
+          "input": [
+            51,
+            0,
+            0,
+            2,
+            52,
+            10,
+            0,
+            10,
+            52,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "second": 8,
+          "mode": "PAUSED",
+          "relay": true,
+          "loss": 62,
+          "voice": 50,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 10,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 10,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 2,
+          "otherSigned": 2,
+          "cameraDecoded": [
+            0,
+            0
+          ],
+          "cameraSigned": [
+            0,
+            0
+          ],
+          "ms": 8242,
+          "input": [
+            51,
+            0,
+            0,
+            2,
+            50,
+            10,
+            0,
+            10,
+            50,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "second": 9,
+          "mode": "PAUSED",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 13,
+              "hdFrames": 3
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 13,
+              "hdFrames": 3
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 3,
+          "otherSigned": 3,
+          "cameraDecoded": [
+            0,
+            0
+          ],
+          "cameraSigned": [
+            0,
+            0
+          ],
+          "ms": 9268,
+          "input": [
+            51,
+            0,
+            0,
+            3,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "second": 10,
+          "mode": "PAUSED",
+          "relay": true,
+          "loss": 62,
+          "voice": 52,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 15,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 15,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 2,
+          "otherSigned": 2,
+          "cameraDecoded": [
+            0,
+            0
+          ],
+          "cameraSigned": [
+            0,
+            0
+          ],
+          "ms": 10320,
+          "input": [
+            53,
+            0,
+            0,
+            2,
+            53,
+            10,
+            0,
+            10,
+            53,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "second": 11,
+          "mode": "PAUSED",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 17,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 17,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 2,
+          "otherSigned": 2,
+          "cameraDecoded": [
+            0,
+            0
+          ],
+          "cameraSigned": [
+            0,
+            0
+          ],
+          "ms": 11342,
+          "input": [
+            51,
+            0,
+            0,
+            2,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "second": 12,
+          "mode": "PAUSED",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 19,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 19,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 2,
+          "otherSigned": 2,
+          "cameraDecoded": [
+            0,
+            0
+          ],
+          "cameraSigned": [
+            0,
+            0
+          ],
+          "ms": 12378,
+          "input": [
+            52,
+            0,
+            0,
+            2,
+            52,
+            10,
+            0,
+            10,
+            52,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "second": 13,
+          "mode": "PAUSED",
+          "relay": true,
+          "loss": 62,
+          "voice": 50,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 21,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 21,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 2,
+          "otherSigned": 2,
+          "cameraDecoded": [
+            0,
+            0
+          ],
+          "cameraSigned": [
+            0,
+            0
+          ],
+          "ms": 13399,
+          "input": [
+            51,
+            0,
+            0,
+            2,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "second": 14,
+          "mode": "PAUSED",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 23,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 23,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 2,
+          "otherSigned": 2,
+          "cameraDecoded": [
+            0,
+            0
+          ],
+          "cameraSigned": [
+            0,
+            0
+          ],
+          "ms": 14421,
+          "input": [
+            51,
+            0,
+            0,
+            2,
+            52,
+            10,
+            0,
+            10,
+            52,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "second": 15,
+          "mode": "PAUSED",
+          "relay": true,
+          "loss": 62,
+          "voice": 50,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 25,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 25,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 2,
+          "otherSigned": 2,
+          "cameraDecoded": [
+            0,
+            0
+          ],
+          "cameraSigned": [
+            0,
+            0
+          ],
+          "ms": 15444,
+          "input": [
+            51,
+            0,
+            0,
+            2,
+            50,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "second": 16,
+          "mode": "PAUSED",
+          "relay": true,
+          "loss": 62,
+          "voice": 52,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 27,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 27,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 2,
+          "otherSigned": 2,
+          "cameraDecoded": [
+            0,
+            0
+          ],
+          "cameraSigned": [
+            0,
+            0
+          ],
+          "ms": 16499,
+          "input": [
+            53,
+            0,
+            0,
+            2,
+            53,
+            10,
+            0,
+            10,
+            52,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "second": 17,
+          "mode": "LOW",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 29,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 29,
+              "hdFrames": 2
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 2,
+          "otherSigned": 2,
+          "cameraDecoded": [
+            0,
+            0
+          ],
+          "cameraSigned": [
+            0,
+            0
+          ],
+          "ms": 17549,
+          "input": [
+            52,
+            1,
+            0,
+            2,
+            53,
+            10,
+            0,
+            10,
+            53,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            1,
+            1
+          ]
+        },
+        {
+          "second": 18,
+          "mode": "LOW",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 32,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 32,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 4,
+          "otherSigned": 4,
+          "cameraDecoded": [
+            11,
+            11
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 18577,
+          "input": [
+            52,
+            11,
+            0,
+            4,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            11,
+            11
+          ]
+        },
+        {
+          "second": 19,
+          "mode": "LOW",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 33,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 33,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 4,
+          "otherSigned": 4,
+          "cameraDecoded": [
+            9,
+            9
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 19599,
+          "input": [
+            51,
+            17,
+            0,
+            4,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            17,
+            17
+          ]
+        },
+        {
+          "second": 20,
+          "mode": "LOW",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 33,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 33,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 4,
+          "otherSigned": 4,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 20632,
+          "input": [
+            52,
+            20,
+            0,
+            4,
+            52,
+            10,
+            0,
+            10,
+            52,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            20,
+            20
+          ]
+        },
+        {
+          "second": 21,
+          "mode": "LOW",
+          "relay": true,
+          "loss": 62,
+          "voice": 50,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 35,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 35,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 4,
+          "otherSigned": 4,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 21655,
+          "input": [
+            51,
+            23,
+            0,
+            4,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            23,
+            23
+          ]
+        },
+        {
+          "second": 22,
+          "mode": "LOW",
+          "relay": true,
+          "loss": 62,
+          "voice": 50,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 38,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 38,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 4,
+          "otherSigned": 4,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 22679,
+          "input": [
+            51,
+            20,
+            0,
+            4,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            20,
+            20
+          ]
+        },
+        {
+          "second": 23,
+          "mode": "LOW",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 39,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 39,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 4,
+          "otherSigned": 4,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 23703,
+          "input": [
+            51,
+            23,
+            0,
+            4,
+            52,
+            10,
+            0,
+            10,
+            52,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            23,
+            23
+          ]
+        },
+        {
+          "second": 24,
+          "mode": "LOW",
+          "relay": true,
+          "loss": 62,
+          "voice": 50,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 39,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 39,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 4,
+          "otherSigned": 4,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 24726,
+          "input": [
+            52,
+            20,
+            0,
+            4,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            20,
+            20
+          ]
+        },
+        {
+          "second": 25,
+          "mode": "LOW",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 42,
+              "hdFrames": 5
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 42,
+              "hdFrames": 5
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 5,
+          "otherSigned": 5,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 25753,
+          "input": [
+            51,
+            22,
+            0,
+            5,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            22,
+            22
+          ]
+        },
+        {
+          "second": 26,
+          "mode": "LOW",
+          "relay": true,
+          "loss": 62,
+          "voice": 50,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 42,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 42,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 4,
+          "otherSigned": 4,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 26776,
+          "input": [
+            51,
+            20,
+            0,
+            4,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            20,
+            20
+          ]
+        },
+        {
+          "second": 27,
+          "mode": "MEDIUM",
+          "relay": true,
+          "loss": 62,
+          "voice": 50,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 42,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 42,
+              "hdFrames": 4
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 4,
+          "otherSigned": 4,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 27819,
+          "input": [
+            52,
+            22,
+            0,
+            4,
+            52,
+            10,
+            0,
+            10,
+            52,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            22,
+            22
+          ]
+        },
+        {
+          "second": 28,
+          "mode": "MEDIUM",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 43,
+              "hdFrames": 7
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 43,
+              "hdFrames": 7
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 7,
+          "otherSigned": 7,
+          "cameraDecoded": [
+            10,
+            9
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 28840,
+          "input": [
+            51,
+            27,
+            0,
+            7,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            27,
+            27
+          ]
+        },
+        {
+          "second": 29,
+          "mode": "MEDIUM",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 8
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 8
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 8,
+          "otherSigned": 8,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 29864,
+          "input": [
+            51,
+            32,
+            0,
+            8,
+            52,
+            10,
+            0,
+            10,
+            52,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            32,
+            32
+          ]
+        },
+        {
+          "second": 30,
+          "mode": "MEDIUM",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 9
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 9
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 9,
+          "otherSigned": 9,
+          "cameraDecoded": [
+            11,
+            11
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 30908,
+          "input": [
+            52,
+            30,
+            0,
+            9,
+            52,
+            10,
+            0,
+            10,
+            52,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            30,
+            30
+          ]
+        },
+        {
+          "second": 31,
+          "mode": "MEDIUM",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 8
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 8
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 8,
+          "otherSigned": 8,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 31931,
+          "input": [
+            52,
+            33,
+            0,
+            8,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            33,
+            33
+          ]
+        },
+        {
+          "second": 32,
+          "mode": "MEDIUM",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 8
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 8
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 8,
+          "otherSigned": 8,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 32970,
+          "input": [
+            52,
+            30,
+            0,
+            8,
+            52,
+            10,
+            0,
+            10,
+            52,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            30,
+            30
+          ]
+        },
+        {
+          "second": 33,
+          "mode": "MEDIUM",
+          "relay": true,
+          "loss": 62,
+          "voice": 50,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 9
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 9
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 9,
+          "otherSigned": 9,
+          "cameraDecoded": [
+            10,
+            11
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 33994,
+          "input": [
+            51,
+            31,
+            0,
+            9,
+            51,
+            10,
+            0,
+            10,
+            51,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            31,
+            31
+          ]
+        },
+        {
+          "second": 34,
+          "mode": "MEDIUM",
+          "relay": true,
+          "loss": 62,
+          "voice": 53,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 8
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 8
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 8,
+          "otherSigned": 8,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 35059,
+          "input": [
+            53,
+            28,
+            0,
+            8,
+            53,
+            10,
+            0,
+            10,
+            53,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            28,
+            28
+          ]
+        },
+        {
+          "second": 35,
+          "mode": "MEDIUM",
+          "relay": true,
+          "loss": 62,
+          "voice": 52,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 8
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 8
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 8,
+          "otherSigned": 8,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 36091,
+          "input": [
+            52,
+            32,
+            0,
+            8,
+            52,
+            10,
+            0,
+            10,
+            52,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            32,
+            32
+          ]
+        },
+        {
+          "second": 36,
+          "mode": "MEDIUM",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 9
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 9
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 9,
+          "otherSigned": 9,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 37131,
+          "input": [
+            52,
+            28,
+            0,
+            9,
+            52,
+            10,
+            0,
+            10,
+            52,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            28,
+            28
+          ]
+        },
+        {
+          "second": 37,
+          "mode": "NORMAL",
+          "relay": true,
+          "loss": 62,
+          "voice": 51,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 8
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 8
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 8,
+          "otherSigned": 8,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 38173,
+          "input": [
+            52,
+            31,
+            0,
+            8,
+            52,
+            10,
+            0,
+            10,
+            52,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            31,
+            31
+          ]
+        },
+        {
+          "second": 38,
+          "mode": "NORMAL",
+          "relay": true,
+          "loss": 62,
+          "voice": 52,
+          "charts": [
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            },
+            {
+              "overlapPermille": 1000,
+              "pointerPositions": 47,
+              "hdFrames": 10
+            }
+          ],
+          "otherDecoded": 10,
+          "otherSigned": 10,
+          "cameraDecoded": [
+            10,
+            10
+          ],
+          "cameraSigned": [
+            10,
+            10
+          ],
+          "ms": 39216,
+          "input": [
+            52,
+            20,
+            0,
+            10,
+            52,
+            10,
+            0,
+            10,
+            52,
+            10
+          ],
+          "cameraCopies": [
+            0,
+            20,
+            20
+          ]
+        }
+      ]
+    }
+  }
+}

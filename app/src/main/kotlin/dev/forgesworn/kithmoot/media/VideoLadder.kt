@@ -41,14 +41,20 @@ object VideoLadder {
     /** Two or three far ends. */
     val MEDIUM: VideoRung = VideoRung(960, 540, 24, 800_000)
 
-    /** Four or more. */
+    /** Four to seven recipients. */
     val SMALL: VideoRung = VideoRung(640, 360, 15, 500_000)
+
+    // Match web playback even when all 31 recipients watch the same camera.
+    val CONFERENCE = VideoRung(480, 270, 12, 240_000)
+    val LARGE = VideoRung(320, 180, 10, 120_000)
 
     /** The rung for a call where this device's camera goes to [peers] devices. */
     fun rungFor(peers: Int): VideoRung = when {
         peers <= 1 -> FULL
         peers <= 3 -> MEDIUM
-        else -> SMALL
+        peers <= 7 -> SMALL
+        peers <= 15 -> CONFERENCE
+        else -> LARGE
     }
 }
 

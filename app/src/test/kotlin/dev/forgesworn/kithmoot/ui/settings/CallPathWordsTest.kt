@@ -129,6 +129,7 @@ class CallPathWordsTest {
 
     @Test fun `Advanced row second lines`() {
         assertEquals("STUN server: Google, Cloudflare", view(CallPathFacts()).advancedRow)
+        assertEquals("STUN server: Off", view(CallPathFacts(stunOff = true)).advancedRow)
         assertEquals("STUN server: stun.example.org", view(CallPathFacts(stunHost = "stun.example.org")).advancedRow)
         assertEquals("Can't be read · save it again", view(CallPathFacts(stunUnreadable = true)).advancedRow)
     }
@@ -145,10 +146,19 @@ class CallPathWordsTest {
         val seen = listOf(
             CallPathWords.HIDE_IP_NOTE, CallPathWords.ROOMS_NOTE, CallPathWords.SPRY_LEAD, CallPathWords.SPRY_ACCT_IN, CallPathWords.SPRY_ACCT_OUT,
             CallPathWords.SPRY_EXCL, CallPathWords.SPRY_ON, CallPathWords.SRV_LEAD, CallPathWords.SRV_ADDR_HINT, CallPathWords.SRV_PRIVACY,
-            CallPathWords.SRV_RM_MSG, CallPathWords.OWN_CALLS, CallPathWords.ADV_STUN_NOTE, CallPathWords.ADV_USING_DEFAULT,
+            CallPathWords.SRV_RM_MSG, CallPathWords.OWN_CALLS, stunServerExplanation(), CallPathWords.ADV_USING_DEFAULT,
         )
         for (text in seen) {
             assert('—' !in text && '’' !in text) { text }
         }
+    }
+
+    @Test fun `the default relay counts only once it has given out a login`() {
+        val closed = CallPathWords.view(CallPathFacts()).privacyTurn
+        assertEquals(PrivacyTrust.UNKNOWN, closed.trust)
+        assertEquals("No call relay is set up, and there is no default one. Some calls won’t connect without one.", closed.service)
+        val open = CallPathWords.view(CallPathFacts(defaultRelay = true)).privacyTurn
+        assertEquals(PrivacyTrust.PUBLIC, open.trust)
+        assertEquals("The default call relay · kithmoot.forgesworn.dev.", open.service)
     }
 }

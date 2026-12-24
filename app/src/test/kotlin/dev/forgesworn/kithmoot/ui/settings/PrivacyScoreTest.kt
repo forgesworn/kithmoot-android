@@ -6,6 +6,7 @@ import dev.forgesworn.kithmoot.ui.FileChoice
 import dev.forgesworn.kithmoot.ui.StartState
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class PrivacyScoreTest {
     @Test fun `the default earns encryption and phone-free credit while owned routes add points`() {
@@ -37,5 +38,19 @@ class PrivacyScoreTest {
         assertEquals(PrivacyTrust.OFF, privacyRoomFiles(emptyList()).trust)
         assertEquals(PrivacyTrust.CHOSEN, privacyRoomFiles(listOf("https://files.example.test")).trust)
         assertEquals(PrivacyTrust.PUBLIC, privacyRoomFiles(listOf("https://files.example.test", "https://blossom.ditto.pub")).trust)
+    }
+
+    @Test
+    fun `STUN counts a public server, the person's own, or nobody`() {
+        fun points(route: PrivacyRoute) = callPrivacyChecks(CallPrivacy(stun = route), peers = 5, stun = 4, turn = 5)
+            .single { it.id == PrivacyCheckId.STUN }
+        val standard = privacyStunRoute(listOf("stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"), off = false)
+        assertEquals("Includes public STUN · Google (stun.l.google.com), Cloudflare (stun.cloudflare.com).", standard.service)
+        assertEquals(0, points(standard).points)
+        assertTrue("can see your IP address" in points(standard).detail)
+        assertEquals(2, points(privacyStunRoute(listOf("stun:stun.example.org:3478"), off = false)).points)
+        assertEquals(4, points(privacyStunRoute(emptyList(), off = true)).points)
+        assertEquals("STUN is off on this device.", points(privacyStunRoute(emptyList(), off = true)).detail)
+        assertEquals(PrivacyTrust.UNKNOWN, privacyStunRoute(emptyList(), off = false).trust)
     }
 }

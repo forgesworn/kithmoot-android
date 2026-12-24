@@ -156,6 +156,7 @@ data class SignalBody(
     val relayTest: JsonObject? = null,
     val fleetwing: String? = null,
     val fleetwingGrant: String? = null,
+    val cameraVisible: Boolean? = null,
 ) {
     override fun toString() = "SignalBody(type=$type, encryptedMedia=" + (fleetwing != null) + ")"
 
@@ -179,6 +180,7 @@ data class SignalBody(
         if (relayTest != null) put("relayTest", relayTest)
         if (fleetwing != null) put("fleetwing", fleetwing)
         if (fleetwingGrant != null) put("fleetwingGrant", fleetwingGrant)
+        if (cameraVisible != null) put("cameraVisible", cameraVisible)
     }
 
     companion object {
@@ -207,7 +209,20 @@ data class SignalBody(
             relayTest = json["relayTest"] as? JsonObject,
             fleetwing = json.string("fleetwing"),
             fleetwingGrant = json.string("fleetwingGrant"),
+            cameraVisible = json["cameraVisible"]?.jsonPrimitive?.let {
+                require(!it.isString)
+                it.content.toBooleanStrict()
+            },
         ).also { body ->
+            if (body.type == "camera-view" || body.cameraVisible != null) {
+                require(body.type in listOf("offer", "answer", "camera-view") && body.cameraVisible != null)
+                require(connection.matches(json.string("conn").orEmpty()))
+                if ("peerConn" in json) require(connection.matches(json.string("peerConn").orEmpty()))
+                for (field in listOf("gen", "seq")) {
+                    require(json.getValue(field).jsonPrimitive.let { !it.isString && it.long in 1..9007199254740991L })
+                }
+                if (body.type == "camera-view") require(body.peerConn != null && body.first == null)
+            }
             if (body.fleetwing == null) require(body.fleetwingGrant == null)
             else {
                 require(binding.matches(body.fleetwing) && connection.matches(json.string("conn").orEmpty()))
@@ -247,23 +262,42 @@ fun wrapSignal(
     nonce: ByteArray = Entropy.bytes(32),
     /** A conference room's end, applied to the published wrap; see [withRoomExpiration]. */
     roomEnds: Long? = null,
+): WrappedSignal = wrapSignalPayload(
+    body.roomId, body.toJson(), senderSecretKey, recipientPubkey, ephemeralSecretKey, createdAt,
+    innerAuxRand, outerAuxRand, nonce, roomEnds,
+)
+
+internal fun wrapSignalPayload(
+    roomId: String,
+    payload: JsonObject,
+    senderSecretKey: ByteArray,
+    recipientPubkey: String,
+    ephemeralSecretKey: ByteArray,
+    createdAt: Long,
+    innerAuxRand: ByteArray,
+    outerAuxRand: ByteArray,
+    nonce: ByteArray,
+    roomEnds: Long?,
 ): WrappedSignal {
     val recipientTag = listOf(listOf("p", recipientPubkey))
     val inner = Events.sign(
         secretKey = senderSecretKey,
         kind = KIND_SIGNAL,
         createdAt = createdAt,
-        tags = recipientTag + listOf(listOf("call-id", body.roomId), listOf("alt", "KithMoot call signalling"), listOf("kithmoot", SIGNAL_PROFILE)),
-        content = body.toJson().toString(),
+        tags = recipientTag + listOf(listOf("call-id", roomId), listOf("alt", "KithMoot call signalling"), listOf("kithmoot", SIGNAL_PROFILE)),
+        content = payload.toString(),
         auxRand = innerAuxRand,
     )
     val conversationKey = Nip44.conversationKey(ephemeralSecretKey, recipientPubkey.hexToBytes())
+    val ciphertext = try {
+        Nip44.encrypt(inner.toCompactJson(), conversationKey, nonce)
+    } finally { conversationKey.fill(0) }
     val wrap = Events.sign(
         secretKey = ephemeralSecretKey,
         kind = KIND_SIGNAL_WRAP,
         createdAt = createdAt,
         tags = withRoomExpiration(recipientTag + listOf(listOf("expiration", (createdAt + SIGNAL_EXPIRATION_SECONDS).toString())), roomEnds),
-        content = Nip44.encrypt(inner.toCompactJson(), conversationKey, nonce),
+        content = ciphertext,
         auxRand = outerAuxRand,
     )
     return WrappedSignal(inner = inner, wrap = wrap)
@@ -287,6 +321,29 @@ fun unwrapSignal(
      *  refused. See [SIGNAL_MAX_AGE_SECONDS]. */
     maxAgeSeconds: Long = SIGNAL_MAX_AGE_SECONDS,
 ): UnwrappedSignal? {
+    return readSignalPayload(wrap, recipientSecretKey, roomId, now, maxAgeSeconds) { inner, json ->
+        if ("grants" in json || "permit" in json || "endpoint" in json ||
+            json["type"]?.jsonPrimitive?.content in setOf("fleetwing-grants-v1", "fleetwing-permit-v1", "fleetwing-ready-v1", "fleetwing-challenge-v1"))
+            return@readSignalPayload null
+        val body = SignalBody.fromJson(json)
+        when {
+            body.type == SIGNAL_RELAY_TEST && !isValidRelayTestRequest(body.relayTest) -> null
+            body.type == SIGNAL_RELAY_TEST_RESULT && !isValidRelayTestResult(body.relayTest) -> null
+            else -> UnwrappedSignal(inner.pubkey.normaliseHex(), body, inner.id, inner.createdAt)
+        }
+    }
+}
+
+/** Verify the device, address, time and room once for both readers. Keep
+ * the decrypted inner event inside the decoder, away from diagnostics. */
+internal fun <T> readSignalPayload(
+    wrap: NostrEvent,
+    recipientSecretKey: ByteArray,
+    roomId: String,
+    now: Long,
+    maxAgeSeconds: Long,
+    decode: (NostrEvent, JsonObject) -> T?,
+): T? {
     return try {
     val recipientPubkey = Schnorr.publicKeyHex(recipientSecretKey)
     when {
@@ -312,9 +369,7 @@ fun unwrapSignal(
                 if (decrypted.kind != KIND_SIGNAL || !Events.verify(decrypted)) return null
                 decrypted
             }
-            val body = SignalBody.fromJson(
-                kotlinx.serialization.json.Json.parseToJsonElement(inner.content).jsonObject,
-            )
+            val body = kotlinx.serialization.json.Json.parseToJsonElement(inner.content).jsonObject
             when {
                 inner.kind != KIND_SIGNAL -> null
                 inner.tagValue("p")?.hexEquals(recipientPubkey) != true -> null
@@ -327,18 +382,10 @@ fun unwrapSignal(
                 // replayed into a different room is refused outright. Hex
                 // identifiers compared case-insensitively - see
                 // `vectors/README.md`.
-                !body.roomId.hexEquals(roomId) -> null
+                !body.getValue("roomId").jsonPrimitive.content.hexEquals(roomId) -> null
                 inner.tags.count { it.firstOrNull() == "call-id" } > 1 -> null
                 inner.tagValue("call-id")?.hexEquals(roomId) == false -> null
-                // A relay outside test is a closed shape: anything else in it,
-                // or a request where a result belongs, refuses the whole signal.
-                body.type == SIGNAL_RELAY_TEST && !isValidRelayTestRequest(body.relayTest) -> null
-                body.type == SIGNAL_RELAY_TEST_RESULT && !isValidRelayTestResult(body.relayTest) -> null
-                // `from` is a device pubkey entering the system off the
-                // wire - the peer map it gets looked up in is keyed by the
-                // same normalised form roster decode produces, so this
-                // must match. See `normaliseHex`.
-                else -> UnwrappedSignal(from = inner.pubkey.normaliseHex(), body = body, id = inner.id, createdAt = inner.createdAt)
+                else -> decode(inner, body)
             }
         }
     }

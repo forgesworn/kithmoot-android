@@ -1387,6 +1387,7 @@ class RoomViewModel @JvmOverloads constructor(
                 appendLine("Relay rotations in place=$kept replacements=$replaced")
             }
             val peers = media?.callDiagnostics().orEmpty()
+            media?.forwardedFacts()?.let { appendLine(it.describe()) }
             append("Connections=${peers.size}")
             for (peer in peers) append("\n${peer.describe()}")
         }
@@ -1407,7 +1408,7 @@ class RoomViewModel @JvmOverloads constructor(
             return SupportReport.create(symptom, journey.findings, sendSummary = sendSummary)
         }
         return SupportReport.create(symptom, journey.findings, live.relaysReachable(),
-            state.micElsewhere, state.listeningHere, engine?.callDiagnostics().orEmpty(), sendSummary = sendSummary)
+            state.micElsewhere, state.listeningHere, engine?.callDiagnostics().orEmpty(), sendSummary = sendSummary, forwarded = engine?.forwardedFacts())
     }
 
     internal fun canSendSupportReport() = networkPolicy.allowsNostr && !AccountWriteHold.process.isHeld
@@ -2532,7 +2533,8 @@ class RoomViewModel @JvmOverloads constructor(
             val ends = length.endsFrom(at, duration) ?: (at + 3600).takeIf { group != null }
             val room = choice.pendingRoom ?: creator.prepare(pair, actor, ends,
                 pendingModerationAt = System.currentTimeMillis().takeIf { choice.mode.moderated },
-                pendingLiveAudio = choice.mode == NewRoomCallMode.LIVE_AUDIO, veilMembers = group?.members).node.room
+                pendingLiveAudio = choice.mode == NewRoomCallMode.LIVE_AUDIO, veilMembers = group?.members,
+                forwardCalls = dev.forgesworn.kithmoot.BuildConfig.FORWARDED_CALLS).node.room
             val created = creator.complete(room, actor)
             check(current())
             val saved = created.saved(selectedWebApp.joinBase, name, epochSeconds())
@@ -8648,9 +8650,10 @@ class RoomViewModel @JvmOverloads constructor(
                 roomWork?.rekey(next.id, next.key, next.epoch)
                 _roomBoard.value?.rekey(next)
             },
-            onEpochBlocked = ::stopMediaForEpoch,
+            onEpochBlocked = ::holdMediaForEpoch,
             onEpochReady = {
                 if (!anonymousProfile && !chatOnly && standaloneConsent == null) session?.let { current -> startMedia(current, scope, who) }
+                engine?.resumeForwarded()
             },
             epochResponder = recoveryResponder,
             memberEpochDesk = memberDesk,
@@ -9609,7 +9612,8 @@ class RoomViewModel @JvmOverloads constructor(
                         var made: dev.forgesworn.kithmoot.node.NodeManagedCall? = null
                         try {
                             val managed = withContext(Dispatchers.Default) {
-                                runtime.call(getApplication(), live) { act { rebuildEndedNodeCall(live) } }.also { made = it }
+                                runtime.call(getApplication(), live, { act { rebuildEndedNodeCall(live) } }, visible = { appVisible },
+                                    permits = { meetingAllows(meetingState.value.meeting, it) }).also { made = it }
                             }
                             if (session !== live || nodeLiveRoom !== runtime) { managed.dispose(); return@make null }
                             check(!managed.ended) { "Node call ended during setup" }
@@ -9725,7 +9729,7 @@ class RoomViewModel @JvmOverloads constructor(
                         // A Join pressed while there was nothing to join with.
                         // It was remembered rather than refused, and this is
                         // where it happens - no second tap, no timer.
-                        if (_room.value.callJoinPending && live.requireFleetwing != display.getBoolean(REQUIRE_FLEETWING, false)) {
+                        if (_room.value.callJoinPending && !live.forwardsCalls && live.requireFleetwing != display.getBoolean(REQUIRE_FLEETWING, false)) {
                             _room.update { it.copy(pendingCallAudio = null) }
                             note(FLEETWING_REOPEN)
                         }
@@ -9951,8 +9955,13 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Drawings go to each device in turn over the room's own relay, whose
+     *  allowance a call that the room's node forwards also needs. */
+    val drawsOnShares: Boolean get() = engine?.forwards != true
+
     fun drawOnShare(annotation: dev.forgesworn.kithmoot.protocol.ScreenAnnotation) {
         val live = session ?: return
+        if (!drawsOnShares) return
         val scope = sessionScope ?: return
         if (!dev.forgesworn.kithmoot.protocol.isValidScreenAnnotation(annotation) ||
             _room.value.tiles.none { tile -> tile.videos.any { it.role == Roles.SCREEN && it.trackId == annotation.shareId } }) return
@@ -9997,6 +10006,22 @@ class RoomViewModel @JvmOverloads constructor(
         if (managed?.engine === media) { managed.dispose(); nodeManagedCall = null }
         else { runCatching { media.stop() }; runCatching { media.dispose() } }
     }
+
+    /** A call that the room's node forwards leaves its old audience here and
+     * takes a place in the next one by itself. The person goes on speaking and
+     * sharing with whoever is still in the room, without touching anything,
+     * even with the app in the background, where Android would not give the
+     * microphone back. A removal, a closure or a key that cannot be had still
+     * stops everything: see [stopForwardedMedia]. */
+    private fun holdMediaForEpoch() {
+        val media = engine
+        if (media == null || !media.forwards || mediaBuild.inFlight || nodeManagedCall?.ended != false) return stopMediaForEpoch()
+        stopNativeRecording()
+        media.holdForwarded()
+    }
+
+    /** This device has no part in the room's next key, so nothing may stay on. */
+    private fun stopForwardedMedia() { if (engine?.forwards == true) stopMediaForEpoch() }
 
     private fun stopMediaForEpoch() {
         nodeCallWaitingFor = null
@@ -10097,6 +10122,7 @@ class RoomViewModel @JvmOverloads constructor(
                     is dev.forgesworn.kithmoot.session.RoomEpochState.Active -> _room.update { it.withEpochProgress(state) }
                     is dev.forgesworn.kithmoot.session.RoomEpochState.Updating -> _room.update { it.withEpochProgress(state) }
                     is dev.forgesworn.kithmoot.session.RoomEpochState.RecoveryNeeded -> {
+                        stopForwardedMedia()
                         savedRoom?.takeIf { it.ownerApprovedEpoch != null }?.let { record ->
                             withContext(Dispatchers.IO) { persistLiveRoom(record.id) { it.withEpochHint(state.expectedEpoch) } }
                         }
@@ -10108,11 +10134,13 @@ class RoomViewModel @JvmOverloads constructor(
                         }
                     }
                     is dev.forgesworn.kithmoot.session.RoomEpochState.Removed -> {
+                        stopForwardedMedia()
                         stopRoomSharing()
                         roomWork?.close(); invitationHostJob?.cancel(); roomInvitationHost = null
                         _room.update { it.copy(movedOn = state.epoch, roomUpdate = "removed", canRotateInvitation = false, notice = "You were removed from this room") }
                     }
                     is dev.forgesworn.kithmoot.session.RoomEpochState.Closed -> {
+                        stopForwardedMedia()
                         stopRoomSharing()
                         roomWork?.close(); invitationHostJob?.cancel(); roomInvitationHost = null
                         _room.update { it.copy(movedOn = state.epoch, roomUpdate = "closed", canRotateInvitation = false, notice = "This room was closed") }
@@ -11949,7 +11977,7 @@ class RoomViewModel @JvmOverloads constructor(
         if (_room.value.joinBusy || memberRelayAsk != null || _room.value.recordingConsent != null) return@act
         if (expectedRevision != null && expectedRevision != joinRevision.get()) return@act
         val live = session ?: return@act
-        if (live.requireFleetwing != display.getBoolean(REQUIRE_FLEETWING, false)) return@act note(FLEETWING_REOPEN)
+        if (!live.forwardsCalls && live.requireFleetwing != display.getBoolean(REQUIRE_FLEETWING, false)) return@act note(FLEETWING_REOPEN)
         val revision = joinRevision.incrementAndGet()
         if (audio == CallJoinAudio.WITHOUT_AUDIO) {
             // Silence an already open room before any consent or relay question.
@@ -12203,6 +12231,10 @@ class RoomViewModel @JvmOverloads constructor(
         display.edit().putBoolean(PRIORITISE_SPEECH, on).apply()
         _start.update { it.copy(prioritiseSpeech = on) }
         engine?.prioritiseSpeech(on)
+    }
+
+    internal fun setOffPageCameras(devices: Set<String>) {
+        engine?.setOffPageCameras(devices)
     }
 
     fun showCameraAnyway() {
@@ -12468,7 +12500,7 @@ class RoomViewModel @JvmOverloads constructor(
             if (started.getOrNull() == null) {
                 ScreenShareService.stop(getApplication())
                 note("Screen sharing did not start: " + (started.exceptionOrNull()?.message ?: "the capture was refused"))
-            } else if (!redact && !composeAreas && session === live && engine?.localMedia === media) {
+            } else if (!redact && !composeAreas && drawsOnShares && session === live && engine?.localMedia === media) {
                 val id = started.getOrThrow()!!.id()
                 shareDrawingOverlay.start(id,
                     draw = { annotation -> if (session === live && media.localScreenTrack?.id() == id) drawOnShare(annotation) },

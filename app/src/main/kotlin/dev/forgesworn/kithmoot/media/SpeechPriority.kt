@@ -6,7 +6,7 @@ enum class SpeechPause { CONNECTION, DEVICE, UPLINK }
 internal data class SpeechNotice(val reason: SpeechPause, val devices: Set<String>)
 data class SpeechCamera(val paused: Boolean = false, val limit: SpeechLimit? = null)
 
-internal data class SpeechTracks(val mic: String, val camera: String)
+internal data class SpeechTracks(val mic: String, val camera: String, val microphonePacketMs: Int? = null)
 internal data class SpeechStat(val id: String, val type: String, val ms: Long, val fields: Map<String, Any?>) {
     fun count(key: String) = (fields[key] as? Number)?.toLong()?.takeIf { it >= 0 }
     val kind get() = fields["kind"] ?: fields["mediaType"]
@@ -36,7 +36,8 @@ internal fun speechReport(stats: Collection<SpeechStat>, tracks: SpeechTracks): 
     val fmt = codec?.fields?.get("sdpFmtpLine") as? String ?: ""
     // Silence with discontinuous transmission isn't a struggling phone.
     val interval = if (dtx.containsMatchIn(fmt)) null else
-        packetTime.find(fmt)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 10..120 } ?: 20
+        packetTime.find(fmt)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 10..120 }
+            ?: tracks.microphonePacketMs?.takeIf { it == 40 || it == 60 } ?: 20
     val loss = stats.firstOrNull { it.type == "remote-inbound-rtp" && it.kind == "audio" && it.fields["localId"] == audio.id }
         ?.let { report -> report.count("packetsLost")?.let { SpeechReport.Loss(report.id, report.ms, it) } }
     val camera = outgoing("video", tracks.camera)?.let { video ->

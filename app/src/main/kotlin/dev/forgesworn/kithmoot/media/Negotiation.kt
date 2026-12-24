@@ -36,6 +36,7 @@ object SignalType {
      *  recipient, per slot. Only ever reports a single dead slot on an
      *  otherwise healthy transport, which RTCP cannot express. */
     const val HEALTH: String = "health"
+    const val CAMERA_VIEW: String = "camera-view"
 }
 
 /** A session description, in the two fields the wire carries. */
@@ -338,6 +339,8 @@ class PeerLink(
      * never match the first offer of its replacement. */
     private val nextOfferSequence: (() -> Long)? = null,
     private val acceptFleetwingGrant: ((String) -> Unit)? = null,
+    private val wantsCamera: () -> Boolean = { true },
+    private val onCameraView: (Boolean) -> Unit = {},
 ) {
 
     /**
@@ -444,6 +447,23 @@ class PeerLink(
      *  Nothing after it may touch the connection. */
     @Volatile
     private var closed = false
+    @Volatile private var peerPages = false
+    @Volatile private var sentVisible = true
+    internal val receivingCamera: Boolean get() = !peerPages || sentVisible
+
+    // Only a capable peer will acknowledge this numbered signal. An old
+    // endpoint must never see a gap in its offer and candidate sequence.
+    internal suspend fun updateCameraView() = operations.withLock { sendCameraView() }
+
+    private suspend fun sendCameraView() {
+        val open = channel ?: return
+        val visible = wantsCamera()
+        if (closed || !peerPages || sentVisible == visible) return
+        open.send(SignalEnvelope(remoteDevice, SignalType.CAMERA_VIEW, roomId, cameraVisible = visible))
+        sentVisible = visible
+    }
+
+    private fun describeCamera(): Boolean = wantsCamera().also { sentVisible = it }
 
     // --- candidates written into the description (CANDIDATE_GATHER_MS) ------
     //
@@ -640,7 +660,7 @@ class PeerLink(
                 },
             ) { sdp ->
                 openingOfferSeq = checkNotNull(opened)
-                    .send(SignalEnvelope(remoteDevice, SignalType.OFFER, roomId, sdp = sdp, slots = map))
+                    .send(SignalEnvelope(remoteDevice, SignalType.OFFER, roomId, sdp = sdp, slots = map, cameraVisible = describeCamera()))
             }
         } finally {
             makingOffer = false
@@ -682,7 +702,7 @@ class PeerLink(
             // candidates for the new credentials until this offer lands, so
             // carrying them inside it only gets them there sooner.
             gather({ connection.setLocalDescription() }) { sdp ->
-                val seq = open.send(SignalEnvelope(remoteDevice, SignalType.OFFER, roomId, sdp = sdp, restart = true))
+                val seq = open.send(SignalEnvelope(remoteDevice, SignalType.OFFER, roomId, sdp = sdp, restart = true, cameraVisible = describeCamera()))
                 Log.i(NEGOTIATION_LOG, "restart offer sent peer=${remoteDevice.take(8)} gen=$generation seq=$seq")
             }
             // Not an opening offer: nothing was created for it, so the glare
@@ -1139,8 +1159,15 @@ class PeerLink(
         operations.withLock {
             if (closed) return@withLock
             when (body.type) {
-                SignalType.OFFER, SignalType.ANSWER ->
-                    body.sdp?.let { onRemoteDescription(SdpData(body.type, it), body) }
+                SignalType.OFFER, SignalType.ANSWER -> body.sdp?.let {
+                    onRemoteDescription(SdpData(body.type, it), body)
+                    if (callProfile == CALL_PROFILE_2 && body.gen == generation && !closed) {
+                        peerPages = body.cameraVisible != null
+                        onCameraView(body.cameraVisible != false)
+                        sendCameraView()
+                    }
+                }
+                SignalType.CAMERA_VIEW -> if (peerPages) body.cameraVisible?.let(onCameraView)
                 SignalType.ICE -> {
                     val wire = body.candidates ?: listOfNotNull(body.candidate)
                     for (one in wire) IceCandidateData.fromWire(one)?.let { onRemoteCandidate(it) }
@@ -1462,7 +1489,7 @@ class PeerLink(
         // left a pair blind for the rest of a call, because profile 1 sent
         // one exactly once and never again (H1).
         val open = channel
-        if (open != null) open.send(reply) else send(reply)
+        if (open != null) open.send(reply.copy(cameraVisible = describeCamera())) else send(reply)
     }
 
     /** Bounded, oldest first. Nothing a far end sends may grow this. */
@@ -1602,6 +1629,7 @@ data class SignalEnvelope(
     val rx: Map<String, String>? = null,
     val fleetwing: String? = null,
     val fleetwingGrant: String? = null,
+    val cameraVisible: Boolean? = null,
 ) {
     override fun toString() = "SignalEnvelope(type=$type, gen=$gen, seq=$seq)"
 }

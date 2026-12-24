@@ -24,6 +24,19 @@ class RoomInfoTest {
             roomInfoWho(room.copy(nodeHosted = dev.forgesworn.kithmoot.node.NodeHostedRoomView("node.example", keeper = true))))
     }
 
+    @Test fun `the owner removes people by the names that the room shows`() {
+        val away = "dd".repeat(32)
+        val members = listOf(rowan, tally, away).map { it to shortNpub(it) }
+        val room = RoomState(selfParticipant = me, tiles = listOf(tile(me, "Me"), tile(rowan, "Rowan"), tile(tally)))
+        assertEquals(listOf("Rowan", shortNpub(tally), shortNpub(away)), removable(room, members).map { it.second })
+        assertEquals(members.map { it.first }, removable(room, members).map { it.first })
+        // Somebody who is not here now can have the same name as somebody who is.
+        val alike = room.copy(profiles = mapOf(away to PublicProfile("rowan ", null, 1, "")))
+        assertEquals(listOf("Rowan (${shortNpub(rowan)})", shortNpub(tally), "rowan  (${shortNpub(away)})"), removable(alike, members).map { it.second })
+        val copied = room.copy(tiles = listOf(tile(me, "Me"), tile(rowan, "me")))
+        assertEquals("me (${shortNpub(rowan)})", removable(copied, members).first().second)
+    }
+
     @Test fun `the end line joins when it ends and whether it self-destructs`() {
         val line = { _: Long -> "Ends in 3 days" }
         assertEquals("", roomInfoEnds(null, false, line))

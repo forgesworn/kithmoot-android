@@ -23,6 +23,10 @@ enum class CallLayoutMode {
 
 enum class CallLayoutChoice { AUTOMATIC, GALLERY, SPEAKER }
 
+internal fun offPageCameraDevices(tiles: List<ParticipantTile>, hidden: Set<String>): Set<String> =
+    tiles.asSequence().filter { it.participant in hidden }.flatMap { it.videos.asSequence() }
+        .filter { it.role == Roles.CAMERA }.map { it.device }.toSet()
+
 /** One box on the call view: a person's camera, or one of their shared screens. */
 data class CallItem(val participant: String, val screen: TileTrack? = null) {
     val isScreen: Boolean get() = screen != null

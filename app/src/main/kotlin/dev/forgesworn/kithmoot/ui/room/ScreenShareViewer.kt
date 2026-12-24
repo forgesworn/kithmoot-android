@@ -37,6 +37,8 @@ fun ScreenShareViewer(
     onPopOut: (() -> Unit)?, onClose: () -> Unit,
     shareId: String? = null, marks: List<LiveMark> = emptyList(),
     onAnnotation: (ScreenAnnotation) -> Unit = {},
+    /** Whether drawings reach the others in this call. */
+    draws: Boolean = true,
 ) {
     var drawing by remember(shareId) { mutableStateOf(false) }
     var zoom by remember(shareId, track) { mutableFloatStateOf(1f) }
@@ -65,8 +67,8 @@ fun ScreenShareViewer(
                         Text("${(zoom * 100).toInt()}%", Modifier.padding(vertical = 14.dp))
                         TextButton(onClick = { setZoom(zoom * 1.25f) }, enabled = track != null && zoom < 8f, modifier = Modifier.semantics { contentDescription = "Zoom in" }) { Text("+") }
                         TextButton(onClick = { setZoom(1f); pan = Offset.Zero }) { Text("Fit to screen") }
-                        FilterChip(selected = drawing, onClick = { drawing = !drawing }, enabled = shareId != null && track != null, label = { Text("Draw") })
-                        TextButton(onClick = { shareId?.let { onAnnotation(clearMarks(it)) } }, enabled = shareId != null) { Text("Clear marks") }
+                        if (draws) FilterChip(selected = drawing, onClick = { drawing = !drawing }, enabled = shareId != null && track != null, label = { Text("Draw") })
+                        if (draws) TextButton(onClick = { shareId?.let { onAnnotation(clearMarks(it)) } }, enabled = shareId != null) { Text("Clear marks") }
                         if (onPopOut != null) TextButton(onClick = onPopOut) { Text("Pop out") }
                         TextButton(onClick = onClose) { Text("Close viewer") }
                     }

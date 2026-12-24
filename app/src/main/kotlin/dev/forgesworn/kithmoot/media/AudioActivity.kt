@@ -69,10 +69,25 @@ internal class WaveformMeter {
     }
 }
 
+/** Some phones hand over sound in bursts longer than one look at the meter.
+ * Keep the last reading through a short gap, so that a person who is being
+ * heard does not blink to having no sound at all. */
+internal class SteadyReading(private val gap: Int = 4) {
+    private var last: AudioReading? = null
+    private var empty = 0
+    fun next(reading: AudioReading): AudioReading {
+        if (reading.level != null) { empty = 0; last = reading; return reading }
+        if (++empty > gap) last = null
+        return last ?: reading
+    }
+    fun forget() { last = null }
+}
+
 /** Owned alongside a peer's receivers; detach before disposing that peer. */
 internal class TrackAudioActivity(private val metering: () -> Boolean = { true }) {
     private class Input(metering: () -> Boolean) {
         val meter = WaveformMeter()
+        val steady = SteadyReading()
         @Volatile var active = true
         val sink = AudioTrackSink { buffer, bits, _, channels, frames, _ ->
             if (active && metering() && bits == 16 && channels > 0 && frames > 0) meter.addPcm16(buffer, frames * channels * 2)
@@ -106,8 +121,8 @@ internal class TrackAudioActivity(private val metering: () -> Boolean = { true }
         // Drain once: a second read would consume the waveform intended for
         // the person's tile. Shared playback must never become their mic cue.
         val readings = inputs.mapNotNull { (track, input) ->
-            val value = input.meter.drain()
-            (track to value).takeIf { value.level != null && allowed.any { it === track } }
+            val value = input.steady.next(input.meter.drain())
+            if (allowed.none { it === track }) { input.steady.forget(); null } else (track to value).takeIf { value.level != null }
         }
         return PeerAudioActivity(readings.maxByOrNull { it.second.level ?: 0.0 }?.second,
             readings.filter { (track, _) -> microphones.any { it === track } }.maxByOrNull { it.second.level ?: 0.0 }?.second)

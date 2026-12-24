@@ -1,0 +1,357 @@
+{
+  "date": "2026-12-24",
+  "android": "d787a95076f130e2a1da5c383367f62e0e7b3c68",
+  "web": "b0474d8e03e7e7489f6afe231abc7798301aedd7",
+  "host": "M1",
+  "sha256": {
+    "E2E_NODE_SPRY_BINARY": "715d15dc34e399d6bcbee1f0ab21da11e66bcbc598233c9c0ced55c58c875cc3",
+    "E2E_NODE_SHELTER_BINARY": "14ff8fe132b8fc10d461191003588ed98065fd0c1e759caec5c75cc3e1667bb8",
+    "app-debug.apk": "5ea11a12c46a77a0f14492ff36ebf3e02629b936a7c168596f5700580872b8c0",
+    "app-debug-androidTest.apk": "45ff5c3f84a230d64531c77286a8fe82783437a1b662fc4d996084c22e7c1280"
+  },
+  "options": {
+    "RTP_PAIRED_NODE": "1",
+    "RTP_ANDROID_MIXED": "1",
+    "RTP_WIFI_ONLY": "1",
+    "RTP_DELAY_APPROVAL": "1",
+    "RTP_NATIVE_TCP": "1",
+    "RTP_FORWARDER_GRANT": "1",
+    "RTP_NATIVE_REMAIN": "1",
+    "RTP_PREPARE_RELAY": "1",
+    "RTP_NATIVE_UPLOAD": "1",
+    "RTP_LOCAL_PRESENCE": "1",
+    "RTP_EARLY_WITHDRAWAL": "1"
+  },
+  "trials": [
+    {
+      "trial": 76,
+      "outcome": "passed",
+      "removedEmulator": true,
+      "localPresenceWindowMs": 8000,
+      "chromium": "151.0.7922.34",
+      "electron": "44.9.3",
+      "gathered": {
+        "relays": 1,
+        "other": 0,
+        "errors": [],
+        "first": 1,
+        "completions": 1,
+        "waitMs": 253,
+        "prepareMs": 796
+      },
+      "relayPairs": 3,
+      "authenticatedDevices": 4,
+      "publications": 10,
+      "room": {
+        "nodeEvents": true,
+        "relayPortCount": 64,
+        "aggregateBytesPerSecond": 12000000,
+        "privateBinding": true,
+        "turnOnlyOperator": true,
+        "memberLogins": 5,
+        "operatorLogins": 7,
+        "removals": 2,
+        "readmissions": 0,
+        "forwarderGrant": true,
+        "operatorExcluded": true,
+        "nativeProtocols": [
+          "tcp",
+          "tcp"
+        ],
+        "nativeVerified": 2,
+        "lateLoginStatus": 403,
+        "relaySamples": [
+          {
+            "stage": "before-pages",
+            "ms": 14113,
+            "allocations": 10,
+            "udpForwardedBytes": 9326506,
+            "streamForwardedBytes": 1187064,
+            "forwardedPackets": 23926,
+            "droppedPackets": 15
+          },
+          {
+            "stage": "page-0",
+            "ms": 19658,
+            "allocations": 10,
+            "udpForwardedBytes": 14411370,
+            "streamForwardedBytes": 2191854,
+            "forwardedPackets": 37243,
+            "droppedPackets": 15
+          },
+          {
+            "stage": "page-1",
+            "ms": 24950,
+            "allocations": 10,
+            "udpForwardedBytes": 17330170,
+            "streamForwardedBytes": 2731348,
+            "forwardedPackets": 47974,
+            "droppedPackets": 15
+          },
+          {
+            "stage": "page-2",
+            "ms": 30356,
+            "allocations": 10,
+            "udpForwardedBytes": 20192759,
+            "streamForwardedBytes": 3302071,
+            "forwardedPackets": 58871,
+            "droppedPackets": 15
+          }
+        ],
+        "removedPacketsDuringSample": 0,
+        "exclusionMs": 1163,
+        "guestSamples": 12,
+        "replacementEpoch": 1,
+        "guestTracksBefore": 10,
+        "guestTransportAfter": "connected",
+        "exclusionEvidence": "counters-flat",
+        "nativeRenewalRefused": 403
+      },
+      "recovery": {
+        "confirmedMs": 2518,
+        "presentersStartedMs": 1540,
+        "nativeVerifiedMs": 2516,
+        "listeners": [
+          {
+            "renderMs": 8069,
+            "wallMs": 8079,
+            "signalMs": 6691,
+            "quietMs": 1379
+          },
+          {
+            "renderMs": 8064,
+            "wallMs": 8074,
+            "signalMs": 6709,
+            "quietMs": 1347
+          }
+        ],
+        "gathered": {
+          "relays": 1,
+          "other": 0,
+          "errors": [],
+          "first": 1,
+          "completions": 1,
+          "waitMs": 252,
+          "prepareMs": 559,
+          "grantOverlapMs": 179
+        },
+        "pending": {
+          "holdMs": 0,
+          "microphones": [
+            28,
+            28
+          ],
+          "toNative": 0,
+          "fromNative": 0
+        },
+        "earlyWithdrawal": true,
+        "controllerMs": {
+          "withdrawn": 113,
+          "refused": 124,
+          "cleared": 171,
+          "epoch": 173,
+          "removed": 181,
+          "retired": 182,
+          "continuing": 192,
+          "present": 197,
+          "nativeReady": 959,
+          "decision": 1036
+        },
+        "cleared": 48
+      },
+      "pages": [
+        {
+          "phase": 0,
+          "durationMs": 3334,
+          "relayConfirmed": [
+            true,
+            true
+          ],
+          "audioFrames": [
+            166,
+            167,
+            166,
+            167
+          ],
+          "signedVideo": [
+            39,
+            39,
+            39,
+            39
+          ],
+          "decodedVideo": [
+            40,
+            40,
+            39,
+            40
+          ],
+          "charts": [
+            {
+              "overlapPermille": 977,
+              "pointerPositions": 31,
+              "hdFrames": 40
+            },
+            {
+              "overlapPermille": 957,
+              "pointerPositions": 31,
+              "hdFrames": 40
+            }
+          ],
+          "screenWidths": [
+            1280,
+            1280
+          ],
+          "browserOverlapPermille": [
+            991,
+            985
+          ]
+        },
+        {
+          "phase": 1,
+          "durationMs": 3264,
+          "relayConfirmed": [
+            true,
+            true
+          ],
+          "audioFrames": [
+            163,
+            164,
+            163,
+            164
+          ],
+          "signedVideo": [
+            0,
+            40,
+            40,
+            40
+          ],
+          "decodedVideo": [
+            0,
+            41,
+            40,
+            40
+          ],
+          "charts": [
+            {
+              "overlapPermille": 976,
+              "pointerPositions": 30,
+              "hdFrames": 40
+            },
+            {
+              "overlapPermille": 958,
+              "pointerPositions": 30,
+              "hdFrames": 40
+            }
+          ],
+          "screenWidths": [
+            1280,
+            1280
+          ],
+          "browserOverlapPermille": [
+            991,
+            985
+          ]
+        },
+        {
+          "phase": 2,
+          "durationMs": 3304,
+          "relayConfirmed": [
+            true,
+            true
+          ],
+          "audioFrames": [
+            167,
+            167,
+            167,
+            167
+          ],
+          "signedVideo": [
+            40,
+            40,
+            40,
+            40
+          ],
+          "decodedVideo": [
+            40,
+            40,
+            40,
+            39
+          ],
+          "charts": [
+            {
+              "overlapPermille": 977,
+              "pointerPositions": 31,
+              "hdFrames": 40
+            },
+            {
+              "overlapPermille": 958,
+              "pointerPositions": 31,
+              "hdFrames": 39
+            }
+          ],
+          "screenWidths": [
+            1280,
+            1280
+          ],
+          "browserOverlapPermille": [
+            991,
+            985
+          ]
+        }
+      ],
+      "receive": {
+        "updates": [
+          1,
+          0,
+          1,
+          2
+        ],
+        "omitted": 44
+      },
+      "publish": {
+        "stages": [
+          {
+            "mode": "LOW",
+            "ms": 1027,
+            "second": 1,
+            "loss": 7
+          },
+          {
+            "mode": "PAUSED",
+            "ms": 3086,
+            "second": 3,
+            "loss": 21
+          },
+          {
+            "mode": "LOW",
+            "ms": 17854,
+            "second": 17,
+            "loss": 62
+          },
+          {
+            "mode": "MEDIUM",
+            "ms": 29179,
+            "second": 28,
+            "loss": 62
+          },
+          {
+            "mode": "NORMAL",
+            "ms": 39420,
+            "second": 38,
+            "loss": 62
+          }
+        ],
+        "loss": {
+          "seen": 311,
+          "omitted": 62
+        },
+        "recoveredMs": 40442,
+        "clearedMs": 6217,
+        "intervals": 39,
+        "fullPauseIntervals": 13,
+        "minSoundFramesPerStream": 48,
+        "minPicturesPerScreen": 11
+      }
+    }
+  ]
+}

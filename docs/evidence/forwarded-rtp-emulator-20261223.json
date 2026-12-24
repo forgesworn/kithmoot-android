@@ -1,0 +1,2982 @@
+{
+  "date": "2026-12-23",
+  "fixture": "Three synthetic peers in one Android process on one disposable API 35 arm64 Google APIs emulator. One M1 host. No physical device.",
+  "method": "Web keeper sends individual signed encrypted approvals. Synthetic roster and in-memory grants through attempt 9. From attempt 10 three Android RoomSessions sign in to the node, exchange grants over authenticated signalling and retire after a departure. One TURN/UDP connection per peer to a separate local operator. All hardware audio is muted.",
+  "limits": "No real capture or speech test. Signed audio acceptance, not audibility. Distinct generated 320 by 240 pictures, not text readability. No GrapheneOS result.",
+  "order": [
+    "mic0",
+    "camera0",
+    "reserved0",
+    "screen0",
+    "mic1",
+    "camera1",
+    "reserved1",
+    "screen1",
+    "mic2",
+    "camera2"
+  ],
+  "notes": [
+    "Counts on each incoming publication and each forwarding destination are packets. Receiver counts use signed frames and independently decoded picture callbacks.",
+    "Phase 0 shows every picture. Phase 1 removes the first camera from the third viewer. Phase 2 restores it. Other video and audio should continue.",
+    "In attempts 5 and 6 the failing forwarding assertion stopped the test before the native reserved frame assertion. Packets alone do not reveal the audio content.",
+    "From attempt 8 phase 3 mutes the first microphone and checks all paths after draining, phase 4 restores it. From attempt 9 each participant has a separate factory and native audio device.",
+    "From attempt 12 Android subscribes to room state changes instead of receiving an explicit test recheck after departure."
+  ],
+  "trials": [
+    {
+      "attempt": 1,
+      "outcome": "setup error",
+      "reason": "SDK manager could not create the AVD. No participant started."
+    },
+    {
+      "attempt": 2,
+      "outcome": "media failure",
+      "reason": "Remote audio activation returned false after route checks. Switched to reading the track state."
+    },
+    {
+      "attempt": 3,
+      "outcome": "setup error",
+      "reason": "Local relay-only offer refused. No candidate breakdown in this version."
+    },
+    {
+      "attempt": 4,
+      "outcome": "setup error",
+      "reason": "Local relay-only offer refused. No candidate breakdown in this version."
+    },
+    {
+      "attempt": 5,
+      "outcome": "media failure",
+      "reason": "Unexpected forwarding in first observation.",
+      "samples": [
+        {
+          "phase": 0,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 239,
+          "minVideoFrames": 31,
+          "minDecoded": 29,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "firstCameraCopies": [
+            0,
+            95,
+            95
+          ]
+        }
+      ]
+    },
+    {
+      "attempt": 6,
+      "outcome": "media failure",
+      "reason": "Unexpected forwarding in first observation.",
+      "samples": [
+        {
+          "phase": 0,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 187,
+          "minVideoFrames": 32,
+          "minDecoded": 30,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "copies": [
+            [
+              0,
+              285,
+              285
+            ],
+            [
+              0,
+              84,
+              84
+            ],
+            [
+              0,
+              284,
+              284
+            ],
+            [
+              0,
+              53,
+              53
+            ],
+            [
+              284,
+              0,
+              284
+            ],
+            [
+              83,
+              0,
+              83
+            ],
+            [
+              284,
+              0,
+              284
+            ],
+            [
+              52,
+              0,
+              52
+            ],
+            [
+              284,
+              284,
+              0
+            ],
+            [
+              49,
+              49,
+              0
+            ]
+          ],
+          "input": [
+            285,
+            84,
+            284,
+            53,
+            284,
+            83,
+            284,
+            52,
+            284,
+            49
+          ]
+        }
+      ]
+    },
+    {
+      "attempt": 7,
+      "outcome": "pass",
+      "android": "a536c010",
+      "web": "db6df91f",
+      "fixture": "Android emulator",
+      "peers": 3,
+      "relayPairs": 3,
+      "gathered": [
+        {
+          "relays": 1,
+          "other": 0,
+          "errors": []
+        },
+        {
+          "relays": 1,
+          "other": 0,
+          "errors": []
+        },
+        {
+          "relays": 1,
+          "other": 0,
+          "errors": []
+        }
+      ],
+      "publications": 8,
+      "samples": [
+        {
+          "phase": 0,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 227,
+          "minVideoFrames": 32,
+          "unusedFrames": 0,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 6985,
+          "copies": [
+            [
+              0,
+              346,
+              346
+            ],
+            [
+              0,
+              46,
+              46
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              53,
+              53
+            ],
+            [
+              345,
+              0,
+              345
+            ],
+            [
+              50,
+              0,
+              50
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              54,
+              0,
+              54
+            ],
+            [
+              346,
+              346,
+              0
+            ],
+            [
+              50,
+              50,
+              0
+            ]
+          ],
+          "input": [
+            346,
+            46,
+            0,
+            53,
+            345,
+            50,
+            0,
+            54,
+            346,
+            50
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 1,
+          "micPaths": 6,
+          "videoPaths": 9,
+          "minMicFrames": 207,
+          "minVideoFrames": 32,
+          "unusedFrames": 0,
+          "minDecoded": 32,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 5780,
+          "copies": [
+            [
+              0,
+              287,
+              287
+            ],
+            [
+              0,
+              44,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              288,
+              0,
+              288
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              288,
+              288,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            287,
+            44,
+            0,
+            55,
+            288,
+            44,
+            0,
+            55,
+            288,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 2,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 184,
+          "minVideoFrames": 32,
+          "unusedFrames": 0,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 5244,
+          "copies": [
+            [
+              0,
+              265,
+              265
+            ],
+            [
+              0,
+              45,
+              45
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              265,
+              0,
+              265
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              265,
+              265,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            265,
+            45,
+            0,
+            55,
+            265,
+            44,
+            0,
+            55,
+            265,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        }
+      ],
+      "retired": 3,
+      "cleared": 30
+    },
+    {
+      "attempt": 8,
+      "outcome": "media failure",
+      "reason": "With a shared native audio device stopping one microphone stopped all microphones.",
+      "samples": [
+        {
+          "phase": 0,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 215,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 30,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 7984,
+          "copies": [
+            [
+              0,
+              403,
+              403
+            ],
+            [
+              0,
+              47,
+              47
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              53,
+              53
+            ],
+            [
+              400,
+              0,
+              400
+            ],
+            [
+              47,
+              0,
+              47
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              54,
+              0,
+              54
+            ],
+            [
+              398,
+              398,
+              0
+            ],
+            [
+              58,
+              58,
+              0
+            ]
+          ],
+          "input": [
+            403,
+            47,
+            0,
+            53,
+            400,
+            47,
+            0,
+            54,
+            398,
+            58
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 1,
+          "micPaths": 6,
+          "videoPaths": 9,
+          "minMicFrames": 186,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 30,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 5322,
+          "copies": [
+            [
+              0,
+              267,
+              267
+            ],
+            [
+              0,
+              44,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              267,
+              0,
+              267
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              266,
+              266,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            267,
+            44,
+            0,
+            55,
+            267,
+            44,
+            0,
+            55,
+            266,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 2,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 193,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 5332,
+          "copies": [
+            [
+              0,
+              275,
+              275
+            ],
+            [
+              0,
+              44,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              272,
+              0,
+              272
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              272,
+              272,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            275,
+            44,
+            0,
+            55,
+            272,
+            44,
+            0,
+            55,
+            272,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 3,
+          "micPaths": 4,
+          "videoPaths": 10,
+          "minMicFrames": 0,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 5154,
+          "copies": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              32,
+              32
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              40,
+              40
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              32,
+              0,
+              32
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              40,
+              0,
+              40
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              32,
+              32,
+              0
+            ]
+          ],
+          "input": [
+            0,
+            32,
+            0,
+            40,
+            0,
+            32,
+            0,
+            40,
+            0,
+            32
+          ],
+          "reservedPacketsSinceOpen": 0
+        }
+      ]
+    },
+    {
+      "attempt": 9,
+      "outcome": "pass",
+      "android": "f7f6b45d",
+      "web": "e117adda",
+      "fixture": "Android emulator",
+      "peers": 3,
+      "relayPairs": 3,
+      "gathered": [
+        {
+          "relays": 1,
+          "other": 0,
+          "errors": []
+        },
+        {
+          "relays": 1,
+          "other": 0,
+          "errors": []
+        },
+        {
+          "relays": 1,
+          "other": 0,
+          "errors": []
+        }
+      ],
+      "publications": 8,
+      "samples": [
+        {
+          "phase": 0,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 231,
+          "minVideoFrames": 31,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 30,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 6424,
+          "copies": [
+            [
+              0,
+              321,
+              321
+            ],
+            [
+              0,
+              47,
+              47
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              50,
+              50
+            ],
+            [
+              317,
+              0,
+              317
+            ],
+            [
+              47,
+              0,
+              47
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              52,
+              0,
+              52
+            ],
+            [
+              319,
+              319,
+              0
+            ],
+            [
+              48,
+              48,
+              0
+            ]
+          ],
+          "input": [
+            321,
+            47,
+            0,
+            50,
+            317,
+            47,
+            0,
+            52,
+            319,
+            48
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 1,
+          "micPaths": 6,
+          "videoPaths": 9,
+          "minMicFrames": 230,
+          "minVideoFrames": 31,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 29,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 7400,
+          "copies": [
+            [
+              0,
+              333,
+              333
+            ],
+            [
+              0,
+              43,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              53,
+              53
+            ],
+            [
+              312,
+              0,
+              312
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              334,
+              334,
+              0
+            ],
+            [
+              43,
+              43,
+              0
+            ]
+          ],
+          "input": [
+            333,
+            43,
+            0,
+            53,
+            312,
+            44,
+            0,
+            55,
+            334,
+            43
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 2,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 235,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 29,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 6255,
+          "copies": [
+            [
+              0,
+              322,
+              322
+            ],
+            [
+              0,
+              45,
+              45
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              315,
+              0,
+              315
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              311,
+              311,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            322,
+            45,
+            0,
+            55,
+            315,
+            44,
+            0,
+            55,
+            311,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 3,
+          "micPaths": 4,
+          "videoPaths": 10,
+          "minMicFrames": 206,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 33,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 6005,
+          "copies": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              32,
+              32
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              40,
+              40
+            ],
+            [
+              208,
+              0,
+              208
+            ],
+            [
+              32,
+              0,
+              32
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              40,
+              0,
+              40
+            ],
+            [
+              213,
+              213,
+              0
+            ],
+            [
+              32,
+              32,
+              0
+            ]
+          ],
+          "input": [
+            0,
+            32,
+            0,
+            40,
+            208,
+            32,
+            0,
+            40,
+            213,
+            32
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 4,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 241,
+          "minVideoFrames": 31,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 6843,
+          "copies": [
+            [
+              0,
+              324,
+              324
+            ],
+            [
+              0,
+              44,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              323,
+              0,
+              323
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              326,
+              326,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            324,
+            44,
+            0,
+            55,
+            323,
+            44,
+            0,
+            55,
+            326,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        }
+      ],
+      "retired": 3,
+      "cleared": 30
+    },
+    {
+      "attempt": 10,
+      "outcome": "setup error",
+      "reason": "Three authenticated room joins and private grants. No local relay candidates. Offer refused.",
+      "gathered": [
+        {
+          "relays": 0,
+          "other": 0,
+          "errors": []
+        },
+        {
+          "relays": 0,
+          "other": 0,
+          "errors": []
+        },
+        {
+          "relays": 0,
+          "other": 0,
+          "errors": []
+        }
+      ],
+      "android": "3495d5cc",
+      "web": "af5f7e20"
+    },
+    {
+      "attempt": 11,
+      "outcome": "pass",
+      "android": "3495d5cc",
+      "web": "af5f7e20",
+      "fixture": "Android emulator",
+      "peers": 3,
+      "relayPairs": 3,
+      "authenticatedDevices": 3,
+      "roomLogins": 3,
+      "gathered": [
+        {
+          "relays": 1,
+          "other": 0,
+          "errors": []
+        },
+        {
+          "relays": 1,
+          "other": 0,
+          "errors": []
+        },
+        {
+          "relays": 1,
+          "other": 0,
+          "errors": []
+        }
+      ],
+      "publications": 8,
+      "samples": [
+        {
+          "phase": 0,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 213,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 6553,
+          "copies": [
+            [
+              0,
+              328,
+              328
+            ],
+            [
+              0,
+              112,
+              112
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              53,
+              53
+            ],
+            [
+              328,
+              0,
+              328
+            ],
+            [
+              48,
+              0,
+              48
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              53,
+              0,
+              53
+            ],
+            [
+              329,
+              329,
+              0
+            ],
+            [
+              47,
+              47,
+              0
+            ]
+          ],
+          "input": [
+            328,
+            112,
+            0,
+            53,
+            328,
+            48,
+            0,
+            53,
+            329,
+            47
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 1,
+          "micPaths": 6,
+          "videoPaths": 9,
+          "minMicFrames": 182,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 5725,
+          "copies": [
+            [
+              0,
+              286,
+              286
+            ],
+            [
+              0,
+              136,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              286,
+              0,
+              286
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              283,
+              283,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            286,
+            136,
+            0,
+            55,
+            286,
+            44,
+            0,
+            55,
+            283,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 2,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 180,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 4947,
+          "copies": [
+            [
+              0,
+              248,
+              248
+            ],
+            [
+              0,
+              46,
+              46
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              247,
+              0,
+              247
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              253,
+              253,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            248,
+            46,
+            0,
+            55,
+            247,
+            44,
+            0,
+            55,
+            253,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 3,
+          "micPaths": 4,
+          "videoPaths": 10,
+          "minMicFrames": 171,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 32,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 4666,
+          "copies": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              32,
+              32
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              40,
+              40
+            ],
+            [
+              171,
+              0,
+              171
+            ],
+            [
+              32,
+              0,
+              32
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              40,
+              0,
+              40
+            ],
+            [
+              171,
+              171,
+              0
+            ],
+            [
+              32,
+              32,
+              0
+            ]
+          ],
+          "input": [
+            0,
+            32,
+            0,
+            40,
+            171,
+            32,
+            0,
+            40,
+            171,
+            32
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 4,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 260,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 29,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 6727,
+          "copies": [
+            [
+              0,
+              333,
+              333
+            ],
+            [
+              0,
+              44,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              331,
+              0,
+              331
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              329,
+              329,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            333,
+            44,
+            0,
+            55,
+            331,
+            44,
+            0,
+            55,
+            329,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        }
+      ],
+      "retired": 3,
+      "cleared": 30
+    },
+    {
+      "attempt": 12,
+      "outcome": "setup error",
+      "reason": "Three authenticated room joins and private grants. No local relay candidates. Offer refused.",
+      "gathered": [
+        {
+          "relays": 0,
+          "other": 0,
+          "errors": []
+        },
+        {
+          "relays": 0,
+          "other": 0,
+          "errors": []
+        },
+        {
+          "relays": 0,
+          "other": 0,
+          "errors": []
+        }
+      ],
+      "android": "b9b10df1",
+      "web": "0fc565ec"
+    },
+    {
+      "attempt": 13,
+      "outcome": "setup error",
+      "reason": "Three authenticated room joins and private grants. No local relay candidates. Offer refused.",
+      "gathered": [
+        {
+          "relays": 0,
+          "other": 0,
+          "errors": []
+        },
+        {
+          "relays": 0,
+          "other": 0,
+          "errors": []
+        },
+        {
+          "relays": 0,
+          "other": 0,
+          "errors": []
+        }
+      ],
+      "android": "b9b10df1",
+      "web": "0fc565ec",
+      "network": "Android reported an active default network, WiFi route and validation at both checks."
+    },
+    {
+      "attempt": 14,
+      "outcome": "pass",
+      "android": "19e643fe",
+      "web": "5f5fc766",
+      "fixture": "Android emulator",
+      "peers": 3,
+      "relayPairs": 3,
+      "authenticatedDevices": 3,
+      "roomLogins": 3,
+      "gathered": [
+        {
+          "relays": 1,
+          "other": 0,
+          "errors": []
+        },
+        {
+          "relays": 1,
+          "other": 0,
+          "errors": []
+        },
+        {
+          "relays": 1,
+          "other": 0,
+          "errors": []
+        }
+      ],
+      "publications": 8,
+      "samples": [
+        {
+          "phase": 0,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 174,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 5251,
+          "copies": [
+            [
+              0,
+              262,
+              262
+            ],
+            [
+              0,
+              48,
+              48
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              52,
+              52
+            ],
+            [
+              261,
+              0,
+              261
+            ],
+            [
+              47,
+              0,
+              47
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              52,
+              0,
+              52
+            ],
+            [
+              266,
+              266,
+              0
+            ],
+            [
+              46,
+              46,
+              0
+            ]
+          ],
+          "input": [
+            262,
+            48,
+            0,
+            52,
+            261,
+            47,
+            0,
+            52,
+            266,
+            46
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 1,
+          "micPaths": 6,
+          "videoPaths": 9,
+          "minMicFrames": 208,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 32,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 5708,
+          "copies": [
+            [
+              0,
+              285,
+              285
+            ],
+            [
+              0,
+              44,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              284,
+              0,
+              284
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              285,
+              285,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            285,
+            44,
+            0,
+            55,
+            284,
+            44,
+            0,
+            55,
+            285,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 2,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 207,
+          "minVideoFrames": 31,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 30,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 6049,
+          "copies": [
+            [
+              0,
+              301,
+              301
+            ],
+            [
+              0,
+              46,
+              46
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              54,
+              54
+            ],
+            [
+              301,
+              0,
+              301
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              296,
+              296,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            301,
+            46,
+            0,
+            54,
+            301,
+            44,
+            0,
+            55,
+            296,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 3,
+          "micPaths": 4,
+          "videoPaths": 10,
+          "minMicFrames": 174,
+          "minVideoFrames": 29,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 29,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 5444,
+          "copies": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              32,
+              32
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              40,
+              40
+            ],
+            [
+              196,
+              0,
+              196
+            ],
+            [
+              31,
+              0,
+              31
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              40,
+              0,
+              40
+            ],
+            [
+              186,
+              186,
+              0
+            ],
+            [
+              31,
+              31,
+              0
+            ]
+          ],
+          "input": [
+            0,
+            32,
+            0,
+            40,
+            196,
+            31,
+            0,
+            40,
+            186,
+            31
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 4,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 428,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 30,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 8304,
+          "copies": [
+            [
+              0,
+              549,
+              549
+            ],
+            [
+              0,
+              44,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              54,
+              54
+            ],
+            [
+              507,
+              0,
+              507
+            ],
+            [
+              43,
+              0,
+              43
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              53,
+              0,
+              53
+            ],
+            [
+              547,
+              547,
+              0
+            ],
+            [
+              43,
+              43,
+              0
+            ]
+          ],
+          "input": [
+            549,
+            44,
+            0,
+            54,
+            507,
+            43,
+            0,
+            53,
+            547,
+            43
+          ],
+          "reservedPacketsSinceOpen": 0
+        }
+      ],
+      "retired": 3,
+      "retiredMs": 1169,
+      "cleared": 30
+    },
+    {
+      "attempt": 15,
+      "outcome": "pass",
+      "android": "fbad1f0c",
+      "web": "7234276b",
+      "fixture": "Android emulator",
+      "peers": 3,
+      "relayPairs": 3,
+      "authenticatedDevices": 3,
+      "roomLogins": 3,
+      "gathered": [
+        {
+          "relays": 1,
+          "other": 0,
+          "errors": [],
+          "first": 1,
+          "completions": 1,
+          "waitMs": 228
+        },
+        {
+          "relays": 1,
+          "other": 0,
+          "errors": [],
+          "first": 1,
+          "completions": 1,
+          "waitMs": 220
+        },
+        {
+          "relays": 1,
+          "other": 0,
+          "errors": [],
+          "first": 1,
+          "completions": 1,
+          "waitMs": 233
+        }
+      ],
+      "publications": 8,
+      "samples": [
+        {
+          "phase": 0,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 169,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 32,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 4752,
+          "copies": [
+            [
+              0,
+              238,
+              238
+            ],
+            [
+              0,
+              49,
+              49
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              53,
+              53
+            ],
+            [
+              237,
+              0,
+              237
+            ],
+            [
+              49,
+              0,
+              49
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              52,
+              0,
+              52
+            ],
+            [
+              238,
+              238,
+              0
+            ],
+            [
+              52,
+              52,
+              0
+            ]
+          ],
+          "input": [
+            238,
+            49,
+            0,
+            53,
+            237,
+            49,
+            0,
+            52,
+            238,
+            52
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 1,
+          "micPaths": 6,
+          "videoPaths": 9,
+          "minMicFrames": 166,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 4562,
+          "copies": [
+            [
+              0,
+              228,
+              228
+            ],
+            [
+              0,
+              44,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              228,
+              0,
+              228
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              228,
+              228,
+              0
+            ],
+            [
+              46,
+              46,
+              0
+            ]
+          ],
+          "input": [
+            228,
+            44,
+            0,
+            55,
+            228,
+            44,
+            0,
+            55,
+            228,
+            46
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 2,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 165,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 4546,
+          "copies": [
+            [
+              0,
+              227,
+              227
+            ],
+            [
+              0,
+              47,
+              47
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              227,
+              0,
+              227
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              228,
+              228,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            227,
+            47,
+            0,
+            55,
+            227,
+            44,
+            0,
+            55,
+            228,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 3,
+          "micPaths": 4,
+          "videoPaths": 10,
+          "minMicFrames": 163,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 32,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 4486,
+          "copies": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              32,
+              32
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              40,
+              40
+            ],
+            [
+              163,
+              0,
+              163
+            ],
+            [
+              32,
+              0,
+              32
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              40,
+              0,
+              40
+            ],
+            [
+              163,
+              163,
+              0
+            ],
+            [
+              32,
+              32,
+              0
+            ]
+          ],
+          "input": [
+            0,
+            32,
+            0,
+            40,
+            163,
+            32,
+            0,
+            40,
+            163,
+            32
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 4,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 164,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 4516,
+          "copies": [
+            [
+              0,
+              225,
+              225
+            ],
+            [
+              0,
+              44,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              226,
+              0,
+              226
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              225,
+              225,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            225,
+            44,
+            0,
+            55,
+            226,
+            44,
+            0,
+            55,
+            225,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        }
+      ],
+      "retired": 3,
+      "retiredMs": 242,
+      "cleared": 30
+    },
+    {
+      "attempt": 16,
+      "run": 52,
+      "android": "4f855ee7",
+      "web": "ac1dc68b",
+      "outcome": "failed",
+      "reason": "Instrumentation reported process crash before the control connection. No matching crash indicators."
+    },
+    {
+      "attempt": 17,
+      "run": 53,
+      "android": "4f855ee7",
+      "web": "55b32850",
+      "outcome": "pass",
+      "fixture": "Android emulator",
+      "peers": 3,
+      "relayPairs": 3,
+      "authenticatedDevices": 3,
+      "roomLogins": 3,
+      "gathered": [
+        {
+          "relays": 2,
+          "other": 0,
+          "errors": [],
+          "first": 2,
+          "completions": 1,
+          "waitMs": 512
+        },
+        {
+          "relays": 2,
+          "other": 0,
+          "errors": [],
+          "first": 2,
+          "completions": 1,
+          "waitMs": 316
+        },
+        {
+          "relays": 2,
+          "other": 0,
+          "errors": [],
+          "first": 2,
+          "completions": 1,
+          "waitMs": 362
+        }
+      ],
+      "publications": 8,
+      "samples": [
+        {
+          "phase": 0,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 222,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 32,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 6819,
+          "copies": [
+            [
+              0,
+              341,
+              341
+            ],
+            [
+              0,
+              117,
+              117
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              52,
+              52
+            ],
+            [
+              341,
+              0,
+              341
+            ],
+            [
+              51,
+              0,
+              51
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              54,
+              0,
+              54
+            ],
+            [
+              341,
+              341,
+              0
+            ],
+            [
+              52,
+              52,
+              0
+            ]
+          ],
+          "input": [
+            341,
+            117,
+            0,
+            52,
+            341,
+            51,
+            0,
+            54,
+            341,
+            52
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 1,
+          "micPaths": 6,
+          "videoPaths": 9,
+          "minMicFrames": 211,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 31,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 6293,
+          "copies": [
+            [
+              0,
+              296,
+              296
+            ],
+            [
+              0,
+              137,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              308,
+              0,
+              308
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              309,
+              309,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            296,
+            137,
+            0,
+            55,
+            308,
+            44,
+            0,
+            55,
+            309,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 2,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 188,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 32,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 6500,
+          "copies": [
+            [
+              0,
+              295,
+              295
+            ],
+            [
+              0,
+              44,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              291,
+              0,
+              291
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              290,
+              290,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            295,
+            44,
+            0,
+            55,
+            291,
+            44,
+            0,
+            55,
+            290,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 3,
+          "micPaths": 4,
+          "videoPaths": 10,
+          "minMicFrames": 204,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 32,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 5525,
+          "copies": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              32,
+              32
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              40,
+              40
+            ],
+            [
+              205,
+              0,
+              205
+            ],
+            [
+              32,
+              0,
+              32
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              40,
+              0,
+              40
+            ],
+            [
+              206,
+              206,
+              0
+            ],
+            [
+              32,
+              32,
+              0
+            ]
+          ],
+          "input": [
+            0,
+            32,
+            0,
+            40,
+            205,
+            32,
+            0,
+            40,
+            206,
+            32
+          ],
+          "reservedPacketsSinceOpen": 0
+        },
+        {
+          "phase": 4,
+          "micPaths": 6,
+          "videoPaths": 10,
+          "minMicFrames": 232,
+          "minVideoFrames": 32,
+          "mutedFrames": 0,
+          "unusedFrames": 0,
+          "minDecoded": 32,
+          "wrongPicture": 0,
+          "hiddenDecoded": 0,
+          "hiddenSigned": 0,
+          "elapsedMs": 6140,
+          "copies": [
+            [
+              0,
+              308,
+              308
+            ],
+            [
+              0,
+              44,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              55,
+              55
+            ],
+            [
+              306,
+              0,
+              306
+            ],
+            [
+              44,
+              0,
+              44
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              55,
+              0,
+              55
+            ],
+            [
+              308,
+              308,
+              0
+            ],
+            [
+              44,
+              44,
+              0
+            ]
+          ],
+          "input": [
+            308,
+            44,
+            0,
+            55,
+            306,
+            44,
+            0,
+            55,
+            308,
+            44
+          ],
+          "reservedPacketsSinceOpen": 0
+        }
+      ],
+      "retired": 3,
+      "retiredMs": 1544,
+      "cleared": 30,
+      "runner": "bd89d06f"
+    }
+  ]
+}

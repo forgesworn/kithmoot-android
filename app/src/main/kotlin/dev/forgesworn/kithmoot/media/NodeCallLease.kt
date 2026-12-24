@@ -14,8 +14,16 @@ class NodeCallLease internal constructor(
     private val allowed: () -> Boolean,
     private val now: () -> Long = { System.currentTimeMillis() / 1000 },
     private val monotonic: () -> Long = System::nanoTime,
+    private val requiredTurnUrl: String? = null,
 ) {
-    private data class Held(val login: NodeTurnLogin, val deadline: Long)
+    init {
+        if (requiredTurnUrl != null) {
+            val signed = requireNotNull(NodeRooms.read(node.wire, now(), node.authority))
+            require(signed == node && requiredTurnUrl in signed.turnUrls) { "TURN route outside the signed room" }
+        }
+    }
+
+    private data class Held(val login: NodeTurnLogin, val deadline: Long, val routes: List<String>)
     private data class PendingRoute(val from: String, val next: String, val current: () -> Boolean)
     @Volatile private var held: Held? = null
     @Volatile private var closed = false
@@ -24,8 +32,10 @@ class NodeCallLease internal constructor(
     private var retryCurrentRoute = false
     @Synchronized internal fun install(login: NodeTurnLogin) {
         check(!closed && allowed())
-        requireNotNull(NodeRooms.read(node.wire, now(), node.authority))
-        require(login.urls.size in 1..4 && login.urls.distinct() == login.urls && login.urls.all { it in node.turnUrls }
+        require(login.belongsTo(node, device)) { "TURN login belongs to another room or device" }
+        val signed = requireNotNull(NodeRooms.read(node.wire, now(), node.authority))
+        val urls = login.urls.toList()
+        require(signed == node && urls.size in 1..4 && urls.distinct() == urls && urls.all { it in signed.turnUrls }
             && login.validLifetime(now()) && login.accessExpiresAt >= login.expiresAt
             && login.accessExpiresAt <= (node.endsAt ?: Long.MAX_VALUE)
             && Regex("^[0-9]{1,12}:[a-f0-9]{24}$").matches(login.username) && login.username.substringBefore(':').toLong() == login.expiresAt
@@ -36,11 +46,20 @@ class NodeCallLease internal constructor(
         // Compare relative times so nanoTime wraparound remains well-defined.
         held?.takeIf { it.login.username == login.username }?.let { remaining = minOf(remaining, it.deadline - at) }
         check(remaining > 0) { "Cached node call credentials have expired" }
-        held = Held(login, at + remaining)
+        // Narrow only after validating the entire login. Losing a required
+        // route through renewal also retires existing allocations.
+        val ordered = if (requiredTurnUrl == null) routes(urls) else {
+            if (requiredTurnUrl !in urls) {
+                close()
+                throw IllegalArgumentException("Required TURN route withdrawn")
+            }
+            listOf(requiredTurnUrl)
+        }
+        held = Held(login, at + remaining, ordered)
         val pending = pendingRoute
         pendingRoute = null
-        if (preferred !in login.urls) preferred = routes(login.urls).first()
-        else if (!retryCurrentRoute && pending != null && pending.from == preferred && pending.current() && pending.next in login.urls) preferred = pending.next
+        if (preferred !in ordered) preferred = ordered.first()
+        else if (!retryCurrentRoute && pending != null && pending.from == preferred && pending.current() && pending.next in ordered) preferred = pending.next
         retryCurrentRoute = false
     }
     internal fun permitted(): Boolean {
@@ -56,6 +75,18 @@ class NodeCallLease internal constructor(
         val login = requireNotNull(held).login
         return listOf(PeerConnection.IceServer.builder(listOf(requireNotNull(preferred))).setUsername(login.username).setPassword(login.credential).createIceServer())
     }
+    /** A peer keeps its own expiry until the selected allocation is proven
+     * to have moved. Installing another login must never lend it more time. */
+    internal class Allocation(val servers: List<PeerConnection.IceServer>, val remainingMillis: () -> Long)
+    @Synchronized internal fun allocation(): Allocation {
+        val servers = servers()
+        val value = requireNotNull(held)
+        return Allocation(servers) {
+            if (!permitted()) 0L else minOf((value.deadline - monotonic()) / 1_000_000,
+                (value.login.expiresAt - now()) * 1000).coerceAtLeast(0)
+        }
+    }
+
     @Synchronized internal fun assertConfiguration(record: NodeRoomRecord, pubkey: String, servers: List<PeerConnection.IceServer>, relayOnly: Boolean) {
         check(permitted()) { "Node call access is unavailable" }
         require(record.event.id == node.event.id && pubkey == device && relayOnly && NodeEvidence.key.matches(pubkey))
@@ -67,7 +98,7 @@ class NodeCallLease internal constructor(
     /** Coalesce a route request; only fresh authorised login installation commits it. */
     @Synchronized internal fun advanceRoute(from: String, stillCurrent: () -> Boolean = { true }): Boolean {
         if (!permitted()) return false
-        val ordered = routes(requireNotNull(held).login.urls)
+        val ordered = requireNotNull(held).routes
         if (from !in ordered) return false
         if (preferred != from) return true
         val next = ordered.getOrNull(ordered.indexOf(from) + 1) ?: return false
@@ -81,7 +112,7 @@ class NodeCallLease internal constructor(
     /** An explicit network change gets a fresh attempt at the fastest route. */
     @Synchronized internal fun resetRoutes() {
         pendingRoute = null
-        if (!closed) preferred = held?.login?.urls?.let { routes(it).first() }
+        if (!closed) preferred = held?.routes?.first()
     }
     private fun routes(urls: List<String>): List<String> = urls.sortedBy {
         when {

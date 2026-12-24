@@ -35,11 +35,14 @@ class VideoLadderTest {
         assertEquals(VideoLadder.MEDIUM, VideoLadder.rungFor(2))
         assertEquals(VideoLadder.MEDIUM, VideoLadder.rungFor(3))
         assertEquals(VideoLadder.SMALL, VideoLadder.rungFor(4))
-        assertEquals(VideoLadder.SMALL, VideoLadder.rungFor(12))
+        assertEquals(VideoLadder.SMALL, VideoLadder.rungFor(7))
+        assertEquals(VideoRung(480, 270, 12, 240_000), VideoLadder.rungFor(8))
+        assertEquals(VideoRung(320, 180, 10, 120_000), VideoLadder.rungFor(16))
+        for (n in 1..31) assertTrue(VideoLadder.rungFor(n).maxBitrateBps * n < 4_000_000)
     }
 
     @Test fun `every rung costs less than the one above it`() {
-        val rungs = listOf(VideoLadder.FULL, VideoLadder.MEDIUM, VideoLadder.SMALL)
+        val rungs = listOf(VideoLadder.FULL, VideoLadder.MEDIUM, VideoLadder.SMALL, VideoLadder.CONFERENCE, VideoLadder.LARGE)
         for ((above, below) in rungs.zipWithNext()) {
             assertTrue(below.width * below.height < above.width * above.height)
             assertTrue(below.fps <= above.fps)
