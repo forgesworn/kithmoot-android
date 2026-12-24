@@ -65,7 +65,7 @@ class ForwardedRtpGalleryTest {
         val rows = audible.filter { it != missing }.map { mid ->
             val stat = CallRouteStat("stream-$mid", "inbound-rtp", mapOf(
                 "mid" to mid, "kind" to "audio", "totalSamplesReceived" to time * 48,
-                "concealedSamples" to if (mid == "mid31") loss else 0L,
+                "concealedSamples" to loss,
             ))
             if (mid == "mid1") mutate(stat) else stat
         }
@@ -118,7 +118,7 @@ class ForwardedRtpGalleryTest {
         assertEquals(cameras, gallery.page(cameras))
     }
 
-    @Test fun oneTroubledOffPageSpeakerReducesThenRestoresCamerasIndividually() {
+    @Test fun aTroubledConnectionReducesThenRestoresCamerasIndividually() {
         assertEquals(cameras, gallery.page(cameras))
         reduce()
         assertFalse(tick(2880))
@@ -130,6 +130,51 @@ class ForwardedRtpGalleryTest {
             assertEquals(cameras.take(count), gallery.page(cameras))
         }
         repeat(5) { assertFalse(tick()) }
+    }
+
+    @Test fun aListenerWhoseOwnConnectionIsWellKeepsTheCamerasWhoeverElseHasABadOne() {
+        val senders = (1..5).flatMap { listOf("mic$it" to "device$it", "camera$it" to "device$it") }.toMap()
+        fun listen(heard: Set<String>, late: Boolean = false, lost: (String) -> Int): List<Int> {
+            val page = ForwardedRtpGallery()
+            return (1..8).mapNotNull { n ->
+                val rows = senders.keys.map { mid ->
+                    val missing = if (late) 0 else lost(mid)
+                    CallRouteStat("in-$mid", "inbound-rtp", mapOf("mid" to mid, "kind" to if (mid.startsWith("mic")) "audio" else "video",
+                        "packetsReceived" to n * (50 - missing), "packetsLost" to n * missing,
+                        "totalSamplesReceived" to n * 48_000, "concealedSamples" to n * lost(mid) * 960))
+                }
+                if (page.sample(n * 1000L, heard, rows, senders)) page.page(cameras).size else null
+            }
+        }
+        val theirs = { mid: String -> if (mid.endsWith("1")) 8 else 0 }
+        // Heard among others, beside one other, and alone with everybody else muted.
+        for (heard in listOf(setOf("mic1", "mic2", "mic3", "mic4"), setOf("mic1", "mic2"), setOf("mic1"))) {
+            assertEquals(emptyList(), listen(heard, lost = theirs))
+            // The same loss everywhere is ours.
+            assertEquals(listOf(1, 0), listen(heard) { 8 })
+        }
+        // Lateness says whose it is only beside somebody else who is heard.
+        assertEquals(emptyList(), listen(setOf("mic1", "mic2"), late = true, lost = theirs))
+        assertEquals(listOf(1, 0), listen(setOf("mic1"), late = true, lost = theirs))
+    }
+
+    @Test fun aPageGrowsAgainBesideSomebodyWhoseUploadStaysBad() {
+        val mids = setOf("a", "b", "c")
+        var n = 0
+        val total = mutableMapOf<String, Int>()
+        fun step(vararg lost: Int): Boolean {
+            n++
+            return gallery.sample(n * 1000L, mids, mids.mapIndexed { i, mid ->
+                CallRouteStat("in-$mid", "inbound-rtp", mapOf("mid" to mid, "kind" to "audio", "totalSamplesReceived" to n * 48_000,
+                    "concealedSamples" to total.merge(mid, lost[i] * 960, Int::plus)))
+            })
+        }
+        step(0, 0, 0)
+        assertFalse(step(20, 5, 5))
+        assertTrue(step(20, 5, 5))
+        assertEquals(1, gallery.page(cameras).size)
+        repeat(40) { step(20, 0, 0) }
+        assertEquals(cameras, gallery.page(cameras))
     }
 
     @Test fun missingSourcesDoNotMaskAnAudibleProblemOrRestorePictures() {

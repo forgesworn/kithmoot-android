@@ -32,6 +32,7 @@ internal class ForwardedSoundCounter(
     val receiver: String, val total: Double, val lost: Double, val energy: Double?,
     val packets: Double?, val missing: Double?,
 )
+internal class ForwardedStreamCounter(val sender: String, val received: Double, val missing: Double)
 internal class ForwardedAudioFeedback(
     val changed: Boolean, val counters: Map<String, ForwardedSoundCounter>,
     val upload: SpeechCamera, val reportedLoss: Long?,
@@ -39,13 +40,24 @@ internal class ForwardedAudioFeedback(
 
 /** One listener, one approved generation. Match the WebRTC gallery's
  * 48 kHz concealed sample policy. Keep both screens and all audio outside
- * this budget. A single troubled speaker can reduce the whole page. */
+ * this budget. A single troubled speaker can reduce the whole page, unless
+ * everybody else's streams are well: all of them come over one connection,
+ * so trouble of our own reaches those too. A bad upload is alone with it. */
 internal class ForwardedRtpGallery(private val limit: Int = 9) {
     init { require(limit in 1..9) }
 
-    private class Window(val total: Double, val lost: Double, val packetPressure: Boolean) {
+    /** How many packets came and did not, and whose they are. */
+    private class Packets(val sender: String, val received: Double, val missing: Double)
+    private class Window(val total: Double, val lost: Double, val packets: Packets) {
+        // WebRTC can repair sound even while packets keep going missing.
+        // Count one bad interval, never add loss and concealment together.
+        // Counter resets, negative loss corrections and absent stats cannot
+        // create a second signal. Samples still govern recovery.
+        val packetPressure = packets.received >= 0 && packets.missing >= 3 && packets.missing * 20 >= packets.received + packets.missing
         val pressure get() = packetPressure || (lost >= 3 * 960 && lost * 20 >= total)
     }
+    /** The streams that nobody is listening to: pictures, and muted sound. */
+    private var others = emptyMap<String, ForwardedStreamCounter>()
     // Reports describe this read, even when UI changes arrive between
     // the one-second observations used for camera pressure.
     private var latest = emptyMap<String, ForwardedSoundCounter>()
@@ -91,12 +103,38 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
                 latest[line.mid]?.let { put(line.id, it) }
         }
 
+    /** Whether a bad stream is bad because of whoever sends it. */
+    private fun theirs(window: Window, windows: List<Window>, packets: List<Packets>): Boolean {
+        // What would keep a reduced page from growing: 2% or more.
+        fun lossy(all: Double, lost: Double) = lost > 0 && lost * 50 >= all
+        // Under twenty packets say too little.
+        fun clean(all: Double, lost: Double) = all >= 20 && !lossy(all, lost)
+        val own = window.packets
+        return when {
+            lossy(own.received + own.missing, own.missing) -> packets.filter { it.sender != own.sender }.let { rest ->
+                val lost = rest.sumOf { maxOf(0.0, it.missing) }
+                clean(rest.sumOf { maxOf(0.0, it.received) } + lost, lost)
+            }
+            // It came too late to be played, but it came.
+            lossy(window.total, window.lost) -> windows.filter { it.packets.sender != own.sender }.let { rest ->
+                clean(rest.sumOf { it.total } / 960, rest.sumOf { it.lost } / 960)
+            }
+            else -> false
+        }
+    }
+
     /** Supply the mids of the sounds this listener currently plays. A gap,
      * unknown stream, restarted counter or incomplete sample cannot restore
      * cameras. A valid loss measurement still counts during a partial report. */
-    fun sample(nowMs: Long, audible: Set<String>, stats: List<CallRouteStat>): Boolean {
-        val rows = stats.filter { it.type == "inbound-rtp" && it.members["isRemote"] != true &&
-            (it.members["kind"] ?: it.members["mediaType"]) == "audio" }.groupBy { it.members["mid"] }
+    fun sample(nowMs: Long, audible: Set<String>, stats: List<CallRouteStat>, senders: Map<String, String> = emptyMap()): Boolean {
+        val inbound = stats.filter { it.type == "inbound-rtp" && it.members["isRemote"] != true }
+        val (sound, pictures) = inbound.partition { (it.members["kind"] ?: it.members["mediaType"]) == "audio" }
+        val rows = sound.groupBy { it.members["mid"] }
+        val unheard = (sound.filter { it.members["mid"] !in audible } + pictures).mapNotNull { stat ->
+            val sender = senders[stat.members["mid"]] ?: return@mapNotNull null
+            val (received, missing) = listOf("packetsReceived", "packetsLost").map { (stat.members[it] as? Number)?.toDouble()?.takeIf { n -> n.isFinite() && n >= 0 } }
+            if (received == null || missing == null) null else stat.id to ForwardedStreamCounter(sender, received, missing)
+        }.toMap()
         val fresh = buildMap {
             for (mid in audible) rows[mid]?.singleOrNull()?.let(::counters)?.let { put(mid, it) }
         }
@@ -124,21 +162,19 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
             val total = count.total - old.total
             val lost = count.lost - old.lost
             if (total <= 0 || lost !in 0.0..total) continue
-            // WebRTC can repair sound even while packets keep going missing.
-            // Count one bad interval, never add loss and concealment together.
-            // Counter resets, negative loss corrections and absent stats cannot
-            // create a second signal. Samples still govern recovery.
-            val packetPressure = if (count.packets != null && old.packets != null &&
-                count.missing != null && old.missing != null) {
-                val received = count.packets - old.packets
-                val missing = count.missing - old.missing
-                received >= 0 && missing >= 3 && missing * 20 >= received + missing
-            } else false
-            windows.add(Window(total, lost, packetPressure))
+            val known = count.packets != null && old.packets != null && count.missing != null && old.missing != null
+            windows.add(Window(total, lost, Packets(senders[mid] ?: mid,
+                if (known) count.packets!! - old.packets!! else 0.0, if (known) count.missing!! - old.missing!! else 0.0)))
         }
+        val packets = windows.map { it.packets } + unheard.mapNotNull { (id, now) ->
+            others[id]?.let { Packets(now.sender, now.received - it.received, now.missing - it.missing) }
+        }
+        others = unheard
         val complete = audible.isNotEmpty() && audible == previous.keys && windows.size == audible.size
         previous = fresh
-        val worst = windows.maxWithOrNull(compareBy<Window>({ it.pressure }, { it.lost / it.total }))
+        val worst = windows.filterNot { theirs(it, windows, packets) }.maxWithOrNull(compareBy<Window>({ it.pressure }, { it.lost / it.total }))
+            // Whoever is heard badly has only themselves to blame, and the rest is well.
+            ?: if (windows.isEmpty()) null else Window(1.0, 0.0, Packets("", 0.0, 0.0))
         if (worst == null || (!complete && !worst.pressure)) {
             reset()
             return false

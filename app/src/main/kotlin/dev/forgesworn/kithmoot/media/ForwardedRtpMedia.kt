@@ -257,7 +257,7 @@ internal class ForwardedRtpMedia(
     fun feedback(before: Any, nowMs: Long, stats: List<CallRouteStat>): ForwardedAudioFeedback {
         check(!closed)
         upload.sample(before, nowMs, stats)
-        val changed = gallery.sample(nowMs, audible, stats) || applied != upload.pressure
+        val changed = gallery.sample(nowMs, audible, stats, lines.filterNot { it.send }.associate { it.mid to it.device }) || applied != upload.pressure
         return ForwardedAudioFeedback(changed, gallery.countersFor(lines, audible), upload.pressure, upload.reportedLoss)
     }
 
