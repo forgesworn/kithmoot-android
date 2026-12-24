@@ -1,5 +1,9 @@
 package dev.forgesworn.kithmoot.media
 
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlin.test.*
 
 class ForwardedRtpLayoutTest {
@@ -185,5 +189,60 @@ class ForwardedRtpLayoutTest {
             stats - local + local.copy(members = mapOf("candidateType" to "srflx")),
             stats - pair + pair.copy(members = pair.members + ("state" to "in-progress"))))
             assertNull(forwardedRelayPair(bad))
+    }
+
+    private fun route(state: String, id: String = "a", local: String = "relay", remote: String = "relay") = listOf(
+        CallRouteStat("bundle", "transport", mapOf("selectedCandidatePairId" to id)),
+        CallRouteStat(id, "candidate-pair", mapOf("state" to state, "selected" to true,
+            "localCandidateId" to "l$id", "remoteCandidateId" to "r$id")),
+        CallRouteStat("l$id", "local-candidate", mapOf("candidateType" to local, "usernameFragment" to "new")),
+        CallRouteStat("r$id", "remote-candidate", mapOf("candidateType" to remote)))
+
+    private fun settle(vararg reports: List<CallRouteStat>?): Triple<ForwardedPairStatus?, Int, Long> {
+        var reads = 0
+        var status: ForwardedPairStatus? = null
+        var elapsed = 0L
+        runTest {
+            status = settledForwardedStats { reports[minOf(reads++, reports.lastIndex)] }
+                ?.let { inspectForwardedPair(it).first }
+            elapsed = currentTime
+        }
+        return Triple(status, reads, elapsed)
+    }
+
+    @Test fun waitsBrieflyForTheKeepaliveOnTheSameRelayPair() {
+        val checking = route("in-progress")
+        assertEquals(Triple(ForwardedPairStatus.CONFIRMED, 1, 0L), settle(route("succeeded")))
+        assertEquals(Triple(ForwardedPairStatus.CONFIRMED, 2, 20L), settle(checking, route("succeeded")))
+        assertEquals(Triple(ForwardedPairStatus.CONFIRMED, 5, 240L),
+            settle(checking, checking, checking, checking, route("succeeded")))
+        // A pair that never answers stays unconfirmed at the deadline.
+        assertEquals(Triple(ForwardedPairStatus.UNSETTLED, 5, 240L), settle(checking))
+        assertEquals(Triple(ForwardedPairStatus.UNSETTLED, 5, 240L),
+            settle(checking, checking, checking, checking, checking, route("succeeded")))
+    }
+
+    @Test fun setupKeepsWaitingOnlyUntilItsOwnDeadline() = runTest {
+        val waits = generateSequence(20L) { minOf(it * 2, 100L) }
+        val slow = settledForwardedStats(waits) { route(if (currentTime < 900) "in-progress" else "succeeded") }
+        assertEquals(ForwardedPairStatus.CONFIRMED, inspectForwardedPair(checkNotNull(slow)).first)
+        assertFailsWith<TimeoutCancellationException> {
+            withTimeout(2_500L) { settledForwardedStats(waits) { route("in-progress") } }
+        }
+    }
+
+    @Test fun neverConfirmsAnotherRouteWhileWaiting() {
+        val checking = route("in-progress")
+        // The replacement may itself be a valid relay pair. This check
+        // started on another one, so it still fails.
+        for (other in listOf(route("succeeded", "b"), route("succeeded", remote = "host"),
+            route("succeeded", local = "srflx"), route("failed"), emptyList()))
+            assertEquals(Triple(ForwardedPairStatus.UNSETTLED, 2, 20L), settle(checking, other, route("succeeded")))
+        assertEquals(Triple(null, 2, 20L), settle(checking, null, route("succeeded")))
+        // No second look for any other incomplete report.
+        for (final in listOf(null, emptyList(), route("failed"), route("waiting"), route("in-progress", local = "host"),
+            route("in-progress", remote = "prflx"), checking.drop(1).map { it.copy(members = it.members - "selected") },
+            checking + route("succeeded", "b").drop(1)))
+            assertEquals(1, settle(final, route("succeeded")).second)
     }
 }

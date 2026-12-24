@@ -348,7 +348,10 @@ internal class ForwardedRtpSlots(
     suspend fun verifyRoute(): String? {
         try {
             val peer = authorised { connected().also { check(media == null && rotating == null) } }
-            val selected = withTimeout(2_500L) { selectedForwardedCandidate(peer) }
+            val selected = withTimeout(2_500L) {
+                settledForwardedStats(generateSequence(20L) { minOf(it * 2, 100L) }) { forwardedStats(authorised { connected().also { check(it === peer) } }) }
+                    ?.let(::forwardedRelayPair)
+            }
             return authorised {
                 check(connected() === peer && media == null && rotating == null)
                 check(selected != null && selected.type == "relay")
@@ -416,10 +419,13 @@ internal class ForwardedRtpSlots(
     }
 
     private suspend fun <T> sample(
-        read: (ForwardedRtpMedia, Any, List<CallRouteStat>?) -> T,
+        route: Boolean = true, read: (ForwardedRtpMedia, Any, List<CallRouteStat>?) -> T,
     ): T {
         val (peer, source) = authorised { checkNotNull(connection) to checkNotNull(media).source }
-        val stats = kotlinx.coroutines.withTimeoutOrNull(1_000L) { forwardedStats(peer) }
+        suspend fun report() = forwardedStats(authorised { peer.also { check(connection === peer) } })
+        val stats = kotlinx.coroutines.withTimeoutOrNull(1_000L) {
+            if (route) settledForwardedStats { report() } else report()
+        }
         return authorised {
             check(connection === peer)
             read(checkNotNull(media), source, stats)
@@ -433,12 +439,13 @@ internal class ForwardedRtpSlots(
 
     /** Sample once per second. On a change reapply the latest local choices
      * with syncMedia. No captured source or old choice crosses the suspension. */
-    suspend fun audioFeedback(): ForwardedAudioFeedback = sample { active, source, stats ->
+    suspend fun audioFeedback(): ForwardedAudioFeedback = sample(route = false) { active, source, stats ->
         active.feedback(source, System.nanoTime() / 1_000_000, stats.orEmpty())
     }
 
     /** One native report for both checks. A second sample could appear
-     * healthy after a timeout and misattribute the gap to the route. */
+     * healthy after a timeout and misattribute the gap to the route. Only
+     * a relay pair waiting on its own keepalive is read again. */
     suspend fun receptionAndFeedback(): Pair<ForwardedRtpReception, ForwardedAudioFeedback> = sample { active, source, stats ->
         ForwardedRtpReception(lines, stats) to active.feedback(source, System.nanoTime() / 1_000_000, stats.orEmpty())
     }

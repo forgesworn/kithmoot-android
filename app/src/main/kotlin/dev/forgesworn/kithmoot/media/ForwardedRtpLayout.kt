@@ -1,6 +1,7 @@
 package dev.forgesworn.kithmoot.media
 
 import dev.forgesworn.kithmoot.session.Roles
+import kotlinx.coroutines.delay
 
 /** Device and role come from the keeper-approved generation. A media id
  * only identifies an already bound transceiver within this connection. */
@@ -86,6 +87,43 @@ internal enum class ForwardedPairStatus {
  * for this trial. The mesh also supports other policies and is unchanged. */
 internal fun forwardedRelayPair(stats: List<CallRouteStat>): SelectedLocal? =
     inspectForwardedPair(stats).second
+
+/** WebRTC marks even a healthy selected pair as checking from each
+ * keepalive until its reply. Look again briefly at that exact pair, and
+ * only when both of its candidates are relays. Any other incomplete report
+ * is final. A changed selection returns the unsettled report, which never
+ * confirms a route. An observation stops after the web client's limits.
+ * Setup has its own deadline and may wait longer on a slow path. */
+internal suspend fun settledForwardedStats(
+    waits: Sequence<Long> = sequenceOf(20, 40, 80, 100), read: suspend () -> List<CallRouteStat>?,
+): List<CallRouteStat>? {
+    var stats = read() ?: return null
+    val selection = checkingRelayPair(stats) ?: return stats
+    for (wait in waits) {
+        delay(wait)
+        val next = read() ?: return null
+        if (selectedRelayPair(next) != selection) return stats
+        stats = next
+        if (checkingRelayPair(stats) == null) break
+    }
+    return stats
+}
+
+private fun checkingRelayPair(stats: List<CallRouteStat>) = selectedRelayPair(stats)
+    ?.takeIf { inspectForwardedPair(stats).first == ForwardedPairStatus.UNSETTLED }
+
+/** Compare within one observation only. Never log these identifiers. */
+private fun selectedRelayPair(stats: List<CallRouteStat>): List<String>? {
+    val settled = stats.map { row ->
+        if (row.type == "candidate-pair" && row.members["state"] == "in-progress")
+            row.copy(members = row.members + ("state" to "succeeded")) else row
+    }
+    if (inspectForwardedPair(settled).first != ForwardedPairStatus.CONFIRMED) return null
+    val id = settled.singleOrNull { it.type == "transport" && it.members["selectedCandidatePairId"] is String }
+        ?.members?.get("selectedCandidatePairId")
+    val pair = settled.single { it.type == "candidate-pair" && if (id != null) it.id == id else it.members["selected"] == true }
+    return listOf(pair.id, pair.members["localCandidateId"] as String, pair.members["remoteCandidateId"] as String)
+}
 
 internal fun inspectForwardedPair(stats: List<CallRouteStat>): Pair<ForwardedPairStatus, SelectedLocal?> {
     if (stats.isEmpty()) return ForwardedPairStatus.EMPTY_REPORT to null
