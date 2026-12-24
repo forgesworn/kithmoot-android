@@ -19,6 +19,9 @@ const val NODE_RETIREMENT_KIND = 1461
 const val NODE_LINK_VERSION = 6
 const val SHORT_NODE_LINK_VERSION = 7
 const val NODE_ASK_SECONDS = 600L
+/** A node's relay takes an ask that ends no more than [NODE_ASK_SECONDS] ahead by its own
+ * clock. A client makes its asks end this much sooner, so a phone whose clock runs fast is not refused. */
+const val NODE_ASK_CLOCK_MARGIN_SECONDS = 60L
 const val NODE_HORIZON_SECONDS = 30L * 86400
 val NODE_ROOM_LABELS = listOf("kithmoot/v1/node-room", "kithmoot/v1/node-ask", "kithmoot/v1/node-answer", "kithmoot/v1/node-retirement", "kithmoot/v1/node-room-existing")
 
