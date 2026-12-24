@@ -26,9 +26,23 @@ internal fun relayDescription(sdp: String): Boolean {
     return seen
 }
 
-/** After Android first reports COMPLETE the network list can still be
- * empty. Wait for the complete relay description to stop changing before
- * sending a non-trickle offer. A forbidden candidate is never retryable. */
+/** Whether a peer still stands by the offer it released. Gathering may go on
+ * after that and add relay candidates, which nobody else is told of. It also
+ * moves the default address of each section. Nothing else may change. */
+internal fun sameRtpOffer(released: String, now: String): Boolean {
+    if (released == now) return true
+    fun lasting(sdp: String) = sdp.lineSequence().map { it.trimEnd('\r') }
+        .filterNot { it.startsWith("a=candidate:") || it.trimEnd() == "a=end-of-candidates" || it.startsWith("a=rtcp:") || it.startsWith("c=") }
+        .map { it.replace(defaultPort, "$1* ") }.toList()
+    return relayDescription(now) && lasting(released) == lasting(now)
+}
+private val defaultPort = Regex("^(m=\\S+ )[1-9]\\d* ")
+
+/** An interface that cannot reach the relay keeps gathering for half a
+ * minute, while another found its way at once. Android can also report
+ * COMPLETE before it has listed any network. So neither says when to send a
+ * non-trickle offer: a relay candidate and then nothing new for a while does.
+ * A forbidden candidate is never retryable. */
 internal suspend fun initialForwardedOffer(
     beforeRelease: (() -> Unit)? = null,
     readComplete: () -> String?,
@@ -48,7 +62,7 @@ internal suspend fun initialForwardedOffer(
 }
 
 private suspend fun settledRelayOffer(readComplete: () -> String?): String {
-    return withTimeout(4_000L) {
+    return withTimeout(8_000L) {
         var previous: String? = null
         var stable = 0
         var late = false
@@ -178,15 +192,22 @@ internal suspend fun restartForwardedRtp(
     val old = checkNotNull(localUfrag(previous))
     val offer = withTimeout(window) {
         peer.restart()
+        var seen: String? = null
+        var since = 0L
         while (true) {
             check(current())
-            if (peer.gathered && relayDescription(peer.local)) break
+            val local = peer.local
+            if (relayDescription(local) && localUfrag(local) != old) {
+                if (peer.gathered) break
+                if (local != seen) { seen = local; since = clock() }
+                else if (clock() - since >= QUIET_MS) break
+            }
             delay(20)
         }
         val fresh = peer.local
         check(sameRtpTransport(previous, fresh))
         val reply = exchange(fresh)
-        check(current() && peer.local == fresh && peer.remote == remote)
+        check(current() && sameRtpOffer(fresh, peer.local) && peer.remote == remote)
         check(sameRtpTransport(remote, reply.sdp) && authenticate(fresh, reply.sdp, reply.proof))
         check(current())
         peer.apply(reply.sdp)
@@ -202,3 +223,5 @@ internal suspend fun restartForwardedRtp(
         currentUfrag = { expected })
     check(proof.track {} == RotationEnd.KEPT && approved() && peer.connected)
 }
+
+private const val QUIET_MS = 300L

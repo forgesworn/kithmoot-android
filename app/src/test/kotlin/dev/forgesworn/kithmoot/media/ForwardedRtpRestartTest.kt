@@ -99,12 +99,34 @@ class ForwardedRtpRestartTest {
         assertTrue(sameRtpTransport(previous, two))
         assertFalse(sameRtpTransport(previous, two.replace("mid:0", "mid:2").replace("mid:1", "mid:0").replace("mid:2", "mid:1")))
     }
+    @Test fun aReleasedOfferMayGainRelayCandidatesAndNothingElse() {
+        val more = "a=candidate:2 1 udp 9 192.0.2.9 10009 typ relay\r\na=end-of-candidates\r\n"
+        assertTrue(sameRtpOffer(first, first))
+        assertTrue(sameRtpOffer(first, first.replace("audio 9", "audio 12345") + more))
+        for ((before, after) in listOf("before" to "after", "recvonly" to "sendrecv", "mid:0" to "mid:1",
+            "audio 9" to "audio 0", "AA:BB" to "AA:CC", "111" to "96", "a=mid" to "a=extra\r\na=mid"))
+            assertFalse(sameRtpOffer(first, first.replace(before, after)), after)
+        assertFalse(sameRtpOffer(first, first + more.replace("typ relay", "typ host")))
+        assertFalse(sameRtpOffer(first, first.substringBefore("a=candidate")))
+    }
+
+    @Test fun aRestartGoesOnWhileAnotherInterfaceStillWaitsForTheRelay() = runTest {
+        val peer = Link().apply { gathered = false }
+        restartForwardedRtp(peer, 60_000, { peer.current }, { offer ->
+            assertEquals(fresh, offer)
+            // The slow interface answers after all. Nobody is told, and nothing breaks.
+            peer.local += "a=candidate:2 1 udp 9 192.0.2.9 10009 typ relay\r\n"
+            ForwardedRtpAnswer(peer.remote.replace("remote", "renewed"), "proof")
+        }, { offer, _, _ -> offer == fresh }, clock = { testScheduler.currentTime })
+        assertEquals(1, peer.applied)
+    }
+
     private inner class Link : RtpRestartTransport {
         override var stable = true
         override var connected = true
         override var local = first
         override var remote = first.replace("before", "remote")
-        override val gathered = true
+        override var gathered = true
         var current = true
         var applied = 0
         var selections = 0

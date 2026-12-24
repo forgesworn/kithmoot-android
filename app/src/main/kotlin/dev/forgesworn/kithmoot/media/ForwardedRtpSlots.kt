@@ -331,8 +331,8 @@ internal class ForwardedRtpSlots(
         return sdp
     }
 
-    /** Call once after setting the local offer and the first COMPLETE
-     * notification. No media can start during gathering or on a timeout. */
+    /** Call once after setting the local offer. No media can start during
+     * gathering or on a timeout. */
     suspend fun initialOffer(beforeRelease: (() -> Unit)? = null): String {
         try {
             val ready = initialForwardedOffer(beforeRelease) {
@@ -341,11 +341,11 @@ internal class ForwardedRtpSlots(
                     check(releasedOffer == null && !verified && media == null && peer.remoteDescription == null)
                     val local = checkNotNull(peer.localDescription)
                     check(local.type == SessionDescription.Type.OFFER)
-                    local.description.takeIf { peer.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE }
+                    local.description
                 }
             }
             return authorised {
-                check(releasedOffer == null && offer() == ready)
+                check(releasedOffer == null && sameRtpOffer(ready, offer()))
                 releasedOffer = ready
                 ready
             }
@@ -359,7 +359,7 @@ internal class ForwardedRtpSlots(
      * selects the local device, the approved publications or the keys. */
     private fun offer(): String = authorised {
         val peer = checkNotNull(connection)
-        check(!verified && peer.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE)
+        check(!verified)
         val local = checkNotNull(peer.localDescription)
         check(local.type == SessionDescription.Type.OFFER)
         relaySdp(local.description)
@@ -368,10 +368,10 @@ internal class ForwardedRtpSlots(
     fun answer(sdp: String, proof: String, observer: SdpObserver) = authorised {
         val local = checkNotNull(releasedOffer)
         releasedOffer = null
-        check(offer() == local) { "Local offer changed before answer" }
+        check(sameRtpOffer(local, offer())) { "Local offer changed before answer" }
         val remote = relaySdp(sdp)
         check(admission.authenticate(local, remote, proof)) { "Unverified answer" }
-        check(offer() == local) { "Local offer changed during verification" }
+        check(sameRtpOffer(local, offer())) { "Local offer changed during verification" }
         lines = forwardedRtpLayout(admission.tracks, audience.local, order, local, sdp)
         verified = true
         checkNotNull(connection).setRemoteDescription(observer, SessionDescription(SessionDescription.Type.ANSWER, sdp))

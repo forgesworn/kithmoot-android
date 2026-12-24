@@ -23,6 +23,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -137,7 +138,7 @@ internal class ForwardedCallHost(
 
     private fun guarded(action: () -> Unit) {
         try { action() } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { android.util.Log.w("KithMootMedia", "forwarded call step failed: ${failure::class.java.simpleName}") }
+        catch (failure: Exception) { android.util.Log.w("KithMootMedia", "forwarded call step failed: ${whereItFailed(failure)}") }
     }
 
     fun start() {
@@ -182,7 +183,7 @@ internal class ForwardedCallHost(
                 call.start()
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
-                android.util.Log.w("KithMootMedia", "forwarded call not started: ${failure::class.java.simpleName}")
+                android.util.Log.w("KithMootMedia", "forwarded call not started: ${whereItFailed(failure)}")
                 own.call?.close()
                 own.call = null
                 delay(3000)
@@ -288,7 +289,6 @@ internal class ForwardedCallHost(
     private inner class Media(val approval: SignedRtpCall.Active, private val plan: RtpPlan,
         private val ended: () -> Unit, private val lost: () -> Unit) : ForwardedAudienceMedia {
         private var over = false
-        private val gathered = CompletableDeferred<Unit>()
         private val up = CompletableDeferred<Unit>()
         private val from = mutableSetOf<String>()
         private var lease: NodeCallLease? = null
@@ -315,7 +315,7 @@ internal class ForwardedCallHost(
         private fun finished() {
             if (over) return
             over = true
-            gathered.cancel(); up.cancel()
+            up.cancel()
             renewing?.cancel()
             lease?.close()
             val old = sounds.values
@@ -335,9 +335,7 @@ internal class ForwardedCallHost(
         override fun sending() = slots.sending()
 
         private val observer = object : PeerConnection.Observer {
-            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
-                if (state == PeerConnection.IceGatheringState.COMPLETE) gathered.complete(Unit)
-            }
+            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) = Unit
             override fun onConnectionChange(state: PeerConnection.PeerConnectionState?) {
                 if (state == PeerConnection.PeerConnectionState.CONNECTED) up.complete(Unit)
                 // A native callback must never wait for this call's own work.
@@ -357,26 +355,38 @@ internal class ForwardedCallHost(
             override fun onRenegotiationNeeded() = Unit
         }
 
-        override suspend fun connect(route: String) = withTimeout(20_000) {
-            val login = login()
-            val held = NodeCallLease(node, on.device.pubkey, on.access::permitted, requiredTurnUrl = route)
-            held.install(login)
-            check(!over)
-            lease = held
-            slots.attach(held)
-            val local = Description()
-            slots.open(factory, observer, forwardedRtpOrder(plan.members), local)
-            local.done.await()
-            gathered.await()
-            val answer = member.offer(slots.initialOffer())
-            val remote = Description()
-            slots.answer(answer.sdp, answer.proof, remote)
-            remote.done.await()
-            up.await()
-            slots.verifyRoute()
-            sounds = slots.sounds(::update)
-            renewing = serial.launch { renew(held) }
-            publish()
+        override suspend fun connect(route: String) {
+            var step = "a relay login"
+            try {
+                withTimeout(20_000) {
+                    val login = login()
+                    val held = NodeCallLease(node, on.device.pubkey, on.access::permitted, requiredTurnUrl = route)
+                    held.install(login)
+                    check(!over)
+                    lease = held
+                    slots.attach(held)
+                    step = "an offer"
+                    val local = Description()
+                    slots.open(factory, observer, forwardedRtpOrder(plan.members), local)
+                    local.done.await()
+                    step = "the relay"
+                    val offer = slots.initialOffer()
+                    step = "the node's answer"
+                    val answer = member.offer(offer)
+                    val remote = Description()
+                    slots.answer(answer.sdp, answer.proof, remote)
+                    remote.done.await()
+                    step = "the connection"
+                    up.await()
+                    slots.verifyRoute()
+                    sounds = slots.sounds(::update)
+                    renewing = serial.launch { renew(held) }
+                    publish()
+                }
+            } catch (timeout: TimeoutCancellationException) {
+                android.util.Log.w("KithMootMedia", "forwarded call waited too long for $step")
+                throw timeout
+            }
         }
 
         /** Each relay login lasts five minutes. Move to a new one on the same

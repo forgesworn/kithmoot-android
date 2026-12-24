@@ -172,6 +172,7 @@ internal class ForwardedRtpCall(
         releasing?.cancel()
         val own = Audience(approval, plan.members.map { it.device }.toSet())
         own.media = try { transport.open(approval, plan, { ended(own) }, { lost(own) }) } catch (failure: Throwable) {
+            android.util.Log.w("KithMootMedia", "forwarded call not opened: ${whereItFailed(failure)}")
             trouble = ForwardedCallState.Trouble.MEDIA_KEYS
             state(ForwardedCallState.Phase.WAITING)
             recover()
@@ -206,8 +207,9 @@ internal class ForwardedRtpCall(
     /** The connection failed. Its address may be the reason. */
     private fun lost(own: Audience) = fail(own, ForwardedCallState.Trouble.CONNECTION)
 
-    private fun fail(own: Audience, reason: ForwardedCallState.Trouble) {
+    private fun fail(own: Audience, reason: ForwardedCallState.Trouble, failure: Throwable? = null) {
         if (current !== own) return
+        android.util.Log.w("KithMootMedia", "forwarded call interrupted: $reason ${failure?.let(::whereItFailed) ?: ""}")
         trouble = reason
         if (reason == ForwardedCallState.Trouble.CONNECTION) route = null
         own.media.close()
@@ -250,14 +252,14 @@ internal class ForwardedRtpCall(
                 }
                 state()
             }
-        } catch (timeout: TimeoutCancellationException) { fail(own, ForwardedCallState.Trouble.CONNECTION) }
+        } catch (timeout: TimeoutCancellationException) { fail(own, ForwardedCallState.Trouble.CONNECTION, timeout) }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { fail(own, reasonFor(failure)) }
+        catch (failure: Exception) { fail(own, reasonFor(failure), failure) }
     }
 
     private fun sync(own: Audience) {
         if (current !== own || !own.ready) return
-        val page = try { own.media.sync() } catch (_: Exception) { fail(own, ForwardedCallState.Trouble.CONNECTION); return }
+        val page = try { own.media.sync() } catch (failure: Exception) { fail(own, ForwardedCallState.Trouble.CONNECTION, failure); return }
         val now = own.media.sending()
         if (now != sending) { sending = now; show(sending, holding) }
         if (page == null) return
@@ -276,7 +278,7 @@ internal class ForwardedRtpCall(
             } catch (timeout: TimeoutCancellationException) { delay(2000) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
-                if (failure.callEnded || failure.mustRejoinCall) return fail(own, ForwardedCallState.Trouble.FORWARDER)
+                if (failure.callEnded || failure.mustRejoinCall) return fail(own, ForwardedCallState.Trouble.FORWARDER, failure)
                 delay(2000)
             }
         }
@@ -332,4 +334,11 @@ internal class ForwardedRtpCall(
         const val RELEASE_MS = 10_000L
         const val STEADY_LOOKS = 15
     }
+}
+
+/** The kind of failure and the line it came from. Never its message, which
+ * may quote an address or a description. */
+internal fun whereItFailed(failure: Throwable): String {
+    val at = failure.stackTrace.firstOrNull { it.className.startsWith("dev.forgesworn.") }
+    return failure::class.java.simpleName + (at?.let { " at ${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" } ?: "")
 }
