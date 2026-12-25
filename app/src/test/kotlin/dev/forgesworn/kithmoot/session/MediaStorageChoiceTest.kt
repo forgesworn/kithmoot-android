@@ -85,6 +85,36 @@ class MediaStorageChoiceTest {
         assertEquals("KithMoot no longer sends files to ForgeSworn’s storage.", FORGESWORN_STORAGE_CLOSED)
     }
 
+    @Test fun `a node under a ForgeSworn name can be chosen once it let this device in, and is kept`() {
+        val shelter = "https://shelter.forgesworn.dev"
+        val prefs = FakePreferences()
+        for (via in listOf(FileServerVia.TYPED, FileServerVia.DEFAULT)) assertFailsWith<ClosedFileServerException> { chooseFileServer(prefs, shelter, via) }
+        assertFailsWith<ClosedFileServerException> { chosenMediaStorage(prefs, shelter) }
+        chooseFileServer(prefs, "$shelter/", FileServerVia.WILDBLOOM)
+        assertNull(retireClosedFileServer(prefs))
+        assertEquals(StoredFileServer(shelter, FileServerVia.WILDBLOOM), storedFileServer(prefs))
+        assertEquals(FileDestination.Server(shelter, FileServerVia.WILDBLOOM), resolveFileDestination(prefs))
+        assertEquals(shelter, chosenMediaStorage(prefs, shelter))
+        // Being let into one says nothing about another.
+        assertFailsWith<ClosedFileServerException> { chosenMediaStorage(prefs, "https://grove.forgesworn.dev") }
+    }
+
+    @Test fun `an older consent cannot claim that a ForgeSworn node let this device in`() {
+        val prefs = FakePreferences("mode" to "shared", "disclosure" to 2, "origin" to "https://shelter.forgesworn.dev", "via" to "wildbloom")
+        assertNull(storedFileServer(prefs))
+        assertEquals(FORGESWORN_STORAGE_CLOSED, retireClosedFileServer(prefs))
+    }
+
+    @Test fun `the shared storage that closed stays closed however it is chosen`() {
+        for (origin in listOf("https://kithmoot.forgesworn.dev", "https://kithmoot.app")) {
+            assertEquals(FORGESWORN_STORAGE_CLOSED, assertFailsWith<ClosedFileServerException> { chosenMediaStorage(origin, FileServerVia.WILDBLOOM) }.message)
+            val prefs = FakePreferences("mode" to "shared", "disclosure" to 3, "origin" to origin, "via" to "wildbloom")
+            assertNull(storedFileServer(prefs))
+            assertEquals(FORGESWORN_STORAGE_CLOSED, retireClosedFileServer(prefs))
+        }
+        assertFailsWith<ClosedFileServerException> { chosenMediaStorage("https://blossom.yakihonne.com", FileServerVia.WILDBLOOM) }
+    }
+
     @Test fun `no consent, an unknown version or an invalid origin is never honoured`() {
         for (origin in listOf("https://files.example", "https://kithmoot.forgesworn.dev")) {
             assertNull(rememberedMediaStorage(origin, 0))

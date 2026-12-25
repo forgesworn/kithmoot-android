@@ -891,7 +891,8 @@ fun ChatPane(
         if (chosenRecording != null && chosenRecording.uploaded == null) {
             var storage by rememberSaveable(chosenRecording.id) { mutableStateOf(chosenRecording.storageOrigin.orEmpty()) }
             var consent by rememberSaveable(chosenRecording.id, storage) { mutableStateOf(false) }
-            val canonical = runCatching { chosenMediaStorage(storage) }.getOrNull()
+            // Only to match the prepared choice: the view model decides whether the server may be used.
+            val canonical = runCatching { mediaStorageOrigin(storage) }.getOrNull()
             val choice = recordings.storageChoice?.takeIf { it.draft == chosenRecording.id &&
                 it.room == chosenRecording.origin.room && it.origin == canonical }
             val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current

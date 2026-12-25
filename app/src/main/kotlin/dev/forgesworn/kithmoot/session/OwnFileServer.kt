@@ -147,12 +147,17 @@ data class OwnServerSetup(
     val renewing: Boolean = false,
 )
 
+/** Whether the server at [origin] may be used after this [result]. A ForgeSworn name is used only for a node that let this device in by its key. */
+fun ownServerUsable(result: FileServerCheck, origin: String): Boolean =
+    result.used && (result == FileServerCheck.FILE_KEY || !isForgeSwornHost(origin))
+
 /** The words and steps for a check's [result]. [waiting] is the server whose steps were already showing: one that is restarting keeps them. */
 fun ownServerSetup(result: FileServerCheck, origin: String, waiting: OwnServerSetup, line: String?, renewing: Boolean): OwnServerSetup {
     val host = fileHost(origin)
     val restarting = waiting.letIn == origin && (result == FileServerCheck.UNREACHABLE || result == FileServerCheck.TROUBLE)
     val said = when {
         restarting -> "Couldn’t reach $host. If it’s restarting, give it a moment and check again."
+        result.used && !ownServerUsable(result, origin) -> "$FORGESWORN_LET_IN_ONLY Choose another server."
         result == FileServerCheck.UNCHECKED -> "Files you send go to $host. It didn’t say whether it takes them, so send one to find out."
         result.used -> "Files you send go to $host."
         result == FileServerCheck.NOT_LET_IN -> "$host hasn’t let this device in yet."
