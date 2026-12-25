@@ -1,3 +1,11 @@
+## 0.6.277 (300) — Keep sending after 1,000 files
+
+A phone that has sent about 1,000 files can carry on sending. KithMoot keeps a list of the files this phone sent, so that it can ask servers to delete them later. When that list was full, KithMoot could refuse to send another file. The list now holds about 2,900 files. When it's full, KithMoot forgets the ones that matter least, so it may no longer be able to delete the oldest from the server for you.
+
+How long a full list takes to save has not been measured on a phone.
+
+Calls that a room's node forwards are in the code and switched off (`FORWARDED_CALLS` is false in every release build). This build also has a change to when those calls turn cameras off on a slow connection.
+
 ## 0.6.276 (299) — Delete the files you sent
 
 When you leave a room or remove it from this phone, you can tick a box to delete the files this phone sent there. It stays off unless you tick it. Voice notes, long messages sent as files and files on the room's board are included; other messages stay where they are. KithMoot asks the server that holds the files, which can take a few minutes and carries on next time if you close the app. If you leave while a message is still waiting to be sent, KithMoot keeps its file and tells you. One server that has gone no longer holds up deleting files from the others.
