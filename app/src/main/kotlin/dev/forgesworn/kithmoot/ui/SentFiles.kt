@@ -69,7 +69,8 @@ internal fun WithSentFiles(roomId: String?, actions: SentFileActions?, checked: 
                 Checkbox(checked, onCheckedChange = null)
                 Text(SentFileWords.box(files), Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodyLarge)
             }
-            Text(SentFileWords.detail(files), style = MaterialTheme.typography.bodySmall)
+            // Under the label: past the 24 dp box and its 12 dp gap.
+            Text(SentFileWords.detail(files), Modifier.padding(start = 36.dp, top = 4.dp), style = MaterialTheme.typography.bodySmall)
         }
     }
 }
