@@ -5982,7 +5982,9 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
-    fun forgetRoom(id: String) = changeSavedRooms {
+    fun forgetRoom(id: String) = removeRoom(id, deleteFiles = false)
+
+    private fun removeRoom(id: String, deleteFiles: Boolean) = changeSavedRooms {
         if (id == callRoomId) throw RoomRecoveryException("Your call is in this room. Leave the call before forgetting it.")
         if (linkConsents.all().any { it.roomId == id } || standaloneWokConsents.all().any { it.roomId == id }) {
             throw RoomRecoveryException("Disconnect Bothy or standalone Wok and confirm grant withdrawal before forgetting this room.")
@@ -6033,7 +6035,12 @@ class RoomViewModel @JvmOverloads constructor(
                 it.id, it.participant, it.devicePubkey).outbox.clear()
             dev.forgesworn.kithmoot.storage.DeliveryVault(getApplication(), it.id, it.participant, it.devicePubkey).forget()
         }
+        // The last moment anything here names the room's files or holds the key that sent them.
+        val asked = savedRooms.get(id)?.takeIf { deleteFiles }?.let { room ->
+            try { askToDeleteSentFiles(room) } catch (_: Exception) { throw RoomRecoveryException(SentFileWords.NOT_REMOVED) }
+        }
         savedRooms.forget(id)
+        asked?.let { files -> _start.update { it.copy(notice = SentFileWords.asked(files)) } }
         grantVault?.forget()
         roomLogos.forget(id)
         roomNotifications.forget(id)
@@ -10346,23 +10353,59 @@ class RoomViewModel @JvmOverloads constructor(
         } }
     }
 
-    fun leave() = leaveWith(null)
+    fun leave() = leaveWith(null, null)
 
     /**
      * The room's Leave dialog: as [leave], and where this device shared its
      * Spry relay here, a request to stop sharing is queued first. Back
      * navigation and room switches use [leave] and queue nothing.
      */
-    fun leaveRoom() {
+    fun leaveRoom() = leaveRoomThen(null)
+
+    /** [after] runs once the room has closed, and not at all if the leave was refused. */
+    private fun leaveRoomThen(after: (suspend () -> Unit)?) {
         val access = spryAccess
-        leaveWith(access?.let { spry -> suspend {
+        leaveWith(after, before = access?.let { spry -> suspend {
             // Leaving goes ahead whatever happens here; only this coroutine's own cancellation stops it.
             try { withContext(Dispatchers.Main.immediate) { reportLeave(spry.leave(), spry.pairingKind()) } }
             catch (_: Exception) { currentCoroutineContext().ensureActive() }
         } })
     }
 
-    private fun leaveWith(before: (suspend () -> Unit)?) {
+    /**
+     * What the Leave and Remove dialogs need to offer deleting the files this
+     * phone sent in a room. Files only: messages stay on the relays.
+     */
+    val sentFileActions = SentFileActions(
+        count = { roomId -> withContext(Dispatchers.IO) { dev.forgesworn.kithmoot.storage.MediaUploadLedger(getApplication()).sentFrom(roomId) } },
+        leave = ::leaveAndDeleteFiles,
+        remove = { roomId -> removeRoom(roomId, deleteFiles = true) },
+    )
+
+    /** As [leaveRoom], and once the room has closed, its files are asked for. A leave that is refused asks for nothing. */
+    private fun leaveAndDeleteFiles() {
+        val room = savedRoom ?: return leaveRoom()
+        val live = session ?: return leaveRoom()
+        leaveRoomThen {
+            roomNotice(try {
+                // Read once the room has closed, so no message can join the queue after it. A message still
+                // waiting to go keeps its file: it is sent when the room is next open.
+                val asked = askToDeleteSentFiles(room, live.waitingFiles())
+                SentFileWords.asked(asked, kept = sentFileActions.count(room.id))
+            } catch (error: Exception) { Log.w(JOIN_LOG, "sent files not marked: ${error.javaClass.simpleName}"); SentFileWords.NOT_LEFT })
+        }
+    }
+
+    /** Marks the files this phone sent in [room] for deletion, for the sweep to ask their servers. Returns how many. */
+    private fun askToDeleteSentFiles(room: SavedRoom, keep: Set<String> = emptySet()): Int {
+        val key = room.deviceSecretKey()
+        try {
+            return dev.forgesworn.kithmoot.storage.MediaUploadLedger(getApplication()).due(room = room.id, keep = keep,
+                renew = { url, hash -> groupFileDeletion(url, hash, key) })
+        } finally { key.fill(0) }
+    }
+
+    private fun leaveWith(after: (suspend () -> Unit)?, before: (suspend () -> Unit)?) {
         if (!entering.tryAcquire()) {
             // The gate is held by an entry that has not finished. Saying so on
             // the room's own snackbar is the point: a Leave tap that does
@@ -10391,6 +10434,7 @@ class RoomViewModel @JvmOverloads constructor(
                 val sessionJob = sessionScope?.coroutineContext?.get(Job)
                 gate.withLock { try { before?.invoke(); live?.leave() } finally { closeSession() } }
                 sessionJob?.join()
+                after?.let { withContext(NonCancellable) { it() } }
             } finally {
                 entering.release()
                 Log.i(JOIN_LOG, "left room teardownMs=${android.os.SystemClock.elapsedRealtime() - began}")
@@ -13671,10 +13715,14 @@ class RoomViewModel @JvmOverloads constructor(
 
     /** Written down as soon as a node has the file: a single-use delete for that exact URL, so a file never sent can be tidied away. */
     private fun recordGroupUpload(live: RoomSession, roomId: String, url: String, hash: String) {
-        val server = dev.forgesworn.kithmoot.protocol.storageNodeServer(url.substringBeforeLast('/')) ?: return
-        val token = dev.forgesworn.kithmoot.protocol.buildGroupToken("delete", hash, server, epochSeconds(), live.identity.deviceSecretKey, target = url)
+        val token = groupFileDeletion(url, hash, live.identity.deviceSecretKey) ?: return
         runCatching { dev.forgesworn.kithmoot.storage.MediaUploadLedger(getApplication()).recordGroup(roomId, url, hash, token) }
     }
+
+    private fun groupFileDeletion(url: String, hash: String, deviceKey: ByteArray): dev.forgesworn.kithmoot.protocol.NostrEvent? =
+        dev.forgesworn.kithmoot.protocol.storageNodeServer(url.substringBeforeLast('/'))?.let { server ->
+            dev.forgesworn.kithmoot.protocol.buildGroupToken("delete", hash, server, epochSeconds(), deviceKey, target = url)
+        }
 
     /** The share a message carries: the name and type hint as the reference's `normaliseAttachment` writes them, which cleans the name and drops a type's parameters. */
     private fun SealedMedia.attachmentAt(url: String) =

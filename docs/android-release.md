@@ -1,3 +1,11 @@
+## 0.6.276 (299) — Delete the files you sent
+
+When you leave a room or remove it from this phone, you can tick a box to delete the files this phone sent there. It stays off unless you tick it. Voice notes, long messages sent as files and files on the room's board are included; other messages stay where they are. KithMoot asks the server that holds the files, which can take a few minutes and carries on next time if you close the app. If you leave while a message is still waiting to be sent, KithMoot keeps its file and tells you. One server that has gone no longer holds up deleting files from the others.
+
+Deleting from a room's own storage (a node in group mode) is covered by unit tests and has not been tried against a live one.
+
+Calls that a room's node forwards are in the code and switched off (`FORWARDED_CALLS` is false in every release build).
+
 ## 0.6.275 (298) — Getting ready for larger group calls
 
 A behind-the-scenes update for larger group calls that run through a node. Those calls aren't switched on yet, so nothing looks or works differently today. In those calls, one short network problem will no longer hide most people's cameras for a while. They'll all come back together.

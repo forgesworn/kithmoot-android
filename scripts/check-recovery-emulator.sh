@@ -115,6 +115,7 @@ run_tests call-status-notices 2 -e class dev.forgesworn.kithmoot.ui.room.CallDia
 run_tests nostr-inbox-setup 6 -e class dev.forgesworn.kithmoot.ui.NostrInboxSetupUiTest
 run_tests people-thread-ui 5 -e class dev.forgesworn.kithmoot.ui.PeopleThreadUiTest
 run_tests home-screen 28 -e class dev.forgesworn.kithmoot.ui.HomeScreenUiTest
+run_tests sent-files-ui 5 -e class dev.forgesworn.kithmoot.ui.SentFilesUiTest
 run_tests invitation-admission-ui 6 -e class dev.forgesworn.kithmoot.ui.InvitationAdmissionUiTest
 run_tests guest-admission-ui 12 -e class dev.forgesworn.kithmoot.ui.GuestAdmissionUiTest
 run_tests guest-admission-entry 7 -e class dev.forgesworn.kithmoot.ui.GuestAdmissionEntryTest
