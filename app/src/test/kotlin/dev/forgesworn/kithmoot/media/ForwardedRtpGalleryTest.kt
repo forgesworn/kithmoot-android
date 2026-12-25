@@ -266,6 +266,51 @@ class ForwardedRtpGalleryTest {
         assertEquals(3, second(0, 0))
     }
 
+    @Test fun aCameraThatIsBeingTriedIsTakenBackAfterOneBadSecondAndFewerAreGivenTimeToArrive() {
+        fun Call.second(made: Int, came: Int) = second(made, List(came) { 20 to 0 })
+        val call = Call()
+        // A page that was just opened gets two.
+        assertEquals(listOf(5, 5, 1), listOf(call.second(0, 5), call.second(5, 5), call.second(5, 5)))
+        // All of them still come for a while, and voices are no better for it.
+        assertEquals(listOf(1, 1, 1), listOf(call.second(5, 5), call.second(5, 5), call.second(5, 2)))
+        while (call.shown < 2) call.second(0, call.shown)
+        call.second(0, 2)
+        assertEquals(1, call.second(5, 2))
+        // It does not wait for ever, nor when no more come than were chosen.
+        repeat(5) { assertEquals(1, call.second(5, 3)) }
+        assertEquals(0, call.second(5, 3))
+        val other = Call()
+        assertEquals(listOf(5, 5, 1, 1, 0), listOf(0, 5, 5, 5, 5).map { other.second(it, minOf(other.shown, 5)) })
+    }
+
+    @Test fun whatACameraThatWasTriedLeftBehindIsNotBlamedOnTheNumberBefore() {
+        val page = ForwardedRtpGallery()
+        val people = listOf("a", "b", "c")
+        val senders = people.flatMap { listOf("mic $it" to it, "camera $it" to it) }.toMap()
+        val got = IntArray(3)
+        val lost = IntArray(3)
+        var concealed = 0
+        var n = 0
+        var now = 2
+        page.page(people.take(2))
+        fun second(made: Int, missing: Int = 0, open: Int = 3): Int {
+            n++
+            concealed += made * 960
+            for (i in 0 until now) { got[i] += 20; lost[i] += missing }
+            val sound = CallRouteStat("sound", "inbound-rtp", mapOf("mid" to "mic a", "kind" to "audio",
+                "packetsReceived" to n * 50, "packetsLost" to 0, "totalSamplesReceived" to n * 48_000, "concealedSamples" to concealed))
+            val pictures = people.mapIndexed { i, it -> CallRouteStat("picture $it", "inbound-rtp", mapOf("mid" to "camera $it", "kind" to "video",
+                "packetsReceived" to got[i], "packetsLost" to lost[i])) }
+            page.sample(n * 1000L, setOf("mic a"), pictures + sound, senders, people.mapTo(mutableSetOf()) { "camera $it" })
+            return page.page(people.take(open)).size.also { now = it }
+        }
+        repeat(12) { second(0, open = 2) }
+        repeat(2) { second(0) }
+        assertEquals(2, second(1, 8))
+        assertEquals(listOf(2, 1), listOf(second(5), second(5)))
+        assertEquals(2, List(5) { second(0) }.last())
+    }
+
     @Test fun picturesSayNothingOfTheConnectionWhenOneSendsBadlyACameraReturnsOrNobodyIsHeard() {
         val well = List(5) { 28 to 0 }
         val holes = List(5) { 14 to 14 }

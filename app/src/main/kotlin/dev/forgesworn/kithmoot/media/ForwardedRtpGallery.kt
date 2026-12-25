@@ -87,6 +87,8 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
     private var tooMany = Int.MAX_VALUE
     private var wait = 0
     private var nextWait = FIRST_WAIT
+    /** Samples left for fewer cameras to arrive as chosen. */
+    private var settling = 0
     /** Cameras that came during the last sample, and what came and what was
      * missing of all of them since their pictures have had holes. */
     private var coming = emptySet<String>()
@@ -254,18 +256,26 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
             reset()
             return false
         }
+        val old = shown
+        since = minOf(since + 1, PROVEN)
+        if (wait > 0) wait--
+        // More come than were chosen. What is heard now is of the number before.
+        if (coming.size > old && settling > 0) {
+            settling--
+            reset()
+            return false
+        }
         val pressure = worst.pressure || room != null
         bad = if (pressure) bad + 1 else 0
+        // One more camera is only being tried. Do not wait for a second bad sample.
+        val cut = bad >= 2 || pressure && old > 1 && before > 0 && since < PROVEN
         if (complete && !worst.packetPressure && room == null && budget < limit && worst.total > worst.lost) {
             recovery.addLast(worst)
             if (recovery.size > 5) recovery.removeFirst()
         } else recovery.clear()
-        val old = shown
         val whole = budget >= wanted
-        since = minOf(since + 1, PROVEN)
-        if (wait > 0) wait--
         var next = budget
-        if (bad >= 2) {
+        if (cut) {
             val fits = (room ?: 1).coerceIn(1, maxOf(1, old - 1))
             val soon = old > 1 && since < PROVEN
             if (soon) {
@@ -278,6 +288,9 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
             }
             back = if (budget <= 1) 0 else if (well >= PROVEN) limit else if (soon) before else old
             next = if (budget <= 1) 0 else if (worst.pressure) 1 else fits
+            // Fewer are not being tried. What waits in line on the way can
+            // still spoil a second or two of them.
+            since = PROVEN
         } else {
             if (since >= PROVEN && old >= tooMany) {
                 // It is not too many any more.
@@ -289,8 +302,9 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
                 next = maxOf(budget, minOf(limit, if (wait > 0) minOf(more, tooMany - 1) else more))
             }
         }
-        well = if (whole && bad < 2) minOf(well + 1, PROVEN) else 0
+        well = if (whole && !cut) minOf(well + 1, PROVEN) else 0
         if (next == budget) return false
+        settling = if (next < budget) SETTLE else 0
         budget = next
         more(old)
         reset()
@@ -306,5 +320,7 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
          * everybody's voice. */
         const val FIRST_WAIT = 10
         const val LONGEST_WAIT = 30
+        /** Samples at most in which a smaller choice has yet to take effect. */
+        const val SETTLE = 4
     }
 }
