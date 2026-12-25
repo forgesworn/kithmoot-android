@@ -1,3 +1,11 @@
+## 0.6.273 (296) — Send files to your own server
+
+Send files to your own Wildbloom Node. Enter its address in Settings > Privacy > Where files go > My own server. If the node hasn't let this phone in, KithMoot gives you a line to copy, or to send to the computer the node runs on. KithMoot asks your server whether it takes files before using it. If it doesn't, KithMoot says what's wrong.
+
+If your server refuses a file, the message now has a Let this device in button. Before, you could only choose another server. Your node needs a public HTTPS address, and each of your devices needs its own line. A node in group mode can't be used yet.
+
+Calls that a room's node forwards are in the code and switched off (`FORWARDED_CALLS` is false in every release build).
+
 ## 0.6.272 (295) — Choose who sees your IP address, and lighter large calls
 
 Settings > Calls > STUN settings says what STUN does and who sees your IP address. Keep the default servers from Google and Cloudflare, enter your own, or turn STUN off. Your privacy score counts that choice: no points for a public STUN server, some for your own and all of them with STUN off. If you have no call relay it says so, instead of promising a default one.
