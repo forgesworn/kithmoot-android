@@ -1,3 +1,8 @@
+## 0.6.277 (25 December 2026)
+
+- A phone that has sent about 1,000 files can carry on sending. Before, KithMoot could refuse the next one because its list of files to tidy up later was full.
+- That list now holds about 2,900 files. When it's full, KithMoot forgets the ones that matter least, so it may no longer be able to delete the oldest from the server for you.
+
 ## 0.6.276 (25 December 2026)
 
 - When you leave a room or remove it from this phone, you can tick a box to delete the files this phone sent there. It stays off unless you tick it. KithMoot asks the server that holds them, which can take a few minutes and carries on next time if you close the app.
