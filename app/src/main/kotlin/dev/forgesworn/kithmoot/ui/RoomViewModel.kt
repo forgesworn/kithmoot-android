@@ -10385,12 +10385,14 @@ class RoomViewModel @JvmOverloads constructor(
     /** As [leaveRoom], and once the room has closed, its files are asked for. A leave that is refused asks for nothing. */
     private fun leaveAndDeleteFiles() {
         val room = savedRoom ?: return leaveRoom()
-        // A message still waiting to go keeps its file: it is sent when the room is next open.
-        val waiting = _room.value.pendingChats.mapTo(HashSet()) { it.messageId }
-        val keep = _room.value.chat.filter { it.id in waiting }.flatMap { it.attachments }.mapTo(HashSet()) { it.sha256 }
+        val live = session ?: return leaveRoom()
         leaveRoomThen {
-            roomNotice(try { SentFileWords.asked(askToDeleteSentFiles(room, keep)) }
-                catch (error: Exception) { Log.w(JOIN_LOG, "sent files not marked: ${error.javaClass.simpleName}"); SentFileWords.NOT_LEFT })
+            roomNotice(try {
+                // Read once the room has closed, so no message can join the queue after it. A message still
+                // waiting to go keeps its file: it is sent when the room is next open.
+                val asked = askToDeleteSentFiles(room, live.waitingFiles())
+                SentFileWords.asked(asked, kept = sentFileActions.count(room.id))
+            } catch (error: Exception) { Log.w(JOIN_LOG, "sent files not marked: ${error.javaClass.simpleName}"); SentFileWords.NOT_LEFT })
         }
     }
 

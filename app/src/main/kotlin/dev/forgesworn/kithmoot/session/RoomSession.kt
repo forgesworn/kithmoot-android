@@ -2601,6 +2601,17 @@ class RoomSession(
 
     suspend fun pendingChat(): Boolean = chatOutbox?.items()?.isNotEmpty() == true
 
+    /**
+     * The files that messages still waiting on this phone will need when they go. They are not in [chat]
+     * until a relay has them. One marked moved, or written under a key the room has left, never goes as it
+     * stands ([publishPendingChat]) and needs none. Throws when one that may still go can't be read.
+     */
+    suspend fun waitingFiles(): Set<String> {
+        val epoch = epochKeys()
+        return chatOutbox?.items().orEmpty().filter { it.state != PendingChatState.MOVED && it.epochId == epoch.id }
+            .flatMapTo(HashSet()) { item -> decodeOwnChat(item.event, item.event.createdAt, epoch).attachments.map { it.sha256 } }
+    }
+
     /** Reads the journal into [pendingChats]; call when a room opens. */
     suspend fun refreshPendingChats() {
         val outbox = chatOutbox ?: return
