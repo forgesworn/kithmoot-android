@@ -6,8 +6,9 @@ import java.net.URI
 /**
  * Where a person's files go: a public server run by someone else unless they
  * choose otherwise (FileDestination.kt), their own server, or nowhere. Never
- * ForgeSworn's: since 22 October 2026 its storage takes no new files. This
- * matches the web client's `file-storage.ts`.
+ * ForgeSworn's: since 22 October 2026 its storage takes no new files. A private
+ * node under a ForgeSworn name is its owner's own server, and is used once it
+ * has let this device in. This matches the web client's `file-storage.ts`.
  */
 
 /** Version 2: what the image dialog wrote from 0.6.99 to 0.6.103, read as a typed server. New choices are version 3 ([FILE_CONSENT_VERSION]). Version 1 was written while the app pre-filled its own host. */
@@ -30,6 +31,13 @@ fun isForgeSwornHost(origin: String): Boolean {
     val host = runCatching { URI(origin.trim()).host }.getOrNull()?.lowercase()?.trimEnd('.') ?: return false
     return FORGESWORN_DOMAINS.any { domain -> host == domain || host.endsWith(".$domain") }
 }
+
+/** Where KithMoot's own shared storage was until 22 October 2026. Another ForgeSworn name is somebody's node. */
+private val CLOSED_STORAGE = listOf("kithmoot.forgesworn.dev", "kithmoot.app")
+
+/** True for the shared storage that closed, which stays closed however it is chosen. */
+fun isClosedForgeSwornStorage(origin: String): Boolean =
+    runCatching { URI(origin.trim()).host }.getOrNull()?.lowercase()?.trimEnd('.') in CLOSED_STORAGE
 
 /**
  * A public Blossom server run by someone else, offered as a convenience.
@@ -75,12 +83,20 @@ private const val DISCLOSURE_KEY = "disclosure"
 /** Said once to a device whose choice named a ForgeSworn host, and to anyone who types one (the web's `FORGESWORN_STORAGE_CLOSED`). */
 const val FORGESWORN_STORAGE_CLOSED: String = "KithMoot no longer sends files to ForgeSworn’s storage."
 
+/** Said to anyone who types a ForgeSworn address that did not let this device in (the web's `FORGESWORN_LET_IN_ONLY`). */
+const val FORGESWORN_LET_IN_ONLY: String = "KithMoot sends files to a ForgeSworn server only after it has let this device in."
+
 /** A server that will not take KithMoot's files, whoever asks. */
 class ClosedFileServerException(message: String) : IllegalArgumentException(message)
 
-/** Why files can't go to a server, or null when nothing rules it out. */
-fun closedFileServerReason(origin: String): String? = when {
-    isForgeSwornHost(origin) -> FORGESWORN_STORAGE_CLOSED
+/**
+ * Why files can't go to a server chosen this way, or null when nothing rules
+ * it out. ForgeSworn stores nobody's files by default, or because an address
+ * was typed. A node under one of its names is a different thing once its owner
+ * has let this device in by its key: then it is that person's own server.
+ */
+fun closedFileServerReason(origin: String, via: FileServerVia? = FileServerVia.TYPED): String? = when {
+    isForgeSwornHost(origin) && (via != FileServerVia.WILDBLOOM || isClosedForgeSwornStorage(origin)) -> FORGESWORN_STORAGE_CLOSED
     origin in RETIRED_PUBLIC_FILE_SERVERS -> "${URI(origin).host} no longer takes KithMoot’s encrypted files."
     else -> null
 }
@@ -95,12 +111,23 @@ fun closedFileServerReason(origin: String): String? = when {
 fun retireClosedFileServer(prefs: SharedPreferences): String? {
     val disclosure = runCatching { prefs.getInt(DISCLOSURE_KEY, 0) }.getOrDefault(0)
     val origin = runCatching { prefs.getString(ORIGIN_KEY, null) }.getOrNull()
-    val reason = origin?.let(::closedFileServerReason) ?: return null
+    // Only a version 3 choice can say that a server let this device in.
+    val via = if (disclosure == FILE_CONSENT_VERSION) storedVia(prefs) else FileServerVia.TYPED
+    val reason = origin?.let { closedFileServerReason(it, via) } ?: return null
     prefs.edit().remove(ORIGIN_KEY).remove(DISCLOSURE_KEY).remove("mode").remove("via").apply()
     val agreed = disclosure == SUGGESTED_MEDIA_STORAGE_DISCLOSURE || disclosure == MEDIA_STORAGE_DISCLOSURE || disclosure == FILE_CONSENT_VERSION
     return reason.takeIf { agreed }
 }
 
-/** A server a person chose to send files to: a valid HTTPS origin, never one that no longer takes KithMoot's files. */
-fun chosenMediaStorage(value: String): String =
-    mediaStorageOrigin(value).also { origin -> closedFileServerReason(origin)?.let { throw ClosedFileServerException(it) } }
+/**
+ * A server a person chose to send files to: a valid HTTPS origin, never one
+ * that no longer takes KithMoot's files. [via] is how it was chosen. To ask a
+ * server whether it lets this device in, read its address as WILDBLOOM: only
+ * its answer says whether it may be used.
+ */
+fun chosenMediaStorage(value: String, via: FileServerVia = FileServerVia.TYPED): String =
+    mediaStorageOrigin(value).also { origin -> closedFileServerReason(origin, via)?.let { throw ClosedFileServerException(it) } }
+
+/** The same for an address this device may already have been let into: how it was chosen comes from the stored choice. */
+fun chosenMediaStorage(prefs: SharedPreferences, value: String): String =
+    chosenMediaStorage(value, if (signsWithFileKey(prefs, mediaStorageOrigin(value))) FileServerVia.WILDBLOOM else FileServerVia.TYPED)

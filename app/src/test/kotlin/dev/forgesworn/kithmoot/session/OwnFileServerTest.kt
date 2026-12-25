@@ -143,6 +143,19 @@ class OwnFileServerTest {
         assertTrue(ownServerSetup(FileServerCheck.NOT_LET_IN, origin, none, "line", renewing = true).renewing)
     }
 
+    @Test fun `a ForgeSworn name is used only for a node that let this device in`() {
+        val shelter = "https://shelter.forgesworn.dev"
+        for (result in FileServerCheck.entries) {
+            assertEquals(result == FileServerCheck.FILE_KEY, ownServerUsable(result, shelter), "$result")
+            assertEquals(result.used, ownServerUsable(result, origin), "$result")
+        }
+        for (result in listOf(FileServerCheck.ANY_KEY, FileServerCheck.UNCHECKED)) assertEquals(
+            OwnServerSetup("KithMoot sends files to a ForgeSworn server only after it has let this device in. Choose another server."),
+            ownServerSetup(result, shelter, OwnServerSetup(), null, false))
+        assertEquals(OwnServerSetup("Files you send go to shelter.forgesworn.dev."), ownServerSetup(FileServerCheck.FILE_KEY, shelter, OwnServerSetup(), null, false))
+        assertEquals(shelter, ownServerSetup(FileServerCheck.NOT_LET_IN, shelter, OwnServerSetup(), "line", false).letIn)
+    }
+
     @Test fun `only a server this device was let into is signed for with the file key`() {
         val prefs = FakePreferences()
         chooseFileServer(prefs, origin)
