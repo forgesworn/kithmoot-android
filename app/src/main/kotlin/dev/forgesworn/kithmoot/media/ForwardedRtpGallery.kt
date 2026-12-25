@@ -32,7 +32,7 @@ internal class ForwardedSoundCounter(
     val receiver: String, val total: Double, val lost: Double, val energy: Double?,
     val packets: Double?, val missing: Double?,
 )
-internal class ForwardedStreamCounter(val sender: String, val received: Double, val missing: Double)
+internal class ForwardedStreamCounter(val sender: String, val received: Double, val missing: Double, val camera: Boolean = false)
 internal class ForwardedAudioFeedback(
     val changed: Boolean, val counters: Map<String, ForwardedSoundCounter>,
     val upload: SpeechCamera, val reportedLoss: Long?,
@@ -45,9 +45,15 @@ internal class ForwardedAudioFeedback(
  * so trouble of our own reaches those too. A bad upload is alone with it.
  *
  * One short hold-up anywhere on the way sounds just like a connection that is
- * too small. So a page that had long been whole comes back in one step. It
- * comes back a camera at a time when the trouble lasts, or comes soon after
- * there were more cameras: those may have been too many. */
+ * too small. So as many as had long been well come back in one step. They
+ * come back a camera at a time when the trouble lasts. When it comes soon after
+ * there were more cameras, those were too many: go back to the number before,
+ * and leave longer each time before trying that many again.
+ *
+ * Lost sound is sent again and mostly comes in time, so voices alone can sound
+ * nearly well over a connection that loses half of every picture. When the
+ * pictures of several people have holes, keep as many as there is room for.
+ * When voices are heard badly too, one is enough until they are well. */
 internal class ForwardedRtpGallery(private val limit: Int = 9) {
     init { require(limit in 1..9) }
 
@@ -72,16 +78,38 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
     private var budget = limit
     private var wanted = 0
     private var well = 0
-    private var atOnce = false
+    /** How many to come back to in one step. */
+    private var back = 0
+    /** Cameras before there were last more of them, and samples since then. */
+    private var before = 0
+    private var since = PROVEN
+    /** What was too many, samples until it is tried again, and the wait after that. */
+    private var tooMany = Int.MAX_VALUE
+    private var wait = 0
+    private var nextWait = FIRST_WAIT
+    /** Cameras that came during the last sample, and what came and what was
+     * missing of all of them since their pictures have had holes. */
+    private var coming = emptySet<String>()
+    private var holesReceived = 0.0
+    private var holesMissing = 0.0
     private var last: Long? = null
     private var sequence = 0L
     private var visible: List<String>? = null
 
     fun page(ids: List<String>): List<String> {
         require(ids.size <= limit && ids.distinct().size == ids.size)
+        val old = shown
         if (ids.size > wanted) well = 0
         wanted = ids.size
+        more(old)
         return ids.take(budget)
+    }
+
+    private val shown get() = minOf(budget, wanted)
+    private fun more(old: Int) {
+        if (shown <= old) return
+        before = old
+        since = 0
     }
 
     fun selection(label: String, page: List<String>): ForwardedCameraSelection? {
@@ -133,17 +161,51 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
         }
     }
 
-    /** Supply the mids of the sounds this listener currently plays. A gap,
-     * unknown stream, restarted counter or incomplete sample cannot restore
-     * cameras. A valid loss measurement still counts during a partial report. */
-    fun sample(nowMs: Long, audible: Set<String>, stats: List<CallRouteStat>, senders: Map<String, String> = emptyMap()): Boolean {
+    /** How many cameras there is room for, if a tenth or more of the pictures is
+     * missing even without the worst of them: those of one person, or of fewer
+     * than half, who may have a bad upload. Null if there is room for all. */
+    private fun room(unheard: Map<String, ForwardedStreamCounter>): Int? {
+        val now = mutableSetOf<String>()
+        val pictures = mutableListOf<Packets>()
+        for ((id, count) in unheard) {
+            val old = others[id]
+            if (!count.camera || old == null || count.received <= old.received) continue
+            now += id
+            // What a camera did not send while it was not chosen can look like
+            // loss when it comes back.
+            if (id in coming) pictures += Packets(count.sender, count.received - old.received, count.missing - old.missing)
+        }
+        coming = now
+        val people = pictures.groupBy { it.sender }.values.map { own -> Packets(own[0].sender, own.sumOf { it.received }, own.sumOf { it.missing }) }
+            .sortedByDescending { it.missing / it.received }
+        val rest = people.drop(maxOf(1, (people.size + 1) / 2 - 1))
+        val missing = rest.sumOf { it.missing }
+        val all = missing + rest.sumOf { it.received }
+        // While more come than were chosen, the last change has yet to arrive.
+        if (now.size > shown || all < 5 || missing * 10 < all) {
+            holesReceived = 0.0
+            holesMissing = 0.0
+            return null
+        }
+        // Packets sent again are missing in one second and there in the next.
+        holesReceived += people.sumOf { it.received }
+        holesMissing += people.sumOf { it.missing }
+        return (pictures.size * holesReceived / (holesReceived + holesMissing) + .1).toInt()
+    }
+
+    /** Supply the mids of the sounds this listener currently plays, and of other
+     * people's cameras. A gap, unknown stream, restarted counter or incomplete
+     * sample cannot restore cameras. A valid loss measurement still counts
+     * during a partial report. */
+    fun sample(nowMs: Long, audible: Set<String>, stats: List<CallRouteStat>, senders: Map<String, String> = emptyMap(),
+        cameras: Set<String> = emptySet()): Boolean {
         val inbound = stats.filter { it.type == "inbound-rtp" && it.members["isRemote"] != true }
         val (sound, pictures) = inbound.partition { (it.members["kind"] ?: it.members["mediaType"]) == "audio" }
         val rows = sound.groupBy { it.members["mid"] }
         val unheard = (sound.filter { it.members["mid"] !in audible } + pictures).mapNotNull { stat ->
             val sender = senders[stat.members["mid"]] ?: return@mapNotNull null
             val (received, missing) = listOf("packetsReceived", "packetsLost").map { (stat.members[it] as? Number)?.toDouble()?.takeIf { n -> n.isFinite() && n >= 0 } }
-            if (received == null || missing == null) null else stat.id to ForwardedStreamCounter(sender, received, missing)
+            if (received == null || missing == null) null else stat.id to ForwardedStreamCounter(sender, received, missing, stat.members["mid"] in cameras)
         }.toMap()
         val fresh = buildMap {
             for (mid in audible) rows[mid]?.singleOrNull()?.let(::counters)?.let { put(mid, it) }
@@ -179,42 +241,70 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
         val packets = windows.map { it.packets } + unheard.mapNotNull { (id, now) ->
             others[id]?.let { Packets(now.sender, now.received - it.received, now.missing - it.missing) }
         }
+        // With nobody to hear there is no voice to put first, and nothing that
+        // would bring the cameras back.
+        val room = room(unheard).takeIf { audible.isNotEmpty() }
         others = unheard
         val complete = audible.isNotEmpty() && audible == previous.keys && windows.size == audible.size
         previous = fresh
         val worst = windows.filterNot { theirs(it, windows, packets) }.maxWithOrNull(compareBy<Window>({ it.pressure }, { it.lost / it.total }))
             // Whoever is heard badly has only themselves to blame, and the rest is well.
             ?: if (windows.isEmpty()) null else Window(1.0, 0.0, Packets("", 0.0, 0.0))
-        if (worst == null || (!complete && !worst.pressure)) {
+        if (worst == null || (!complete && !worst.pressure && room == null)) {
             reset()
             return false
         }
-        bad = if (worst.pressure) bad + 1 else 0
-        if (complete && !worst.packetPressure && budget < limit && worst.total > worst.lost) {
+        val pressure = worst.pressure || room != null
+        bad = if (pressure) bad + 1 else 0
+        if (complete && !worst.packetPressure && room == null && budget < limit && worst.total > worst.lost) {
             recovery.addLast(worst)
             if (recovery.size > 5) recovery.removeFirst()
         } else recovery.clear()
+        val old = shown
         val whole = budget >= wanted
-        val next = when {
-            bad >= 2 -> {
-                atOnce = well >= PROVEN
-                if (budget > 1) 1 else 0
+        since = minOf(since + 1, PROVEN)
+        if (wait > 0) wait--
+        var next = budget
+        if (bad >= 2) {
+            val fits = (room ?: 1).coerceIn(1, maxOf(1, old - 1))
+            val soon = old > 1 && since < PROVEN
+            if (soon) {
+                // The try itself shows how many there is room for. The number
+                // before it was well.
+                if (room != null) before = minOf(old - 1, maxOf(before, fits))
+                tooMany = if (room != null) before + 1 else old
+                wait = nextWait
+                nextWait = minOf(LONGEST_WAIT, 2 * nextWait)
             }
-            !worst.pressure && recovery.size == 5 && recovery.sumOf { it.lost } * 50 <= recovery.sumOf { it.total } -> {
-                (if (atOnce) limit else minOf(limit, budget + 1)).also { atOnce = false }
+            back = if (budget <= 1) 0 else if (well >= PROVEN) limit else if (soon) before else old
+            next = if (budget <= 1) 0 else if (worst.pressure) 1 else fits
+        } else {
+            if (since >= PROVEN && old >= tooMany) {
+                // It is not too many any more.
+                tooMany = Int.MAX_VALUE
+                nextWait = FIRST_WAIT
             }
-            else -> budget
+            if (!pressure && recovery.size == 5 && recovery.sumOf { it.lost } * 50 <= recovery.sumOf { it.total }) {
+                val more = maxOf(budget + 1, back)
+                next = maxOf(budget, minOf(limit, if (wait > 0) minOf(more, tooMany - 1) else more))
+            }
         }
         well = if (whole && bad < 2) minOf(well + 1, PROVEN) else 0
         if (next == budget) return false
         budget = next
+        more(old)
         reset()
         return true
     }
 
     private companion object {
         /** Samples without trouble after which a connection has shown that it
-         * can carry the whole page. */
+         * can carry the cameras that it has. */
         const val PROVEN = 10
+        /** Samples before a number of cameras that was too many is tried again,
+         * the first time and at most. Every try costs a second or two of
+         * everybody's voice. */
+        const val FIRST_WAIT = 10
+        const val LONGEST_WAIT = 30
     }
 }

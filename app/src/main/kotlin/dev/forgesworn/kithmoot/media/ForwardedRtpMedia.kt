@@ -257,7 +257,8 @@ internal class ForwardedRtpMedia(
     fun feedback(before: Any, nowMs: Long, stats: List<CallRouteStat>): ForwardedAudioFeedback {
         check(!closed)
         upload.sample(before, nowMs, stats)
-        val changed = gallery.sample(nowMs, audible, stats, lines.filterNot { it.send }.associate { it.mid to it.device }) || applied != upload.pressure
+        val changed = gallery.sample(nowMs, audible, stats, lines.filterNot { it.send }.associate { it.mid to it.device },
+            lines.filter { !it.send && it.video && it.role == Roles.CAMERA }.mapTo(mutableSetOf()) { it.mid }) || applied != upload.pressure
         return ForwardedAudioFeedback(changed, gallery.countersFor(lines, audible), upload.pressure, upload.reportedLoss)
     }
 
