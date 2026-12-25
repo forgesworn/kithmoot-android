@@ -1,6 +1,9 @@
 package dev.forgesworn.kithmoot.session
 
 import dev.forgesworn.kithmoot.crypto.Entropy
+import dev.forgesworn.kithmoot.crypto.Schnorr
+import dev.forgesworn.kithmoot.media.recording.RecordingUploadJournal
+import dev.forgesworn.kithmoot.storage.RoomStorage
 import dev.forgesworn.kithmoot.storage.sentDeletion
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -47,7 +50,7 @@ class OwnFileServerNodeTest {
 
     @AfterTest fun stop() { halt(); directory.deleteRecursively() }
 
-    @Test fun `a node refuses this device, takes its line, stores a file and deletes it`() {
+    @Test fun `a node refuses this device, takes its line, stores a file and a recording and deletes both`() {
         val binary = System.getenv("E2E_WILDBLOOMD_BINARY")
         assumeTrue("No wildbloomd to test against", !binary.isNullOrBlank())
         val key = Entropy.bytes(32)
@@ -61,7 +64,7 @@ class OwnFileServerNodeTest {
 
         val sealed = sealAttachment(ByteArray(2_000) { 7 }.inputStream(), 2_000, File(directory, "sealed"), "garden.png", "image/png")
         fun upload(signer: ByteArray) = try {
-            uploadFileMedia(sealed, origin, mediaAuthorisation("upload", sealed.hash, origin, signer, now(), now() + 120), client)
+            uploadFileMedia(sealed, origin, now().let { mediaAuthorisation("upload", sealed.hash, origin, signer, it, it + 300) }, client)
         } catch (error: IOException) { throw refusalBehind(error, origin, signer, ::now, client) }
         val refused = assertFails { upload(Entropy.bytes(32)) }
         assertTrue(uploadRefused(refused), refused.toString())
@@ -77,5 +80,28 @@ class OwnFileServerNodeTest {
         val kept = mediaAuthorisation("delete", sealed.hash, origin, key, now(), now() + 395L * 86_400)
         assertFalse(deleteUploadedMedia(origin, sealed.hash, kept, client))
         assertTrue(deleteUploadedMedia(origin, sealed.hash, sentDeletion(kept, origin, sealed.hash, now()) { key }, client))
+
+        // A recording goes there under the same key, and leaves when its room is forgotten.
+        var behind = 0L
+        val journal = RecordingUploadJournal(object : RoomStorage {
+            var held: ByteArray? = null
+            override fun read() = held?.copyOf()
+            override fun write(value: ByteArray) { held = value.copyOf() }
+            override fun reset() { held = null }
+        }) { now() - behind }.apply { recover() }
+        val room = "ab".repeat(32)
+        assertEquals(Schnorr.publicKeyHex(key), journal.identity(origin, key))
+        val call = sealAttachment(ByteArray(9_000) { 3 }.inputStream(), 9_000, File(directory, "call"), "call.mp4", "video/mp4")
+        val ticket = journal.begin(room, origin, call.hash, null)
+        val shared = uploadFileMedia(call, origin, journal.uploadAuthorisation(ticket), client)
+        assertTrue(journal.finish(ticket, true))
+        assertContentEquals(ByteArray(9_000) { 3 }, fetchFileAttachment(shared, File(directory, "played"), client).file.readBytes())
+        // Forgotten a while ago, so the grace before a delete is over.
+        behind = 86_400
+        journal.forgetRoom(room)
+        behind = 0
+        var gone = 0
+        journal.retry { at, hash, auth -> deleteUploadedMedia(at, hash, auth, client).also { if (it) gone++ } }
+        assertEquals(1, gone)
     }
 }
