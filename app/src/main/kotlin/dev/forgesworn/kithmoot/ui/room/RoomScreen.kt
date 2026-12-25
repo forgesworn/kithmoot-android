@@ -191,6 +191,8 @@ fun RoomScreen(
     onLeave: () -> Unit,
     /** The Leave dialog's confirmation: as [onLeave], and it may queue a request to stop sharing a Spry relay here. Back never does. */
     onLeaveRoom: () -> Unit = onLeave,
+    /** Offers, in the Leave dialog, to delete the files this phone sent here. */
+    sentFiles: dev.forgesworn.kithmoot.ui.SentFileActions? = null,
     /** The header's back arrow. Leaves, unless a call should be kept. */
     onBack: () -> Unit = onLeave,
     /** The back arrow; off where the list is already beside the room (a tablet's two panes). */
@@ -346,6 +348,7 @@ fun RoomScreen(
         onSendDeliveryReceipts = onSendDeliveryReceipts,
         onLeave = onLeave,
         onLeaveRoom = onLeaveRoom,
+        sentFiles = sentFiles,
         onBack = onBack,
         showBack = showBack,
         onExpandScreen = onExpandScreen,
@@ -461,6 +464,7 @@ private class RoomScreenActions(
     val onRecoverExposedLink: () -> Unit,
     val onLeave: () -> Unit,
     val onLeaveRoom: () -> Unit,
+    val sentFiles: dev.forgesworn.kithmoot.ui.SentFileActions?,
     val onBack: () -> Unit,
     val showBack: Boolean,
     val onExpandScreen: (SharedScreen) -> Unit,
@@ -844,11 +848,17 @@ private fun RoomScreenContent(
         RoomNotificationsSheet(state.roomId, state.mute, notify) { notifyOpen = false }
     }
     var leaveAsked by rememberSaveable(state.roomId) { mutableStateOf(false) }
+    var leaveDeletesFiles by rememberSaveable(state.roomId, leaveAsked) { mutableStateOf(false) }
     if (leaveAsked && !actions.lockedCallOnly) AlertDialog(
         onDismissRequest = { leaveAsked = false },
         title = { Text(if (state.privateConversation) "Leave this private chat?" else "Leave ${roomTitle(state)}?") },
-        text = { Text("You stop getting its messages. You can come back with the link.") },
-        confirmButton = { TextButton(onClick = { leaveAsked = false; actions.onLeaveRoom() }) { Text("Leave", color = MaterialTheme.colorScheme.error) } },
+        text = { dev.forgesworn.kithmoot.ui.WithSentFiles(state.roomId, actions.sentFiles, leaveDeletesFiles, { leaveDeletesFiles = it },
+            "You stop getting its messages. You can come back with the link.") },
+        confirmButton = { TextButton(onClick = {
+            val files = actions.sentFiles?.takeIf { leaveDeletesFiles }
+            leaveAsked = false
+            if (files != null) files.leave() else actions.onLeaveRoom()
+        }) { Text("Leave", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { leaveAsked = false }) { Text("Cancel") } },
     )
     // Nobody else here and nobody else has said anything: the log's one block

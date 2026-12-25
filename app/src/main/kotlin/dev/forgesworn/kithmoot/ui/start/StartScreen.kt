@@ -97,6 +97,8 @@ fun StartScreen(
     onDismissCardOffer: () -> Unit = {},
     projects: ProjectActions = ProjectActions(),
     accountRooms: AccountRoomActions = AccountRoomActions(),
+    /** Offers, when a room is removed from this phone, to delete the files this phone sent there. */
+    sentFiles: dev.forgesworn.kithmoot.ui.SentFileActions? = null,
     /** The docked call's room: forgetting it from under the call would strand it. */
     callRoomId: String? = null,
     onStopOpening: () -> Unit = {},
@@ -426,10 +428,15 @@ fun StartScreen(
             dismissButton = { TextButton({ disconnectingWokRoom = null }) { Text("Cancel") } })
     }
     forgetting?.let { room ->
+        var deletesFiles by rememberSaveable(room.id) { mutableStateOf(false) }
         AlertDialog(onDismissRequest = { forgetting = null }, title = { Text("Remove ${room.name} from this phone?") },
-            text = { Text("Remove this room and your identity for it from this device. Creator controls saved here will be lost. " +
-                "Your synced account bookmark and other members are unaffected. Returning needs a working saved invitation or pairing link.") },
-            confirmButton = { TextButton({ forgetting = null; onForget(room.id) }) { Text("Remove from this phone") } },
+            text = { dev.forgesworn.kithmoot.ui.WithSentFiles(room.id, sentFiles, deletesFiles, { deletesFiles = it },
+                "Remove this room and your identity for it from this device. Creator controls saved here will be lost. " +
+                    "Your synced account bookmark and other members are unaffected. Returning needs a working saved invitation or pairing link.") },
+            confirmButton = { TextButton({
+                forgetting = null
+                if (deletesFiles && sentFiles != null) sentFiles.remove(room.id) else onForget(room.id)
+            }) { Text("Remove from this phone") } },
             dismissButton = { TextButton({ forgetting = null }) { Text("Keep room") } })
     }
     removingAccountRoom?.let { room ->
