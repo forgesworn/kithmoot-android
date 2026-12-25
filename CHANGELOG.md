@@ -1,3 +1,10 @@
+## 0.6.276 (25 December 2026)
+
+- When you leave a room or remove it from this phone, you can tick a box to delete the files this phone sent there. It stays off unless you tick it. KithMoot asks the server that holds them, which can take a few minutes and carries on next time if you close the app.
+- Voice notes, long messages sent as files and files on the room's board are included. Your other messages stay where they are.
+- If you leave while a message is still waiting to be sent, KithMoot keeps its file and tells you.
+- One server that has gone no longer holds up deleting files from the others.
+
 ## 0.6.275 (25 December 2026)
 
 - A behind-the-scenes update for larger group calls that run through a node. Those calls aren't switched on yet, so nothing looks or works differently today.
