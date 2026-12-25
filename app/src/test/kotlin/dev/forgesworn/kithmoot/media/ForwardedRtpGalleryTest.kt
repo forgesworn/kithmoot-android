@@ -144,9 +144,9 @@ class ForwardedRtpGalleryTest {
         // All of them at once were too many for this connection.
         assertEquals(1, shown(0, 0, 0, 2880, 2880).last())
         assertEquals((2..9).toList(), everyFifth(shown(*LongArray(40))))
-        // So was the last of them, but only soon after it came.
+        // So was the last of them, but only soon after it came. The rest were well.
         assertEquals(1, shown(0, 0, 0, 2880, 2880).last())
-        assertEquals((2..9).toList(), everyFifth(shown(*LongArray(40))))
+        assertEquals(listOf(8, 8, 8, 9, 9), everyFifth(shown(*LongArray(25))))
         assertEquals(1, shown(*LongArray(12), 2880, 2880).last())
         assertEquals(9, shown(*LongArray(5)).last())
     }
@@ -192,6 +192,103 @@ class ForwardedRtpGalleryTest {
         // Lateness says whose it is only beside somebody else who is heard.
         assertEquals(emptyList(), listen(setOf("mic1", "mic2"), late = true, lost = theirs))
         assertEquals(listOf(1, 0), listen(setOf("mic1"), late = true, lost = theirs))
+    }
+
+    /** Five people's sound and pictures, second by second: of whose picture how
+     * many packets came and how many are missing. */
+    private inner class Call(private val heard: Int = 3, private val kind: String = "camera") {
+        private val people = listOf("a", "b", "c", "d", "e")
+        private val senders = people.flatMap { listOf("mic $it" to it, "camera $it" to it) }.toMap()
+        private val got = IntArray(5)
+        private val lost = IntArray(5)
+        private var n = 0
+        private var concealed = 0
+        val page = ForwardedRtpGallery()
+        val shown get() = page.page(people).size
+        init { page.page(people) }
+        fun second(made: Int, pictures: List<Pair<Int, Int>>): Int {
+            n++
+            concealed += made * 960
+            pictures.forEachIndexed { i, (came, missing) -> got[i] += came; lost[i] += missing }
+            val sound = people.map { CallRouteStat("sound $it", "inbound-rtp", mapOf("mid" to "mic $it", "kind" to "audio",
+                "packetsReceived" to n * 50, "packetsLost" to 0, "totalSamplesReceived" to n * 48_000, "concealedSamples" to concealed)) }
+            val picture = people.mapIndexed { i, it -> CallRouteStat("picture $it", "inbound-rtp", mapOf("mid" to "camera $it", "kind" to "video",
+                "packetsReceived" to got[i], "packetsLost" to lost[i])) }
+            page.sample(n * 1000L, people.take(heard).mapTo(mutableSetOf()) { "mic $it" }, sound + picture, senders,
+                if (kind == "camera") people.mapTo(mutableSetOf()) { "camera $it" } else emptySet())
+            return shown
+        }
+        /** With room for so many pictures. Whether that was too few. */
+        fun narrow(fits: Int, made: Int): Boolean {
+            val cameras = shown
+            val came = Math.round(28.0 * minOf(1.0, fits.toDouble() / cameras)).toInt()
+            second(if (cameras > fits) made else 0, List(cameras) { came to 28 - came })
+            return cameras > fits
+        }
+    }
+
+    @Test fun lostPicturesLeaveAsManyCamerasAsThereIsRoomForThoughSoundIsSentAgain() {
+        val call = Call()
+        // Too little is missing from any voice to say so by itself.
+        repeat(12) { call.narrow(2, 1) }
+        assertEquals(2, call.shown)
+        assertTrue((1..60).count { call.narrow(2, 1) } <= 8)
+        assertTrue(call.shown >= 2)
+    }
+
+    @Test fun aNumberThatWasTooManyIsTriedLessOftenAndAllComeSoonAfterTheConnectionIsWhole() {
+        for (made in listOf(1, 5)) for (fits in 1..4) {
+            val call = Call()
+            assertTrue((1..75).count { call.narrow(fits, made) } <= 14)
+            assertTrue((1..300).count { call.narrow(fits, made) } <= 30)
+            var took = 0
+            while (call.shown < 5 && took < 100) { call.narrow(5, made); took++ }
+            assertTrue(took <= 45)
+            assertEquals(0, (1..60).count { call.narrow(5, made) })
+            assertEquals(5, call.shown)
+        }
+    }
+
+    @Test fun picturesOfSeveralPeopleAreJudgedTogetherAndANumberThatWasWellStaysAllowed() {
+        val call = Call()
+        fun second(made: Int, vararg lost: Int) = call.second(made, lost.map { 20 to it })
+        repeat(12) { second(0, 0, 0, 0, 0, 0) }
+        // Every second another one looks well by itself.
+        assertEquals(5, second(0, 9, 0, 7, 8, 6))
+        assertEquals(3, second(0, 0, 9, 7, 9, 8))
+        repeat(4) { second(0, 0, 0, 0) }
+        assertEquals(5, second(0, 0, 0, 0))
+        // Soon after there were more, voices suffer and far too little comes.
+        second(0, 0, 0, 0, 0, 0)
+        second(5, 90, 90, 90, 90, 90)
+        assertEquals(1, second(5, 90, 90, 90, 90, 90))
+        repeat(4) { second(0, 0) }
+        assertEquals(3, second(0, 0))
+    }
+
+    @Test fun picturesSayNothingOfTheConnectionWhenOneSendsBadlyACameraReturnsOrNobodyIsHeard() {
+        val well = List(5) { 28 to 0 }
+        val holes = List(5) { 14 to 14 }
+        val one = Call()
+        repeat(20) { assertEquals(5, one.second(0, holes.take(1) + well.drop(1))) }
+        val two = Call()
+        repeat(20) { assertEquals(5, two.second(0, holes.take(2) + well.drop(2))) }
+        // Two seconds of nothing, then the gap in the numbers is reported as loss.
+        val back = Call()
+        repeat(6) {
+            back.second(0, well)
+            back.second(0, List(5) { 0 to 0 })
+            assertEquals(5, back.second(0, List(5) { 20 to 60 }))
+        }
+        val screens = Call(kind = "screen")
+        repeat(20) { assertEquals(5, screens.second(0, holes)) }
+        val silent = Call(heard = 0)
+        repeat(20) { assertEquals(5, silent.second(0, holes)) }
+        // Five still come after the change to two.
+        val slow = Call()
+        repeat(2) { slow.second(0, well) }
+        slow.second(0, List(5) { 11 to 17 })
+        repeat(3) { assertEquals(2, slow.second(0, List(5) { 11 to 17 })) }
     }
 
     @Test fun aPageGrowsAgainBesideSomebodyWhoseUploadStaysBad() {
