@@ -3,6 +3,7 @@ package dev.forgesworn.kithmoot.ui
 import android.content.SharedPreferences
 import dev.forgesworn.kithmoot.session.FileDestination
 import dev.forgesworn.kithmoot.session.FileServerVia
+import dev.forgesworn.kithmoot.session.OwnServerSetup
 import dev.forgesworn.kithmoot.session.fileHost
 import dev.forgesworn.kithmoot.session.publicFileServer
 import dev.forgesworn.kithmoot.session.resolveFileDestination
@@ -16,11 +17,13 @@ data class FileChoice(
     val ownServer: String = "",
     /** Why a stored choice was removed when the app started, its server no longer taking files: the notice says it once. */
     val retired: String? = null,
+    /** What asking the person's own server said, and how to let this device in. */
+    val setup: OwnServerSetup = OwnServerSetup(),
 )
 
 fun fileChoiceOf(prefs: SharedPreferences, retired: String?): FileChoice {
     val stored = storedFileServer(prefs)
-    val own = stored?.takeIf { it.via == FileServerVia.TYPED && publicFileServer(it.origin) == null }?.origin.orEmpty()
+    val own = stored?.takeIf { it.via != FileServerVia.DEFAULT && publicFileServer(it.origin) == null }?.origin.orEmpty()
     return FileChoice(resolveFileDestination(prefs), own, retired)
 }
 
@@ -28,8 +31,11 @@ fun fileChoiceOf(prefs: SharedPreferences, retired: String?): FileChoice {
 fun FileChoice.summary(): String = when (val d = destination) {
     is FileDestination.Off -> if (d.chosen) "Nowhere" else "Choose a server"
     is FileDestination.Default -> "A public server · ${fileHost(d.origin)}"
-    is FileDestination.Server ->
-        if (publicFileServer(d.origin) != null) "A public server · ${fileHost(d.origin)}" else "My own server · ${fileHost(d.origin)}"
+    is FileDestination.Server -> when {
+        publicFileServer(d.origin) != null -> "A public server · ${fileHost(d.origin)}"
+        d.via == FileServerVia.WILDBLOOM -> "My Wildbloom · ${fileHost(d.origin)}"
+        else -> "My own server · ${fileHost(d.origin)}"
+    }
 }
 
 /** Room info › Privacy and connection (spec 9.6), or null when there is nothing to say. */
@@ -47,6 +53,9 @@ fun FileChoice.roomLine(): String? = when (val d = destination) {
 data class FileNotice(val origin: String, val file: ChatFileInput?) {
     constructor(origin: String, file: android.net.Uri) : this(origin, ChatFileInput.Document(file))
 }
+
+/** A file (or, with no [input], a long paste or voice note still in the box) the person's own server refused, and what the composer said. */
+data class RefusedFile(val input: ChatFileInput?, val said: String)
 
 /** Only documents come from an external content provider. A recorded note stays private. */
 sealed interface ChatFileInput {

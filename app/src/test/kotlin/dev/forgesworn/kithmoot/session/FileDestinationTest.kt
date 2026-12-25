@@ -192,7 +192,7 @@ class FileDestinationTest {
         assertEquals("$host takes files up to 200 MB. cat.png is 2.4 MB.", words(IllegalStateException("Storage refused this upload (413).")))
         assertEquals("$host won’t take a file as big as cat.png (2.4 MB).", words(IllegalStateException("Storage refused this upload (413)."), limit = null))
         assertEquals("$host won’t store cat.png. Choose another server.", words(IllegalStateException("Storage refused this upload (415).")))
-        assertEquals("$host didn’t let this device upload. If it’s Wildbloom Node, let KithMoot in again in Settings.", words(IllegalStateException("Storage refused this upload (403)."), own = true))
+        assertEquals("$host didn’t let this device store cat.png.", words(IllegalStateException("Storage refused this upload (403)."), own = true))
         assertEquals("$host didn’t take cat.png. Check your connection and try again.", words(IllegalStateException("Storage refused this upload (403).")))
         assertEquals("$host didn’t take cat.png. Check your connection and try again.", words(IllegalStateException("Storage refused this upload (502).")))
         assertNull(words(IllegalStateException("The room changed or ended while uploading. The file will be deleted.")))

@@ -57,9 +57,9 @@ class FilesCaptureTest {
         joinUrl = "https://example.org/j/#townhall", tiles = listOf(here(me, "Ada"), here("a2".repeat(32), "Priya Natarajan")))
 
     @Composable
-    private fun Room(files: ComposerFiles, filesLine: String? = null) = RoomScreen(room, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {},
+    private fun Room(files: ComposerFiles, filesLine: String? = null, sendError: String? = null) = RoomScreen(room, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {},
         modifier = Modifier.fillMaxSize(), pinned = false, onAddToProject = {}, notify = notify, filesLine = filesLine,
-        chat = { ChatPane(emptyList(), me, { _, _ -> }, Modifier.fillMaxSize(), showTitle = false, files = files) })
+        chat = { ChatPane(emptyList(), me, { _, _ -> }, Modifier.fillMaxSize(), showTitle = false, files = files, sendError = sendError) })
 
     @Composable
     private fun Settings(choice: FileChoice, start: SettingsPage) {
@@ -68,7 +68,7 @@ class FilesCaptureTest {
             accountSettings = dev.forgesworn.kithmoot.ui.start.AccountSettingsActions(),
             accountRooms = dev.forgesworn.kithmoot.ui.start.AccountRoomActions(), relayChoices = emptyList(),
             onWebAppAddressChanged = { false }, notificationSettings = {}, page = page, onPageChange = { page = it }, onBack = {},
-            fileChoiceActions = FileChoiceActions(onOwn = { null }))
+            fileChoiceActions = FileChoiceActions())
     }
 
     /** At a large font a control can sit below the fold of a scrolling dialog or page. */
@@ -91,6 +91,8 @@ class FilesCaptureTest {
             fun shoot(name: String) {
                 ui.waitForIdle()
                 instrumentation.uiAutomation.waitForIdle(500, 5_000)
+                // Compose is idle a frame or two before a slow emulator shows it, and the last screen was captured instead.
+                android.os.SystemClock.sleep(500)
                 val bitmap = instrumentation.uiAutomation.takeScreenshot()
                 File(out, "$name-$theme-font$font.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
                 bitmap.recycle()
@@ -121,6 +123,12 @@ class FilesCaptureTest {
             ui.onNodeWithText("File uploads are off on this device.").assertExists()
             shoot("files-off")
 
+            // The person's own server refused a file: the way to let this device in is on the same line.
+            show { Room(ComposerFiles(choice = FileChoice(FileDestination.Server("https://home.example", FileServerVia.WILDBLOOM), ownServer = "https://home.example"), refused = true),
+                sendError = "home.example didn’t let this device store garden.png.") }
+            ui.onNodeWithText("Let this device in").assertExists()
+            shoot("own-refused")
+
             // Settings › Privacy: the Files row.
             show { Settings(notDecided, SettingsPage.PRIVACY) }
             ui.waitUntil(10_000) { ui.onAllNodesWithText("DEVICE PRIVACY").fetchSemanticsNodes().size == 1 }
@@ -137,6 +145,14 @@ class FilesCaptureTest {
             show { Settings(FileChoice(FileDestination.Server("https://files.example", FileServerVia.TYPED), ownServer = "https://files.example"), SettingsPage.FILES) }
             ui.onNodeWithText("Use this server").assertExists()
             shoot("settings-own")
+            // A server that refuses this device says how to let it in.
+            show { Settings(FileChoice(FileDestination.Default(ditto, 268_435_456L), setup = dev.forgesworn.kithmoot.session.OwnServerSetup(
+                "home.example hasn’t let this device in yet.", letIn = "https://home.example", line = "ab".repeat(32) + ":5368709120:1829536000")), SettingsPage.FILES) }
+            ui.onNodeWithText("My own server").performScrollTo().performClick()
+            ui.onNodeWithText("Copy line for Wildbloom").performScrollTo().assertExists()
+            ui.onNodeWithText("Send line").assertExists()
+            ui.onNodeWithText("Check again").performScrollTo().assertExists()
+            shoot("settings-let-in")
             show { Settings(FileChoice(FileDestination.Off(chosen = true)), SettingsPage.FILES) }
             shoot("settings-nowhere")
 

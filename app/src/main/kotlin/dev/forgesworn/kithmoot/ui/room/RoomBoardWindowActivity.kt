@@ -93,7 +93,7 @@ class RoomBoardWindowActivity : ComponentActivity() {
         }
         val start by owner.start.collectAsState()
         val fileActions = remember(owner) {
-            FileChoiceActions(owner::choosePublicFileServer, owner::chooseOwnFileServer, owner::chooseNoFileUploads)
+            FileChoiceActions(owner::choosePublicFileServer, owner::chooseOwnFileServer, owner::chooseNoFileUploads, owner::forgetOwnFileCheck)
         }
         var inviteOpen by rememberSaveable { mutableStateOf(false) }
         fun canInvite() = owner.canShareRoomInvitation(room.nativeHosting)

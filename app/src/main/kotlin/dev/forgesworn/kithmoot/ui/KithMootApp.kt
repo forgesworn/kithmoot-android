@@ -337,7 +337,7 @@ fun KithMootApp(
     // leaving Settings for the rooms list starts it at the list next time.
     var settingsPage by rememberSaveable { mutableStateOf(dev.forgesworn.kithmoot.ui.settings.SettingsPage.ROOT) }
     val fileChoiceActions = remember(model) {
-        dev.forgesworn.kithmoot.ui.room.FileChoiceActions(model::choosePublicFileServer, model::chooseOwnFileServer, model::chooseNoFileUploads)
+        dev.forgesworn.kithmoot.ui.room.FileChoiceActions(model::choosePublicFileServer, model::chooseOwnFileServer, model::chooseNoFileUploads, model::forgetOwnFileCheck)
     }
     androidx.compose.runtime.LaunchedEffect(homePage) {
         if (homePage.destination() != null) settingsPage = dev.forgesworn.kithmoot.ui.settings.SettingsPage.ROOT
@@ -1721,6 +1721,7 @@ fun KithMootApp(
                             participants = model.currentParticipants(),
                             files = dev.forgesworn.kithmoot.ui.room.ComposerFiles(
                                 choice = startState.files, notice = roomState.fileNotice, off = roomState.filesOff,
+                                refused = roomState.fileRefused?.let { it.said == roomState.chatSendError } == true,
                                 onPick = model::pickChatFile, onAcceptNotice = model::acceptFileNotice,
                                 onDismissNotice = model::dismissFileNotice, onDismissOff = model::dismissFilesOff,
                                 actions = fileChoiceActions,

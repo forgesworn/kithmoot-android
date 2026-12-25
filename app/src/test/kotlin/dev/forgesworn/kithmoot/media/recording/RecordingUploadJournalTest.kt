@@ -25,6 +25,20 @@ class RecordingUploadJournalTest {
         assertFails { journal.identity("http://private.example") }
     }
 
+    @Test fun `a server that let this device in is sent recordings under the same key, unless some are already there under another`() {
+        val storage = Store()
+        val journal = RecordingUploadJournal(storage) { 100 }.apply { recover() }
+        val own = dev.forgesworn.kithmoot.crypto.Entropy.bytes(32)
+        val public = dev.forgesworn.kithmoot.crypto.Schnorr.publicKeyHex(own)
+        assertNotEquals(public, journal.identity(origin))
+        assertEquals(public, journal.identity(origin, own))
+        assertEquals(public, RecordingUploadJournal(storage) { 101 }.apply { recover() }.identity(origin))
+        val other = "https://other.example"
+        val earlier = journal.identity(other)
+        journal.begin(room, other, hash, null)
+        assertEquals(earlier, journal.identity(other, own))
+    }
+
     @Test fun `Forget strips room references and fresh scoped cleanup survives expiry and restart`() {
         var time = 100L
         val storage = Store()

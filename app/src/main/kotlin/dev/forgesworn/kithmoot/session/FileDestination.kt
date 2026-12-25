@@ -11,7 +11,8 @@ import java.net.URI
  * - version 1 and 2 consents (`origin`, `disclosure`, no `mode`) are read as a
  *   typed server, as before;
  * - version 3 writes `mode` ("shared" or "off"), `disclosure` 3, and for a
- *   shared choice `origin` and `via` ("default" or "typed").
+ *   shared choice `origin` and `via` ("default", "typed", or "wildbloom" for a
+ *   server the person let this device into: OwnFileServer.kt).
  *
  * A file is never uploaded before the person has acted once on this device,
  * and a failed upload never moves to a different server by itself.
@@ -26,7 +27,7 @@ private const val DISCLOSURE_KEY = "disclosure"
 private const val VIA_KEY = "via"
 
 /** How a server came to be chosen. A default is honoured only while it is still the default. */
-enum class FileServerVia(val stored: String) { DEFAULT("default"), TYPED("typed") }
+enum class FileServerVia(val stored: String) { DEFAULT("default"), TYPED("typed"), WILDBLOOM("wildbloom") }
 
 data class StoredFileServer(val origin: String, val via: FileServerVia)
 
@@ -124,9 +125,13 @@ fun choosePublicFileServer(prefs: SharedPreferences, origin: String, servers: Li
     chooseFileServer(prefs, origin, if (origin == servers.first().origin) FileServerVia.DEFAULT else FileServerVia.TYPED)
 }
 
-/** Whether [origin] is the person's own server: typed, and not one of the public ones. */
+/** Whether [origin] is the person's own server: chosen by its address, and not one of the public ones. */
 fun isOwnFileServer(prefs: SharedPreferences, origin: String): Boolean =
-    publicFileServer(origin) == null && storedFileServer(prefs)?.let { it.origin == origin && it.via == FileServerVia.TYPED } == true
+    publicFileServer(origin) == null && storedFileServer(prefs)?.let { it.origin == origin && it.via != FileServerVia.DEFAULT } == true
+
+/** Whether uploads to [origin] are signed with this device's file key: only a server the person let this device into. */
+fun signsWithFileKey(prefs: SharedPreferences, origin: String): Boolean =
+    storedFileServer(prefs)?.let { it.origin == origin && it.via == FileServerVia.WILDBLOOM } == true
 
 /** Choosing a server in Settings: the public one, or one the person typed. Never a ForgeSworn host. */
 fun chooseFileServer(prefs: SharedPreferences, value: String, via: FileServerVia = FileServerVia.TYPED): String {
@@ -170,6 +175,11 @@ fun formatFileSize(bytes: Long): String = when {
     }
 }
 
+private fun uploadStatus(error: Throwable): Int? = Regex("\\((\\d{3})\\)").find(error.message.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+
+/** The server answered that this device may not store files there. */
+fun uploadRefused(error: Throwable): Boolean = uploadStatus(error).let { it == 401 || it == 403 }
+
 /**
  * The words for an upload that did not go through (the web's
  * `describeUploadFailure`), from the error the upload threw, or null to keep
@@ -177,13 +187,13 @@ fun formatFileSize(bytes: Long): String = when {
  * [own] is a server the person typed, not a public one.
  */
 fun describeUploadFailure(error: Throwable, host: String, name: String, sizeText: String, limit: String?, own: Boolean): String? {
-    val status = Regex("\\((\\d{3})\\)").find(error.message.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+    val status = uploadStatus(error)
     val network = "$host didn’t take $name. Check your connection and try again."
     if (status == null) return if (error is java.io.IOException) network else null
     return when {
         status == 413 -> if (limit != null) "$host takes files up to $limit. $name is $sizeText." else "$host won’t take a file as big as $name ($sizeText)."
         status == 415 -> "$host won’t store $name. Choose another server."
-        (status == 401 || status == 403) && own -> "$host didn’t let this device upload. If it’s Wildbloom Node, let KithMoot in again in Settings."
+        uploadRefused(error) && own -> "$host didn’t let this device store $name."
         status >= 400 -> network
         else -> null
     }

@@ -818,6 +818,8 @@ data class RoomState(
     val callRelayPending: Boolean = false,
     /** The one-time notice naming the default file server, waiting on the person's press. */
     val fileNotice: FileNotice? = null,
+    /** The person's own server refused this: the composer offers to let this device in while it says so. */
+    val fileRefused: RefusedFile? = null,
     /** Why a picked file was held: uploads are off on this device. */
     val filesOff: dev.forgesworn.kithmoot.session.FileDestination.Off? = null,
     /** Room info's and the composer's line for a room that names its own storage (S5); null when it names none. */
@@ -11400,7 +11402,7 @@ class RoomViewModel @JvmOverloads constructor(
                 val draft = recordingApplication.recordingShareDrafts.selected(id, room)
                 val origin = chosenMediaStorage(chosen)
                 check(draft.storageOrigin == null || draft.storageOrigin == origin) { "This draft is already bound to its chosen storage server" }
-                val key = recordingApplication.recordingUploadJournal.identity(origin)
+                val key = recordingApplication.recordingUploadJournal.identity(origin, ownFileKeyFor(origin))
                 val choice = dev.forgesworn.kithmoot.media.recording.RecordingStorageChoice(id, room, origin, key)
                 _room.update { if (it.roomId == room) it.copy(recordingStorageChoice = choice) else it }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -12546,7 +12548,7 @@ class RoomViewModel @JvmOverloads constructor(
         get() = getApplication<Application>().getSharedPreferences(MEDIA_STORAGE_PREFERENCES, android.content.Context.MODE_PRIVATE)
 
     private fun refreshFiles(retired: String? = _start.value.files.retired) {
-        _start.update { it.copy(files = fileChoiceOf(filePreferences, retired)) }
+        _start.update { it.copy(files = fileChoiceOf(filePreferences, retired).copy(setup = it.files.setup)) }
     }
 
     /**
@@ -12573,22 +12575,65 @@ class RoomViewModel @JvmOverloads constructor(
      * any other was picked by name and stays picked.
      */
     fun choosePublicFileServer(origin: String) {
+        forgetOwnFileCheck()
         dev.forgesworn.kithmoot.session.choosePublicFileServer(filePreferences, origin)
         afterFileChoice()
     }
 
-    /** My own server › Use this server. Null when it is saved, else what to say. */
-    fun chooseOwnFileServer(value: String): String? = try {
-        dev.forgesworn.kithmoot.session.chooseFileServer(filePreferences, value, dev.forgesworn.kithmoot.session.FileServerVia.TYPED)
-        afterFileChoice()
-        null
-    } catch (error: Exception) {
-        if (error is dev.forgesworn.kithmoot.session.ClosedFileServerException) "${error.message} Choose another server."
-        else "Type an address that starts with https://."
+    private val ownFileKey by lazy { dev.forgesworn.kithmoot.storage.ownFileKey(getApplication()) }
+    private var ownFileCheck: Job? = null
+
+    /** The key that signs for [origin] in place of the room's, when it is a server the person let this device into. Off the main thread. */
+    private fun ownFileKeyFor(origin: String): ByteArray? =
+        if (dev.forgesworn.kithmoot.session.signsWithFileKey(filePreferences, origin)) ownFileKey.existing() else null
+
+    private fun showOwnServer(setup: dev.forgesworn.kithmoot.session.OwnServerSetup) =
+        _start.update { it.copy(files = it.files.copy(setup = setup)) }
+
+    /** A change of mind: the address was edited, or another choice made. */
+    fun forgetOwnFileCheck() {
+        ownFileCheck?.cancel()
+        ownFileCheck = null
+        showOwnServer(dev.forgesworn.kithmoot.session.OwnServerSetup())
+    }
+
+    /**
+     * My own server › Use this server, and Check again: asks the address whether
+     * it takes files from this device, and uses it if so. One that refuses this
+     * device is not used yet; Settings shows how to let it in.
+     */
+    fun chooseOwnFileServer(value: String) {
+        ownFileCheck?.cancel()
+        val origin = try {
+            chosenMediaStorage(value).also { require(!dev.forgesworn.kithmoot.session.fileHost(it).endsWith(".onion")) }
+        } catch (error: Exception) {
+            return showOwnServer(dev.forgesworn.kithmoot.session.OwnServerSetup(
+                if (error is dev.forgesworn.kithmoot.session.ClosedFileServerException) "${error.message} Choose another server."
+                else dev.forgesworn.kithmoot.session.fileAddressProblem(value)))
+        }
+        val waiting = _start.value.files.setup
+        showOwnServer((waiting.takeIf { it.letIn == origin } ?: dev.forgesworn.kithmoot.session.OwnServerSetup())
+            .copy(said = "Checking ${dev.forgesworn.kithmoot.session.fileHost(origin)}…", checking = true))
+        ownFileCheck = viewModelScope.launch {
+            val (result, setup) = withContext(Dispatchers.IO) {
+                val result = runInterruptible { dev.forgesworn.kithmoot.session.checkFileServer(origin, ownFileKey.existing(), ::epochSeconds) }
+                val refused = result == dev.forgesworn.kithmoot.session.FileServerCheck.NOT_LET_IN
+                val line = if (refused) runCatching { dev.forgesworn.kithmoot.session.fileGrantLine(ownFileKey.orCreate(), epochSeconds()) }.getOrNull() else null
+                result to dev.forgesworn.kithmoot.session.ownServerSetup(result, origin, waiting, line,
+                    renewing = dev.forgesworn.kithmoot.session.signsWithFileKey(filePreferences, origin))
+            }
+            showOwnServer(setup)
+            if (!result.used) return@launch
+            dev.forgesworn.kithmoot.session.chooseFileServer(filePreferences, origin,
+                if (result == dev.forgesworn.kithmoot.session.FileServerCheck.FILE_KEY) dev.forgesworn.kithmoot.session.FileServerVia.WILDBLOOM
+                else dev.forgesworn.kithmoot.session.FileServerVia.TYPED)
+            afterFileChoice()
+        }
     }
 
     /** Nowhere. */
     fun chooseNoFileUploads() {
+        forgetOwnFileCheck()
         dev.forgesworn.kithmoot.session.stopFileUploads(filePreferences)
         afterFileChoice()
     }
@@ -12596,8 +12641,10 @@ class RoomViewModel @JvmOverloads constructor(
     /** A choice made from the notice (Choose another server) is the person acting: a held file goes where they chose, or says why it can't. */
     private fun afterFileChoice() {
         refreshFiles(retired = null)
-        val held = _room.value.fileNotice?.file
-        _room.update { it.copy(fileNotice = null, filesOff = null) }
+        val room = _room.value
+        val held = room.fileNotice?.file ?: room.fileRefused?.takeIf { it.said == room.chatSendError }?.input
+        _room.update { it.copy(fileNotice = null, filesOff = null, fileRefused = null,
+            chatSendError = it.chatSendError.takeUnless { said -> said != null && said == it.fileRefused?.said }) }
         held?.let { pickChatAttachment(it) }
     }
 
@@ -13907,7 +13954,8 @@ class RoomViewModel @JvmOverloads constructor(
         check(!roomIsShelteredForFiles(roomId)) { "This room now keeps files on Bothy. $again" }
         val at = epochSeconds(); val ends = _room.value.endsAt
         check(ends == null || ends > at) { "This room has ended." }
-        val key = live.identity.deviceSecretKey
+        // The person's own server knows this device by its file key; anywhere else sees only this room's.
+        val key = ownFileKeyFor(origin) ?: live.identity.deviceSecretKey
         val auth = mediaAuthorisation("upload", hash, origin, key, at, minOf(at + 300, ends ?: Long.MAX_VALUE))
         val deletion = mediaAuthorisation("delete", hash, origin, key, at, (ends ?: (at + 31_536_000)) + 2_592_000)
         ledger.begin(hash)
@@ -13915,7 +13963,11 @@ class RoomViewModel @JvmOverloads constructor(
         check(session === live && currentRoomStorage() == null && !roomIsShelteredForFiles(roomId)) {
             "Where this room keeps files changed. $again"
         }
-        val attachment = send(auth)
+        val attachment = try { send(auth) } catch (error: java.io.IOException) {
+            ensureActive()
+            throw if (dev.forgesworn.kithmoot.session.isOwnFileServer(filePreferences, origin))
+                dev.forgesworn.kithmoot.session.refusalBehind(error, origin, ownFileKeyFor(origin), ::epochSeconds) else error
+        }
         ensureActive()
         check(session === live && !dev.forgesworn.kithmoot.protocol.conferenceEnded(_room.value.endsAt, epochSeconds())) { "The room changed or ended while uploading. The file will be deleted." }
         return attachment
@@ -14127,7 +14179,8 @@ class RoomViewModel @JvmOverloads constructor(
                         dev.forgesworn.kithmoot.session.formatFileSize(pickedSize), limit?.let { dev.forgesworn.kithmoot.session.formatLimit(it) }, own)
                         ?: error.message ?: "The file could not be uploaded."
                 }
-                if (session === live) _room.update { it.copy(chatSendError = words) }
+                val refused = RefusedFile(input, words).takeIf { own && isActive && dev.forgesworn.kithmoot.session.uploadRefused(error) }
+                if (session === live) _room.update { it.copy(chatSendError = words, fileRefused = refused) }
             } finally {
                 sealed?.let { ledger.finish(it.hash); it.file.delete() }
                 if (session === live) _room.update { it.copy(mediaBusy = false, fileUploadRunning = false) }
@@ -14387,9 +14440,15 @@ class RoomViewModel @JvmOverloads constructor(
                 // pointing at it; one a kept message names must stay.
                 document?.takeIf { !kept }?.let { runCatching { dev.forgesworn.kithmoot.storage.MediaUploadLedger(getApplication()).due(hash = it.sha256) } }
                 if (session === live) {
+                    val own = storage?.takeIf { document == null && dev.forgesworn.kithmoot.session.uploadRefused(error) &&
+                        dev.forgesworn.kithmoot.session.isOwnFileServer(filePreferences, it) }
                     val detail = error.message ?: "The message could not be confirmed."
-                    val message = if (asDocument && document == null) "Nothing was sent: the full text could not be uploaded as a document. $detail" else detail
-                    _room.update { it.copy(chatSendError = message, notice = "$message Try again.") }
+                    val message = when {
+                        own != null -> "Nothing was sent: ${dev.forgesworn.kithmoot.session.fileHost(own)} didn’t let this device store ${if (voice != null) "the voice note" else "the full text"}."
+                        asDocument && document == null -> "Nothing was sent: the full text could not be uploaded as a document. $detail"
+                        else -> detail
+                    }
+                    _room.update { it.copy(chatSendError = message, notice = "$message Try again.", fileRefused = own?.let { RefusedFile(null, message) }) }
                 }
             } finally {
                 // A completed older publication must not unlock a newer draft.

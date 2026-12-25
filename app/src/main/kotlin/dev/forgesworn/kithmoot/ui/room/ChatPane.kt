@@ -1137,6 +1137,11 @@ fun ChatPane(
         longChatPasteNote(draft.text)?.let { Text(it, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall) }
         sendError?.let {
             Text(it, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            @OptIn(ExperimentalLayoutApi::class)
+            if (files.refused) FlowRow(Modifier.padding(horizontal = 12.dp)) {
+                TextButton({ files.actions.onOwn(files.choice.ownServer); choosingFiles = true }) { Text("Let this device in") }
+                TextButton({ choosingFiles = true }) { Text("Choose another server") }
+            }
             onMessageDiagnostics?.let { run -> TextButton({ run(null) }, Modifier.padding(horizontal = 12.dp)) { Text("Run diagnostics") } }
         }
     }
