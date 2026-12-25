@@ -1,3 +1,8 @@
+## 0.6.275 (25 December 2026)
+
+- A behind-the-scenes update for larger group calls that run through a node. Those calls aren't switched on yet, so nothing looks or works differently today.
+- In those calls, one short network problem will no longer hide most people's cameras for a while. They'll all come back together.
+
 ## 0.6.274 (25 December 2026)
 
 - Settings > Privacy > Where files go > My own server now takes a forgesworn.dev address, once that server has let this phone in. Before, KithMoot refused every one.

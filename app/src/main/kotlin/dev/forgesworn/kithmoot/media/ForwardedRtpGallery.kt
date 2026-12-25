@@ -42,7 +42,12 @@ internal class ForwardedAudioFeedback(
  * 48 kHz concealed sample policy. Keep both screens and all audio outside
  * this budget. A single troubled speaker can reduce the whole page, unless
  * everybody else's streams are well: all of them come over one connection,
- * so trouble of our own reaches those too. A bad upload is alone with it. */
+ * so trouble of our own reaches those too. A bad upload is alone with it.
+ *
+ * One short hold-up anywhere on the way sounds just like a connection that is
+ * too small. So a page that had long been whole comes back in one step. It
+ * comes back a camera at a time when the trouble lasts, or comes soon after
+ * there were more cameras: those may have been too many. */
 internal class ForwardedRtpGallery(private val limit: Int = 9) {
     init { require(limit in 1..9) }
 
@@ -65,12 +70,17 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
     private var bad = 0
     private val recovery = ArrayDeque<Window>()
     private var budget = limit
+    private var wanted = 0
+    private var well = 0
+    private var atOnce = false
     private var last: Long? = null
     private var sequence = 0L
     private var visible: List<String>? = null
 
     fun page(ids: List<String>): List<String> {
         require(ids.size <= limit && ids.distinct().size == ids.size)
+        if (ids.size > wanted) well = 0
+        wanted = ids.size
         return ids.take(budget)
     }
 
@@ -184,15 +194,27 @@ internal class ForwardedRtpGallery(private val limit: Int = 9) {
             recovery.addLast(worst)
             if (recovery.size > 5) recovery.removeFirst()
         } else recovery.clear()
+        val whole = budget >= wanted
         val next = when {
-            bad >= 2 -> if (budget > 1) 1 else 0
-            !worst.pressure && recovery.size == 5 && recovery.sumOf { it.lost } * 50 <= recovery.sumOf { it.total } ->
-                minOf(limit, budget + 1)
+            bad >= 2 -> {
+                atOnce = well >= PROVEN
+                if (budget > 1) 1 else 0
+            }
+            !worst.pressure && recovery.size == 5 && recovery.sumOf { it.lost } * 50 <= recovery.sumOf { it.total } -> {
+                (if (atOnce) limit else minOf(limit, budget + 1)).also { atOnce = false }
+            }
             else -> budget
         }
+        well = if (whole && bad < 2) minOf(well + 1, PROVEN) else 0
         if (next == budget) return false
         budget = next
         reset()
         return true
+    }
+
+    private companion object {
+        /** Samples without trouble after which a connection has shown that it
+         * can carry the whole page. */
+        const val PROVEN = 10
     }
 }

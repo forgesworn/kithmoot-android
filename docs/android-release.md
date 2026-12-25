@@ -1,3 +1,9 @@
+## 0.6.275 (298) — Getting ready for larger group calls
+
+A behind-the-scenes update for larger group calls that run through a node. Those calls aren't switched on yet, so nothing looks or works differently today. In those calls, one short network problem will no longer hide most people's cameras for a while. They'll all come back together.
+
+Calls that a room's node forwards are in the code and switched off (`FORWARDED_CALLS` is false in every release build).
+
 ## 0.6.274 (297) — Use your own forgesworn.dev server
 
 Settings > Privacy > Where files go > My own server now takes a forgesworn.dev address, once that server has let this phone in. Before, KithMoot refused every one. A forgesworn.dev server that takes files from anybody, or doesn't say what it takes, is still refused. So is the shared storage ForgeSworn closed in October.
