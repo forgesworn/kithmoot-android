@@ -90,15 +90,19 @@ internal class ForwardedRtpCall(
     private val show: (sending: Set<String>, holding: Boolean) -> Unit,
     private val onState: (ForwardedCallState) -> Unit = {},
     seconds: () -> Long = { System.currentTimeMillis() / 1000 },
-    monotonic: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val monotonic: () -> Long = { System.nanoTime() / 1_000_000 },
     private val jitter: () -> Double = { .8 + Random.nextDouble() * .4 },
 ) : AutoCloseable {
     private class Audience(val approval: SignedRtpCall.Active, val members: Set<String>) {
         lateinit var media: ForwardedAudienceMedia
         var job: Job? = null
         var choosing: Job? = null
+        var overtaking: Job? = null
+        var choseAt = 0L
         var wanted: ForwardedCameraSelection? = null
         var asked: ForwardedCameraSelection? = null
+        /** On its way to the node now, or the last that was. */
+        var choice: ForwardedCameraSelection? = null
         var ready = false
     }
 
@@ -193,6 +197,7 @@ internal class ForwardedRtpCall(
 
     private fun ended(own: Audience) {
         own.job?.cancel()
+        own.overtaking?.cancel()
         own.choosing?.cancel()
         if (current !== own) return
         current = null
@@ -272,14 +277,30 @@ internal class ForwardedRtpCall(
         if (now != sending) { sending = now; show(sending, holding) }
         if (page == null) return
         own.wanted = page
-        if (own.choosing?.isActive != true) own.choosing = scope.launch { choose(own) }
+        if (own.choosing?.isActive != true) { own.choosing = scope.launch { choose(own) }; return }
+        if (own.overtaking?.isActive == true) return
+        own.overtaking = scope.launch {
+            // Answered in time, the next one has gone already.
+            while (own.choosing?.isActive == true && own.wanted !== own.choice) {
+                val wait = own.choseAt + ANSWER_MS - monotonic()
+                if (wait > 0) { delay(wait); continue }
+                own.choosing?.cancel()
+                own.choosing = scope.launch { choose(own) }
+                return@launch
+            }
+        }
     }
 
     /** Only the latest choice matters. A slow network must not cost anybody
-     * their sound, so a choice that does not arrive is only tried again. */
+     * their sound, so a choice that does not arrive is only tried again. Nor
+     * does a newer choice wait long for the answer to the last one, which can be
+     * in line behind the very pictures that are to stop. The node goes by the
+     * number of each choice, so their order is safe. */
     private suspend fun choose(own: Audience) {
         while (current === own) {
             val page = own.wanted?.takeIf { it !== own.asked } ?: return
+            own.choice = page
+            own.choseAt = monotonic()
             try {
                 own.media.select(page.sequence, page.ids, 8000)
                 own.asked = page
@@ -345,6 +366,7 @@ internal class ForwardedRtpCall(
     private companion object {
         const val RELEASE_MS = 10_000L
         const val STEADY_LOOKS = 15
+        const val ANSWER_MS = 1000L
     }
 }
 
