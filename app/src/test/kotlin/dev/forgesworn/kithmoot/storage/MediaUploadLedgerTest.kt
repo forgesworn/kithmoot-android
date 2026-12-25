@@ -51,7 +51,7 @@ class MediaUploadLedgerTest {
         liveAnswers = false
         ledger().due(room = room)
         run(86_400)
-        assertTrue(asked.size in 5..20, "asked ${asked.size} times in a day")
+        assertTrue(asked.size in 10..40, "asked ${asked.size} times in a day")
         liveAnswers = true
         run(86_400)
         assertEquals(setOf(hash(1)), deleted)

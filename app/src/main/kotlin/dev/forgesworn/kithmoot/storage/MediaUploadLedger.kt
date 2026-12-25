@@ -78,35 +78,50 @@ class MediaUploadLedger internal constructor(
         asked.size
     }
     private fun JsonObject.isIn(room: String) = this["room"]?.jsonPrimitive?.content == room
+    /**
+     * Asks for a few of the files that are due, longest-waiting first. One that
+     * does not go waits longer each time, so a server that has gone never holds
+     * up the files behind it.
+     */
     suspend fun retry() {
         if (!retrying.compareAndSet(false, true)) return
         try {
-        val now = clock()
-        val entries = synchronized(lock) { load().filter { it["due"]?.jsonPrimitive?.booleanOrNull == true && (it["after"]?.jsonPrimitive?.longOrNull ?: 0) <= now && it.getValue("hash").jsonPrimitive.content !in inFlight } }
-        for (entry in entries.take(8)) {
-            val deletion = runCatching { NostrEvent.fromJson(entry.getValue("deletion").jsonObject) }.getOrNull()
-            val group = entry["group"]?.jsonPrimitive?.booleanOrNull == true
-            val done = try {
-                when {
-                    deletion == null -> true
-                    group && (deletion.tagValue("expiration")?.toLongOrNull() ?: 0) <= now -> true
-                    group -> deleteGroupFile(entry.getValue("url").jsonPrimitive.content, deletion)
-                    else -> {
-                        val origin = entry.getValue("origin").jsonPrimitive.content
-                        val hash = entry.getValue("hash").jsonPrimitive.content
-                        deleteFile(origin, hash, sentDeletion(deletion, origin, hash, now, fileKey))
-                    }
+            val now = clock()
+            val entries = synchronized(lock) { load().filter { it["due"]?.jsonPrimitive?.booleanOrNull == true && it.after() <= now &&
+                it.getValue("hash").jsonPrimitive.content !in inFlight } }
+            for (entry in entries.sortedBy { it.after() }.take(8)) {
+                val done = try { finished(entry, now) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
+                synchronized(lock) {
+                    save(load().mapNotNull { held -> if (!held.isSameFile(entry)) held else if (done) null else held.waitingLonger() })
                 }
-            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
-            if (done) synchronized(lock) { save(load().filterNot { it["hash"] == entry["hash"] && it["origin"] == entry["origin"] && it["url"] == entry["url"] }) }
-        }
+            }
         } finally { retrying.set(false) }
+    }
+    /** True when [entry] needs no more asking: its file has gone, or nothing here can ask for it any more. */
+    private suspend fun finished(entry: JsonObject, now: Long): Boolean {
+        val kept = runCatching { NostrEvent.fromJson(entry.getValue("deletion").jsonObject) }.getOrNull() ?: return true
+        fun NostrEvent.ranOut() = (tagValue("expiration")?.toLongOrNull() ?: 0) <= now
+        if (entry["group"]?.jsonPrimitive?.booleanOrNull == true)
+            return kept.ranOut() || deleteGroupFile(entry.getValue("url").jsonPrimitive.content, kept)
+        val origin = entry.getValue("origin").jsonPrimitive.content
+        val hash = entry.getValue("hash").jsonPrimitive.content
+        val permission = sentDeletion(kept, origin, hash, now, fileKey)
+        return permission.ranOut() || deleteFile(origin, hash, permission)
+    }
+    private fun JsonObject.after() = this["after"]?.jsonPrimitive?.longOrNull ?: 0
+    private fun JsonObject.isSameFile(other: JsonObject) = listOf("hash", "origin", "url").all { this[it] == other[it] }
+    private fun JsonObject.waitingLonger(): JsonObject {
+        val tries = (this["tries"]?.jsonPrimitive?.intOrNull ?: 0) + 1
+        val wait = (GRACE_SECONDS shl tries.coerceAtMost(10)).coerceAtMost(LONGEST_WAIT_SECONDS)
+        return JsonObject(this + ("tries" to JsonPrimitive(tries)) + ("after" to JsonPrimitive(clock() + wait)))
     }
     fun begin(hash: String) = synchronized(lock) { inFlight.add(hash); Unit }
     fun finish(hash: String) = synchronized(lock) { inFlight.remove(hash); Unit }
     companion object {
         /** Time for a send already on its way to finish before its file goes. */
         private const val GRACE_SECONDS = 90L
+        /** No longer than this, so a phone that was offline for days asks soon after it is back. */
+        private const val LONGEST_WAIT_SECONDS = 60L * 60
         private val retrying = java.util.concurrent.atomic.AtomicBoolean(); private val lock = Any(); private val inFlight = HashSet<String>()
     }
 }
