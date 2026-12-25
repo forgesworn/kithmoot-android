@@ -52,18 +52,18 @@ class SentFilesUiTest {
 
     @Test fun leaving_deletes_files_only_when_ticked() {
         leaveDialog(2)
-        ui.onNodeWithText("Also delete the 2 files this phone sent here").assertIsDisplayed().assertIsOff().performClick().assertIsOn()
+        ui.onNodeWithText("Also delete 2 files this phone sent here").assertIsDisplayed().assertIsOff().performClick().assertIsOn()
         ui.onNodeWithText("Leave").performClick()
         ui.runOnIdle { assertEquals(listOf("left, files deleted"), done) }
     }
 
     @Test fun leaving_unticked_just_leaves_and_the_tick_is_not_remembered() {
         leaveDialog(1)
-        ui.onNodeWithText("Also delete the file this phone sent here").performClick().assertIsOn()
+        ui.onNodeWithText("Also delete 1 file this phone sent here").performClick().assertIsOn()
         ui.onNodeWithText("Cancel").performClick()
         ui.onNodeWithContentDescription("More for this room").performClick()
         ui.onNodeWithText("Leave room…").performClick()
-        ui.onNodeWithText("Also delete the file this phone sent here").assertIsOff()
+        ui.onNodeWithText("Also delete 1 file this phone sent here").assertIsOff()
         ui.onNodeWithText("Leave").performClick()
         ui.runOnIdle { assertEquals(listOf("left"), done) }
     }
@@ -75,7 +75,7 @@ class SentFilesUiTest {
 
     @Test fun removing_deletes_files_only_when_ticked() {
         removeDialog(3)
-        ui.onNodeWithText("Also delete the 3 files this phone sent here").assertIsDisplayed().assertIsOff().performClick().assertIsOn()
+        ui.onNodeWithText("Also delete 3 files this phone sent here").assertIsDisplayed().assertIsOff().performClick().assertIsOn()
         ui.onNodeWithText("Remove from this phone").performClick()
         ui.runOnIdle { assertEquals(listOf("removed, files deleted"), done) }
     }

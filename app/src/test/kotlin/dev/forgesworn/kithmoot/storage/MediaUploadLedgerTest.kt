@@ -8,6 +8,7 @@ import dev.forgesworn.kithmoot.session.mediaAuthorisation
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /** The queue of files this phone asks servers to delete, against servers that answer, refuse and are not there. */
@@ -64,7 +65,8 @@ class MediaUploadLedgerTest {
         record(1, dead, ends = now + 60)
         record(2, ends = now + 60, key = fileKey)
         now += 3_600
-        ledger().due(room = room)
+        assertEquals(1, ledger().sentFrom(room), "only a file that can still be asked for is counted")
+        assertEquals(1, ledger().due(room = room))
         run(600)
         assertEquals(listOf(hash(2)), asked.map { it.second })
         assertEquals(setOf(hash(2)), deleted)
@@ -88,6 +90,15 @@ class MediaUploadLedgerTest {
         assertEquals(1, ledger().sentFrom(room))
     }
 
+    @Test fun `a full journal lets go only of permissions nobody can use`() {
+        record(1, ends = now + 60)
+        for (n in 2..1_000) record(n)
+        assertFailsWith<IllegalArgumentException> { record(1_001) }
+        now += 61
+        record(1_001)
+        assertEquals(1_000, ledger().sentFrom(room))
+    }
+
     @Test fun `nothing is deleted until somebody asks`() {
         record(1)
         run(86_400)
@@ -100,6 +111,8 @@ class MediaUploadLedgerTest {
         fun token() = buildGroupToken("delete", hash(1), "node.example", now, deviceKey, target = url)
         ledger().recordGroup(room, url, hash(1), token())
         now += 30L * 86_400
+        val later = "https://node.example/${hash(2)}"
+        ledger().recordGroup(other, later, hash(2), buildGroupToken("delete", hash(2), "node.example", now, deviceKey, target = later))
         assertEquals(1, ledger().sentFrom(room))
         assertEquals(1, ledger().due(room = room, renew = { _, _ -> token() }))
         run(300)

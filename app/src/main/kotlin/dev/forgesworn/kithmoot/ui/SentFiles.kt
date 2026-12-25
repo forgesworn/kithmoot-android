@@ -40,14 +40,14 @@ class SentFileActions(
 
 /** What the box, and the line after it, say. Never "deleted": a server is asked, some minutes later, and may refuse. */
 object SentFileWords {
-    fun box(files: Int): String = if (files == 1) "Also delete the file this phone sent here" else "Also delete the $files files this phone sent here"
+    fun box(files: Int): String = if (files == 1) "Also delete 1 file this phone sent here" else "Also delete $files files this phone sent here"
     fun detail(files: Int): String =
         (if (files == 1) "KithMoot asks the server that holds it. It stops opening for everyone in the room, but anyone who opened it"
         else "KithMoot asks the server that holds them. They stop opening for everyone in the room, but anyone who opened one") + " may have kept a copy."
     fun asked(files: Int): String = when (files) {
         0 -> "There were no files left to delete."
-        1 -> "Asking the server to delete the file this phone sent. It can take a few minutes, and carries on next time if KithMoot is closed."
-        else -> "Asking the server to delete the $files files this phone sent. It can take a few minutes, and carries on next time if KithMoot is closed."
+        1 -> "Asking the server to delete 1 file this phone sent. It can take a few minutes, and carries on next time if KithMoot is closed."
+        else -> "Asking the server to delete $files files this phone sent. It can take a few minutes, and carries on next time if KithMoot is closed."
     }
     const val NOT_LEFT = "The files this phone sent couldn’t be marked for deletion. Open the room and leave it again to retry."
     const val NOT_REMOVED = "The files this phone sent couldn’t be marked for deletion, so the room is still here. Try again."

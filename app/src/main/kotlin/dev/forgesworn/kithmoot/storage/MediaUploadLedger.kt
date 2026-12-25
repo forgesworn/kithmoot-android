@@ -37,26 +37,44 @@ class MediaUploadLedger internal constructor(
     private fun load(): List<JsonObject> = vault.read()?.let { bytes -> try { Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonArray.map { it.jsonObject } } finally { bytes.fill(0) } }.orEmpty()
     private fun save(entries: List<JsonObject>) { val bytes = JsonArray(entries).toString().toByteArray(); try { vault.write(bytes) } finally { bytes.fill(0) } }
     fun record(room: String, origin: String, hash: String, deletion: NostrEvent) = synchronized(lock) {
-        val entries = load(); require(entries.size < 1000) { "The file cleanup journal is full. Retry pending deletions first." }
+        val entries = withSpace()
         save(entries + buildJsonObject { put("room", room); put("origin", origin); put("hash", hash); put("deletion", deletion.toJson()) })
     }
     /**
      * A file this device put on one of a room's own storage nodes (S5): its
      * exact URL and a single-use delete token for it, which a node takes for a
-     * week. Recorded once the node has the file. A token that has run out
-     * before the file was due is let go: the claim stays with the group, whose
-     * keeper can remove it.
+     * week. Recorded once the node has the file. [due] can sign it again, so
+     * one that has run out is let go only when the journal needs the space: the
+     * claim stays with the group, whose keeper can remove it.
      */
     fun recordGroup(room: String, url: String, hash: String, deletion: NostrEvent) = synchronized(lock) {
-        // A group delete nobody asked for within its week can never be used: let it go rather than fill the journal.
-        val now = clock()
-        val entries = load().filterNot { it["group"]?.jsonPrimitive?.booleanOrNull == true && it["due"]?.jsonPrimitive?.booleanOrNull != true &&
-            (runCatching { NostrEvent.fromJson(it.getValue("deletion").jsonObject).tagValue("expiration")?.toLong() }.getOrNull() ?: 0) <= now }
-        require(entries.size < 1000) { "The file cleanup journal is full. Retry pending deletions first." }
+        val entries = withSpace()
         save(entries + buildJsonObject { put("room", room); put("url", url); put("hash", hash); put("group", true); put("deletion", deletion.toJson()) })
     }
-    /** How many files this device sent in [room] that nobody has asked a server to delete yet. */
-    fun sentFrom(room: String): Int = synchronized(lock) { load().filter { it.isIn(room) }.mapNotNull { it["hash"] }.distinct().size }
+    /** The journal, with room for one more: when it is full, permissions that ran out before anybody used them make way. */
+    private fun withSpace(): List<JsonObject> {
+        val all = load()
+        val now = clock()
+        val entries = if (all.size < MOST_ENTRIES) all else all.filterNot { it["due"]?.jsonPrimitive?.booleanOrNull != true && it.kept().ranOut(now) }
+        require(entries.size < MOST_ENTRIES) { "The file cleanup journal is full. Retry pending deletions first." }
+        return entries
+    }
+    /** How many files this device sent in [room] that a server can still be asked to delete, and has not been. */
+    fun sentFrom(room: String): Int = synchronized(lock) {
+        val canAsk = askable()
+        load().filter { it.isIn(room) && canAsk(it) }.mapNotNull { it["hash"] }.distinct().size
+    }
+    /** Whether an entry's permission still works, or can be signed again: a group's by [due]'s renew, a person's own server's by the file key. */
+    private fun askable(): (JsonObject) -> Boolean {
+        val now = clock()
+        val own by lazy { fileKey()?.let { key -> try { Schnorr.publicKeyHex(key) } finally { key.fill(0) } } }
+        return { entry ->
+            val kept = entry.kept()
+            kept != null && (entry["group"]?.jsonPrimitive?.booleanOrNull == true || !kept.ranOut(now) || kept.pubkey == own)
+        }
+    }
+    private fun JsonObject.kept(): NostrEvent? = runCatching { NostrEvent.fromJson(getValue("deletion").jsonObject) }.getOrNull()
+    private fun NostrEvent?.ranOut(now: Long) = (this?.tagValue("expiration")?.toLongOrNull() ?: 0) <= now
     /**
      * Ask for one file, or for every file of [room] but those in [keep], to be
      * deleted. [renew] signs a group file's delete again: the one kept with it
@@ -66,10 +84,11 @@ class MediaUploadLedger internal constructor(
         renew: ((url: String, hash: String) -> NostrEvent?)? = null): Int = synchronized(lock) {
         val entries = load()
         val asked = HashSet<String>()
+        val canAsk = askable()
         val updated = entries.map { entry ->
             val file = entry["hash"]?.jsonPrimitive?.content
             if (!((room != null && entry.isIn(room) && file !in keep) || (hash != null && file == hash))) return@map entry
-            file?.let(asked::add)
+            if (file != null && canAsk(entry)) asked += file
             val fresh = entry["url"]?.jsonPrimitive?.content?.let { url -> file?.let { renew?.invoke(url, it) } }
             JsonObject(entry.filterKeys { it != "room" } + ("due" to JsonPrimitive(true)) + ("after" to JsonPrimitive(clock() + GRACE_SECONDS)) +
                 listOfNotNull(fresh?.let { "deletion" to it.toJson() }))
@@ -99,14 +118,13 @@ class MediaUploadLedger internal constructor(
     }
     /** True when [entry] needs no more asking: its file has gone, or nothing here can ask for it any more. */
     private suspend fun finished(entry: JsonObject, now: Long): Boolean {
-        val kept = runCatching { NostrEvent.fromJson(entry.getValue("deletion").jsonObject) }.getOrNull() ?: return true
-        fun NostrEvent.ranOut() = (tagValue("expiration")?.toLongOrNull() ?: 0) <= now
+        val kept = entry.kept() ?: return true
         if (entry["group"]?.jsonPrimitive?.booleanOrNull == true)
-            return kept.ranOut() || deleteGroupFile(entry.getValue("url").jsonPrimitive.content, kept)
+            return kept.ranOut(now) || deleteGroupFile(entry.getValue("url").jsonPrimitive.content, kept)
         val origin = entry.getValue("origin").jsonPrimitive.content
         val hash = entry.getValue("hash").jsonPrimitive.content
         val permission = sentDeletion(kept, origin, hash, now, fileKey)
-        return permission.ranOut() || deleteFile(origin, hash, permission)
+        return permission.ranOut(now) || deleteFile(origin, hash, permission)
     }
     private fun JsonObject.after() = this["after"]?.jsonPrimitive?.longOrNull ?: 0
     private fun JsonObject.isSameFile(other: JsonObject) = listOf("hash", "origin", "url").all { this[it] == other[it] }
@@ -118,6 +136,7 @@ class MediaUploadLedger internal constructor(
     fun begin(hash: String) = synchronized(lock) { inFlight.add(hash); Unit }
     fun finish(hash: String) = synchronized(lock) { inFlight.remove(hash); Unit }
     companion object {
+        private const val MOST_ENTRIES = 1000
         /** Time for a send already on its way to finish before its file goes. */
         private const val GRACE_SECONDS = 90L
         /** No longer than this, so a phone that was offline for days asks soon after it is back. */
