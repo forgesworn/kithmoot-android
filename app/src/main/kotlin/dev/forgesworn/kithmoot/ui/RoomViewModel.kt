@@ -14005,7 +14005,7 @@ class RoomViewModel @JvmOverloads constructor(
         // The person's own server knows this device by its file key; anywhere else sees only this room's.
         val key = ownFileKeyFor(origin) ?: live.identity.deviceSecretKey
         val auth = mediaAuthorisation("upload", hash, origin, key, at, minOf(at + 300, ends ?: Long.MAX_VALUE))
-        val deletion = mediaAuthorisation("delete", hash, origin, key, at, (ends ?: (at + 31_536_000)) + 2_592_000)
+        val deletion = mediaAuthorisation("delete", hash, origin, key, at, dev.forgesworn.kithmoot.session.sentFileDeletionEnds(at, ends))
         ledger.begin(hash)
         ledger.record(roomId, origin, hash, deletion)
         check(session === live && currentRoomStorage() == null && !roomIsShelteredForFiles(roomId)) {
