@@ -1,3 +1,9 @@
+## 0.6.274 (297) — Use your own forgesworn.dev server
+
+Settings > Privacy > Where files go > My own server now takes a forgesworn.dev address, once that server has let this phone in. Before, KithMoot refused every one. A forgesworn.dev server that takes files from anybody, or doesn't say what it takes, is still refused. So is the shared storage ForgeSworn closed in October.
+
+Calls that a room's node forwards are in the code and switched off (`FORWARDED_CALLS` is false in every release build).
+
 ## 0.6.273 (296) — Send files to your own server
 
 Send files to your own Wildbloom Node. Enter its address in Settings > Privacy > Where files go > My own server. If the node hasn't let this phone in, KithMoot gives you a line to copy, or to send to the computer the node runs on. KithMoot asks your server whether it takes files before using it. If it doesn't, KithMoot says what's wrong.
