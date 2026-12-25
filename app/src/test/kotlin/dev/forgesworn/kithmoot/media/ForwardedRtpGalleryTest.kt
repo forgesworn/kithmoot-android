@@ -132,6 +132,42 @@ class ForwardedRtpGalleryTest {
         repeat(5) { assertFalse(tick()) }
     }
 
+    /** How many cameras there are after each of these seconds. */
+    private fun shown(vararg lost: Long) = lost.map { tick(it); gallery.page(cameras).size }
+
+    private fun everyFifth(rows: List<Int>) = rows.filterIndexed { i, _ -> i % 5 == 4 }
+
+    @Test fun aPageThatWasWellComesBackInOneStepAndTroubleSoonAfterMeansTooMany() {
+        assertEquals(9, shown(*LongArray(12)).last())
+        assertEquals(listOf(9, 1), shown(2880, 2880))
+        assertEquals(listOf(1, 1, 1, 1, 9), shown(*LongArray(5)))
+        // All of them at once were too many for this connection.
+        assertEquals(1, shown(0, 0, 0, 2880, 2880).last())
+        assertEquals((2..9).toList(), everyFifth(shown(*LongArray(40))))
+        // So was the last of them, but only soon after it came.
+        assertEquals(1, shown(0, 0, 0, 2880, 2880).last())
+        assertEquals((2..9).toList(), everyFifth(shown(*LongArray(40))))
+        assertEquals(1, shown(*LongArray(12), 2880, 2880).last())
+        assertEquals(9, shown(*LongArray(5)).last())
+    }
+
+    @Test fun troubleThatLastsOrComesPartOfTheWayUpIsNoShortHoldUp() {
+        shown(*LongArray(12))
+        assertEquals(listOf(9, 1, 1, 0), shown(2880, 2880, 2880, 2880))
+        assertEquals(listOf(1, 2, 3), everyFifth(shown(*LongArray(15))))
+        assertEquals(1, shown(2880, 2880).last())
+        assertEquals(listOf(2, 3), everyFifth(shown(*LongArray(10))))
+    }
+
+    @Test fun aPageShorterThanTheLimitCountsAsWholeAndALongerOneStartsAfresh() {
+        fun shown(people: Int, vararg lost: Long) = lost.map { tick(it); gallery.page(cameras.take(people)).size }
+        shown(5, *LongArray(12))
+        assertEquals(listOf(5, 1, 1, 1, 1, 1, 5), shown(5, 2880, 2880, *LongArray(5)))
+        shown(2, *LongArray(12))
+        assertEquals(5, shown(5, 0).last())
+        assertEquals(2, shown(5, 2880, 2880, *LongArray(5)).last())
+    }
+
     @Test fun aListenerWhoseOwnConnectionIsWellKeepsTheCamerasWhoeverElseHasABadOne() {
         val senders = (1..5).flatMap { listOf("mic$it" to "device$it", "camera$it" to "device$it") }.toMap()
         fun listen(heard: Set<String>, late: Boolean = false, lost: (String) -> Int): List<Int> {
