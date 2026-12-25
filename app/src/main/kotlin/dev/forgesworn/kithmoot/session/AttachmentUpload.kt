@@ -62,6 +62,13 @@ fun mediaAuthorisation(action: String, hash: String, origin: String, secret: Byt
     return Events.sign(secret, 24242, at, listOf(listOf("t", action), listOf("expiration", expires.toString()), listOf("server", URI(origin).host), listOf("x", hash)),
         if (action == "upload") "Upload blob $hash to ${URI(origin).host}" else "Delete blob $hash")
 }
+private const val YEAR_SECONDS = 31_536_000L
+private const val AFTER_END_SECONDS = 2_592_000L
+/** When the delete permission kept for a sent file runs out: a month after its room [ends], or a year and a month on in a room with no end. */
+fun sentFileDeletionEnds(at: Long, ends: Long?): Long = (ends ?: (at + YEAR_SECONDS)) + AFTER_END_SECONDS
+/** Whether a kept permission was signed in a room with an end: such a room may have promised to delete its files then. */
+fun sentWhereRoomEnds(permission: NostrEvent): Boolean =
+    permission.tagValue("expiration")?.toLongOrNull() != sentFileDeletionEnds(permission.createdAt, null)
 /** NIP-94 file metadata, as `buildFileEvent` in the reference writes it for
  * a sealed envelope: tags in a fixed order, the opaque envelope type and a
  * fixed name, nothing about the file inside. This client does not publish
