@@ -44,24 +44,24 @@ sealed interface FileDestination {
 /** Said when a file needs a server and the person chose Nowhere (the web's `FILE_STORAGE_REQUIRED`). */
 const val FILE_STORAGE_REQUIRED: String = "File uploads are off on this device. Turn them on in Settings › Privacy › Where files go."
 
-/** A stored, valid shared choice, and how it was made, or null. Never a ForgeSworn host. */
+/** How the stored choice says its server was chosen. */
+internal fun storedVia(prefs: SharedPreferences): FileServerVia? =
+    runCatching { prefs.getString(VIA_KEY, null) }.getOrNull()?.let { stored -> FileServerVia.entries.firstOrNull { it.stored == stored } }
+
+/** A stored, valid shared choice, and how it was made, or null. A ForgeSworn host only if it let this device in. */
 fun storedFileServer(prefs: SharedPreferences): StoredFileServer? = runCatching {
     val origin = prefs.getString(ORIGIN_KEY, null) ?: return@runCatching null
     val disclosure = prefs.getInt(DISCLOSURE_KEY, 0)
     val mode = prefs.getString(MODE_KEY, null)
     val valid = runCatching { mediaStorageOrigin(origin) }.getOrNull() ?: return@runCatching null
-    // A choice naming a server that no longer takes KithMoot's files is never a destination.
-    if (closedFileServerReason(valid) != null) return@runCatching null
-    when (disclosure) {
+    val via = when (disclosure) {
         SUGGESTED_MEDIA_STORAGE_DISCLOSURE, MEDIA_STORAGE_DISCLOSURE ->
-            if (mode == null || mode == "shared") StoredFileServer(valid, FileServerVia.TYPED) else null
-        FILE_CONSENT_VERSION -> {
-            if (mode != "shared") return@runCatching null
-            val via = FileServerVia.entries.firstOrNull { it.stored == prefs.getString(VIA_KEY, null) } ?: return@runCatching null
-            StoredFileServer(valid, via)
-        }
+            if (mode == null || mode == "shared") FileServerVia.TYPED else null
+        FILE_CONSENT_VERSION -> if (mode == "shared") storedVia(prefs) else null
         else -> null
-    }
+    } ?: return@runCatching null
+    // A choice naming a server that no longer takes KithMoot's files is never a destination.
+    if (closedFileServerReason(valid, via) != null) null else StoredFileServer(valid, via)
 }.getOrNull()
 
 /** True once the person chose Nowhere on this device. */
@@ -133,9 +133,9 @@ fun isOwnFileServer(prefs: SharedPreferences, origin: String): Boolean =
 fun signsWithFileKey(prefs: SharedPreferences, origin: String): Boolean =
     storedFileServer(prefs)?.let { it.origin == origin && it.via == FileServerVia.WILDBLOOM } == true
 
-/** Choosing a server in Settings: the public one, or one the person typed. Never a ForgeSworn host. */
+/** Choosing a server in Settings: the public one, or one the person typed. A ForgeSworn host only once it let this device in. */
 fun chooseFileServer(prefs: SharedPreferences, value: String, via: FileServerVia = FileServerVia.TYPED): String {
-    val origin = chosenMediaStorage(value)
+    val origin = chosenMediaStorage(value, via)
     prefs.edit().putString(MODE_KEY, "shared").putInt(DISCLOSURE_KEY, FILE_CONSENT_VERSION)
         .putString(ORIGIN_KEY, origin).putString(VIA_KEY, via.stored).apply()
     return origin

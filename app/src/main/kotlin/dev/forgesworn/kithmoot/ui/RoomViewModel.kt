@@ -11400,7 +11400,7 @@ class RoomViewModel @JvmOverloads constructor(
         scope.launch(Dispatchers.IO) {
             try {
                 val draft = recordingApplication.recordingShareDrafts.selected(id, room)
-                val origin = chosenMediaStorage(chosen)
+                val origin = chosenMediaStorage(filePreferences, chosen)
                 check(draft.storageOrigin == null || draft.storageOrigin == origin) { "This draft is already bound to its chosen storage server" }
                 val key = recordingApplication.recordingUploadJournal.identity(origin, ownFileKeyFor(origin))
                 val choice = dev.forgesworn.kithmoot.media.recording.RecordingStorageChoice(id, room, origin, key)
@@ -12605,7 +12605,7 @@ class RoomViewModel @JvmOverloads constructor(
     fun chooseOwnFileServer(value: String) {
         ownFileCheck?.cancel()
         val origin = try {
-            chosenMediaStorage(value).also { require(!dev.forgesworn.kithmoot.session.fileHost(it).endsWith(".onion")) }
+            chosenMediaStorage(value, dev.forgesworn.kithmoot.session.FileServerVia.WILDBLOOM).also { require(!dev.forgesworn.kithmoot.session.fileHost(it).endsWith(".onion")) }
         } catch (error: Exception) {
             return showOwnServer(dev.forgesworn.kithmoot.session.OwnServerSetup(
                 if (error is dev.forgesworn.kithmoot.session.ClosedFileServerException) "${error.message} Choose another server."
@@ -12623,7 +12623,7 @@ class RoomViewModel @JvmOverloads constructor(
                     renewing = dev.forgesworn.kithmoot.session.signsWithFileKey(filePreferences, origin))
             }
             showOwnServer(setup)
-            if (!result.used) return@launch
+            if (!dev.forgesworn.kithmoot.session.ownServerUsable(result, origin)) return@launch
             dev.forgesworn.kithmoot.session.chooseFileServer(filePreferences, origin,
                 if (result == dev.forgesworn.kithmoot.session.FileServerCheck.FILE_KEY) dev.forgesworn.kithmoot.session.FileServerVia.WILDBLOOM
                 else dev.forgesworn.kithmoot.session.FileServerVia.TYPED)
@@ -13542,7 +13542,7 @@ class RoomViewModel @JvmOverloads constructor(
             val selected = (destination as? dev.forgesworn.kithmoot.session.RoomFiles.Device)
                 ?.destination as? dev.forgesworn.kithmoot.session.FileDestination.Server
                 ?: refuse("Choose a file server in Settings, under Privacy, to attach files.")
-            chosenMediaStorage(selected.origin)
+            chosenMediaStorage(selected.origin, selected.via)
         }
         val limit = if (privateRoom != null) bothyUploadLimit else origin?.let { dev.forgesworn.kithmoot.session.publicFileServer(it)?.maxBytes }
             ?: dev.forgesworn.kithmoot.session.MAX_CLEAN_ATTACHMENT_BYTES
@@ -14132,7 +14132,7 @@ class RoomViewModel @JvmOverloads constructor(
         val roomId = _room.value.roomId
         val scope = sessionScope ?: return
         if (_room.value.mediaBusy || _room.value.chatAttachments.size >= 4) return
-        val origin = try { chosenMediaStorage(chosen) } catch (error: Exception) { return note(error.message ?: "Choose an HTTPS storage origin.") }
+        val origin = try { chosenMediaStorage(filePreferences, chosen) } catch (error: Exception) { return note(error.message ?: "Choose an HTTPS storage origin.") }
         val host = dev.forgesworn.kithmoot.session.fileHost(origin)
         // A public server's own limit applies as well as the 256 MiB ceiling: the smaller of the two decides.
         val limit = dev.forgesworn.kithmoot.session.publicFileServer(origin)?.maxBytes
