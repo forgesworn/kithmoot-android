@@ -25,9 +25,15 @@ internal fun sentDeletion(kept: NostrEvent, origin: String, hash: String, now: L
 }
 
 /** Device-encrypted, narrowly scoped delete permissions survive a room wipe until the host confirms deletion. */
-class MediaUploadLedger(context: Context) {
-    private val vault = EncryptedRoomStorage(context, "kithmoot.media-uploads.v1")
-    private val ownKey = ownFileKey(context)
+class MediaUploadLedger internal constructor(
+    private val vault: RoomStorage,
+    private val fileKey: () -> ByteArray?,
+    private val clock: () -> Long = { System.currentTimeMillis() / 1000 },
+    private val deleteFile: suspend (origin: String, hash: String, permission: NostrEvent) -> Boolean = { origin, hash, permission -> deleteUploadedMedia(origin, hash, permission) },
+    private val deleteGroupFile: suspend (url: String, permission: NostrEvent) -> Boolean = { url, permission ->
+        dev.forgesworn.kithmoot.session.deleteGroupBlob(url, permission) is dev.forgesworn.kithmoot.session.GroupBlobDeleteOutcome.Deleted },
+) {
+    constructor(context: Context) : this(EncryptedRoomStorage(context, "kithmoot.media-uploads.v1"), ownFileKey(context)::existing)
     private fun load(): List<JsonObject> = vault.read()?.let { bytes -> try { Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonArray.map { it.jsonObject } } finally { bytes.fill(0) } }.orEmpty()
     private fun save(entries: List<JsonObject>) { val bytes = JsonArray(entries).toString().toByteArray(); try { vault.write(bytes) } finally { bytes.fill(0) } }
     fun record(room: String, origin: String, hash: String, deletion: NostrEvent) = synchronized(lock) {
@@ -43,22 +49,39 @@ class MediaUploadLedger(context: Context) {
      */
     fun recordGroup(room: String, url: String, hash: String, deletion: NostrEvent) = synchronized(lock) {
         // A group delete nobody asked for within its week can never be used: let it go rather than fill the journal.
-        val now = System.currentTimeMillis() / 1000
+        val now = clock()
         val entries = load().filterNot { it["group"]?.jsonPrimitive?.booleanOrNull == true && it["due"]?.jsonPrimitive?.booleanOrNull != true &&
             (runCatching { NostrEvent.fromJson(it.getValue("deletion").jsonObject).tagValue("expiration")?.toLong() }.getOrNull() ?: 0) <= now }
         require(entries.size < 1000) { "The file cleanup journal is full. Retry pending deletions first." }
         save(entries + buildJsonObject { put("room", room); put("url", url); put("hash", hash); put("group", true); put("deletion", deletion.toJson()) })
     }
-    fun due(room: String? = null, hash: String? = null) = synchronized(lock) {
+    /** How many files this device sent in [room] that nobody has asked a server to delete yet. */
+    fun sentFrom(room: String): Int = synchronized(lock) { load().filter { it.isIn(room) }.mapNotNull { it["hash"] }.distinct().size }
+    /**
+     * Ask for one file, or for every file of [room] but those in [keep], to be
+     * deleted. [renew] signs a group file's delete again: the one kept with it
+     * lasts a week. Returns how many files were asked for.
+     */
+    fun due(room: String? = null, hash: String? = null, keep: Set<String> = emptySet(),
+        renew: ((url: String, hash: String) -> NostrEvent?)? = null): Int = synchronized(lock) {
         val entries = load()
-        val updated = entries.map { entry -> if ((room != null && entry["room"]?.jsonPrimitive?.content == room) || (hash != null && entry["hash"]?.jsonPrimitive?.content == hash))
-            JsonObject(entry.filterKeys { it != "room" } + ("due" to JsonPrimitive(true)) + ("after" to JsonPrimitive(System.currentTimeMillis() / 1000 + 90))) else entry }
+        val asked = HashSet<String>()
+        val updated = entries.map { entry ->
+            val file = entry["hash"]?.jsonPrimitive?.content
+            if (!((room != null && entry.isIn(room) && file !in keep) || (hash != null && file == hash))) return@map entry
+            file?.let(asked::add)
+            val fresh = entry["url"]?.jsonPrimitive?.content?.let { url -> file?.let { renew?.invoke(url, it) } }
+            JsonObject(entry.filterKeys { it != "room" } + ("due" to JsonPrimitive(true)) + ("after" to JsonPrimitive(clock() + GRACE_SECONDS)) +
+                listOfNotNull(fresh?.let { "deletion" to it.toJson() }))
+        }
         if (updated != entries) save(updated)
+        asked.size
     }
+    private fun JsonObject.isIn(room: String) = this["room"]?.jsonPrimitive?.content == room
     suspend fun retry() {
         if (!retrying.compareAndSet(false, true)) return
         try {
-        val now = System.currentTimeMillis() / 1000
+        val now = clock()
         val entries = synchronized(lock) { load().filter { it["due"]?.jsonPrimitive?.booleanOrNull == true && (it["after"]?.jsonPrimitive?.longOrNull ?: 0) <= now && it.getValue("hash").jsonPrimitive.content !in inFlight } }
         for (entry in entries.take(8)) {
             val deletion = runCatching { NostrEvent.fromJson(entry.getValue("deletion").jsonObject) }.getOrNull()
@@ -67,12 +90,11 @@ class MediaUploadLedger(context: Context) {
                 when {
                     deletion == null -> true
                     group && (deletion.tagValue("expiration")?.toLongOrNull() ?: 0) <= now -> true
-                    group -> dev.forgesworn.kithmoot.session.deleteGroupBlob(entry.getValue("url").jsonPrimitive.content, deletion) is
-                        dev.forgesworn.kithmoot.session.GroupBlobDeleteOutcome.Deleted
+                    group -> deleteGroupFile(entry.getValue("url").jsonPrimitive.content, deletion)
                     else -> {
                         val origin = entry.getValue("origin").jsonPrimitive.content
                         val hash = entry.getValue("hash").jsonPrimitive.content
-                        deleteUploadedMedia(origin, hash, sentDeletion(deletion, origin, hash, now, ownKey::existing))
+                        deleteFile(origin, hash, sentDeletion(deletion, origin, hash, now, fileKey))
                     }
                 }
             } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
@@ -82,5 +104,9 @@ class MediaUploadLedger(context: Context) {
     }
     fun begin(hash: String) = synchronized(lock) { inFlight.add(hash); Unit }
     fun finish(hash: String) = synchronized(lock) { inFlight.remove(hash); Unit }
-    companion object { private val retrying = java.util.concurrent.atomic.AtomicBoolean(); private val lock = Any(); private val inFlight = HashSet<String>() }
+    companion object {
+        /** Time for a send already on its way to finish before its file goes. */
+        private const val GRACE_SECONDS = 90L
+        private val retrying = java.util.concurrent.atomic.AtomicBoolean(); private val lock = Any(); private val inFlight = HashSet<String>()
+    }
 }
