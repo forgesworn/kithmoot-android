@@ -9,12 +9,16 @@ import java.net.URI
  * desktop's desktop/relay-supervisor.mjs and relay-identity.mjs.
  */
 internal object RelayCaps {
-    /** The owner's home defaults (owner decisions, 28 October 2026). The
-     *  aggregate cap is left at the node's own default, 625,000 bytes a second. */
+    /** The owner's home defaults (owner decisions, 28 October 2026): about
+     *  8 Mbit/s for each connection. The limit counts both directions together,
+     *  so at the node's own default, 1 Mbit/s, two cameras got a quarter of what
+     *  they send. A relayed two-person call can take a connection for each
+     *  person, and the total, 20 Mbit/s, has to carry both. */
     const val MAX_ALLOCATIONS = 8
     const val MAX_PER_USER = 2
     const val MAX_TCP_CONNECTIONS = 16
-    const val BYTES_PER_SECOND = 125_000
+    const val BYTES_PER_SECOND = 1_000_000
+    const val AGGREGATE_BYTES_PER_SECOND = 2_500_000
     /** Relayed data a day before the relay stops until local midnight (design, 4.3). */
     const val DAILY_LIMIT_BYTES = 2_000_000_000L
     /** Listener ports are picked from here: clear of the usual service ports and
@@ -104,7 +108,8 @@ internal object RelayConfig {
             relays.flatMap { listOf("--control-relay", it) } +
             listOf("--bind", network.bind, "--listen-port", listenPort.toString(),
                 "--max-allocations", RelayCaps.MAX_ALLOCATIONS.toString(), "--max-per-user", RelayCaps.MAX_PER_USER.toString(),
-                "--max-tcp-connections", RelayCaps.MAX_TCP_CONNECTIONS.toString(), "--bytes-per-second", RelayCaps.BYTES_PER_SECOND.toString())
+                "--max-tcp-connections", RelayCaps.MAX_TCP_CONNECTIONS.toString(), "--bytes-per-second", RelayCaps.BYTES_PER_SECOND.toString(),
+                "--aggregate-bytes-per-second", RelayCaps.AGGREGATE_BYTES_PER_SECOND.toString())
     }
 
     /** The node's only setting. The library never reads the process
