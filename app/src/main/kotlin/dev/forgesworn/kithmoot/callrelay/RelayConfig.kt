@@ -9,14 +9,25 @@ import java.net.URI
  * desktop's desktop/relay-supervisor.mjs and relay-identity.mjs.
  */
 internal object RelayCaps {
-    /** The owner's home defaults (owner decisions, 28 October 2026). The
-     *  aggregate cap is left at the node's own default, 625,000 bytes a second. */
-    const val MAX_ALLOCATIONS = 8
-    const val MAX_PER_USER = 2
+    /** The owner's home defaults: about 8 Mbit/s for each connection (decided
+     *  on 28 October 2026), and 16 connections, eight for each login and
+     *  20 Mbit/s in all (26 December 2026). The speed limit counts both
+     *  directions together, so at the node's own default, 1 Mbit/s, two
+     *  cameras got a quarter of what they send. A relayed two-person call can
+     *  take a connection for each person, and the total has to carry both. */
+    const val MAX_ALLOCATIONS = 16
+    /** A connection takes an allocation from each of the device's networks for
+     *  each address, UDP and TCP: three or four on a VPN. A device uses one
+     *  login for all its connections. With two, a restart from a new address
+     *  was refused until the old ones ran out. */
+    const val MAX_PER_USER = 8
     const val MAX_TCP_CONNECTIONS = 16
-    const val BYTES_PER_SECOND = 125_000
-    /** Relayed data a day before the relay stops until local midnight (design, 4.3). */
-    const val DAILY_LIMIT_BYTES = 2_000_000_000L
+    const val BYTES_PER_SECOND = 1_000_000
+    const val AGGREGATE_BYTES_PER_SECOND = 2_500_000
+    /** Relayed data a day before the relay stops until local midnight (design,
+     *  4.3; owner decision of 26 December 2026): about 3 to 6 hours of a relayed
+     *  two-person call with both cameras on. */
+    const val DAILY_LIMIT_BYTES = 10_000_000_000L
     /** Listener ports are picked from here: clear of the usual service ports and
      *  of 49152 to 65535, where the node picks its allocation ports. */
     val LISTEN_PORTS = 20000..39999
@@ -104,7 +115,8 @@ internal object RelayConfig {
             relays.flatMap { listOf("--control-relay", it) } +
             listOf("--bind", network.bind, "--listen-port", listenPort.toString(),
                 "--max-allocations", RelayCaps.MAX_ALLOCATIONS.toString(), "--max-per-user", RelayCaps.MAX_PER_USER.toString(),
-                "--max-tcp-connections", RelayCaps.MAX_TCP_CONNECTIONS.toString(), "--bytes-per-second", RelayCaps.BYTES_PER_SECOND.toString())
+                "--max-tcp-connections", RelayCaps.MAX_TCP_CONNECTIONS.toString(), "--bytes-per-second", RelayCaps.BYTES_PER_SECOND.toString(),
+                "--aggregate-bytes-per-second", RelayCaps.AGGREGATE_BYTES_PER_SECOND.toString())
     }
 
     /** The node's only setting. The library never reads the process

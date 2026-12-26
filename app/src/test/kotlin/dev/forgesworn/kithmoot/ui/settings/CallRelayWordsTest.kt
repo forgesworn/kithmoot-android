@@ -29,10 +29,10 @@ class CallRelayWordsTest {
         mapping = RelayMapping("upnp", 10, 10, permanent = false, restored = 0), endpoint = "spry://${"f".repeat(64)}?relay=wss%3A%2F%2Fr.example.com%2F",
         pairing = "P".repeat(43), bind = "192.168.1.20", listenPort = 23456)
 
-    @Test fun `the turn on notice is the approved wording with phone and 2 GB`() {
+    @Test fun `the turn on notice is the approved wording with phone and 10 GB`() {
         assertEquals(
             "People in rooms you made, and rooms where you share it, can send their encrypted calls through this phone when they can't connect directly. " +
-                "They'll see your internet address. It uses your upload bandwidth, up to 2 GB a day. " +
+                "They'll see your internet address. It uses your upload bandwidth, up to 10 GB a day. " +
                 "KithMoot asks your router to open what the relay needs and closes it again when the relay stops. " +
                 "You run this relay and can stop it at any time. " +
                 "Check that the laws that apply to you and your internet provider's terms allow it.",
@@ -51,7 +51,7 @@ class CallRelayWordsTest {
         assertEquals("999 MB", CallRelayWords.bytes(999_999_999))
         assertEquals("1.0 GB", CallRelayWords.bytes(1_000_000_000))
         assertEquals("1.2 GB", CallRelayWords.bytes(1_299_999_999))
-        assertEquals("2 GB", CallRelayWords.limit(RelayCaps.DAILY_LIMIT_BYTES))
+        assertEquals("10 GB", CallRelayWords.limit(RelayCaps.DAILY_LIMIT_BYTES))
     }
 
     @Test fun `a time is the clock, or yesterday at the clock after midnight`() {
@@ -63,7 +63,7 @@ class CallRelayWordsTest {
     @Test fun `the enum sentences and the page agree`() {
         assertEquals(CallRelayWords.CRASHED + ". " + CallRelayWords.CRASHED_2, RelayFailure.CRASHED.text)
         assertTrue(RelayGate.DAILY_LIMIT.text.contains(CallRelayWords.limit(RelayCaps.DAILY_LIMIT_BYTES)))
-        assertEquals("Today's limit of 2 GB is used up.", RelayGate.DAILY_LIMIT.text)
+        assertEquals("Today's limit of 10 GB is used up.", RelayGate.DAILY_LIMIT.text)
         assertEquals(RelayNodeLine.PORTMAP_REASONS, CANNOT_HOST_TEXT.keys)
         assertTrue(CANNOT_HOST_TEXT.values.none { "computer" in it || Regex("\\bports?\\b", RegexOption.IGNORE_CASE).containsMatchIn(it) })
     }
@@ -94,19 +94,19 @@ class CallRelayWordsTest {
         val idle = page(running)
         assertEquals("Running on this phone", idle.headline)
         assertNull(idle.line2)
-        assertEquals("Not used yet · Relayed today: 300 MB of 2 GB", idle.line3)
+        assertEquals("Not used yet · Relayed today: 300 MB of 10 GB", idle.line3)
         assertEquals("On", idle.rowSummary)
         assertEquals(RelaySwitch.ON, idle.switch)
         assertTrue(idle.running)
 
         val busy = page(running.copy(allocations = 3))
-        assertEquals("In use now · Relayed today: 300 MB of 2 GB", busy.line3)
+        assertEquals("In use now · Relayed today: 300 MB of 10 GB", busy.line3)
         assertEquals("On · in use now", busy.rowSummary)
         assertEquals("In use now", busy.useTitle)
-        assertEquals("Relayed today: 300 MB of 2 GB", busy.useSummary)
+        assertEquals("Relayed today: 300 MB of 10 GB", busy.useSummary)
 
         val last = page(running, lastUsedAt = ZonedDateTime.of(2026, 10, 30, 11, 41, 0, 0, zone).toInstant().toEpochMilli())
-        assertEquals("Last used at 11:41 · Relayed today: 300 MB of 2 GB", last.line3)
+        assertEquals("Last used at 11:41 · Relayed today: 300 MB of 10 GB", last.line3)
 
         val waiting = page(running.copy(controlConnected = false))
         assertEquals("Running, waiting for your Nostr relays", waiting.headline)
@@ -142,7 +142,7 @@ class CallRelayWordsTest {
             val p = page(RelayState(phase = RelayPhase.PAUSED, wanted = true, gate = gate))
             assertEquals(RelaySwitch.ON, p.switch)
             if (gate == RelayGate.DAILY_LIMIT) {
-                assertEquals(RelayPage("Paused for today", "Today's limit of 2 GB is used up.", "It starts again after midnight.", "Paused until midnight", RelaySwitch.ON), p)
+                assertEquals(RelayPage("Paused for today", "Today's limit of 10 GB is used up.", "It starts again after midnight.", "Paused until midnight", RelaySwitch.ON), p)
             } else {
                 assertEquals(RelayPage("Paused", lines.getValue(gate), "It starts again by itself when that changes.", rows.getValue(gate), RelaySwitch.ON), p)
             }
@@ -196,7 +196,7 @@ class CallRelayWordsTest {
             "Nostr relays: connected",
             "Connections now: 3",
             "Relayed since it started: 1.2 GB",
-            "Daily limit: 2 GB. When it's reached, the relay pauses until midnight.",
+            "Daily limit: 10 GB. When it's reached, the relay pauses until midnight.",
         ), CallRelayWords.details(facts(state)))
         assertEquals("Nostr relays: not connected yet", CallRelayWords.details(facts(running.copy(controlConnected = false, mapping = null))).first())
         assertTrue(CallRelayWords.details(facts(null)).isEmpty())

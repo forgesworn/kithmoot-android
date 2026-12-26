@@ -16,7 +16,8 @@ class RelayConfigTest {
         assertEquals(listOf("--map-ports", "--gateway", "192.168.1.1", "--pairing-key", key, "--state-file", "/data/state/node-state.json",
             "--control-relay", "wss://relay.example.com/", "--control-relay", "wss://nos.example.org/",
             "--bind", "192.168.1.20", "--listen-port", "23456",
-            "--max-allocations", "8", "--max-per-user", "2", "--max-tcp-connections", "16", "--bytes-per-second", "125000"), args)
+            "--max-allocations", "16", "--max-per-user", "8", "--max-tcp-connections", "16", "--bytes-per-second", "1000000",
+            "--aggregate-bytes-per-second", "2500000"), args)
         assertFalse("the library refuses it", "--exit-on-stdin-close" in args)
         assertFalse("the library's options follow `supervised`", "supervised" in args)
     }
