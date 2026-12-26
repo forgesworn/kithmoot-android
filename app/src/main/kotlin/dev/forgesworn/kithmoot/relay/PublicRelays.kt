@@ -28,10 +28,27 @@ data class PublicRelay(
 
 val PUBLIC_RELAYS: List<PublicRelay> = listOf(
     PublicRelay("wss://relay.trotters.cc/", "ForgeSworn relay", default = true, quietRooms = true, test = "round-trip", checked = "2026-11-01"),
-    PublicRelay("wss://relay.primal.net/", "Primal Public Relay", default = true, quietRooms = true, keeps = "under-a-day", test = "read", checked = "2026-10-30"),
-    PublicRelay("wss://relay.ditto.pub/", "Ditto Relay", default = true, quietRooms = true, test = "read", checked = "2026-10-30"),
-    PublicRelay("wss://offchain.pub/", "offchain.pub", default = true, quietRooms = false, test = "read", checked = "2026-10-30"),
+    PublicRelay("wss://relay.primal.net/", "Primal Public Relay", default = true, quietRooms = true, keeps = "under-a-day", test = "read", checked = "2026-12-26"),
+    PublicRelay("wss://relay.ditto.pub/", "Ditto Relay", default = true, quietRooms = true, test = "read", checked = "2026-12-26"),
+    PublicRelay("wss://nostr.data.haus/", "data.haus nostr relay", default = true, quietRooms = true, test = "round-trip", checked = "2026-12-26"),
+    PublicRelay("wss://offchain.pub/", "offchain.pub", default = false, quietRooms = false, test = "read", checked = "2026-10-30"),
     PublicRelay("wss://nostr.oxtr.dev/", "0xtr relay", default = false, quietRooms = true, test = "read", checked = "2026-10-21"),
 )
 
 val DEFAULT_PUBLIC_RELAYS: List<PublicRelay> = PUBLIC_RELAYS.filter { it.default }
+
+/**
+ * Every public relay new devices once started on, here or on the web, and no
+ * longer do. Rooms, links and saved lists made in those days still name them;
+ * [RoomRelays.missingDefaults] gives such a room today's defaults as well.
+ * When a default is replaced, it moves here. The same list as the web app's
+ * `FORMER_DEFAULT_RELAYS`.
+ */
+val FORMER_DEFAULT_RELAYS: Set<String> = setOf(
+    "wss://relay.damus.io/", "wss://nos.lol/", "wss://nostr.mom/",
+    "wss://nostr.oxtr.dev/", "wss://relay.nostr.net/", "wss://offchain.pub/",
+)
+
+/** The project's own relay: closed to strangers, so it says nothing about
+ *  whether somebody chose a room's relays, and is never added to a room. */
+const val PROJECT_RELAY: String = "wss://relay.trotters.cc/"

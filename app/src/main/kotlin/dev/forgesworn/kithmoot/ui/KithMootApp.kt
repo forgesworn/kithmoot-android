@@ -943,8 +943,10 @@ fun KithMootApp(
                         loadDmRelays = account::loadDmRelays, publishDmRelays = account::publishDmRelays,
                         retrySync = { account.refreshRoomBookmarks(); account.refreshSharedProjects() },
                         circleBoxes = account::onCircleBoxesChanged, signOut = account::signOutFromAccountMenu,
-                        leaveRoom = model::leave,
+                        leaveRoom = model::leave, addRoomRelay = model::addRoomRelayForEveryone,
                     ),
+                    relayRepair = if (stage != Stage.ROOM) null else dev.forgesworn.kithmoot.ui.settings.relayRepairOffer(
+                        roomState.relayRole, roomState.sharedRelays, roomState.roomRelayUrls, accountState.relayHealth),
                     torOnlyRoom = stage == Stage.ROOM && roomState.anonymous,
                     notificationSettings = {
                         val silencedText = roomState.mute?.let { dev.forgesworn.kithmoot.ui.room.mutedText(it) }.orEmpty()

@@ -761,6 +761,10 @@ private fun InboxRelaysSheet(state: StartState, actions: PeopleActions, onDone: 
         OutlinedTextField(relays, { relays = it }, label = { Text("Published inbox relays") }, maxLines = 4,
             modifier = Modifier.fillMaxWidth(), enabled = !state.profileBusy && state.dmRelays != null)
         if (state.dmRelays?.isEmpty() == true) Text("Public defaults are ready. Publish them, or edit the list first.")
+        if (!state.profileBusy) dev.forgesworn.kithmoot.account.inboxRelaySwap(relays)?.let { swap ->
+            Text("${swap.text} Publish the list after changing it.")
+            TextButton({ relays = swap.draft }) { Text(swap.label) }
+        }
         if (state.profileBusy) Text("Checking or publishing your inbox relays…")
         state.profileMessage?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
         if (!state.profileBusy && state.dmRelays == null) TextButton(actions.loadNostrRelays) { Text("Retry lookup") }

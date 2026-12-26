@@ -7,6 +7,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -18,6 +19,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.forgesworn.kithmoot.account.dmRelaysCanSave
+import dev.forgesworn.kithmoot.account.inboxRelaySwap
 import dev.forgesworn.kithmoot.account.nostrInboxRelayDraft
 import dev.forgesworn.kithmoot.ui.StartState
 import dev.forgesworn.kithmoot.ui.start.AccountSettingsActions
@@ -40,6 +42,10 @@ internal fun DmRelaysPage(state: StartState, actions: AccountSettingsActions) {
         if (current.isEmpty()) SettingsNote("Public defaults are ready. Save them to receive Nostr messages and invitations, or edit the list. The other person needs their own published inbox too.")
         OutlinedTextField(draft, { draft = it }, Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
             label = { Text("Relays, one per line") }, placeholder = { Text("wss://relay.example") }, minLines = 3, enabled = !state.profileBusy)
+        inboxRelaySwap(draft)?.let { swap ->
+            SettingsNote("${swap.text} Save the list after changing it.")
+            TextButton({ draft = swap.draft }, Modifier.padding(horizontal = 16.dp).heightIn(min = 48.dp), enabled = !state.profileBusy) { Text(swap.label) }
+        }
         Button({ actions.publishDmRelays(draft.split(Regex("[\\s,]+")).map { it.trim() }.filter { it.isNotEmpty() }) },
             Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp).heightIn(min = 48.dp),
             enabled = dmRelaysCanSave(current, state.profileBusy)) { Text("Save to your Nostr account") }

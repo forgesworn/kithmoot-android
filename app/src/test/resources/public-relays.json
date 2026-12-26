@@ -14,7 +14,7 @@
     "quietRooms": true,
     "keeps": "under-a-day",
     "test": "read",
-    "checked": "2026-10-30"
+    "checked": "2026-12-26"
   },
   {
     "url": "wss://relay.ditto.pub/",
@@ -22,12 +22,20 @@
     "default": true,
     "quietRooms": true,
     "test": "read",
-    "checked": "2026-10-30"
+    "checked": "2026-12-26"
+  },
+  {
+    "url": "wss://nostr.data.haus/",
+    "operator": "data.haus nostr relay",
+    "default": true,
+    "quietRooms": true,
+    "test": "round-trip",
+    "checked": "2026-12-26"
   },
   {
     "url": "wss://offchain.pub/",
     "operator": "offchain.pub",
-    "default": true,
+    "default": false,
     "quietRooms": false,
     "test": "read",
     "checked": "2026-10-30"

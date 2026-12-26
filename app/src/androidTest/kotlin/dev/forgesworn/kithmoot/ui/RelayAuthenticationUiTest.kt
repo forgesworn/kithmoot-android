@@ -85,6 +85,23 @@ class RelayAuthenticationUiTest {
         compose.onNodeWithText("Use signed-in account").assertIsNotEnabled()
     }
 
+    @Test fun the_rooms_maker_confirms_before_adding_a_relay_for_everyone() {
+        val state = fixture()
+        val asked = mutableListOf<String>()
+        compose.setContent { KithMootTheme { Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                RelaysPage(state, rememberRelayEditor(state.relayChoices, state.account?.pubkey), true,
+                    AccountSettingsActions(addRoomRelay = { relay, done -> asked += relay; done("Asked.", false) }),
+                    dev.forgesworn.kithmoot.ui.settings.RelayRepairOffer("silent.example isn't answering this phone.", "wss://nostr.data.haus/"))
+            }
+        } } }
+        compose.onNodeWithText("Add nostr.data.haus for everyone").performClick()
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+        compose.onNodeWithText("Add for everyone").performClick()
+        compose.runOnIdle { assertEquals(listOf("wss://nostr.data.haus/"), asked) }
+        compose.onNodeWithText("Asked.").assertExists()
+    }
+
     private fun capture(name: String) {
         compose.waitForIdle()
         val instrumentation = InstrumentationRegistry.getInstrumentation()

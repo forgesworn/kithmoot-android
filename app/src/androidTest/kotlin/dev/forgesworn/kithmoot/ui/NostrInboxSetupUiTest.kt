@@ -69,7 +69,7 @@ class NostrInboxSetupUiTest {
         compose.onNodeWithContentDescription("Message ${shortNpub(peer)} on Nostr").assertDoesNotExist()
         compose.onNodeWithText("Set up").performClick()
         val relays = compose.onNodeWithText("Published inbox relays").performScrollTo()
-        relays.assertTextContains("wss://relay.primal.net/\nwss://nos.lol/\nwss://relay.ditto.pub/")
+        relays.assertTextContains("wss://relay.primal.net/\nwss://relay.ditto.pub/\nwss://nostr.data.haus/")
         relays.performTextReplacement("wss://inbox.example/")
         compose.runOnIdle { assertEquals(0, publications) }
         compose.onNodeWithText("Publish relays").performScrollTo().assertIsDisplayed().performClick()
@@ -113,7 +113,7 @@ class NostrInboxSetupUiTest {
         compose.onNodeWithText("A private chat").performClick()
         compose.onNodeWithText("Published inbox relays").assertIsDisplayed()
         compose.onNodeWithText("Publish relays").assertIsEnabled()
-        compose.onNodeWithText("Published inbox relays").assertTextContains("wss://relay.primal.net/\nwss://nos.lol/\nwss://relay.ditto.pub/")
+        compose.onNodeWithText("Published inbox relays").assertTextContains("wss://relay.primal.net/\nwss://relay.ditto.pub/\nwss://nostr.data.haus/")
         compose.runOnIdle { assertEquals(0, invites) }
     }
 
@@ -123,15 +123,30 @@ class NostrInboxSetupUiTest {
         compose.setContent {
             KithMootTheme { androidx.compose.foundation.layout.Column { DmRelaysPage(state, AccountSettingsActions(publishDmRelays = { published = it })) } }
         }
-        compose.onNodeWithText("Relays, one per line").assertTextContains("wss://relay.primal.net/\nwss://nos.lol/\nwss://relay.ditto.pub/")
+        compose.onNodeWithText("Relays, one per line").assertTextContains("wss://relay.primal.net/\nwss://relay.ditto.pub/\nwss://nostr.data.haus/")
         compose.runOnIdle { assertEquals(null, published) }
         compose.onNodeWithText("Save to your Nostr account").performClick()
         compose.runOnIdle {
-            assertEquals(listOf("wss://relay.primal.net/", "wss://nos.lol/", "wss://relay.ditto.pub/"), published)
+            assertEquals(listOf("wss://relay.primal.net/", "wss://relay.ditto.pub/", "wss://nostr.data.haus/"), published)
             state = state.copy(dmRelays = listOf("wss://my-inbox.example/"))
         }
         compose.onNodeWithText("Relays, one per line").assertTextContains("wss://my-inbox.example/")
         compose.onNodeWithText("Relays, one per line").assertTextEquals("Relays, one per line", "wss://my-inbox.example/")
+    }
+
+    @Test fun aListNamingARelaySomeCannotReachIsOfferedAnotherButNotPublished() {
+        var published: List<String>? = null
+        compose.setContent {
+            KithMootTheme { androidx.compose.foundation.layout.Column {
+                DmRelaysPage(state().copy(dmRelays = listOf("wss://nos.lol/", "wss://my-inbox.example/")), AccountSettingsActions(publishDmRelays = { published = it }))
+            } }
+        }
+        compose.onNodeWithText("Use relay.primal.net instead").performClick()
+        compose.onNodeWithText("Relays, one per line").assertTextContains("wss://relay.primal.net/\nwss://my-inbox.example/")
+        compose.onNodeWithText("Use relay.primal.net instead").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(null, published) }
+        compose.onNodeWithText("Save to your Nostr account").performClick()
+        compose.runOnIdle { assertEquals(listOf("wss://relay.primal.net/", "wss://my-inbox.example/"), published) }
     }
 
     @Test fun anUnknownInboxListCannotBeReplacedBeforeTheLookupFinishes() {

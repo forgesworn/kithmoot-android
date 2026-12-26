@@ -29,28 +29,60 @@ class RoomRelaysTest {
         assertFalse(relays.any { !it.startsWith("wss://") })
     }
 
-    @Test fun theLegacyPublicPairGainsTheThirdFallback() {
-        assertEquals(
-            listOf("wss://nos.lol/", "wss://relay.primal.net", RoomRelays.PUBLIC_FALLBACK),
-            RoomRelays.atOpen(listOf("wss://nos.lol/", "wss://relay.primal.net"), emptyList()),
+    private fun wss(vararg hosts: String) = hosts.map { "wss://$it/" }
+    private val today = wss("relay.primal.net", "relay.ditto.pub", "nostr.data.haus")
+
+    @Test fun aRoomMadeOnAnyEarlierDefaultsGainsTodays() {
+        // Every default set shipped before the present one, here and on the web.
+        val shipped = listOf(
+            wss("relay.damus.io", "nos.lol"), wss("relay.damus.io", "nos.lol", "relay.primal.net"),
+            wss("nos.lol", "relay.primal.net"), wss("nos.lol", "relay.primal.net", "relay.trotters.cc"),
+            wss("nos.lol", "relay.primal.net", "nostr.mom"), wss("relay.primal.net", "nostr.oxtr.dev", "relay.nostr.net"),
+            wss("relay.primal.net", "nostr.oxtr.dev", "relay.ditto.pub"), wss("relay.primal.net", "relay.ditto.pub", "offchain.pub"),
+            wss("relay.trotters.cc", "relay.primal.net", "relay.ditto.pub", "offchain.pub"),
         )
-        // Anything other than exactly the pair is the room's own choice.
-        assertEquals(listOf("wss://nos.lol"), RoomRelays.atOpen(listOf("wss://nos.lol"), emptyList()))
-        assertEquals(
-            listOf("wss://nos.lol", "wss://relay.primal.net", "wss://other.example"),
-            RoomRelays.atOpen(listOf("wss://nos.lol", "wss://relay.primal.net", "wss://other.example"), emptyList()),
-        )
+        for (made in shipped) {
+            val missing = RoomRelays.missingDefaults(made)
+            assertEquals(today.filter { it !in made }, missing, made.toString())
+            assertTrue((made + missing).containsAll(today))
+            assertEquals(emptyList(), RoomRelays.missingDefaults(made + missing))
+        }
+        // However they are spelt.
+        assertEquals(wss("relay.ditto.pub", "nostr.data.haus"), RoomRelays.missingDefaults(listOf("wss://NOS.LOL", "wss://relay.primal.net")))
     }
 
-    @Test fun aRoomOnTheNewDefaultsGainsNothing() {
-        val defaults = listOf("wss://relay.primal.net/", "wss://relay.ditto.pub/", "wss://offchain.pub/")
-        assertEquals(defaults, RoomRelays.atOpen(defaults, emptyList()))
-        assertEquals(defaults, RoomRelays.withPublicFallback(defaults))
-        // The old pair with trailing slashes still gets the fallback.
-        assertEquals(
-            listOf("wss://nos.lol/", "wss://relay.primal.net/", RoomRelays.PUBLIC_FALLBACK),
-            RoomRelays.withPublicFallback(listOf("wss://nos.lol/", "wss://relay.primal.net/")),
-        )
+    @Test fun aRoomSomebodyMayHaveChosenTheRelaysOfGainsNothing() {
+        for (made in listOf(emptyList(), wss("nos.lol"), wss("relay.trotters.cc", "offchain.pub"), wss("mine.example", "offchain.pub"),
+            wss("relay.primal.net", "relay.ditto.pub"), today, DEFAULT_PUBLIC_RELAYS.map { it.url }, listOf("not a relay", "wss://nos.lol/", "wss://relay.primal.net/")))
+            assertEquals(emptyList(), RoomRelays.missingDefaults(made), made.toString())
+    }
+
+    @Test fun formerAndPresentDefaultsNeverOverlap() {
+        assertEquals(emptyList(), DEFAULT_PUBLIC_RELAYS.map { it.url }.filter { it in FORMER_DEFAULT_RELAYS })
+    }
+
+    @Test fun openingAddsNothingUnasked() {
+        val made = wss("relay.primal.net", "relay.ditto.pub", "offchain.pub")
+        assertEquals(made, RoomRelays.atOpen(made, emptyList()))
+        // The room's own first, then this device's, then today's.
+        assertEquals(made + "wss://own.example" + "wss://nostr.data.haus/",
+            RoomRelays.atOpen(listOf("wss://own.example"), listOf(RoomRelays.missingDefaults(made)), room = made))
+    }
+
+    @Test fun aSavedListIsOfferedItsFormerDefaultsSwapped() {
+        val own = RelayChoice("wss://mine.example/", write = false)
+        val swap = assertNotNull(RoomRelays.withTodaysDefaults(listOf(own) + wss("relay.primal.net", "relay.ditto.pub").map { RelayChoice(it) } + RelayChoice("wss://offchain.pub")))
+        assertEquals(listOf("wss://offchain.pub"), swap.from)
+        assertEquals(wss("nostr.data.haus"), swap.to)
+        assertEquals(listOf(own) + today.map { RelayChoice(it) }, swap.choices)
+        assertNull(RoomRelays.withTodaysDefaults(listOf(own)))
+        assertNull(RoomRelays.withTodaysDefaults((today + "wss://offchain.pub/").map { RelayChoice(it) }))
+    }
+
+    @Test fun theOwnerIsOfferedTheFirstOfTodaysTheRoomLacks() {
+        assertEquals("wss://nostr.data.haus/", RoomRelays.nextToAdd(wss("relay.primal.net", "relay.ditto.pub", "offchain.pub")))
+        assertEquals("wss://relay.primal.net/", RoomRelays.nextToAdd(wss("mine.example")))
+        assertNull(RoomRelays.nextToAdd(today))
     }
 
     @Test fun theRoomsOwnRelaysComeFirstAndAreNeverCut() {
