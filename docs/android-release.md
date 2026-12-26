@@ -1,3 +1,11 @@
+## 0.6.279 (302) — Older rooms keep working when a relay stops answering
+
+Some relays that KithMoot used to set rooms up on have stopped answering certain home connections. Rooms made on them now use today's relays as well, so people on this version can still reach each other. You don't need to do anything.
+
+If one of a room's relays isn't answering, the person who made the room can add a working one for everyone, from the room's relay settings. If your saved relays or your Nostr inbox list include one that has stopped answering, KithMoot offers a replacement. Nothing changes until you save it.
+
+Rooms kept by a phone still use only the relays they were made on. The new relay offer has not been tried on a phone.
+
 ## 0.6.278 (301) — Clearer pictures in calls between two people
 
 In a call between two people, a connection that loses a little data could leave your camera blurred or paused for most of the call. KithMoot now brings the picture back when turning it down didn't help the sound. Group calls work as before.
