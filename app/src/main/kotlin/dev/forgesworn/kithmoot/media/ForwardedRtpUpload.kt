@@ -4,7 +4,7 @@ package dev.forgesworn.kithmoot.media
  * observations, not a decision to protect speech. Only a fresh local
  * capture snapshot can apply a changed budget. */
 internal class ForwardedRtpUpload(private val microphonePacketMs: Int? = null) {
-    private val speech = SpeechPriority()
+    private val speech = SpeechPriority(judgeCuts = false)
     private var microphone: String? = null
     private var camera: String? = null
     private var lastPoll: Long? = null
