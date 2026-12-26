@@ -14,8 +14,12 @@ internal object RelayCaps {
      *  so at the node's own default, 1 Mbit/s, two cameras got a quarter of what
      *  they send. A relayed two-person call can take a connection for each
      *  person, and the total, 20 Mbit/s, has to carry both. */
-    const val MAX_ALLOCATIONS = 8
-    const val MAX_PER_USER = 2
+    const val MAX_ALLOCATIONS = 16
+    /** A connection takes an allocation from each of the device's networks for
+     *  each address, UDP and TCP: three or four on a VPN. A device uses one
+     *  login for all its connections. With two, a restart from a new address
+     *  was refused until the old ones ran out. */
+    const val MAX_PER_USER = 8
     const val MAX_TCP_CONNECTIONS = 16
     const val BYTES_PER_SECOND = 1_000_000
     const val AGGREGATE_BYTES_PER_SECOND = 2_500_000
