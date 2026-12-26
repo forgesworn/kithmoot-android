@@ -160,7 +160,7 @@ internal object CallRelayWords {
         else -> { val tenths = count / 100_000_000; "${tenths / 10}.${tenths % 10} GB" }
     }
 
-    /** A limit as "2 GB" (whole gigabytes where it is one). */
+    /** A limit as "10 GB" (whole gigabytes where it is one). */
     fun limit(count: Long): String = if (count >= 1_000_000_000 && count % 1_000_000_000 == 0L) "${count / 1_000_000_000} GB" else bytes(count)
 
     private val CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.UK)

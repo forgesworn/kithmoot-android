@@ -1,6 +1,7 @@
 package dev.forgesworn.kithmoot.ui.settings
 
 import dev.forgesworn.kithmoot.callrelay.CANNOT_HOST_TEXT
+import dev.forgesworn.kithmoot.callrelay.RelayCaps
 import dev.forgesworn.kithmoot.callrelay.RelayFailure
 import dev.forgesworn.kithmoot.callrelay.RelayGate
 import dev.forgesworn.kithmoot.callrelay.RelayMapping
@@ -44,7 +45,7 @@ internal object CallRelayPreviews {
         add(entry("S8d", "Missing from this install", RelayState(phase = RelayPhase.FAILED, failure = RelayFailure.LIBRARY)))
         add(entry("S8e", "Hasn't stopped", RelayState(phase = RelayPhase.FAILED, failure = RelayFailure.STOP_TIMEOUT)))
         add(entry("S8h", "Saved keys unreadable", refusal = RelayRefusal.KEYS_UNREADABLE))
-        add(entry("S9", "Daily limit reached", RelayState(phase = RelayPhase.PAUSED, wanted = true, gate = RelayGate.DAILY_LIMIT, todayBytes = 2_000_000_000)))
+        add(entry("S9", "Daily limit reached", RelayState(phase = RelayPhase.PAUSED, wanted = true, gate = RelayGate.DAILY_LIMIT, todayBytes = RelayCaps.DAILY_LIMIT_BYTES)))
         add(entry("S10a", "Own Spry in use", handPaired = true))
         add(entry("S10b", "No account yet", refusal = RelayRefusal.NO_ACCOUNT))
         add(entry("S10c", "Another account", refusal = RelayRefusal.OTHER_ACCOUNT))

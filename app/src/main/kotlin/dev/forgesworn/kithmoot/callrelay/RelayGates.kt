@@ -31,7 +31,7 @@ internal enum class RelayGate(val text: String) {
     NOT_CHARGING("It runs only while this phone is charging."),
     LOW_BATTERY("It waits until the battery is at least 50%."),
     HOT("This phone is warm. It tries again after 10 minutes cool."),
-    DAILY_LIMIT("Today's limit of 2 GB is used up."),
+    DAILY_LIMIT("Today's limit of 10 GB is used up."),
 }
 
 internal sealed interface GateVerdict {
