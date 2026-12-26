@@ -30,6 +30,8 @@ class ForwardedRtpCallTest {
         var fails: Exception? = null
         var refuses: Exception? = null
         var missing: ForwardedMissing? = null
+        /** How long the node's answer to a choice of cameras takes, in ms. */
+        var answers = 0L
         var page = listOf("camera")
         val states = mutableListOf<ForwardedCallState>()
         val shown = mutableListOf<Pair<Set<String>, Boolean>>()
@@ -53,6 +55,8 @@ class ForwardedRtpCallTest {
             var silent = false
             var sent = 0
             val pages = mutableListOf<Pair<Long, List<String>>>()
+            /** The choices that somebody still waited for when they were answered. */
+            val answered = mutableListOf<Long>()
             private var sequence = 0L
             private var last: List<String>? = null
             override var connected = false
@@ -77,6 +81,8 @@ class ForwardedRtpCallTest {
             override suspend fun select(sequence: Long, ids: List<String>, withinMs: Long) {
                 refuses?.let { throw it }
                 pages += sequence to ids
+                delay(answers)
+                answered += sequence
             }
             override suspend fun look() = false
             override suspend fun received() = packets.also { if (!silent) packets += 50 }
@@ -130,6 +136,34 @@ class ForwardedRtpCallTest {
         pass(60_000)
         assertEquals(1, phone.media.size)
         assertEquals(1, phone.searches)
+    }
+
+    @Test fun `a newer choice does not wait long for the answer to an older one`() = trial { trial, phone ->
+        phone.begin(); pass(100); trial.round(); pass(400)
+        val media = phone.media.single()
+        fun choose(vararg page: String) { phone.page = page.toList(); phone.call.update(); runCurrent() }
+        assertEquals(listOf(1L), media.answered)
+        phone.answers = 5_000
+        choose("a", "b", "c")
+        pass(400)
+        choose("a", "b")
+        choose("a")
+        pass(500)
+        // The answer may be on its way.
+        assertEquals(listOf(1L, 2L), media.pages.map { it.first })
+        pass(150)
+        // Only the latest, and it drops the older request.
+        assertEquals(4L to listOf("a"), media.pages.last())
+        assertEquals(3, media.pages.size)
+        phone.answers = 0
+        pass(5_000)
+        assertEquals(listOf(1L, 4L), media.answered)
+        // Answered: the next goes at once, and nothing is sent twice.
+        choose("a", "b")
+        assertEquals(listOf(1L, 4L, 5L), media.answered)
+        pass(20_000)
+        assertEquals(4, media.pages.size)
+        assertEquals(Phase.CONNECTED, phone.state.phase)
     }
 
     @Test fun `without a relay it asks for nothing and keeps looking`() = trial { trial, phone ->
