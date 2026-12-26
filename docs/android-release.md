@@ -4,15 +4,11 @@ Some relays that KithMoot used to set rooms up on have stopped answering certain
 
 If one of a room's relays isn't answering, the person who made the room can add a working one for everyone, from the room's relay settings. If your saved relays or your Nostr inbox list include one that has stopped answering, KithMoot offers a replacement. Nothing changes until you save it.
 
-Rooms kept by a phone still use only the relays they were made on. The new relay offer has not been tried on a phone.
-
-## 0.6.278 (301) — Clearer pictures in calls between two people
-
 In a call between two people, a connection that loses a little data could leave your camera blurred or paused for most of the call. KithMoot now brings the picture back when turning it down didn't help the sound. Group calls work as before.
 
 If you run the call relay on this phone, each connection through it is now faster, with room for two cameras. Somebody whose call goes through this phone can now reconnect after switching VPN or network. To allow that, the phone may ask your router for up to 16 ports for calls. It was 8. The relay's daily limit is now 10 GB, up from 2 GB. You'll see the new limit when you next turn the relay on.
 
-The camera change has not been tried in a call between two phones. The relay's speed was measured on a computer, and how warm a phone gets at the higher speed has not been measured.
+Rooms kept by a phone still use only the relays they were made on. The new relay offer has not been tried on a phone. The camera change has not been tried in a call between two phones. The relay's speed was measured on a computer, and how warm a phone gets at the higher speed has not been measured.
 
 Calls that a room's node forwards are in the code and switched off (`FORWARDED_CALLS` is false in every release build). This build also has a change to when those calls turn cameras off on a slow connection.
 
