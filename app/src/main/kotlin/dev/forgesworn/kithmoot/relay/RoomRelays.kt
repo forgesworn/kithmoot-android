@@ -1,7 +1,6 @@
 package dev.forgesworn.kithmoot.relay
 
 import dev.forgesworn.kithmoot.protocol.MAX_INVITATION_RELAYS
-import dev.forgesworn.kithmoot.protocol.MAX_ROOM_RELAYS
 import dev.forgesworn.kithmoot.protocol.canonicalRelayUrl
 import dev.forgesworn.kithmoot.protocol.canonicalRoomRelayUrl
 
@@ -121,16 +120,17 @@ object RoomRelays {
     fun withTodaysDefaults(choices: List<RelayChoice>): DefaultSwap? {
         fun key(choice: RelayChoice) = runCatching { canonicalRoomRelayUrl(choice.url) }.getOrDefault(choice.url)
         val from = choices.filter { key(it) in FORMER_DEFAULT_RELAYS }
-        val to = TODAY.filter { url -> choices.none { key(it) == url } }
+        val kept = choices - from.toSet()
+        // A full list takes only what fits: none of the person's own is cut for it.
+        val to = TODAY.filter { url -> choices.none { key(it) == url } }.take((MAX - kept.size).coerceAtLeast(0))
         if (from.isEmpty() || to.isEmpty()) return null
-        return DefaultSwap(from.map { it.url }, to, ((choices - from.toSet()) + to.map { RelayChoice(it) }).take(MAX_ROOM_RELAYS))
+        return DefaultSwap(from.map { it.url }, to, kept + to.map { RelayChoice(it) })
     }
 
     data class DefaultSwap(val from: List<String>, val to: List<String>, val choices: List<RelayChoice>)
 
-    /** The next of today's defaults the room's owner could add for everybody,
-     *  or null when the room has them all. */
-    fun nextToAdd(shared: List<String>): String? = shared.map(::canonicalOrSelf).toSet().let { have -> TODAY.firstOrNull { canonicalOrSelf(it) !in have } }
+    /** Today's defaults the room's owner could add for everybody. */
+    fun toAdd(shared: List<String>): List<String> = missing(shared, TODAY)
 
     /** The relays in [next] that [current] does not already have, by
      *  canonical form: what a live pool still has to add. */

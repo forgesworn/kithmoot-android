@@ -760,6 +760,9 @@ data class RoomState(
     val sharedRelays: List<String> = emptyList(),
     /** Who this phone is where those can be added to; null where they can't be. */
     val relayRole: dev.forgesworn.kithmoot.ui.settings.RoomRelayRole? = null,
+    /** How each relay of this room's own pool is doing, in [RelayHealth.connection]'s
+     *  words. [StartState.relayHealth] is the account's connections, not these. */
+    val relayConnections: Map<String, String> = emptyMap(),
     val callRelayOnly: Boolean? = null,
     /** The lane the next message will take, from the room's relays. */
     val lane: Lane? = null,
@@ -7902,6 +7905,8 @@ class RoomViewModel @JvmOverloads constructor(
     ): RoomAdmission? {
         currentCoroutineContext().ensureActive()
         networkPolicy.requireNostr()
+        // A link from a room made on earlier defaults: its host now listens on today's too.
+        val asked = if (anonymous) relays else relays + RoomRelays.missingDefaults(relays)
         check((approvedIdentity == null) == (payload.invitation.ownerApprovedRoom == null)) {
             "Open the host’s invitation to request a fresh room key."
         }
@@ -7919,12 +7924,12 @@ class RoomViewModel @JvmOverloads constructor(
                     throw MissingGroupInvitationException(INVITATION_NOT_FOUND)
                 }
             }
-            return try { withGroupRelays(relays, anonymous, fetch) }
+            return try { withGroupRelays(asked, anonymous, fetch) }
             catch (e: GroupInvitationException) {
                 val wider = if (onWider != null && !anonymous && isMissingInvitation(e)) {
                     val circle = circleRelaySet()
                     widerInvitationRelays(
-                        relays,
+                        asked,
                         accountRelayChoices().filter { it.read }.map { it.url },
                         DEFAULT_RELAYS,
                     ) { laneOfRelayUrl(it, circle) == Lane.SHELTERED }
@@ -7937,10 +7942,10 @@ class RoomViewModel @JvmOverloads constructor(
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         currentCoroutineContext().ensureActive()
         networkPolicy.requireNostr()
-        val transport = RelayPool(relays, if (anonymous) networkPolicy.ordinarySockets(OrbotTorRelaySockets()) else ordinaryRelaySockets(), scope,
+        val transport = RelayPool(asked, if (anonymous) networkPolicy.ordinarySockets(OrbotTorRelaySockets()) else ordinaryRelaySockets(), scope,
             policy = if (anonymous) TorCarrierTimings.policy else RelayPolicy(),
-            readRelays = if (anonymous) relays.toSet() else selectedReadRelays(relays),
-            writeRelays = if (anonymous) relays.toSet() else selectedWriteRelays(relays))
+            readRelays = if (anonymous) asked.toSet() else selectedReadRelays(asked),
+            writeRelays = if (anonymous) asked.toSet() else selectedWriteRelays(asked))
         val accountAtRequest = accountSession
         val actor = approvedIdentity?.signer ?: if (anonymous) null else accountSigner?.takeIf {
             it.pubkey == _start.value.account?.pubkey
@@ -8903,6 +8908,11 @@ class RoomViewModel @JvmOverloads constructor(
             }
         }
         if (node == null && relay != null && nativeEntry == null) readRoomRelaysOnce(scope, relay, record)
+        if (relay != null) scope.launch {
+            relay.health.map { health -> health.mapValues { it.value.connection } }.distinctUntilChanged().collect { connections ->
+                _room.update { if (it.roomId == record.id) it.copy(relayConnections = connections) else it }
+            }
+        }
         record.ends?.let { ends -> endConferenceAt(live, scope, ends, record.id) }
         if (freshNearby == null) live.join() else {
             freshNearby.join(live)

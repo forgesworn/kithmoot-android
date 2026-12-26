@@ -79,10 +79,17 @@ class RoomRelaysTest {
         assertNull(RoomRelays.withTodaysDefaults((today + "wss://offchain.pub/").map { RelayChoice(it) }))
     }
 
-    @Test fun theOwnerIsOfferedTheFirstOfTodaysTheRoomLacks() {
-        assertEquals("wss://nostr.data.haus/", RoomRelays.nextToAdd(wss("relay.primal.net", "relay.ditto.pub", "offchain.pub")))
-        assertEquals("wss://relay.primal.net/", RoomRelays.nextToAdd(wss("mine.example")))
-        assertNull(RoomRelays.nextToAdd(today))
+    @Test fun aLongSavedListLosesNoneOfItsOwnRelays() {
+        val own = (1..15).map { RelayChoice("wss://own$it.example/") }
+        val swap = assertNotNull(RoomRelays.withTodaysDefaults(own + RelayChoice("wss://offchain.pub/")))
+        assertEquals(wss("relay.primal.net"), swap.to)
+        assertEquals(own + RelayChoice("wss://relay.primal.net/"), swap.choices)
+    }
+
+    @Test fun theOwnerCanAddTheOnesOfTodaysTheRoomLacks() {
+        assertEquals(wss("nostr.data.haus"), RoomRelays.toAdd(listOf("wss://relay.primal.net", "wss://relay.ditto.pub/", "wss://offchain.pub/")))
+        assertEquals(today, RoomRelays.toAdd(wss("mine.example")))
+        assertEquals(emptyList(), RoomRelays.toAdd(today))
     }
 
     @Test fun theRoomsOwnRelaysComeFirstAndAreNeverCut() {
