@@ -46,10 +46,21 @@ class SpeechPriorityCallTest {
         val receiver = WebRtcEngine(context, second, scope, emptyList())
         val impaired = AtomicBoolean()
         val observed = AtomicBoolean()
+        // A link too small for the camera: speech loses a quarter while the camera is
+        // sent and a tenth without it. The pause helps, so it is kept, and a tenth is
+        // still too much for the camera to be tried again.
+        var last: SpeechReport? = null
+        var lost = 0L
         sender.prioritiseSpeech(true, SpeechPriority { stats, tracks ->
             speechReport(stats, tracks)?.let { sample ->
                 if (sample.camera != null && sample.loss != null && sample.packets > 0) observed.set(true)
-                if (!impaired.get()) sample else sample.copy(loss = SpeechReport.Loss("loss", sample.time, sample.packets / 8))
+                val before = last?.takeIf { it.mic == sample.mic && it.packets <= sample.packets }
+                last = sample
+                if (!impaired.get()) sample else {
+                    val sending = (sample.camera?.bytes ?: 0) > (before?.camera?.bytes ?: 0)
+                    lost += (sample.packets - (before?.packets ?: sample.packets)) / if (sending) 4 else 10
+                    sample.copy(loss = SpeechReport.Loss("loss", sample.time, lost), room = null)
+                }
             }
         })
         suspend fun counters(): Pair<Long, Long> {

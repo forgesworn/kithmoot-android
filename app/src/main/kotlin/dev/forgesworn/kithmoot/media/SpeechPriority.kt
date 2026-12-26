@@ -14,7 +14,7 @@ internal data class SpeechStat(val id: String, val type: String, val ms: Long, v
 
 internal data class SpeechReport(
     val mic: String, val time: Long, val packets: Long,
-    val packetMs: Int?, val loss: Loss?, val camera: Camera?,
+    val packetMs: Int?, val loss: Loss?, val camera: Camera?, val room: Double? = null,
 ) {
     data class Loss(val id: String, val time: Long, val lost: Long)
     data class Camera(val id: String, val time: Long, val bytes: Long, val target: Double?)
@@ -43,13 +43,45 @@ internal fun speechReport(stats: Collection<SpeechStat>, tracks: SpeechTracks): 
     val camera = outgoing("video", tracks.camera)?.let { video ->
         video.count("bytesSent")?.let { SpeechReport.Camera(video.id, video.ms, it, (video.fields["targetBitrate"] as? Number)?.toDouble()) }
     }
-    return SpeechReport(audio.id, audio.ms, packets, interval, loss, camera)
+    // What WebRTC thinks this connection can carry.
+    val room = stats.firstNotNullOfOrNull { row ->
+        (row.fields["availableOutgoingBitrate"] as? Number)?.toDouble()?.takeIf {
+            row.type == "candidate-pair" && row.fields["nominated"] == true && row.fields["state"] == "succeeded" && it.isFinite() && it > 0
+        }
+    }
+    return SpeechReport(audio.id, audio.ms, packets, interval, loss, camera, room)
 }
 
 private const val EXPIRE_MS = 12_000L
 
 private const val STEP_MS = 10_000L
 private const val MAX_RETRY_MS = 80_000L
+
+// Loss alone does not say that the camera is in the way: a VPN or a radio link
+// can lose the same few packets however little is sent. So with one other
+// person a cut is on trial. These many reports after it, the loss has to be
+// down to half, or gone, or the camera is sent as before. The measurements are
+// beside the same constants in the browser's speech-priority.ts.
+private const val CLEAR_LOSS = .02
+private const val VERDICT_REPORTS = 2
+private const val HELPED = .5
+/** The way back up asks only that things stay about as a cut left them: the link
+ * may lose something anyway, and waiting for that to clear would keep the camera
+ * small for the rest of the call. */
+private const val AS_LEFT = 1.5
+/** After this many reports of the whole picture without trouble, one bad report
+ * is a gap in the link, and it takes a second to make a cut. Not on a tight
+ * link: there the camera is the likelier cause. */
+private const val SETTLED_REPORTS = 3
+private const val RECOVERY_REPORTS = 5
+/** By the bandwidth estimate. Fast links that lose 5% were estimated at 4 Mbit/s
+ * and more before a cut, and one of 400 kbit/s at 330 to 390. A link that is not
+ * tight gains nothing from pausing a camera already reduced. */
+private const val TIGHT_BPS = 1_000_000
+/** It starts low on every link: 5 s into a call, fast ones have read 380 too. */
+private const val ESTIMATE_MS = 12_000L
+/** On a link this small, bursts of the reduced camera still get in the way of speech. */
+private const val SMALL_BPS = 400_000
 
 enum class SpeechLimit(val bitrate: Int, val fps: Int) {
     LOW(120_000, 10), MEDIUM(300_000, 15)
@@ -69,10 +101,41 @@ private class Recovery {
     private var elapsed = 0L
     private var retry = STEP_MS
 
+    /** The loss that led to a cut, the largest bandwidth estimate since, and the
+     *  reports since. A cut camera pulls the estimate down on a fast link too, so
+     *  the one from before the cut has to count. */
+    private class Cut(val before: Double, var room: Double? = null, var reports: Int = 0, var sent: Long = 0, var lost: Long = 0)
+    private var cut: Cut? = null
+    /** The loss that a cut did not remove. The camera is then left alone until
+     * the loss is clearly worse than this. */
+    private var unmoved: Double? = null
+    /** What it was when the cut was judged. Later reports move it, not past this. */
+    private var most = 0.0
+    /** How long this connection has been measured. */
+    private var age = 0L
+    /** Five reports at a time while it is left alone, so that a bad start does
+     * not go on excusing a link that fills up later. */
+    private var lately = Cut(0.0)
+    /** Reports since the whole picture was last sent again after a cut. */
+    private var settled = SETTLED_REPORTS
+    /** The first bad report of a settled picture, waiting for a second. */
+    private var first: Pair<Long, Long>? = null
+    /** The loss that a cut which helped left behind. */
+    private var left = 0.0
+
+    /** A new connection can take another way: what the old one showed is void. */
+    fun newLink() {
+        unmoved = null
+        left = 0.0
+        age = 0
+    }
+
     fun resetSamples() {
         bad = false
+        first = null
         clean = 0
         elapsed = 0
+        cut = cut?.let { Cut(it.before, it.room) }
     }
 
     fun stop(reason: SpeechPause) {
@@ -80,24 +143,101 @@ private class Recovery {
         pause = reason
         limit = null
         trial = false
+        cut = null
         resetSamples()
     }
 
-    fun observe(sent: Long, lost: Long, ms: Long, canStart: Boolean) {
+    /** The one other person in a call. Cut the camera when speech is being
+     * lost, and keep the cut only if it helps. */
+    fun observeAlone(sent: Long, lost: Long, ms: Long, canStart: Boolean, room: Double?) {
+        age += ms
+        val loss = lost.toDouble() / sent
+        val pressure = lost >= 3 && lost * 20 >= sent
+        unmoved?.let {
+            // Twice as bad, twice in a row, is a new problem and earns a new trial.
+            val worse = pressure && loss >= it * 2
+            lately.reports++
+            lately.sent += sent
+            lately.lost += lost
+            if (!worse && lately.reports >= RECOVERY_REPORTS) {
+                val now = lately.lost.toDouble() / lately.sent
+                unmoved = if (now > CLEAR_LOSS) minOf(most, (3 * it + now) / 4) else null
+                lately = Cut(0.0)
+            }
+            if (!worse || !bad) { bad = worse; return }
+            unmoved = null
+            bad = false
+            settled = 0
+        }
+        val whole = pause == null && limit == null && !trial
+        var before = loss
+        val waiting = first
+        if (!whole || !pressure) first = null
+        else if (waiting != null) {
+            before = (lost + waiting.second).toDouble() / (sent + waiting.first)
+            first = null
+        } else if (settled >= SETTLED_REPORTS && !(age > ESTIMATE_MS && room != null && room < TIGHT_BPS)) {
+            first = sent to lost
+            return
+        }
+        if (whole) settled++
+        val judged = cut
+        judged?.let { trial ->
+            if (room != null) trial.room = maxOf(trial.room ?: 0.0, room)
+            val best = trial.room
+            // The first report reaches back to before the cut, and to what was still
+            // being sent again just after it, so it says nothing about the cut.
+            if (++trial.reports > 1) {
+                trial.sent += sent
+                trial.lost += lost
+            }
+            val now = trial.lost.toDouble() / trial.sent
+            // Known to be small: a pause cannot wait for the verdict.
+            if (trial.reports < VERDICT_REPORTS) { if (pressure && !(best != null && best < SMALL_BPS)) return }
+            else if (now > CLEAR_LOSS && now > trial.before * HELPED) {
+                if (pause == null && (best == null || best < TIGHT_BPS)) {
+                    stop(SpeechPause.CONNECTION)
+                    cut = Cut(trial.before, best)
+                    return
+                }
+                pause = null
+                limit = null
+                cut = null
+                this.trial = false
+                retry = STEP_MS
+                unmoved = now
+                most = now
+                lately = Cut(0.0)
+                left = 0.0
+                return resetSamples()
+            } else left = now
+        }
+        val was = pause to limit
+        observe(sent, lost, ms, canStart, if (pressure) CLEAR_LOSS else maxOf(CLEAR_LOSS, left * AS_LEFT))
+        if (pause to limit == was) return
+        // A step up ends the trial: this cut did its work.
+        if (pause == null && limit == null) {
+            left = 0.0
+            settled = 0
+        }
+        cut = if (pressure && pause != SpeechPause.UPLINK) Cut(judged?.before ?: before, judged?.room ?: room) else null
+    }
+
+    fun observe(sent: Long, lost: Long, ms: Long, canStart: Boolean, clear: Double = CLEAR_LOSS) {
         val pressure = lost >= 3 && lost * 20 >= sent
         if (pressure && pause == null) {
             if (bad || trial) return stop(SpeechPause.CONNECTION)
             limit = SpeechLimit.LOW
         }
         bad = pressure
-        if ((pause == null && limit == null && !trial) || lost * 50 > sent) {
+        if ((pause == null && limit == null && !trial) || lost > sent * clear) {
             clean = 0
             elapsed = 0
             return
         }
         elapsed += ms
         clean++
-        if (clean < 5 || elapsed < (if (pause != null) retry else STEP_MS)) return
+        if (clean < RECOVERY_REPORTS || elapsed < (if (pause != null) retry else STEP_MS)) return
         when {
             pause != null -> {
                 if (!canStart) return
@@ -120,6 +260,8 @@ private class Recovery {
 /** One call, driven by complete rounds of the existing speaking poll.
  * Keep the thresholds in sync with the browser's speech-priority.ts. */
 internal class SpeechPriority(
+    /** False for the one connection to a call forwarder, which carries a whole group. */
+    private val judgeCuts: Boolean = true,
     val read: (Collection<SpeechStat>, SpeechTracks) -> SpeechReport? = ::speechReport,
 ) {
     private val paths = mutableMapOf<String, Path>()
@@ -143,7 +285,7 @@ internal class SpeechPriority(
         private var until = 0L
         val budgets = ArrayDeque<Budget>()
 
-        fun update(now: Long, next: SpeechReport?, canStart: Boolean, deviceBusy: Boolean) {
+        fun update(now: Long, next: SpeechReport?, canStart: Boolean, deviceBusy: Boolean, alone: Boolean) {
             if (now - lastRate >= EXPIRE_MS) resetRate()
             if (next == null) {
                 budgets.clear()
@@ -179,7 +321,9 @@ internal class SpeechPriority(
                 recovery.resetSamples()
                 return
             }
-            recovery.observe(delta, report.lost - previous.lost, report.time - previous.time, canStart)
+            val lost = report.lost - previous.lost
+            if (alone) recovery.observeAlone(delta, lost, report.time - previous.time, canStart, next.room)
+            else recovery.observe(delta, lost, report.time - previous.time, canStart)
         }
 
         private fun resetRate() {
@@ -226,12 +370,13 @@ internal class SpeechPriority(
             val path = if (sending && old?.owner === owner) old else {
                 val recovery = old?.recovery ?: Recovery()
                 recovery.resetSamples()
+                if (old?.owner !== owner) recovery.newLink()
                 if (uplink && recovery.pause == null) recovery.stop(SpeechPause.UPLINK)
                 Path(owner, recovery).also { paths[key] = it }
             }
             if (!sending) continue
             val paused = path.recovery.pause != null
-            path.update(now, reports[key], now >= nextProbe, deviceBusy)
+            path.update(now, reports[key], now >= nextProbe, deviceBusy, judgeCuts && owners.size == 1)
             if (paused && path.recovery.pause == null) {
                 // Stagger simultaneous restarts on a shared uplink.
                 nextProbe = now + STEP_MS

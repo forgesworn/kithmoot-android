@@ -1,3 +1,13 @@
+## 0.6.278 (301) — Clearer pictures in calls between two people
+
+In a call between two people, a connection that loses a little data could leave your camera blurred or paused for most of the call. KithMoot now brings the picture back when turning it down didn't help the sound. Group calls work as before.
+
+If you run the call relay on this phone, each connection through it is now faster, with room for two cameras. Somebody whose call goes through this phone can now reconnect after switching VPN or network. To allow that, the phone may ask your router for up to 16 ports for calls. It was 8. The relay's daily limit is now 10 GB, up from 2 GB. You'll see the new limit when you next turn the relay on.
+
+The camera change has not been tried in a call between two phones. The relay's speed was measured on a computer, and how warm a phone gets at the higher speed has not been measured.
+
+Calls that a room's node forwards are in the code and switched off (`FORWARDED_CALLS` is false in every release build). This build also has a change to when those calls turn cameras off on a slow connection.
+
 ## 0.6.277 (300) — Keep sending after 1,000 files
 
 A phone that has sent about 1,000 files can carry on sending. KithMoot keeps a list of the files this phone sent, so that it can ask servers to delete them later. When that list was full, KithMoot could refuse to send another file. The list now holds about 2,900 files. When it's full, KithMoot forgets the ones that matter least, so it may no longer be able to delete the oldest from the server for you.
