@@ -1,3 +1,10 @@
+## 0.6.278 (26 December 2026)
+
+- In a call between two people, a connection that loses a little data could leave your camera blurred or paused for most of the call. KithMoot now brings the picture back when turning it down didn't help the sound. Group calls work as before.
+- If you run the call relay on this phone, each connection through it is now faster, with room for two cameras.
+- Somebody whose call goes through this phone can now reconnect after switching VPN or network. To allow that, the phone may ask your router for up to 16 ports for calls. It was 8.
+- The relay's daily limit is now 10 GB, up from 2 GB. You'll see the new limit when you next turn the relay on.
+
 ## 0.6.277 (25 December 2026)
 
 - A phone that has sent about 1,000 files can carry on sending. Before, KithMoot could refuse the next one because its list of files to tidy up later was full.
