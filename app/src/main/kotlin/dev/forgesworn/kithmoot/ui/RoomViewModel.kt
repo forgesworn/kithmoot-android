@@ -16039,10 +16039,12 @@ class RoomViewModel @JvmOverloads constructor(
                 val record = RoomRelaysRecord(relays, version, signRoomRelays(room.id, version, relays, host.inviterSecretKey))
                 persistLiveRoom(room.id) { it.withRoomRelaysRecord(record) }
                 check(savedRoom?.roomRelayRecord == record) { "This couldn't be saved on this phone, so nothing was sent. Try again." }
+                // Asked before this phone adds the relay: one OK is enough, and
+                // the new relay's own would come from where nobody reads yet.
+                val posted = withContext(Dispatchers.IO) { work.postRoomRelays(record) }
                 withContext(Dispatchers.IO) { adoptSharedRelays(room.id) }
                 _room.update { if (it.roomId != room.id) it else it.copy(relaysTotal = relayUrls.size, roomRelayUrls = relayUrls,
                     lane = roomLane(relayUrls, anonymousRoom, ::circleRelaySet)) }
-                val posted = withContext(Dispatchers.IO) { work.postRoomRelays(record) }
                 // A group link admits newcomers from its invitation event
                 // alone, so the relay everyone now uses must hold it too.
                 if (host.invitation.persistent && room.policy?.members.isNullOrEmpty() && retiredGroupInvitation != host.invitation) pool?.let { transport ->
