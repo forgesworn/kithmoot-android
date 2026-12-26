@@ -88,6 +88,132 @@ class SpeechPriorityTest {
         assertTrue(poll(28, audio(28, lost = 1)).isEmpty())
     }
 
+    /** Calls with one other person: [lost] more packets in each report. */
+    private inner class Two(private val room: Double?, private val policy: SpeechPriority = SpeechPriority()) {
+        private var lost = 0L
+        fun poll(i: Int, more: Long, estimate: Double? = room): Map<String, SpeechPause> {
+            lost += more
+            return policy.sample(i * 2_000L, mapOf("A" to a), mapOf("A" to audio(i, lost = lost).copy(room = estimate)), true)
+        }
+        val limit get() = policy.limit("A")
+        init { poll(0, 0) }
+    }
+
+    @Test fun givesTwoPeopleTheFullPictureBackWhenACutLeavesTheLossAsItWas() = with(Two(4_000_000.0)) {
+        poll(1, 6)
+        poll(2, 6)
+        assertEquals(SpeechLimit.LOW, limit)
+        for (i in 3..150) {
+            // The link loses the same few packets for the rest of the call.
+            assertTrue(poll(i, 5L + i % 3).isEmpty())
+            if (i >= 4) assertNull(limit)
+        }
+    }
+
+    @Test fun doesNotCutASettledPictureForOneGap() = with(Two(4_000_000.0)) {
+        for (i in 1..100) {
+            assertTrue(poll(i, if (i % 15 == 1) 15 else 0).isEmpty())
+            assertNull(limit)
+        }
+    }
+
+    @Test fun keepsACutThatClearsTheSoundStepsBackUpAndCutsAgainAtOnce() = with(Two(860_000.0)) {
+        poll(1, 8); poll(2, 8)
+        for (i in 3..7) poll(i, 0)
+        assertEquals(SpeechLimit.MEDIUM, limit)
+        for (i in 8..12) poll(i, 0)
+        assertNull(limit)
+        // The whole picture fills the link again: this is not a gap, and not left alone.
+        poll(13, 8)
+        assertEquals(SpeechLimit.LOW, limit)
+    }
+
+    @Test fun stepsBackUpWithTheLossThatACutWhichHelpedLeftBehind() = with(Two(4_000_000.0)) {
+        poll(1, 10); poll(2, 10)
+        for (i in 3..8) poll(i, 3)
+        assertEquals(SpeechLimit.MEDIUM, limit)
+        for (i in 9..13) poll(i, 3)
+        assertNull(limit)
+    }
+
+    @Test fun pausesForTwoPeopleOnlyWhereAReducedCameraCanStillBeInTheWay() {
+        // At once where the estimate says the link is small, after a verdict where there is none.
+        for ((bad, room) in listOf(2 to 140_000.0, 4 to null)) with(Two(room)) {
+            for (i in 1..7) poll(i, 0)
+            for (i in 1 until bad) assertTrue(poll(7 + i, 16).isEmpty())
+            assertEquals(SpeechPause.CONNECTION, poll(7 + bad, 16)["A"])
+            for (i in 1..4) assertEquals(SpeechPause.CONNECTION, poll(7 + bad + i, 0)["A"])
+            assertTrue(poll(12 + bad, 0).isEmpty())
+            assertEquals(SpeechLimit.LOW, limit)
+        }
+    }
+
+    @Test fun goesByTheEstimateFromBeforeTheCutWhichACutCameraPullsDown() = with(Two(null)) {
+        poll(1, 6, 4_000_000.0); poll(2, 6, 4_000_000.0)
+        assertEquals(SpeechLimit.LOW, limit)
+        for (i in 3..8) assertTrue(poll(i, 6, 200_000.0).isEmpty())
+        assertNull(limit)
+    }
+
+    @Test fun doesNotWaitForASecondBadReportOnATightLink() = with(Two(720_000.0)) {
+        for (i in 1..7) poll(i, 0)
+        poll(8, 8)
+        assertEquals(SpeechLimit.LOW, limit)
+    }
+
+    @Test fun doesNotTrustTheEstimateAsACallBeginsWhenItIsLowOnEveryLink() = with(Two(null)) {
+        poll(1, 6, 380_000.0)
+        assertNull(limit)
+        poll(2, 6, 1_900_000.0)
+        assertEquals(SpeechLimit.LOW, limit)
+        for (i in 3..12) assertTrue(poll(i, 6, 700_000.0).isEmpty())
+        assertNull(limit)
+    }
+
+    @Test fun leavesTheCameraAloneForAnHourOfSteadyLossAfterItsOneTrial() = with(Two(4_000_000.0)) {
+        for (i in 1..1800) {
+            assertTrue(poll(i, listOf(5L, 3, 8, 6, 2, 7, 4)[i % 7]).isEmpty())
+            if (i > 6) assertNull(limit)
+        }
+    }
+
+    @Test fun sendsTheCameraAgainWhenEvenAPauseDoesNotHelp() = with(Two(null)) {
+        for (i in 1..3) poll(i, 6)
+        assertEquals(SpeechPause.CONNECTION, poll(4, 6)["A"])
+        poll(5, 6)
+        assertTrue(poll(6, 6).isEmpty())
+        assertNull(limit)
+    }
+
+    @Test fun judgesACutWithoutTheFirstReportWhichReachesBackToBeforeIt() = with(Two(4_000_000.0)) {
+        for (i in 1..3) poll(i, 16)
+        poll(4, 0)
+        assertEquals(SpeechLimit.LOW, limit)
+    }
+
+    @Test fun triesAgainOnceTheLossHasDoubledForTwoReports() = with(Two(4_000_000.0)) {
+        for (i in 1..10) poll(i, 6)
+        poll(11, 13); poll(12, 6)
+        assertNull(limit)
+        poll(13, 13); poll(14, 13)
+        assertEquals(SpeechLimit.LOW, limit)
+    }
+
+    @Test fun doesNotLetABadStartExcuseALinkThatFillsUpLater() = with(Two(4_000_000.0)) {
+        for (i in 1..8) poll(i, 8)
+        assertNull(limit)
+        for (i in 9..20) poll(i, 0)
+        // Ten is not twice eight, but eight is long gone.
+        poll(21, 10); poll(22, 10)
+        assertEquals(SpeechLimit.LOW, limit)
+    }
+
+    @Test fun keepsTheCutForAForwarderWhichCarriesAWholeGroup() = with(Two(4_000_000.0, SpeechPriority(judgeCuts = false))) {
+        poll(1, 6)
+        assertEquals(SpeechPause.CONNECTION, poll(2, 6)["A"])
+        assertEquals(SpeechPause.CONNECTION, poll(3, 6)["A"])
+    }
+
     @Test fun sharedUplinkRestartsOneCameraAtATime() {
         for (i in 0..2) {
             val hot = audio(i, video = i * 30_000L)
