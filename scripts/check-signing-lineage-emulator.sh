@@ -130,7 +130,7 @@ rollback_status=$?
 set -e
 printf '%s\n' "$rollback" > "$reports/rollback-refusal.txt"
 [[ $rollback_status -ne 0 ]] || { echo "The old signer was unexpectedly allowed to replace the rotated app" >&2; exit 1; }
-printf '%s\n' "$rollback" | grep -Eq 'INSTALL_FAILED_UPDATE_INCOMPATIBLE|signatures do not match' || {
+grep -Eq 'INSTALL_FAILED_UPDATE_INCOMPATIBLE|signatures do not match' "$reports/rollback-refusal.txt" || {
   echo "Old-signer reinstall failed for an unexpected reason" >&2
   exit 1
 }
