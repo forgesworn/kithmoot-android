@@ -43,6 +43,7 @@ import androidx.compose.foundation.verticalScroll
 import dev.forgesworn.kithmoot.account.RelayListCheck
 import dev.forgesworn.kithmoot.relay.RelayChoice
 import dev.forgesworn.kithmoot.relay.RelaySelection
+import dev.forgesworn.kithmoot.relay.RoomRelays
 import dev.forgesworn.kithmoot.ui.RELAY_LIST_NOT_CHECKED
 import dev.forgesworn.kithmoot.ui.StartState
 import dev.forgesworn.kithmoot.ui.start.AccountSettingsActions
@@ -104,7 +105,10 @@ fun rememberRelayEditor(choices: List<RelayChoice>, account: String?): RelayEdit
  * In a room it is read-only, which still shows how each relay is doing.
  */
 @Composable
-internal fun RelaysPage(state: StartState, editor: RelayEditorState, inRoom: Boolean, actions: AccountSettingsActions) {
+internal fun RelaysPage(state: StartState, editor: RelayEditorState, inRoom: Boolean, actions: AccountSettingsActions,
+    /** The open room's own relays: what is wrong and the fix, offered in place. */
+    repair: RelayRepairOffer? = null) {
+    var confirmAdd by rememberSaveable { mutableStateOf<String?>(null) }
     var adding by rememberSaveable { mutableStateOf("") }
     var identify by remember(state.account?.pubkey, state.relayAuthenticationEpoch) { mutableStateOf<String?>(null) }
     val editable = !inRoom && !state.busy && !state.profileBusy
@@ -115,6 +119,18 @@ internal fun RelaysPage(state: StartState, editor: RelayEditorState, inRoom: Boo
 
     SettingsNote("Relays pass on your rooms' messages, encrypted. Read means KithMoot fetches from a relay; Write means it sends to it. Untick both to stop using a relay on this phone.")
     if (inRoom) SettingsNote("Leave the room to change relays. You can still check how they are doing here.")
+    if (inRoom) repair?.let { offer ->
+        SettingsNote(offer.text, live = true)
+        offer.relay?.let { relay ->
+            Button({ confirmAdd = relay }, Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp).heightIn(min = 48.dp)) { Text(offer.label.orEmpty()) }
+        }
+    } else RoomRelays.withTodaysDefaults(draft)?.let { swap ->
+        SettingsNote("KithMoot now starts new rooms on ${joinedHosts(swap.to)} instead of ${joinedHosts(swap.from)}, which some internet connections can't reach.")
+        TextButton({
+            editor.edit(swap.choices)
+            editor.message = "List changed. Save relay choices to use it."
+        }, Modifier.padding(horizontal = 16.dp).heightIn(min = 48.dp), enabled = editable) { Text("Switch to ${joinedHosts(swap.to)}") }
+    }
 
     Column(Modifier.fillMaxWidth()) {
         for ((index, relay) in draft.withIndex()) {
@@ -231,6 +247,16 @@ internal fun RelaysPage(state: StartState, editor: RelayEditorState, inRoom: Boo
             },
             confirmButton = { TextButton(actions.publishRelays) { Text(if (published == null) "Publish relay list" else "Replace relay list") } },
             dismissButton = { TextButton(actions.dismissRelayCheck) { Text("Cancel") } })
+    }
+
+    confirmAdd?.let { relay ->
+        AlertDialog(onDismissRequest = { confirmAdd = null }, title = { Text("Add this relay for everyone?") },
+            text = { Text("Everyone in this room will also connect to ${relayHost(relay)}. Whoever runs it will carry this room's messages and call setup, encrypted, and can see when people are active. Nobody loses a relay they already use.") },
+            confirmButton = { TextButton({
+                confirmAdd = null
+                actions.addRoomRelay(relay) { message, failed -> editor.message = message; editor.failed = failed }
+            }) { Text("Add for everyone") } },
+            dismissButton = { TextButton({ confirmAdd = null }) { Text("Cancel") } })
     }
 
     identify?.let { url ->

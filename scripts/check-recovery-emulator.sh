@@ -96,7 +96,7 @@ run_tests portrait-camera-framing 1 -e class dev.forgesworn.kithmoot.ui.CallIden
 run_tests screen-share-framing 1 -e class dev.forgesworn.kithmoot.ui.SharedScreenFitUiTest
 run_tests account-menu-ui 1 -e class dev.forgesworn.kithmoot.ui.ShellAccountUiTest#accountActionsStayReadableAndReachableAtLargeText
 run_tests account-menu-keys-ui 1 -e class dev.forgesworn.kithmoot.ui.ShellAccountUiTest#samePersonaNamesShowBothEndsOfTheKey
-run_tests relay-account-auth-ui 3 -e class dev.forgesworn.kithmoot.ui.RelayAuthenticationUiTest
+run_tests relay-account-auth-ui 4 -e class dev.forgesworn.kithmoot.ui.RelayAuthenticationUiTest
 pull_proof "/sdcard/Android/data/dev.forgesworn.kithmoot/files/relay-auth"
 run_tests update-release-notes-ui 4 -e class dev.forgesworn.kithmoot.update.UpdateViewsTest
 run_tests nearby-room-ui 3 -e class dev.forgesworn.kithmoot.ui.NearbyRoomUiTest
@@ -112,7 +112,7 @@ run_tests composer-repeat-taps 1 -e class dev.forgesworn.kithmoot.ui.ComposerRep
 run_tests relay-server-page 1 -e class dev.forgesworn.kithmoot.ui.settings.RelayServerPageUiTest
 run_tests calls-page 8 -e class dev.forgesworn.kithmoot.ui.settings.CallsPageUiTest
 run_tests call-status-notices 2 -e class dev.forgesworn.kithmoot.ui.room.CallDiagnosticsEntryTest
-run_tests nostr-inbox-setup 6 -e class dev.forgesworn.kithmoot.ui.NostrInboxSetupUiTest
+run_tests nostr-inbox-setup 7 -e class dev.forgesworn.kithmoot.ui.NostrInboxSetupUiTest
 run_tests people-thread-ui 5 -e class dev.forgesworn.kithmoot.ui.PeopleThreadUiTest
 run_tests home-screen 28 -e class dev.forgesworn.kithmoot.ui.HomeScreenUiTest
 run_tests sent-files-ui 5 -e class dev.forgesworn.kithmoot.ui.SentFilesUiTest

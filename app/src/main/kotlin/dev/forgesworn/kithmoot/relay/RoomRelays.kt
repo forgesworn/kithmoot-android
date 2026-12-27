@@ -2,6 +2,7 @@ package dev.forgesworn.kithmoot.relay
 
 import dev.forgesworn.kithmoot.protocol.MAX_INVITATION_RELAYS
 import dev.forgesworn.kithmoot.protocol.canonicalRelayUrl
+import dev.forgesworn.kithmoot.protocol.canonicalRoomRelayUrl
 
 /**
  * The relays a saved room opens with. A room's history lives on the relays
@@ -21,10 +22,8 @@ import dev.forgesworn.kithmoot.protocol.canonicalRelayUrl
 object RoomRelays {
     const val MAX: Int = 16
 
-    /** Rooms made before the third public fallback joined the defaults name
-     *  only this exact pair. They get the current third route at open time. */
-    private val LEGACY_PUBLIC = setOf("wss://nos.lol", "wss://relay.primal.net")
-    const val PUBLIC_FALLBACK: String = "wss://relay.ditto.pub"
+    /** Today's public defaults, as every member's app adds them to a room. */
+    private val TODAY: List<String> = DEFAULT_PUBLIC_RELAYS.map { it.url }.filter { it != PROJECT_RELAY }
 
     fun atOpen(saved: List<String>, linked: List<List<String>>, room: List<String> = emptyList()): List<String> {
         val seen = mutableSetOf<String>()
@@ -47,7 +46,7 @@ object RoomRelays {
             val key = runCatching { canonicalRelayUrl(url) }.getOrNull() ?: continue
             if (seen.add(key)) out += url
         }
-        return withPublicFallback(out)
+        return out
     }
 
     /** At most this many relays ride in any link: an invitation, a fresh
@@ -96,10 +95,42 @@ object RoomRelays {
         return "$what $why, so you may miss people who use only ${if (refused == 1) "that one" else "those"}."
     }
 
-    fun withPublicFallback(relays: List<String>): List<String> {
-        val canonical = relays.map(::canonicalOrSelf).toSet()
-        return if (relays.size == LEGACY_PUBLIC.size && canonical == LEGACY_PUBLIC) relays + PUBLIC_FALLBACK else relays
+    /**
+     * Today's defaults that a room made on earlier ones lacks. [made] is the
+     * relays the room was made on, which every member holds, so each app and
+     * agent works out the same relays and members meet there with nothing
+     * signed and nothing taken away. The same rule as the web client's
+     * `missingDefaultRelays` (`src/room-relays.ts`).
+     *
+     * Only a room nobody chose the relays of: at least two public relays,
+     * every one a present or former default, and at least one former. Anything
+     * else, including a single relay, may be a deliberate choice.
+     */
+    fun missingDefaults(made: List<String>): List<String> {
+        val urls = made.map { runCatching { canonicalRoomRelayUrl(it) }.getOrNull() ?: return emptyList() }.distinct()
+        val chosen = urls.filter { it != PROJECT_RELAY }
+        if (chosen.size < 2 || chosen.none { it in FORMER_DEFAULT_RELAYS }) return emptyList()
+        if (!chosen.all { it in TODAY || it in FORMER_DEFAULT_RELAYS }) return emptyList()
+        return TODAY.filter { it !in urls }
     }
+
+    /** A saved list with its former defaults swapped for the present ones it
+     *  lacks, or null when it names no former default or lacks none. For
+     *  offering, never for applying unasked: the list is somebody's own. */
+    fun withTodaysDefaults(choices: List<RelayChoice>): DefaultSwap? {
+        fun key(choice: RelayChoice) = runCatching { canonicalRoomRelayUrl(choice.url) }.getOrDefault(choice.url)
+        val from = choices.filter { key(it) in FORMER_DEFAULT_RELAYS }
+        val kept = choices - from.toSet()
+        // A full list takes only what fits: none of the person's own is cut for it.
+        val to = TODAY.filter { url -> choices.none { key(it) == url } }.take((MAX - kept.size).coerceAtLeast(0))
+        if (from.isEmpty() || to.isEmpty()) return null
+        return DefaultSwap(from.map { it.url }, to, kept + to.map { RelayChoice(it) })
+    }
+
+    data class DefaultSwap(val from: List<String>, val to: List<String>, val choices: List<RelayChoice>)
+
+    /** Today's defaults the room's owner could add for everybody. */
+    fun toAdd(shared: List<String>): List<String> = missing(shared, TODAY)
 
     /** The relays in [next] that [current] does not already have, by
      *  canonical form: what a live pool still has to add. */

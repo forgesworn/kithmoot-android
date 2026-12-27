@@ -1,5 +1,8 @@
-## 0.6.278 (26 December 2026)
+## 0.6.279 (26 December 2026)
 
+- Some relays that KithMoot used to set rooms up on have stopped answering certain home connections. Rooms made on them now use today's relays as well, so people on this version can still reach each other. You don't need to do anything.
+- If one of a room's relays isn't answering, the person who made the room can add a working one for everyone, from the room's relay settings.
+- If your saved relays or your Nostr inbox list include one that has stopped answering, KithMoot offers a replacement. Nothing changes until you save it.
 - In a call between two people, a connection that loses a little data could leave your camera blurred or paused for most of the call. KithMoot now brings the picture back when turning it down didn't help the sound. Group calls work as before.
 - If you run the call relay on this phone, each connection through it is now faster, with room for two cameras.
 - Somebody whose call goes through this phone can now reconnect after switching VPN or network. To allow that, the phone may ask your router for up to 16 ports for calls. It was 8.

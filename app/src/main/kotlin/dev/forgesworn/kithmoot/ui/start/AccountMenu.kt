@@ -9,6 +9,7 @@ import dev.forgesworn.kithmoot.relay.RelayChoice
 import dev.forgesworn.kithmoot.ui.StartState
 import dev.forgesworn.kithmoot.ui.settings.DmRelaysPage
 import dev.forgesworn.kithmoot.ui.settings.ProfilePage
+import dev.forgesworn.kithmoot.ui.settings.RelayRepairOffer
 import dev.forgesworn.kithmoot.ui.settings.RelaysPage
 import dev.forgesworn.kithmoot.ui.settings.SettingsSheet
 import dev.forgesworn.kithmoot.ui.settings.relayIssueCount
@@ -31,6 +32,8 @@ data class AccountSettingsActions(
     val signOut: () -> Unit = {},
     /** Leaves the open room, for signing in: an account cannot replace the identity a room was joined with. */
     val leaveRoom: () -> Unit = {},
+    /** The open room's maker asks everybody in it to use one more relay; answers with what to say, and whether it failed. */
+    val addRoomRelay: (String, (String, Boolean) -> Unit) -> Unit = { _, _ -> },
 )
 
 /** The room's account options, anchored to its More button. */
@@ -41,6 +44,7 @@ fun AccountMenu(expanded: Boolean, onDismiss: () -> Unit, state: StartState, cho
     /** The open room is Tor-only: it never uses an account, signed in or not. */
     torOnlyRoom: Boolean = false,
     notificationSettings: @Composable () -> Unit = {},
+    relayRepair: RelayRepairOffer? = null,
 ) {
     var page by remember { mutableStateOf<String?>(null) }
     var leaving by remember { mutableStateOf(false) }
@@ -102,7 +106,7 @@ fun AccountMenu(expanded: Boolean, onDismiss: () -> Unit, state: StartState, cho
                 } else AccountSection(state, signIn, !state.busy, showHeading = false)
                 "profile" -> ProfilePage(state, actions)
                 "notifications" -> notificationSettings()
-                "relays" -> RelaysPage(state, rememberRelayEditor(choices, account?.pubkey), inRoom, actions)
+                "relays" -> RelaysPage(state, rememberRelayEditor(choices, account?.pubkey), inRoom, actions, relayRepair)
                 "dmrelays" -> DmRelaysPage(state, actions)
             }
         }

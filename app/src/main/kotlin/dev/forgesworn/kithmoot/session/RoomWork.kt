@@ -618,6 +618,17 @@ class RoomWork(
         val event=encodeChatEvent("{\"op\":\"storage-grant?\"}",identity.participant,identity.credential,trafficRoomId,trafficRoomKey,identity.deviceSecretKey,now(),channel="control",credentialRoomId=roomId,roomEnds=signingEnd())
         return runCatching{transport.publishConfirmed(event)}.getOrDefault(false)
     }
+    /** The room's owner asks everybody to use [record]'s relays too. Held at
+     *  once, so an unconfirmed post is posted again by the next session. */
+    suspend fun postRoomRelays(record:RoomRelaysRecord):Boolean {
+        require(authority!=null&&verifyRoomRelays(roomId,record.version,record.relays,record.sig,authority)) { "Only the person who made this room can change its relays for everyone." }
+        if(closed)return false
+        knownRoomRelays=record
+        val event=encodeChatEvent(encodeRoomRelaysOp(record),identity.participant,identity.credential,trafficRoomId,trafficRoomKey,identity.deviceSecretKey,now(),channel="control",credentialRoomId=roomId,roomEnds=signingEnd())
+        val posted=runCatching{transport.publishConfirmed(event)}.getOrDefault(false)
+        if(posted)roomRelaysSeenAt=now()
+        return posted
+    }
     /** Once, after the control log this session has read settles: if this
      *  device holds a record and the newest copy it saw of it in that log is
      *  more than [ROOM_RELAYS_REPOST_SECONDS] old (including never, which

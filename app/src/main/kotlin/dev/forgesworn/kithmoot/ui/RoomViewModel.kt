@@ -126,6 +126,8 @@ import dev.forgesworn.kithmoot.protocol.KIND_DM_RELAYS
 import dev.forgesworn.kithmoot.protocol.NodeRooms
 import dev.forgesworn.kithmoot.protocol.RoomPolicy
 import dev.forgesworn.kithmoot.protocol.canonicalRoomRelayUrl
+import dev.forgesworn.kithmoot.protocol.canonicalRoomRelays
+import dev.forgesworn.kithmoot.protocol.signRoomRelays
 import dev.forgesworn.kithmoot.protocol.canonicalStandaloneRoomServer
 import dev.forgesworn.kithmoot.protocol.dmRelayListTags
 import dev.forgesworn.kithmoot.protocol.latestDmRelayList
@@ -753,6 +755,14 @@ data class RoomState(
     val relaysTotal: Int = 0,
     val historyCatchUp: dev.forgesworn.kithmoot.relay.HistoryCatchUpView? = null,
     val roomRelayUrls: List<String> = emptyList(),
+    /** The room's own relays: those it was made on and any its owner added.
+     *  Every member uses them, so one that is silent parts people. */
+    val sharedRelays: List<String> = emptyList(),
+    /** Who this phone is where those can be added to; null where they can't be. */
+    val relayRole: dev.forgesworn.kithmoot.ui.settings.RoomRelayRole? = null,
+    /** How each relay of this room's own pool is doing, in [RelayHealth.connection]'s
+     *  words. [StartState.relayHealth] is the account's connections, not these. */
+    val relayConnections: Map<String, String> = emptyMap(),
     val callRelayOnly: Boolean? = null,
     /** The lane the next message will take, from the room's relays. */
     val lane: Lane? = null,
@@ -7895,6 +7905,8 @@ class RoomViewModel @JvmOverloads constructor(
     ): RoomAdmission? {
         currentCoroutineContext().ensureActive()
         networkPolicy.requireNostr()
+        // A link from a room made on earlier defaults: its host now listens on today's too.
+        val asked = if (anonymous) relays else relays + RoomRelays.missingDefaults(relays)
         check((approvedIdentity == null) == (payload.invitation.ownerApprovedRoom == null)) {
             "Open the host’s invitation to request a fresh room key."
         }
@@ -7912,12 +7924,12 @@ class RoomViewModel @JvmOverloads constructor(
                     throw MissingGroupInvitationException(INVITATION_NOT_FOUND)
                 }
             }
-            return try { withGroupRelays(relays, anonymous, fetch) }
+            return try { withGroupRelays(asked, anonymous, fetch) }
             catch (e: GroupInvitationException) {
                 val wider = if (onWider != null && !anonymous && isMissingInvitation(e)) {
                     val circle = circleRelaySet()
                     widerInvitationRelays(
-                        relays,
+                        asked,
                         accountRelayChoices().filter { it.read }.map { it.url },
                         DEFAULT_RELAYS,
                     ) { laneOfRelayUrl(it, circle) == Lane.SHELTERED }
@@ -7930,10 +7942,10 @@ class RoomViewModel @JvmOverloads constructor(
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         currentCoroutineContext().ensureActive()
         networkPolicy.requireNostr()
-        val transport = RelayPool(relays, if (anonymous) networkPolicy.ordinarySockets(OrbotTorRelaySockets()) else ordinaryRelaySockets(), scope,
+        val transport = RelayPool(asked, if (anonymous) networkPolicy.ordinarySockets(OrbotTorRelaySockets()) else ordinaryRelaySockets(), scope,
             policy = if (anonymous) TorCarrierTimings.policy else RelayPolicy(),
-            readRelays = if (anonymous) relays.toSet() else selectedReadRelays(relays),
-            writeRelays = if (anonymous) relays.toSet() else selectedWriteRelays(relays))
+            readRelays = if (anonymous) asked.toSet() else selectedReadRelays(asked),
+            writeRelays = if (anonymous) asked.toSet() else selectedWriteRelays(asked))
         val accountAtRequest = accountSession
         val actor = approvedIdentity?.signer ?: if (anonymous) null else accountSigner?.takeIf {
             it.pubkey == _start.value.account?.pubkey
@@ -8266,7 +8278,12 @@ class RoomViewModel @JvmOverloads constructor(
         // and circle relays; a standalone Wok room takes only its pinned URL.
         val roomGuard = roomRelayGuard(record)
         val shared = RoomRelays.guarded(record.sharedRelays, roomGuard)
-        val activeRelays = node?.let { listOf(it.relay) } ?: nativeEntry?.binding?.relays ?: freshNearby?.relay?.relayUrls ?: if (!route.internet) emptyList() else RoomRelays.atOpen(ownRelays, emptyList(), room = shared.accepted)
+        // A room made on earlier defaults also uses today's. They are saved
+        // with it, so ringing, replying from a notification and deleting the
+        // room reach them too.
+        val todays = if (freshNearby == null) todaysDefaultsFor(record) else emptyList()
+        record.alsoOn(todays).takeIf { it !== record }?.let { record = it; savedRooms.save(it) }
+        val activeRelays = node?.let { listOf(it.relay) } ?: nativeEntry?.binding?.relays ?: freshNearby?.relay?.relayUrls ?: if (!route.internet) emptyList() else RoomRelays.atOpen(ownRelays, listOf(todays), room = shared.accepted)
             .also { if (anonymousProfile) TorOnlyRelayUrls.assertRoomTransport(it, emptyList()) }
         val forcedRelays = RoomRelays.ofRoom(activeRelays, shared.accepted)
         // The signer has most likely just answered: renew the other Ring me
@@ -8891,6 +8908,11 @@ class RoomViewModel @JvmOverloads constructor(
             }
         }
         if (node == null && relay != null && nativeEntry == null) readRoomRelaysOnce(scope, relay, record)
+        if (relay != null) scope.launch {
+            relay.health.map { health -> health.mapValues { it.value.connection } }.distinctUntilChanged().collect { connections ->
+                _room.update { if (it.roomId == record.id) it.copy(relayConnections = connections) else it }
+            }
+        }
         record.ends?.let { ends -> endConferenceAt(live, scope, ends, record.id) }
         if (freshNearby == null) live.join() else {
             freshNearby.join(live)
@@ -9484,6 +9506,8 @@ class RoomViewModel @JvmOverloads constructor(
             anonymous = anonymousProfile,
             relaysTotal = activeRelays.size,
             roomRelayUrls = activeRelays,
+            sharedRelays = record.sharedRelays,
+            relayRole = roomRelayRole(record),
             lane = roomLane(activeRelays, anonymousProfile, ::circleRelaySet),
             privateConversation = isDmPolicy(policy),
             membersOnly = policy?.members?.isNotEmpty() == true,
@@ -15973,6 +15997,70 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Today's defaults for a room made on earlier ones
+     *  ([RoomRelays.missingDefaults]); none for a room whose relays are
+     *  somebody's choice or its keeper's. */
+    private fun todaysDefaultsFor(room: SavedRoom): List<String> =
+        if (room.nodeRoom != null || room.nativeAuthority != null || !room.route.internet || roomRelayGuard(room) != null) emptyList()
+        else RoomRelays.missingDefaults(room.roomRelays.ifEmpty { room.relays })
+
+    private fun SavedRoom.alsoOn(more: List<String>): SavedRoom =
+        if (RoomRelays.missing(relays, more).isEmpty()) this else withRelays(RoomRelays.atOpen(relays, listOf(more)))
+
+    /** The room's own key, on the device that made it; null anywhere else. */
+    private fun roomOwnerHost(room: SavedRoom): RoomInvitationHost? =
+        room.host(epochSeconds())?.takeIf { it.delegation.isEmpty() && room.authority == Schnorr.publicKeyHex(it.inviterSecretKey) }
+
+    /** Null where the room's relays cannot be added to: a node's or a keeper's
+     *  room, one that keeps exactly its own relays, or one nobody can sign for. */
+    private fun roomRelayRole(room: SavedRoom): dev.forgesworn.kithmoot.ui.settings.RoomRelayRole? = when {
+        room.nodeRoom != null || room.nativeAuthority != null || !room.route.internet || room.authority == null || roomRelayGuard(room) != null -> null
+        roomOwnerHost(room) != null -> dev.forgesworn.kithmoot.ui.settings.RoomRelayRole.MAKER
+        else -> dev.forgesworn.kithmoot.ui.settings.RoomRelayRole.MEMBER
+    }
+
+    /**
+     * The room's maker asks everybody in it to use [relay] too, beside the
+     * relays it has asked for before. Signed with the room's own key, so apps
+     * from before this version take it as well. This phone uses it first, so
+     * the request reaches the new relay along with the others.
+     */
+    fun addRoomRelayForEveryone(relay: String, done: (message: String, failed: Boolean) -> Unit) {
+        val opened = savedRoom ?: return
+        val work = roomWork ?: return done("Wait for the room to finish opening, then try again.", true)
+        viewModelScope.launch {
+            val (message, failed) = try {
+                val room = savedRoom?.takeIf { it.id == opened.id } ?: return@launch
+                val host = roomOwnerHost(room)?.takeIf { roomRelayRole(room) == dev.forgesworn.kithmoot.ui.settings.RoomRelayRole.MAKER }
+                    ?: throw IllegalStateException("Only the person who made this room can change its relays for everyone.")
+                val held = room.roomRelayRecord
+                val relays = canonicalRoomRelays(held?.relays.orEmpty() + relay)
+                val version = maxOf(epochSeconds(), (held?.version ?: 0L) + 1)
+                val record = RoomRelaysRecord(relays, version, signRoomRelays(room.id, version, relays, host.inviterSecretKey))
+                persistLiveRoom(room.id) { it.withRoomRelaysRecord(record) }
+                check(savedRoom?.roomRelayRecord == record) { "This couldn't be saved on this phone, so nothing was sent. Try again." }
+                // Asked before this phone adds the relay: one OK is enough, and
+                // the new relay's own would come from where nobody reads yet.
+                val posted = withContext(Dispatchers.IO) { work.postRoomRelays(record) }
+                withContext(Dispatchers.IO) { adoptSharedRelays(room.id) }
+                _room.update { if (it.roomId != room.id) it else it.copy(relaysTotal = relayUrls.size, roomRelayUrls = relayUrls,
+                    lane = roomLane(relayUrls, anonymousRoom, ::circleRelaySet)) }
+                // A group link admits newcomers from its invitation event
+                // alone, so the relay everyone now uses must hold it too.
+                if (host.invitation.persistent && room.policy?.members.isNullOrEmpty() && retiredGroupInvitation != host.invitation) pool?.let { transport ->
+                    viewModelScope.launch(Dispatchers.IO) { runCatching {
+                        transport.publishConfirmed(encodePersistentInvitation(host, room.secret, epochSeconds(), ends = room.ends,
+                            relays = room.roomRelays.takeIf { room.roomRelaysSigned }, destruct = room.destruct))
+                    } }
+                }
+                if (posted) "Everyone in this room will add this relay the next time their app hears from it." to false
+                else "No relay confirmed this yet. KithMoot will ask everyone again the next time you open this room." to true
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { (error.message ?: "This relay couldn't be added. Try again.") to true }
+            done(message, failed)
+        }
+    }
+
     /** A room whose saved relays are its own choice: anonymous, Bothy or
      *  standalone Wok. Adding public relays would undo that choice. Link hints
      *  never join its saved relays, and its room relays pass [roomRelayGuard]. */
@@ -16071,15 +16159,18 @@ class RoomViewModel @JvmOverloads constructor(
      * next opened: a running pool can add a relay, not drop one. Returns the
      * relays added.
      */
-    private fun adoptSharedRelays(roomId: String): List<String> {
+    private suspend fun adoptSharedRelays(roomId: String): List<String> {
         val room = savedRoom?.takeIf { it.id == roomId } ?: return emptyList()
         val transport = pool ?: return emptyList()
         val accepted = RoomRelays.guarded(room.sharedRelays, roomRelayGuard(room)).accepted
-        val added = RoomRelays.missing(relayUrls, RoomRelays.atOpen(relayUrls, emptyList(), room = accepted))
+        val todays = todaysDefaultsFor(room)
+        val added = RoomRelays.missing(relayUrls, RoomRelays.atOpen(relayUrls, listOf(todays), room = accepted))
+        _room.update { if (it.roomId == roomId) it.copy(sharedRelays = room.sharedRelays) else it }
         if (added.isEmpty()) return emptyList()
         stopRoomSharing()
         transport.addRelays(added)
         relayUrls = relayUrls + added
+        if (todays.any { it in added }) persistLiveRoom(roomId) { it.alsoOn(todays) }
         _room.update { it.copy(sharing = it.sharing?.copy(relays = transport.describe().map(::canonicalRelayUrl).sorted(),
             error = "Internet connections changed. Review them before resuming sharing.")) }
         return added
