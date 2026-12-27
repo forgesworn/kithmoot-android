@@ -9,7 +9,8 @@ import dev.forgesworn.kithmoot.relay.RelayChoice
 import dev.forgesworn.kithmoot.ui.StartState
 import dev.forgesworn.kithmoot.ui.settings.DmRelaysPage
 import dev.forgesworn.kithmoot.ui.settings.ProfilePage
-import dev.forgesworn.kithmoot.ui.settings.RelayRepairOffer
+import dev.forgesworn.kithmoot.ui.settings.RoomRelaysPage
+import dev.forgesworn.kithmoot.ui.settings.RoomRelaysView
 import dev.forgesworn.kithmoot.ui.settings.RelaysPage
 import dev.forgesworn.kithmoot.ui.settings.SettingsSheet
 import dev.forgesworn.kithmoot.ui.settings.relayIssueCount
@@ -44,7 +45,8 @@ fun AccountMenu(expanded: Boolean, onDismiss: () -> Unit, state: StartState, cho
     /** The open room is Tor-only: it never uses an account, signed in or not. */
     torOnlyRoom: Boolean = false,
     notificationSettings: @Composable () -> Unit = {},
-    relayRepair: RelayRepairOffer? = null,
+    /** The open room's own relays; null outside one. */
+    roomRelays: RoomRelaysView? = null,
 ) {
     var page by remember { mutableStateOf<String?>(null) }
     var leaving by remember { mutableStateOf(false) }
@@ -53,7 +55,7 @@ fun AccountMenu(expanded: Boolean, onDismiss: () -> Unit, state: StartState, cho
     val account = state.account
     LaunchedEffect(account?.pubkey) { if (account != null && page == "signin") page = null }
     LaunchedEffect(expanded) { if (expanded) personaActions?.refreshSigners?.invoke() }
-    val issues = relayIssueCount(state.relayHealth.values)
+    val issues = roomRelays?.issues ?: relayIssueCount(state.relayHealth.values)
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         if (account == null) DropdownMenuItem(text = { Text("Sign in with Nostr") }, onClick = { onDismiss(); page = "signin" })
         else {
@@ -106,7 +108,8 @@ fun AccountMenu(expanded: Boolean, onDismiss: () -> Unit, state: StartState, cho
                 } else AccountSection(state, signIn, !state.busy, showHeading = false)
                 "profile" -> ProfilePage(state, actions)
                 "notifications" -> notificationSettings()
-                "relays" -> RelaysPage(state, rememberRelayEditor(choices, account?.pubkey), inRoom, actions, relayRepair)
+                "relays" -> if (roomRelays != null) RoomRelaysPage(roomRelays, actions)
+                    else RelaysPage(state, rememberRelayEditor(choices, account?.pubkey), actions)
                 "dmrelays" -> DmRelaysPage(state, actions)
             }
         }

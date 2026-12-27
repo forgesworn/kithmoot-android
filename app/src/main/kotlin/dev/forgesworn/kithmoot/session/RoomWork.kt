@@ -92,6 +92,10 @@ data class RoomAgentOffer(val host: String, val hostName: String, val id: String
 
 private val agentId = Regex("[a-z0-9][a-z0-9_-]{0,31}")
 
+/** Who heard the owner ask for more relays: anybody reading the room's own
+ *  relays, only somebody reading another this phone uses, or nobody. */
+enum class RoomRelaysAsked { EVERYONE, SOME, NOBODY }
+
 /** Discovery describes capabilities. The signed assignment and executor enforce authority. */
 class RoomWork(
     private val roomId:String,private val roomKey:ByteArray,private val identity:RoomIdentity,
@@ -619,15 +623,29 @@ class RoomWork(
         return runCatching{transport.publishConfirmed(event)}.getOrDefault(false)
     }
     /** The room's owner asks everybody to use [record]'s relays too. Held at
-     *  once, so an unconfirmed post is posted again by the next session. */
-    suspend fun postRoomRelays(record:RoomRelaysRecord):Boolean {
+     *  once, so an unconfirmed post is posted again by the next session.
+     *  [heard] says whether the event with this id is on a relay the others
+     *  read: any relay's OK sent it somewhere, not necessarily to them.
+     *  [adopt] moves this phone, and only once the room has been asked, so
+     *  the relay being added can't be the one that answers for the rest. */
+    suspend fun askRoomToUse(record:RoomRelaysRecord,adopt:suspend()->Unit={},heard:suspend(String)->Boolean={true}):RoomRelaysAsked {
+        val event=postRoomRelays(record)
+        val asked=if(event==null)RoomRelaysAsked.NOBODY else if(heard(event))RoomRelaysAsked.EVERYONE else RoomRelaysAsked.SOME
+        if(asked==RoomRelaysAsked.EVERYONE)roomRelaysSeenAt=now()
+        adopt()
+        return asked
+    }
+    /** The id of the event a relay confirmed, or null when none did. */
+    private suspend fun postRoomRelays(record:RoomRelaysRecord):String? {
         require(authority!=null&&verifyRoomRelays(roomId,record.version,record.relays,record.sig,authority)) { "Only the person who made this room can change its relays for everyone." }
-        if(closed)return false
+        if(closed)return null
         knownRoomRelays=record
         val event=encodeChatEvent(encodeRoomRelaysOp(record),identity.participant,identity.credential,trafficRoomId,trafficRoomKey,identity.deviceSecretKey,now(),channel="control",credentialRoomId=roomId,roomEnds=signingEnd())
-        val posted=runCatching{transport.publishConfirmed(event)}.getOrDefault(false)
-        if(posted)roomRelaysSeenAt=now()
-        return posted
+        val posted=try { transport.publishConfirmed(event) }
+            catch(timeout:kotlinx.coroutines.TimeoutCancellationException) { currentCoroutineContext().ensureActive();false }
+            catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch(_:Exception) { false }
+        return event.id.takeIf{posted}
     }
     /** Once, after the control log this session has read settles: if this
      *  device holds a record and the newest copy it saw of it in that log is

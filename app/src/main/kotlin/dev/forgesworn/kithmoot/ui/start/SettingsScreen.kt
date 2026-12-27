@@ -289,7 +289,7 @@ fun SettingsScreen(
             SettingsPage.CONNECTIONS -> ConnectionsPage(issues, signedIn, state.webAppAddress, onWebAppAddressChanged,
                 onRelays = { go(SettingsPage.RELAYS) }, onDmRelays = { go(SettingsPage.DM_RELAYS) },
                 vmlsPreview, onVmlsPreview, onRestoreWitness, onVmlsBoxes)
-            SettingsPage.RELAYS -> RelaysPage(state, editor, inRoom = false, accountSettings)
+            SettingsPage.RELAYS -> RelaysPage(state, editor, accountSettings)
             SettingsPage.DM_RELAYS -> DmRelaysPage(state, accountSettings)
             SettingsPage.CALL_RELAY -> callRelay?.let { dev.forgesworn.kithmoot.ui.settings.CallRelayPage(it, state.account?.pubkey, state.hideIpOnCalls) }
             SettingsPage.UPDATES -> updates?.let { UpdateSettings(it) }

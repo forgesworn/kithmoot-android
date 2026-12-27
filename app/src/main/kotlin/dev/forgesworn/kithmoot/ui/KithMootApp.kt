@@ -945,8 +945,8 @@ fun KithMootApp(
                         circleBoxes = account::onCircleBoxesChanged, signOut = account::signOutFromAccountMenu,
                         leaveRoom = model::leave, addRoomRelay = model::addRoomRelayForEveryone,
                     ),
-                    relayRepair = if (stage != Stage.ROOM) null else dev.forgesworn.kithmoot.ui.settings.relayRepairOffer(
-                        roomState.relayRole, roomState.sharedRelays, roomState.relayConnections),
+                    roomRelays = if (stage != Stage.ROOM) null else dev.forgesworn.kithmoot.ui.settings.RoomRelaysView(roomState.relayConnections, roomState.sharedRelays,
+                        dev.forgesworn.kithmoot.ui.settings.relayRepairOffer(roomState.relayRole, roomState.sharedRelays, roomState.relayConnections)),
                     torOnlyRoom = stage == Stage.ROOM && roomState.anonymous,
                     notificationSettings = {
                         val silencedText = roomState.mute?.let { dev.forgesworn.kithmoot.ui.room.mutedText(it) }.orEmpty()
