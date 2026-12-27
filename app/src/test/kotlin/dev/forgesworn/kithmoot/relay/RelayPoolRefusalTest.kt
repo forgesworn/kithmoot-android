@@ -294,6 +294,32 @@ class RelayPoolRefusalTest {
         pool.stop()
     }
 
+    /** Somebody told only that it "could not be saved" would try the same relays again. */
+    @Test fun `one relay refusing and the rest never connecting is still a refusal`() = runTest {
+        val sockets = FakeSocketFactory()
+        val pool = RelayPool(listOf(one, two), sockets, backgroundScope, now = { currentTime }, random = Random(1), gate = RelayGate())
+        pool.start(); runCurrent()
+        val invitation = event("0c".repeat(32), 1463)
+        val saved = async { pool.publishAsRelaysConnect(invitation, 15_000) }
+        runCurrent()
+        val closed = sockets.forUrl(one).single(); closed.open(); runCurrent()
+        closed.deliverRaw("""["OK","${invitation.id}",false,""]"""); advanceTimeBy(14_000); runCurrent()
+        assertFalse(saved.isCompleted)
+        advanceTimeBy(1_100); runCurrent()
+        assertFalse(saved.await())
+        pool.stop()
+    }
+
+    @Test fun `no relay answering at all is not called a refusal`() = runTest {
+        val sockets = FakeSocketFactory()
+        val pool = RelayPool(listOf(one, two), sockets, backgroundScope, now = { currentTime }, random = Random(1), gate = RelayGate())
+        pool.start(); runCurrent()
+        val saved = async { runCatching { pool.publishAsRelaysConnect(event("0d".repeat(32), 1463), 15_000) } }
+        advanceTimeBy(15_100); runCurrent()
+        assertTrue(saved.await().exceptionOrNull() is PublicationUnconfirmedException)
+        pool.stop()
+    }
+
     @Test fun `only a reason that means nothing was kept, from every relay asked, counts as refused outright`() = runTest {
         suspend fun answered(vararg answers: String): Boolean {
             val sockets = FakeSocketFactory()
