@@ -16022,8 +16022,8 @@ class RoomViewModel @JvmOverloads constructor(
     /**
      * The room's maker asks everybody in it to use [relay] too, beside the
      * relays it has asked for before. Signed with the room's own key, so apps
-     * from before this version take it as well. This phone uses it first, so
-     * the request reaches the new relay along with the others.
+     * from before this version take it as well. The room is asked before this
+     * phone moves, so the new relay can't be the one that answers for it.
      */
     fun addRoomRelayForEveryone(relay: String, done: (message: String, failed: Boolean) -> Unit) {
         val opened = savedRoom ?: return
