@@ -3,6 +3,8 @@ package dev.forgesworn.kithmoot.relay
 import dev.forgesworn.kithmoot.protocol.MAX_INVITATION_RELAYS
 import dev.forgesworn.kithmoot.protocol.canonicalRelayUrl
 import dev.forgesworn.kithmoot.protocol.canonicalRoomRelayUrl
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The relays a saved room opens with. A room's history lives on the relays
@@ -138,6 +140,15 @@ object RoomRelays {
         val have = current.map(::canonicalOrSelf).toSet()
         return next.filter { canonicalOrSelf(it) !in have }
     }
+
+    /** Waits until one of the relays in [room] has [accepted] something, or
+     *  [timeoutMs] is up. True at once for a room that names none: there is
+     *  nothing better to wait for. */
+    suspend fun acceptedByRoom(room: List<String>, timeoutMs: Long = 10_000, accepted: () -> Set<String>): Boolean =
+        room.isEmpty() || withTimeoutOrNull(timeoutMs) {
+            while (ofRoom(accepted().toList(), room).isEmpty()) delay(100)
+            true
+        } == true
 
     /** The relays in [pool] that are one of [room], by canonical form. */
     fun ofRoom(pool: List<String>, room: List<String>): Set<String> {

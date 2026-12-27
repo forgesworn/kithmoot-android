@@ -8003,8 +8003,8 @@ class RoomViewModel @JvmOverloads constructor(
                                      destruct: Boolean = false) {
         try {
             withGroupRelays(relays, anonymous) {
-                if (!it.publishConfirmed(encodePersistentInvitation(host, secret, epochSeconds(), ends = ends, relays = roomRelays?.takeIf { it.isNotEmpty() && !anonymous }, destruct = destruct),
-                        if (anonymous) TorCarrierTimings.FIRST_ANSWER_MS else 15_000)) {
+                val event = encodePersistentInvitation(host, secret, epochSeconds(), ends = ends, relays = roomRelays?.takeIf { it.isNotEmpty() && !anonymous }, destruct = destruct)
+                if (!(if (anonymous) it.publishConfirmed(event, TorCarrierTimings.FIRST_ANSWER_MS) else it.publishAsRelaysConnect(event, 15_000))) {
                     throw GroupInvitationException("The relays refused this group invitation. Try again or choose another relay.")
                 }
             }
@@ -16022,8 +16022,8 @@ class RoomViewModel @JvmOverloads constructor(
     /**
      * The room's maker asks everybody in it to use [relay] too, beside the
      * relays it has asked for before. Signed with the room's own key, so apps
-     * from before this version take it as well. This phone uses it first, so
-     * the request reaches the new relay along with the others.
+     * from before this version take it as well. The room is asked before this
+     * phone moves, so the new relay can't be the one that answers for it.
      */
     fun addRoomRelayForEveryone(relay: String, done: (message: String, failed: Boolean) -> Unit) {
         val opened = savedRoom ?: return
@@ -16034,15 +16034,19 @@ class RoomViewModel @JvmOverloads constructor(
                 val host = roomOwnerHost(room)?.takeIf { roomRelayRole(room) == dev.forgesworn.kithmoot.ui.settings.RoomRelayRole.MAKER }
                     ?: throw IllegalStateException("Only the person who made this room can change its relays for everyone.")
                 val held = room.roomRelayRecord
+                // Where everybody's app already listens, whatever version it is.
+                val shared = room.sharedRelays
                 val relays = canonicalRoomRelays(held?.relays.orEmpty() + relay)
                 val version = maxOf(epochSeconds(), (held?.version ?: 0L) + 1)
                 val record = RoomRelaysRecord(relays, version, signRoomRelays(room.id, version, relays, host.inviterSecretKey))
                 persistLiveRoom(room.id) { it.withRoomRelaysRecord(record) }
                 check(savedRoom?.roomRelayRecord == record) { "This couldn't be saved on this phone, so nothing was sent. Try again." }
-                // Asked before this phone adds the relay: one OK is enough, and
-                // the new relay's own would come from where nobody reads yet.
-                val posted = withContext(Dispatchers.IO) { work.postRoomRelays(record) }
-                withContext(Dispatchers.IO) { adoptSharedRelays(room.id) }
+                val asked = withContext(Dispatchers.IO) {
+                    work.askRoomToUse(record, adopt = { adoptSharedRelays(room.id) }) { id ->
+                        val sent = pool
+                        sent == null || RoomRelays.acceptedByRoom(shared) { sent.acknowledgedBy(id) }
+                    }
+                }
                 _room.update { if (it.roomId != room.id) it else it.copy(relaysTotal = relayUrls.size, roomRelayUrls = relayUrls,
                     lane = roomLane(relayUrls, anonymousRoom, ::circleRelaySet)) }
                 // A group link admits newcomers from its invitation event
@@ -16053,8 +16057,7 @@ class RoomViewModel @JvmOverloads constructor(
                             relays = room.roomRelays.takeIf { room.roomRelaysSigned }, destruct = room.destruct))
                     } }
                 }
-                if (posted) "Everyone in this room will add this relay the next time their app hears from it." to false
-                else "No relay confirmed this yet. KithMoot will ask everyone again the next time you open this room." to true
+                dev.forgesworn.kithmoot.ui.settings.roomRelaysAskedNotice(asked, shared)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { (error.message ?: "This relay couldn't be added. Try again.") to true }
             done(message, failed)

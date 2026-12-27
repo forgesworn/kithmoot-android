@@ -11,14 +11,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.forgesworn.kithmoot.account.npubOf
 import dev.forgesworn.kithmoot.relay.RelayChoice
+import dev.forgesworn.kithmoot.ui.settings.RelayRepairOffer
 import dev.forgesworn.kithmoot.ui.settings.RelaysPage
+import dev.forgesworn.kithmoot.ui.settings.RoomRelaysPage
+import dev.forgesworn.kithmoot.ui.settings.RoomRelaysView
 import dev.forgesworn.kithmoot.ui.settings.rememberRelayEditor
 import dev.forgesworn.kithmoot.ui.start.AccountSettingsActions
 import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
@@ -40,7 +42,7 @@ class RelayAuthenticationUiTest {
         val choices = mutableListOf<Boolean>()
         compose.setContent { KithMootTheme { Surface(Modifier.fillMaxSize()) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                RelaysPage(state, rememberRelayEditor(state.relayChoices, state.account?.pubkey), false,
+                RelaysPage(state, rememberRelayEditor(state.relayChoices, state.account?.pubkey),
                     AccountSettingsActions(roomRelayAuthentication = { requested, epoch, enabled ->
                         assertEquals(url, requested); assertEquals(7L, epoch)
                         choices += enabled
@@ -67,7 +69,7 @@ class RelayAuthenticationUiTest {
         var state by mutableStateOf(fixture())
         compose.setContent { KithMootTheme { Surface(Modifier.fillMaxSize()) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                RelaysPage(state, rememberRelayEditor(state.relayChoices, state.account?.pubkey), false, AccountSettingsActions())
+                RelaysPage(state, rememberRelayEditor(state.relayChoices, state.account?.pubkey), AccountSettingsActions())
             }
         } } }
         compose.onNodeWithText("Use signed-in account").performClick()
@@ -75,31 +77,38 @@ class RelayAuthenticationUiTest {
         compose.onNodeWithText("Identify to this relay?").assertDoesNotExist()
     }
 
-    @Test fun permission_cannot_change_inside_a_room() {
-        val state = fixture()
+    private val room = RoomRelaysView(mapOf("wss://silent.example" to "Connection failed; retrying", "wss://mine.example" to "Connected"), listOf("wss://silent.example/"),
+        RelayRepairOffer("silent.example isn't answering this phone.", "wss://nostr.data.haus/"))
+
+    @Test fun a_room_shows_its_own_relays_and_changes_nothing_on_this_phone() {
         compose.setContent { KithMootTheme { Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                RelaysPage(state, rememberRelayEditor(state.relayChoices, state.account?.pubkey), true, AccountSettingsActions())
-            }
+            Column(Modifier.verticalScroll(rememberScrollState())) { RoomRelaysPage(room, AccountSettingsActions()) }
         } } }
-        compose.onNodeWithText("Use signed-in account").assertIsNotEnabled()
+        compose.onNodeWithText("silent.example").assertIsDisplayed()
+        compose.onNodeWithText("Connection failed; retrying").assertIsDisplayed()
+        compose.onNodeWithText("Everyone in this room uses it").assertIsDisplayed()
+        compose.onNodeWithText("mine.example").assertIsDisplayed()
+        compose.onNodeWithText("Used by this phone").assertIsDisplayed()
+        for (control in listOf("Use signed-in account", "Remove", "Save relay choices")) compose.onNodeWithText(control).assertDoesNotExist()
     }
 
     @Test fun the_rooms_maker_confirms_before_adding_a_relay_for_everyone() {
-        val state = fixture()
         val asked = mutableListOf<String>()
+        var answer: ((String, Boolean) -> Unit)? = null
         compose.setContent { KithMootTheme { Surface(Modifier.fillMaxSize()) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                RelaysPage(state, rememberRelayEditor(state.relayChoices, state.account?.pubkey), true,
-                    AccountSettingsActions(addRoomRelay = { relay, done -> asked += relay; done("Asked.", false) }),
-                    dev.forgesworn.kithmoot.ui.settings.RelayRepairOffer("silent.example isn't answering this phone.", "wss://nostr.data.haus/"))
+                RoomRelaysPage(room, AccountSettingsActions(addRoomRelay = { relay, done -> asked += relay; answer = done }))
             }
         } } }
         compose.onNodeWithText("Add nostr.data.haus for everyone").performClick()
         compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
         compose.onNodeWithText("Add for everyone").performClick()
         compose.runOnIdle { assertEquals(listOf("wss://nostr.data.haus/"), asked) }
-        compose.onNodeWithText("Asked.").assertExists()
+        // On screen without scrolling, and not offered twice while it is being done.
+        compose.onNodeWithText("Telling everyone in the room…").assertIsDisplayed()
+        compose.onNodeWithText("Add nostr.data.haus for everyone").assertDoesNotExist()
+        compose.runOnIdle { answer!!("Asked.", false) }
+        compose.onNodeWithText("Asked.").assertIsDisplayed()
     }
 
     private fun capture(name: String) {

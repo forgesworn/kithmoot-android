@@ -100,31 +100,70 @@ fun rememberRelayEditor(choices: List<RelayChoice>, account: String?): RelayEdit
     rememberSaveable(account, saver = RelayEditorState.Saver) { RelayEditorState(choices) }
 
 /**
- * Relays: which servers pass on your rooms' messages. A page body with no
- * heading of its own, so Settings' page and the room menu's sheet both host it.
- * In a room it is read-only, which still shows how each relay is doing.
+ * Relays, from inside a room: the ones this room uses and how each is doing,
+ * and the fix when one isn't answering. Nothing here changes this phone's own
+ * list, which Settings holds.
  */
 @Composable
-internal fun RelaysPage(state: StartState, editor: RelayEditorState, inRoom: Boolean, actions: AccountSettingsActions,
-    /** The open room's own relays: what is wrong and the fix, offered in place. */
-    repair: RelayRepairOffer? = null) {
+internal fun RoomRelaysPage(room: RoomRelaysView, actions: AccountSettingsActions) {
     var confirmAdd by rememberSaveable { mutableStateOf<String?>(null) }
+    var answer by rememberSaveable { mutableStateOf<String?>(null) }
+    var failed by rememberSaveable { mutableStateOf(false) }
+    var asking by remember { mutableStateOf(false) }
+
+    SettingsNote("These relays pass on this room's messages, encrypted. To change the ones this phone uses, leave the room and open Settings, then Relays.")
+    // Said where the button was: the list below is long enough to hide it.
+    (if (asking) "Telling everyone in the room…" else answer)?.let { message ->
+        Text(message, style = MaterialTheme.typography.bodyMedium,
+            color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite })
+    }
+    if (!asking) room.repair?.let { offer ->
+        SettingsNote(offer.text, live = true)
+        offer.relay?.let { relay ->
+            Button({ confirmAdd = relay }, Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp).heightIn(min = 48.dp)) { Text(offer.label.orEmpty()) }
+        }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        for ((index, relay) in room.rows.withIndex()) {
+            if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val muted = MaterialTheme.colorScheme.onSurfaceVariant
+                Text(relayHost(relay.url), style = MaterialTheme.typography.bodyLarge)
+                Text(relay.connection, style = MaterialTheme.typography.bodyMedium, color = muted, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Text(if (relay.everyone) "Everyone in this room uses it" else "Used by this phone", style = MaterialTheme.typography.bodyMedium, color = muted)
+            }
+        }
+    }
+
+    confirmAdd?.let { relay ->
+        AlertDialog(onDismissRequest = { confirmAdd = null }, title = { Text("Add this relay for everyone?") },
+            text = { Text("Everyone in this room will also connect to ${relayHost(relay)}. Whoever runs it will carry this room's messages and call setup, encrypted, and can see when people are active. Nobody loses a relay they already use.") },
+            confirmButton = { TextButton({
+                confirmAdd = null
+                asking = true; failed = false; answer = null
+                actions.addRoomRelay(relay) { message, wrong -> asking = false; answer = message; failed = wrong }
+            }) { Text("Add for everyone") } },
+            dismissButton = { TextButton({ confirmAdd = null }) { Text("Cancel") } })
+    }
+}
+
+/**
+ * Relays: which servers pass on your rooms' messages. A page body with no
+ * heading of its own, for Settings. Inside a room, see [RoomRelaysPage].
+ */
+@Composable
+internal fun RelaysPage(state: StartState, editor: RelayEditorState, actions: AccountSettingsActions) {
     var adding by rememberSaveable { mutableStateOf("") }
     var identify by remember(state.account?.pubkey, state.relayAuthenticationEpoch) { mutableStateOf<String?>(null) }
-    val editable = !inRoom && !state.busy && !state.profileBusy
+    val editable = !state.busy && !state.profileBusy
     val draft = editor.draft
     val candidate = adding.trim()
     val candidateValid = candidate.isNotEmpty() && runCatching { RelaySelection.validate(listOf(RelayChoice(candidate))) }.isSuccess
     val atLimit = draft.size >= MAX_RELAYS
 
     SettingsNote("Relays pass on your rooms' messages, encrypted. Read means KithMoot fetches from a relay; Write means it sends to it. Untick both to stop using a relay on this phone.")
-    if (inRoom) SettingsNote("Leave the room to change relays. You can still check how they are doing here.")
-    if (inRoom) repair?.let { offer ->
-        SettingsNote(offer.text, live = true)
-        offer.relay?.let { relay ->
-            Button({ confirmAdd = relay }, Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp).heightIn(min = 48.dp)) { Text(offer.label.orEmpty()) }
-        }
-    } else RoomRelays.withTodaysDefaults(draft)?.let { swap ->
+    RoomRelays.withTodaysDefaults(draft)?.let { swap ->
         SettingsNote("KithMoot now starts new rooms on ${joinedHosts(swap.to)} instead of ${joinedHosts(swap.from)}, which some internet connections can't reach.")
         TextButton({
             editor.edit(swap.choices)
@@ -247,16 +286,6 @@ internal fun RelaysPage(state: StartState, editor: RelayEditorState, inRoom: Boo
             },
             confirmButton = { TextButton(actions.publishRelays) { Text(if (published == null) "Publish relay list" else "Replace relay list") } },
             dismissButton = { TextButton(actions.dismissRelayCheck) { Text("Cancel") } })
-    }
-
-    confirmAdd?.let { relay ->
-        AlertDialog(onDismissRequest = { confirmAdd = null }, title = { Text("Add this relay for everyone?") },
-            text = { Text("Everyone in this room will also connect to ${relayHost(relay)}. Whoever runs it will carry this room's messages and call setup, encrypted, and can see when people are active. Nobody loses a relay they already use.") },
-            confirmButton = { TextButton({
-                confirmAdd = null
-                actions.addRoomRelay(relay) { message, failed -> editor.message = message; editor.failed = failed }
-            }) { Text("Add for everyone") } },
-            dismissButton = { TextButton({ confirmAdd = null }) { Text("Cancel") } })
     }
 
     identify?.let { url ->

@@ -262,6 +262,64 @@ class RelayPoolRefusalTest {
         pool.stop()
     }
 
+    /** The quickest relay to connect can be one closed to strangers. */
+    @Test fun `a refusal from the first relay to connect does not speak for the ones still connecting`() = runTest {
+        val sockets = FakeSocketFactory()
+        val pool = RelayPool(listOf(one, two), sockets, backgroundScope, now = { currentTime }, random = Random(1), gate = RelayGate())
+        pool.start(); runCurrent()
+        val invitation = event("0a".repeat(32), 1463)
+        val saved = async { pool.publishAsRelaysConnect(invitation, 15_000) }
+        runCurrent()
+        val closed = sockets.forUrl(one).single(); closed.open(); runCurrent()
+        closed.deliverRaw("""["OK","${invitation.id}",false,"auth-required: this relay is for members"]"""); advanceTimeBy(500); runCurrent()
+        assertFalse(saved.isCompleted)
+        val willing = sockets.forUrl(two).single(); willing.open(); runCurrent()
+        assertEquals(1, willing.publishedFrames().size)
+        willing.deliverRaw("""["OK","${invitation.id}",true,""]"""); advanceTimeBy(100); runCurrent()
+        assertTrue(saved.await())
+        pool.stop()
+    }
+
+    @Test fun `every relay refusing is a refusal, without waiting out the time`() = runTest {
+        val sockets = FakeSocketFactory()
+        val pool = RelayPool(listOf(one, two), sockets, backgroundScope, now = { currentTime }, random = Random(1), gate = RelayGate())
+        pool.start(); runCurrent(); sockets.openAll(); runCurrent()
+        val invitation = event("0b".repeat(32), 1463)
+        val started = currentTime
+        val saved = async { pool.publishAsRelaysConnect(invitation, 15_000) }
+        runCurrent()
+        for (url in listOf(one, two)) sockets.forUrl(url).single().deliverRaw("""["OK","${invitation.id}",false,"blocked: not here"]""")
+        assertFalse(saved.await())
+        assertTrue(currentTime - started < 1_000)
+        pool.stop()
+    }
+
+    /** Somebody told only that it "could not be saved" would try the same relays again. */
+    @Test fun `one relay refusing and the rest never connecting is still a refusal`() = runTest {
+        val sockets = FakeSocketFactory()
+        val pool = RelayPool(listOf(one, two), sockets, backgroundScope, now = { currentTime }, random = Random(1), gate = RelayGate())
+        pool.start(); runCurrent()
+        val invitation = event("0c".repeat(32), 1463)
+        val saved = async { pool.publishAsRelaysConnect(invitation, 15_000) }
+        runCurrent()
+        val closed = sockets.forUrl(one).single(); closed.open(); runCurrent()
+        closed.deliverRaw("""["OK","${invitation.id}",false,""]"""); advanceTimeBy(14_000); runCurrent()
+        assertFalse(saved.isCompleted)
+        advanceTimeBy(1_100); runCurrent()
+        assertFalse(saved.await())
+        pool.stop()
+    }
+
+    @Test fun `no relay answering at all is not called a refusal`() = runTest {
+        val sockets = FakeSocketFactory()
+        val pool = RelayPool(listOf(one, two), sockets, backgroundScope, now = { currentTime }, random = Random(1), gate = RelayGate())
+        pool.start(); runCurrent()
+        val saved = async { runCatching { pool.publishAsRelaysConnect(event("0d".repeat(32), 1463), 15_000) } }
+        advanceTimeBy(15_100); runCurrent()
+        assertTrue(saved.await().exceptionOrNull() is PublicationUnconfirmedException)
+        pool.stop()
+    }
+
     @Test fun `only a reason that means nothing was kept, from every relay asked, counts as refused outright`() = runTest {
         suspend fun answered(vararg answers: String): Boolean {
             val sockets = FakeSocketFactory()

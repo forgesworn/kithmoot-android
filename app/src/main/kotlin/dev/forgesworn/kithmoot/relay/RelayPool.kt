@@ -590,6 +590,34 @@ class RelayPool(
     override suspend fun publishConfirmed(event: NostrEvent, timeoutMs: Long): Boolean =
         publishConfirmedAtGeneration(event, publicationGeneration(), { true }, timeoutMs)
 
+    /**
+     * [publishConfirmed] for a pool that has only just started. That one asks
+     * the relays connected by then, and the quickest may be closed to
+     * strangers: its refusal says nothing about the ones still connecting.
+     * This offers the event to each write relay as it connects. True at the
+     * first OK. False once every one of them has refused, or when the time runs
+     * out with at least one refusal, since asking the same relays again would
+     * not help. With no answer at all it throws [PublicationUnconfirmedException].
+     */
+    suspend fun publishAsRelaysConnect(event: NostrEvent, timeoutMs: Long): Boolean {
+        require(isStoredKind(event.kind)) { "Only a stored event is worth waiting for" }
+        publish(event)
+        fun answers() = synchronized(lock) {
+            val said = acknowledged[event.id]?.relays.orEmpty()
+            Triple(said.values.any { it.acked }, writeRelays.count { said[it]?.refused == true }, writeRelays.size)
+        }
+        withTimeoutOrNull(timeoutMs) {
+            while (true) {
+                val (taken, refused, asked) = answers()
+                if (taken || refused == asked) break
+                delay(50)
+            }
+        }
+        val (taken, refused) = answers()
+        if (!taken && refused == 0) throw PublicationUnconfirmedException()
+        return taken
+    }
+
     override suspend fun publishConfirmedGuarded(event: NostrEvent, generation: Long,
         stillAllowed: () -> Boolean, timeoutMs: Long): Boolean =
         publishConfirmedAtGeneration(event, generation, stillAllowed, timeoutMs)

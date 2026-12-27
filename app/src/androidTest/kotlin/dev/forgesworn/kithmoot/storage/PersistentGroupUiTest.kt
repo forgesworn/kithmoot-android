@@ -61,6 +61,17 @@ class PersistentGroupUiTest {
         }
     }
 
+    /** Saves [choices] as the account's whole relay list, and returns the list it replaced. */
+    private fun useRelays(choices: List<RelayChoice>): List<RelayChoice> {
+        lateinit var before: List<RelayChoice>
+        activity.scenario.onActivity {
+            val model = ViewModelProvider(it)[RoomViewModel::class.java]
+            before = model.accountRelayChoices()
+            assertNull(model.saveAccountRelays(choices))
+        }
+        return before
+    }
+
     private fun webLink(server: StoredGroupRelay): String {
         val invitation = decodeInvitationUrl(fixture.getValue("url").jsonPrimitive.content)!!.invitation
         return encodeInvitationUrl("https://kithmoot.forgesworn.dev/j/", invitation, listOf(server.url))
@@ -248,7 +259,9 @@ class PersistentGroupUiTest {
     @Test fun c_refused_publication_and_retired_web_link_stay_outside_room() {
         val server = StoredGroupRelay().also { relay = it; it.rejectPublications = true }
         reset()
-        chooseRelay(server.url)
+        // The only relay: a new group is offered to every chosen relay as it
+        // connects, so a public one that took it would make the room after all.
+        val before = useRelays(listOf(RelayChoice(server.url)))
         ui.click("Start a room")
         ui.await("publication rejection") { ui.hasText("The relays refused this group invitation. Try again or choose another relay.") }
         assertTrue(app.savedRooms.list().isEmpty())
@@ -259,6 +272,8 @@ class PersistentGroupUiTest {
         activity.scenario.onActivity { ViewModelProvider(it)[RoomViewModel::class.java].joinFromUrl(webLink(server)) }
         ui.await("retired invitation") { ui.hasText("This invite link is no longer valid. Ask somebody in the room for its current invite link.") }
         assertTrue(app.savedRooms.list().isEmpty())
+        // The saved list outlives this test, and later ones add to it.
+        useRelays(before)
     }
 }
 

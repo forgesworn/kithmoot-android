@@ -1,5 +1,10 @@
 package dev.forgesworn.kithmoot.relay
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import kotlin.test.*
 
@@ -171,5 +176,18 @@ class RoomRelaysTest {
             RoomRelays.refusalNotice(2, torOnly = true))
         assertEquals("1 room relay isn't in your circle, so you may miss people who use only that one.",
             RoomRelays.refusalNotice(1, torOnly = false))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun `only one of the room's own relays accepting counts, however late`() = runTest {
+        val accepted = mutableSetOf("wss://nostr.data.haus")
+        val room = wss("offchain.pub", "nos.lol")
+        backgroundScope.launch { delay(4_000); accepted += "wss://nos.lol" }
+        assertTrue(RoomRelays.acceptedByRoom(room) { accepted })
+        assertEquals(4_000, currentTime)
+        assertFalse(RoomRelays.acceptedByRoom(room) { setOf("wss://nostr.data.haus") })
+        assertEquals(14_000, currentTime)
+        assertTrue(RoomRelays.acceptedByRoom(emptyList()) { emptySet() }, "A room that names none has nothing better to wait for")
+        assertEquals(14_000, currentTime)
     }
 }

@@ -37,17 +37,39 @@ class RoomWorkRelaysTest {
         val member = work { got += it }
         member.open(); runCurrent()
         val asked = record(150, "wss://nostr.data.haus")
-        assertTrue(work().postRoomRelays(asked)); runCurrent()
+        assertEquals(RoomRelaysAsked.EVERYONE, work().askRoomToUse(asked)); runCurrent()
         assertEquals(listOf(asked), got)
     }
 
     @Test fun nobodyElseCanPostOne() = runTest {
-        assertFailsWith<IllegalArgumentException> { work().postRoomRelays(record(150, "wss://nostr.data.haus", key = Entropy.bytes(32))) }
+        var moved = false
+        assertFailsWith<IllegalArgumentException> { work().askRoomToUse(record(150, "wss://nostr.data.haus", key = Entropy.bytes(32)), adopt = { moved = true }) }
+        assertFalse(moved)
         assertTrue(events.replayCache.isEmpty())
     }
 
     @Test fun anUnconfirmedPostSaysSo() = runTest {
         confirms = false
-        assertFalse(work().postRoomRelays(record(150, "wss://nostr.data.haus")))
+        var moved = false
+        assertEquals(RoomRelaysAsked.NOBODY, work().askRoomToUse(record(150, "wss://nostr.data.haus"), adopt = { moved = true }) { error("Nothing was sent to look for") })
+        assertTrue(moved, "This phone still uses the relay it was told to")
+    }
+
+    /** Moving first would let the relay being added answer for the whole
+     *  room, when nobody else is reading it yet. */
+    @Test fun theRoomIsAskedBeforeThisPhoneUsesTheRelay() = runTest {
+        val order = mutableListOf<String>()
+        val asked = work().askRoomToUse(record(150, "wss://nostr.data.haus"), adopt = { order += "adopted" }) { id ->
+            assertEquals(listOf(id), events.replayCache.map { it.id })
+            order += "heard"; true
+        }
+        assertEquals(RoomRelaysAsked.EVERYONE, asked)
+        assertEquals(listOf("heard", "adopted"), order)
+    }
+
+    @Test fun aRelayOnlyThisPhoneUsesIsNotEverybody() = runTest {
+        var moved = false
+        assertEquals(RoomRelaysAsked.SOME, work().askRoomToUse(record(150, "wss://nostr.data.haus"), adopt = { moved = true }) { false })
+        assertTrue(moved)
     }
 }
