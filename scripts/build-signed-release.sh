@@ -71,25 +71,33 @@ rm -f "$output" "$output.idsig"
   --out "$output" \
   "$unsigned"
 
+# These checks match in the shell itself. With pipefail, `printf | grep -q` can
+# report "not found" for text that is there: grep leaves at the first match and
+# printf then fails on the closed pipe. That refuses a good APK and, worse, lets
+# a debuggable one through.
+has_line_starting() { [[ $'\n'"$1" == *$'\n'"$2"* ]]; }
+
 verification="$("$build_tools/apksigner" verify --verbose --print-certs "$output")"
 actual_cert="$(printf '%s\n' "$verification" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1 | tr '[:upper:]' '[:lower:]')"
 [[ "$actual_cert" == "$expected_cert" ]] || { echo "APK signing certificate does not match KITHMOOT_CERT_SHA256" >&2; exit 1; }
-printf '%s\n' "$verification" | grep -Fq 'Verified using v1 scheme (JAR signing): false' || { echo "APK unexpectedly uses v1 signing" >&2; exit 1; }
-printf '%s\n' "$verification" | grep -Fq 'Verified using v2 scheme (APK Signature Scheme v2): false' || { echo "APK unexpectedly uses v2 signing" >&2; exit 1; }
-printf '%s\n' "$verification" | grep -Fq 'Verified using v3 scheme (APK Signature Scheme v3): true' || { echo "APK does not use v3 signing" >&2; exit 1; }
-if printf '%s\n' "$verification" | grep -qi 'certificate DN:.*CN=Android Debug'; then
+[[ "$verification" == *'Verified using v1 scheme (JAR signing): false'* ]] || { echo "APK unexpectedly uses v1 signing" >&2; exit 1; }
+[[ "$verification" == *'Verified using v2 scheme (APK Signature Scheme v2): false'* ]] || { echo "APK unexpectedly uses v2 signing" >&2; exit 1; }
+[[ "$verification" == *'Verified using v3 scheme (APK Signature Scheme v3): true'* ]] || { echo "APK does not use v3 signing" >&2; exit 1; }
+shopt -s nocasematch
+if [[ "$verification" == *'certificate DN:'*'CN=Android Debug'* ]]; then
   echo "Refusing an APK signed with an Android debug certificate" >&2
   exit 1
 fi
+shopt -u nocasematch
 
 badging="$("$build_tools/aapt" dump badging "$output")"
-printf '%s\n' "$badging" | grep -q "^package: name='dev.forgesworn.kithmoot'" || { echo "Unexpected application ID" >&2; exit 1; }
+has_line_starting "$badging" "package: name='dev.forgesworn.kithmoot'" || { echo "Unexpected application ID" >&2; exit 1; }
 signed_version_name="$(printf '%s\n' "$badging" | sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p")"
 signed_version_code="$(printf '%s\n' "$badging" | sed -n "s/^package:.*versionCode='\([0-9][0-9]*\)'.*/\1/p")"
 [[ "$signed_version_name" == "$version_name" && "$signed_version_code" == "$version_code" ]] || { echo "Signed APK version changed from its unsigned input" >&2; exit 1; }
-printf '%s\n' "$badging" | grep -q "^sdkVersion:'33'" || { echo "Production minSdk must be 33" >&2; exit 1; }
-printf '%s\n' "$badging" | grep -q "^targetSdkVersion:'35'" || { echo "Production targetSdk must be 35" >&2; exit 1; }
-if printf '%s\n' "$badging" | grep -q '^application-debuggable'; then
+has_line_starting "$badging" "sdkVersion:'33'" || { echo "Production minSdk must be 33" >&2; exit 1; }
+has_line_starting "$badging" "targetSdkVersion:'35'" || { echo "Production targetSdk must be 35" >&2; exit 1; }
+if has_line_starting "$badging" 'application-debuggable'; then
   echo "Refusing a debuggable APK" >&2
   exit 1
 fi
