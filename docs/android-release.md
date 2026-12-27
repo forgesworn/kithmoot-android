@@ -1,3 +1,13 @@
+## 0.6.280 (303) — Clearer answers when you add a relay for everyone
+
+After you add a relay for everyone in a room, KithMoot's answer now takes the place of the button. Before, it appeared below the list, off the screen, so it could look as if nothing had happened. It says everyone will hear only once a relay the room already used has confirmed. If any of those relays didn't confirm, KithMoot names them.
+
+Inside a room, Relays now lists the relays the room uses and how each one is doing. It used to list this phone's own relays, all as not connected.
+
+Making a room could fail when a relay that's closed to strangers connected before the others. KithMoot now offers the room to each relay as it connects.
+
+The relay offer has now been tried on a phone, in a test build made before the last fix to making a room. Swapping a relay in the Nostr inbox list, and adding a relay to a room opened from a temporary link, have not been tried on a phone. Rooms kept by a phone still use only the relays they were made on.
+
 ## 0.6.279 (302) — Older rooms keep working when a relay stops answering
 
 Some relays that KithMoot used to set rooms up on have stopped answering certain home connections. Rooms made on them now use today's relays as well, so people on this version can still reach each other. You don't need to do anything.

@@ -1,3 +1,10 @@
+## 0.6.280 (27 December 2026)
+
+- After you add a relay for everyone in a room, KithMoot's answer now takes the place of the button. Before, it appeared below the list, off the screen, so it could look as if nothing had happened.
+- It says everyone will hear only once a relay the room already used has confirmed. If any of those relays didn't confirm, KithMoot names them.
+- Inside a room, Relays now lists the relays the room uses and how each one is doing. It used to list this phone's own relays, all as not connected.
+- Making a room could fail when a relay that's closed to strangers connected before the others. KithMoot now offers the room to each relay as it connects.
+
 ## 0.6.279 (26 December 2026)
 
 - Some relays that KithMoot used to set rooms up on have stopped answering certain home connections. Rooms made on them now use today's relays as well, so people on this version can still reach each other. You don't need to do anything.
