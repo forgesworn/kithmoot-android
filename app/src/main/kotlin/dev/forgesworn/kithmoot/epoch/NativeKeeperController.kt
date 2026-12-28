@@ -139,7 +139,7 @@ internal class NativeKeeperController private constructor(private val source: Na
                         }
                         catch (error: Exception) { work.done.completeExceptionally(error); throw error }
                     }
-                    Work.Retry -> try { recover(); publishWelcome() }
+                    Work.Retry -> try { recover(); publishWelcome(); sendOwedNotices() }
                         catch (_: NativeReceiverBusyException) { holdReceiverVerification() }
                     Work.RouteFailed -> error("Keeper route subscription failed")
                 }
@@ -254,8 +254,8 @@ internal class NativeKeeperController private constructor(private val source: Na
         old?.jobs?.forEach { it.cancel() }; old?.jobs?.joinAll()
         mutableUnknown.value = emptyList()
     }
-    /** Explicit selected-owner command. Ordinary recovery never spends an
-     * archived original's remaining lifetime attempts. */
+    /** Explicit selected-owner command, on every lane that is up. Ordinary
+     * recovery only sends an archived original that no relay has taken. */
     suspend fun retryObservedRetirement(expected: NativeHostingState, id: String) = command {
         source.verifyReceiver(receiver, live)
         val current = source.snapshot()
@@ -269,7 +269,7 @@ internal class NativeKeeperController private constructor(private val source: Na
             if (!source.binding.permits(lane) || !endpoints.ready(lane)) continue
             val generation = endpoints.generation(lane)
             val reserved = source.reserveRetirement(id, lane) ?: continue
-            if (offer(reserved, generation, answer = false)) { source.offered(reserved); break }
+            if (offer(reserved, generation, answer = false)) source.offered(reserved)
         }
     }
     /** Explicit foreground recovery; no fresh signing or re-admission. */
@@ -412,11 +412,13 @@ internal class NativeKeeperController private constructor(private val source: Na
             }
             for (event in pending.filter { it.kind == KIND_INVITATION_RETIREMENT }) {
                 if (!source.pendingNeedsOffer(event.id)) continue
+                // Every lane that is up. Either one settles the update, so a room
+                // without Internet keeps working; the relays stay owed the notice.
                 for (lane in RekeyLane.entries) {
                     if (!source.binding.permits(lane) || !endpoints.ready(lane)) continue
                     val generation = endpoints.generation(lane)
                     val reserved = source.reservePending(event.id, lane) ?: continue
-                    if (offer(reserved, generation, answer = false)) { source.offered(reserved); break }
+                    if (offer(reserved, generation, answer = false)) source.offered(reserved)
                 }
             }
             if (pending.any { source.pendingNeedsOffer(it.id) }) {
@@ -495,7 +497,7 @@ internal class NativeKeeperController private constructor(private val source: Na
                 catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { if (source.persistenceFailed()) error("Authority persistence failed"); false }
                 else offer(reserved, generation, answer = false)
-                if (accepted) { source.offered(reserved); break }
+                if (accepted) source.offered(reserved)
             }
         }
         source.archiveReplacementNotice()
@@ -528,6 +530,36 @@ internal class NativeKeeperController private constructor(private val source: Na
         catch (_: Exception) { if (source.persistenceFailed()) error("Authority persistence failed"); false }
         if (accepted) source.offered(original)
         publishState(mutableState.value, source.snapshot())
+    }
+
+    private var owedFailures = 0
+    private var owedPause = 0
+    private val owedTries = HashMap<String, Int>()
+    /** Sends the relays any retirement notice they have yet to take, such as
+     * one made while only the nearby link was up. One failure ends the pass
+     * and doubles the pause, from one retry (5 s) up to sixty (5 min), so a
+     * refusing relay cannot hold up the room.
+     * A connection that drops and returns starts again at once. */
+    private suspend fun sendOwedNotices() {
+        fun settled() = mutableState.value.let { it is State.Ready || it is State.Closed }
+        if (!endpoints.ready(RekeyLane.INTERNET)) { owedPause = 0; owedFailures = 0; return }
+        if (!settled()) return
+        val owed = source.noticesOwedToRelays()
+        if (owed.isEmpty()) return
+        if (owedPause > 0) { owedPause--; return }
+        for (id in owed.sortedBy { owedTries[it] ?: 0 }) {
+            if (!settled() || !endpoints.ready(RekeyLane.INTERNET)) return
+            source.verifyReceiver(receiver, live)
+            val generation = endpoints.generation(RekeyLane.INTERNET)
+            val reserved = source.reserveRetirement(id, RekeyLane.INTERNET) ?: return
+            owedTries[id] = (owedTries[id] ?: 0) + 1
+            publishState(mutableState.value, source.snapshot())
+            val accepted = offer(reserved, generation, answer = false)
+            if (accepted) source.offered(reserved)
+            publishState(mutableState.value, source.snapshot())
+            if (!accepted) { owedPause = minOf(60, 1 shl minOf(6, owedFailures)); owedFailures++; return }
+            owedFailures = 0
+        }
     }
 
     /** Before any resumed export, validate actual owner/key/cause, including
@@ -585,6 +617,7 @@ internal class NativeKeeperController private constructor(private val source: Na
             pendingOriginals = NativeHostingState.frozen(pendingIds(snapshot)),
             retirementOriginals = NativeHostingState.frozen(snapshot.retirementOriginals),
             missingRetirementSlots = snapshot.missingRetirementSlots,
+            noticesOwedToRelays = snapshot.noticesOwed.size,
             invitationGeneration = snapshot.invitationGeneration,
             replacementGeneration = snapshot.replacement?.proposedGeneration,
         )

@@ -150,6 +150,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
+import dev.forgesworn.kithmoot.ui.room.OLD_LINK_MAY_STILL_WORK
 import dev.forgesworn.kithmoot.ui.room.PublicProfile
 import dev.forgesworn.kithmoot.ui.room.decodePublicProfile
 
@@ -15741,27 +15742,32 @@ class RoomViewModel @JvmOverloads constructor(
 
     fun endNativeRoom(expected: NativeHostingState) = runNativeCommand(expected, { it.canChangeMembers }) {
         it.rekeyObservedMembers(expected, closed = true)
-        if (it.hosting.value.status == NativeHostingStatus.CLOSED) "Room ended."
+        if (it.hosting.value.status == NativeHostingStatus.CLOSED)
+            if (it.hosting.value.oldLinksStopped) "Room ended." else "Room ended. $OLD_LINK_MAY_STILL_WORK"
         else "Room closure saved. Delivery will retry when the room route is available."
     }
 
     fun retireNativeInvitation(expected: NativeHostingState) = runNativeCommand(expected,
         { it.canRetireInvitation }) {
         it.retireObservedInvitation(expected)
-        "Invitation retired. Existing members can still chat."
+        if (it.hosting.value.oldLinksStopped) "Invitation retired. Existing members can still chat."
+        else "Invitation retired. $OLD_LINK_MAY_STILL_WORK"
     }
 
     fun replaceNativeInvitation(expected: NativeHostingState) = runNativeCommand(expected,
         { it.canReplaceInvitation }) {
         it.replaceObservedInvitation(expected)
-        if (it.hosting.value.canShareInvitation) "Invitation replaced. Existing approved members can still chat."
+        if (it.hosting.value.canShareInvitation && !it.hosting.value.oldLinksStopped)
+            "Invitation replaced. $OLD_LINK_MAY_STILL_WORK"
+        else if (it.hosting.value.canShareInvitation) "Invitation replaced. Existing approved members can still chat."
         else "Invitation replacement is saved and pending. Existing approved members can still chat."
     }
 
     fun resendNativeRetirement(expected: NativeHostingState, id: String) = runNativeCommand(expected,
         { it.canResendRetirement && id in it.retirementOriginals }) {
         it.retryObservedRetirement(expected, id)
-        "Notice resend requested. This does not confirm delivery to members."
+        if (it.hosting.value.oldLinksStopped) "Notice resend requested. This does not confirm delivery to members."
+        else OLD_LINK_MAY_STILL_WORK
     }
 
     fun recoverNativePendingUpdate(expected: NativeHostingState) = runNativeCommand(expected, { it.canRetry }) {
