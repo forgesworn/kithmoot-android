@@ -39,7 +39,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import dev.forgesworn.kithmoot.protocol.LivePersistentContext
+import dev.forgesworn.kithmoot.protocol.decodeInvitationUrl
+import dev.forgesworn.kithmoot.protocol.encodeLivePersistentDescriptor
 import dev.forgesworn.kithmoot.session.conferenceEndsLine
+import dev.forgesworn.kithmoot.ui.RoomState
 import dev.forgesworn.kithmoot.ui.qr.QrCode
 
 /**
@@ -210,11 +214,13 @@ fun ShareRoomRow(joinUrl: String, modifier: Modifier = Modifier, canShare: () ->
  * table to scan with their camera or KithMoot, with Copy and Send beneath it
  * for everybody else. Any member can show it; the link only invites, it is
  * not the room's traffic key. A conference room says when it ends, since the
- * link stops working then.
+ * link stops working then. [nearbyCode] is what joining over Bluetooth needs
+ * as well as the link; it has no default, so no caller can forget it.
  */
 @Composable
-fun InviteSheet(
+internal fun InviteSheet(
     joinUrl: String,
+    nearbyCode: String?,
     endsAt: Long?,
     canRotateInvitation: Boolean,
     onRotateInvitation: () -> Unit,
@@ -278,6 +284,7 @@ fun InviteSheet(
         )
         Spacer(Modifier.height(20.dp))
         ShareRoomRow(joinUrl, canShare = canShare)
+        if (nearbyCode != null) NearbyCodeButtons(nearbyCode, canShare)
         if (onScheduleWeeklyMeeting != null) {
             Spacer(Modifier.height(12.dp))
             OutlinedButton(onClick = onScheduleWeeklyMeeting, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
@@ -306,9 +313,61 @@ fun InviteSheet(
     }
 }
 
-private fun copy(context: Context, text: String) {
+/** The nearby code under the link: joining over Bluetooth needs both, and this is where the link is. */
+@Composable
+private fun NearbyCodeButtons(code: String, canShare: () -> Boolean) {
+    val context = LocalContext.current
+    Spacer(Modifier.height(20.dp))
+    Text("Nearby code", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+    Text(NEARBY_CODE_NOTE, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(8.dp))
+    OutlinedButton(onClick = { if (canShare()) shareNearbyCode(context, code) },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Send nearby code") }
+    Spacer(Modifier.height(8.dp))
+    OutlinedButton(onClick = { if (canShare()) copy(context, code, "KithMoot nearby code") },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Copy nearby code") }
+}
+
+internal fun shareNearbyCode(context: Context, code: String) =
+    dev.forgesworn.kithmoot.ui.share(context, code, chooserTitle = "Send nearby code")
+
+private fun copy(context: Context, text: String, label: String = "KithMoot link") {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    clipboard.setPrimaryClip(ClipData.newPlainText("KithMoot link", text))
+    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
+/**
+ * What somebody types to join this room over Bluetooth, beside its link, or
+ * null when there is nobody to answer it. Only the phone that keeps the room
+ * answers a nearby request, so only that phone hands the code out. It is made
+ * from the link on screen, so replacing the link replaces the code with it.
+ */
+internal fun nearbyCodeFor(state: RoomState): String? {
+    // A retired link leaves no URL behind, and the room stays on screen.
+    if (!state.route.nearby || state.nativeHosting == null || !state.canShareInvitation) return null
+    return try {
+        decodeInvitationUrl(state.joinUrl)?.invitation?.takeIf { it.persistent }
+            ?.let { encodeLivePersistentDescriptor(LivePersistentContext(it, state.roomId)) }
+    } catch (_: IllegalArgumentException) { null }
+}
+
+internal const val NEARBY_CODE_NOTE =
+    "To join over Bluetooth, they put the link into KithMoot, tap Join nearby with Bluetooth and enter this code."
+
+/** A room this phone keeps on Bluetooth alone: the link does nothing by itself. */
+internal const val INVITE_NOTE_NEARBY_ONLY =
+    "People need this link and the nearby code below. You let them in, so keep this room on screen while they join."
+
+/** A room this phone keeps on Bluetooth and the Internet: the link is enough, and the code is for Bluetooth. */
+internal const val INVITE_NOTE_KEEPER =
+    "Anyone who scans this or is forwarded the link can ask to join, and you let them in. " +
+        "Keep the room open here so this phone can answer them."
+
+/** The sheet's words for the room on screen. A room this phone keeps always asks, whatever kind of link it has. */
+internal fun inviteSheetNote(state: RoomState): String = when {
+    state.nativeHosting == null -> state.inviteNote
+    state.route.internet -> INVITE_NOTE_KEEPER
+    else -> INVITE_NOTE_NEARBY_ONLY
 }
 
 /** Who answers the room's link from this phone, for the privacy dial: the same facts as [inviteNote]. */

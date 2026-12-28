@@ -105,7 +105,8 @@ internal fun roomInfoWho(state: RoomState): String {
     val who = if (state.tiles.isEmpty()) "" else "$people ${if (people == 1) "person" else "people"}" +
         if (agents > 0) ", $agents agent${if (agents == 1) "" else "s"}" else ""
     val admits = when {
-        state.asksBeforeLettingIn -> "People ask to join"
+        // The phone that keeps a room asks its owner about everybody new.
+        state.asksBeforeLettingIn || state.nativeHosting != null -> "People ask to join"
         state.membersOnly -> "Only members can join"
         else -> "Anyone with the link can join"
     }

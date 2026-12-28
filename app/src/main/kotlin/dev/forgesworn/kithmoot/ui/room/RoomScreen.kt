@@ -689,6 +689,7 @@ private fun RoomScreenContent(
     // went to the other person sealed, and an ended room's no longer works.
     val canInvite = state.canShareInvitation
     fun shareAllowed() = canInvite && actions.onCanShareInvitation(state.nativeHosting)
+    val nearbyCode = remember(state.joinUrl, state.roomId, state.route, state.nativeHosting, canInvite) { nearbyCodeFor(state) }
     androidx.compose.runtime.LaunchedEffect(canInvite) { if (!canInvite) inviteOpen = false }
 
     // Audio keeps its notification and foreground service, but the display
@@ -772,12 +773,13 @@ private fun RoomScreenContent(
         ) {
             InviteSheet(
                 joinUrl = state.joinUrl,
+                nearbyCode = nearbyCode,
                 endsAt = state.endsAt,
                 canRotateInvitation = state.canRotateInvitation,
                 onRotateInvitation = actions.onRotateInvitation,
                 onDone = { inviteOpen = false },
                 canShare = ::shareAllowed,
-                note = state.inviteNote,
+                note = inviteSheetNote(state),
                 onMintOwnLink = if (state.canMintOwnLink) actions.onMintOwnInvitation else null,
                 onRecoverExposedLink = actions.onRecoverExposedLink.takeIf { state.canRecoverExposedLink },
                 onScheduleWeeklyMeeting = actions.onScheduleWeeklyMeeting?.let { open ->
@@ -918,12 +920,13 @@ private fun RoomScreenContent(
             invite = {
                 if (shareAllowed()) InviteSheet(
                     joinUrl = state.joinUrl,
+                    nearbyCode = nearbyCode,
                     endsAt = state.endsAt,
                     canRotateInvitation = state.canRotateInvitation,
                     onRotateInvitation = actions.onRotateInvitation,
                     onDone = { infoPage = RoomInfoPage.MAIN },
                     canShare = ::shareAllowed,
-                    note = state.inviteNote,
+                    note = inviteSheetNote(state),
                     onMintOwnLink = if (state.canMintOwnLink) actions.onMintOwnInvitation else null,
                     onRecoverExposedLink = actions.onRecoverExposedLink.takeIf { state.canRecoverExposedLink },
                 )
@@ -1359,7 +1362,8 @@ private fun RoomScreenContent(
                                 onShare = { if (shareAllowed()) dev.forgesworn.kithmoot.ui.share(context, state.joinUrl) },
                                 onShowQr = { if (shareAllowed()) inviteOpen = true },
                                 modifier = Modifier.align(Alignment.Center),
-                                nodeRoom = state.nodeHosted != null,
+                                note = emptyRoomNote(state),
+                                onShareNearbyCode = nearbyCode?.let { code -> { if (shareAllowed()) shareNearbyCode(context, code) } },
                             )
                         }
                     }
@@ -1559,12 +1563,17 @@ private fun roomSubline(state: RoomState): String = when {
     else -> presenceLine(state.tiles.map { it.participant }, state.agentParticipants)
 }
 
-private fun nearbyLine(state: RoomState): String {
+/**
+ * How the room stands on Bluetooth. The radio reports connections, and each
+ * direction counts, so two phones side by side made "3 nearby links". It has
+ * no trustworthy count of phones, so no number is shown.
+ */
+internal fun nearbyLine(state: RoomState): String {
     val nearby = state.nearby
     val bluetooth = when {
         nearby?.error != null -> "Bluetooth unavailable: ${nearby.error}"
         nearby?.phase == dev.forgesworn.kithmoot.relay.RoomBlePhase.CLOSED -> "Bluetooth paused"
-        (nearby?.writablePeers ?: 0) > 0 -> "${nearby!!.writablePeers} nearby links · delivery unconfirmed"
+        (nearby?.writablePeers ?: 0) > 0 -> "Connected nearby · delivery unconfirmed"
         else -> "Looking for nearby room members"
     }
     val connection = if (state.route.internet) "$bluetooth · ${state.relaysUp} relays up" else bluetooth
@@ -1697,16 +1706,6 @@ private fun AloneLine(state: RoomState, canShare: () -> Boolean) {
             )
             if (offerLink) {
                 TextButton(onClick = { if (canShare()) dev.forgesworn.kithmoot.ui.share(context, state.joinUrl) }) { Text("Send link") }
-                if (state.route.nearby) {
-                    val invitation = dev.forgesworn.kithmoot.protocol.decodeInvitationUrl(state.joinUrl)?.invitation
-                    val roomId = state.roomId
-                    if (invitation?.persistent == true) TextButton(onClick = {
-                        if (!canShare()) return@TextButton
-                        val code = dev.forgesworn.kithmoot.protocol.encodeLivePersistentDescriptor(
-                            dev.forgesworn.kithmoot.protocol.LivePersistentContext(invitation, roomId))
-                        dev.forgesworn.kithmoot.ui.share(context, code)
-                    }) { Text("Send nearby code") }
-                }
             }
         }
     }
