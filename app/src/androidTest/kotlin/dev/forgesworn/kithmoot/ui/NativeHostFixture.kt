@@ -247,15 +247,16 @@ internal class NativeHostFixture(relayPort: Int = 0, loseGrant: Boolean = false)
     }
 
     suspend fun join(saved: SavedRoom, at: Long, guest: Boolean = false,
-        who: RoomIdentity = identity(saved, at, guest)): RoomSession {
+        who: RoomIdentity = identity(saved, at, guest), link: String? = null, code: String? = null): RoomSession {
         val transport = memberTransport(saved)
         val secret = saved.secret
         try {
             val derived = deriveRoom(secret)
-            val invitation = requireNotNull(saved.invitation).invitation
+            // What the person was sent, when the test read it off the screen.
+            val invitation = link?.let { requireNotNull(decodeInvitationUrl(it)).invitation } ?: requireNotNull(saved.invitation).invitation
             try {
                 return joinLivePersistentRoom(invitation,
-                    encodeLivePersistentDescriptor(LivePersistentContext(invitation, saved.id)), who.devicePubkey, transport) { proof ->
+                    code ?: encodeLivePersistentDescriptor(LivePersistentContext(invitation, saved.id)), who.devicePubkey, transport) { proof ->
                     RoomSession(derived, who, transport, scope, authority = saved.authority,
                         expectedEpoch = proof.epochHint.toInt(), requireFreshEpoch = true,
                         epochGate = { _, _ -> EpochGateResult.COMMITTED }, timing = SessionTiming(announceJitterMs = 0))
@@ -281,6 +282,13 @@ internal class NativeHostFixture(relayPort: Int = 0, loseGrant: Boolean = false)
             return 1
         }
         override fun close() { closed = true; if (phone === receive) phone = null }
+    }
+
+    /** What the screen just copied. */
+    fun clipboard(): String {
+        var text: String? = null
+        main { text = app.getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString() }
+        return requireNotNull(text) { "Nothing was copied" }
     }
 
     fun setNearbyAvailable(available: Boolean) {

@@ -118,8 +118,8 @@ class RoomBoardWindowActivity : ComponentActivity() {
                 onDismissRequest = { inviteOpen = false },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             ) {
-                InviteSheet(room.joinUrl, room.endsAt, room.canRotateInvitation, owner::rotateInvitation,
-                    onDone = { inviteOpen = false }, canShare = ::canInvite, note = room.inviteNote,
+                InviteSheet(room.joinUrl, remember(room.joinUrl, room.roomId, room.route, room.nativeHosting, room.canShareInvitation) { nearbyCodeFor(room) }, room.endsAt, room.canRotateInvitation, owner::rotateInvitation,
+                    onDone = { inviteOpen = false }, canShare = ::canInvite, note = inviteSheetNote(room),
                     onMintOwnLink = (owner::mintOwnInvitation).takeIf { room.canMintOwnLink },
                     onRecoverExposedLink = (owner::recoverExposedRoomLink).takeIf { room.canRecoverExposedLink })
             }

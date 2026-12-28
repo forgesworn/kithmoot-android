@@ -69,8 +69,9 @@ separate explicit forwarding service is still required to carry mesh-only peers
 to Internet-only peers. Relay provenance is kept independently from deduplication.
 A mesh echo cannot confirm the durable outbox. An actual relay acknowledgement
 retains its existing meaning; a Bluetooth offer remains UNKNOWN, with the same
-signed event retained for retry. The header shows nearby links separately from
-relay counts, not a delivered indicator. Complete-history queries use only the
+signed event retained for retry. The header says "Connected nearby" separately
+from relay counts, not a delivered indicator. It gives no number: the radio
+counts connections in each direction, not phones. Complete-history queries use only the
 selected relay path; mesh-only refuses that claim.
 
 ## Evidence boundaries

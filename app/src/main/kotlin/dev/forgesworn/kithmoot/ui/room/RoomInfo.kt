@@ -62,6 +62,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import dev.forgesworn.kithmoot.epoch.NativeHostingLifecycle
 import dev.forgesworn.kithmoot.account.shortNpub
 import dev.forgesworn.kithmoot.protocol.Lane
 import dev.forgesworn.kithmoot.relay.LinkRelayAddress
@@ -105,7 +106,11 @@ internal fun roomInfoWho(state: RoomState): String {
     val who = if (state.tiles.isEmpty()) "" else "$people ${if (people == 1) "person" else "people"}" +
         if (agents > 0) ", $agents agent${if (agents == 1) "" else "s"}" else ""
     val admits = when {
-        state.asksBeforeLettingIn -> "People ask to join"
+        nearbyMemberOnly(state) -> "Joining over Bluetooth needs a nearby code"
+        // A retired link lets nobody new in, and an ended room has no door.
+        state.nativeHosting?.lifecycle in setOf(NativeHostingLifecycle.RETIRED, NativeHostingLifecycle.CLOSED) -> "Only members can join"
+        // The phone that keeps a room asks its owner about everybody new.
+        state.asksBeforeLettingIn || state.nativeHosting != null -> "People ask to join"
         state.membersOnly -> "Only members can join"
         else -> "Anyone with the link can join"
     }

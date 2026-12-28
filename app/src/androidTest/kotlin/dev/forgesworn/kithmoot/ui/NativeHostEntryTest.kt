@@ -11,6 +11,7 @@ import dev.forgesworn.kithmoot.protocol.*
 import dev.forgesworn.kithmoot.crypto.Nip44
 import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.session.SecondaryIdentity
+import dev.forgesworn.kithmoot.session.decodeInvitationPairingLink
 import dev.forgesworn.kithmoot.session.RoomEpochState
 import dev.forgesworn.kithmoot.relay.RoomRoute
 import dev.forgesworn.kithmoot.storage.NativeKeeperVault
@@ -331,6 +332,7 @@ class NativeHostEntryTest {
             compose.onNodeWithText("Invite link").performScrollTo().performClick()
             compose.onNodeWithContentDescription("Room invitation QR code").assertIsDisplayed()
             compose.onNodeWithText("Copy join link").assertIsDisplayed()
+            compose.onNodeWithText("Copy nearby code").performScrollTo().assertIsDisplayed()
             // The other two journeys measure the rendered confirmation. This
             // one changes the actual selected source while its sheet is open.
             f.main { f.model.retireNativeInvitation(expected) }
@@ -341,6 +343,7 @@ class NativeHostEntryTest {
             compose.onNodeWithText("Copy join link").assertDoesNotExist()
             compose.onNodeWithText("Send link").assertDoesNotExist()
             compose.onNodeWithText("Send nearby code").assertDoesNotExist()
+            compose.onNodeWithText("Copy nearby code").assertDoesNotExist()
             assertFalse(f.model.canShareRoomInvitation(expected))
             assertNull(f.model.inviteLinkFor(saved.id))
         } finally { f.close() }
@@ -493,7 +496,27 @@ class NativeHostEntryTest {
             val welcome = NostrEvent.fromJson(original.getValue("welcome"))
             val at = System.currentTimeMillis() / 1000
             val who = f.identity(saved, at)
-            val joining = async { f.join(saved, at) }
+            // Join with the link and code the room's own screen hands out, not
+            // ones the test makes: that hid a code nobody could reach.
+            f.awaitHost("empty room offers its nearby code") { f.model.room.value.canShareInvitation }
+            compose.onNodeWithText("Send nearby code").assertIsDisplayed()
+            compose.onNodeWithText("Show QR code").performScrollTo().performClick()
+            compose.onNodeWithText("Copy join link").performScrollTo().performClick()
+            val link = f.clipboard()
+            compose.onNodeWithText("Copy nearby code").performScrollTo().performClick()
+            val code = f.clipboard()
+            compose.onNodeWithText("Done").performScrollTo().performClick()
+            assertEquals(f.model.room.value.joinUrl, link)
+            // What "Join nearby with Bluetooth" refuses before it opens the radio.
+            val sent = requireNotNull(decodeInvitationUrl(link))
+            assertTrue(sent.invitation.persistent)
+            assertNull(decodeInvitationPairingLink(link))
+            assertNotEquals(true, sent.policy?.quiet)
+            assertEquals(KindredTier.OPEN, sent.policy?.tier ?: KindredTier.OPEN)
+            assertEquals(saved.id, requireNotNull(decodeLivePersistentDescriptor(code, sent.invitation)).roomId)
+            if (route.internet) assertEquals(f.model.room.value.nativeHosting!!.binding.relays.map(::canonicalRelayUrl).toSet(),
+                sent.relays.map(::canonicalRelayUrl).toSet())
+            val joining = async { f.join(saved, at, link = link, code = code) }
             NativeHostFixture.await("unknown member is shown after original grant loss") {
                 f.model.room.value.letInAsks.any { it.participant == who.participant }
             }
