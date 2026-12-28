@@ -29,6 +29,8 @@ data class NativeHostingState(
     val missingRetirementSlots: Int = 0,
     val invitationGeneration: Int? = null,
     val replacementGeneration: Int? = null,
+    /** Retired invitations the relays have not been told about yet. Their links may still work. */
+    val noticesOwedToRelays: Int = 0,
 ) {
     val canRetry: Boolean get() = status == NativeHostingStatus.RECOVERING &&
         lifecycle in setOf(NativeHostingLifecycle.ACTIVE, NativeHostingLifecycle.RETIRED) &&
@@ -39,6 +41,8 @@ data class NativeHostingState(
     val canShareInvitation: Boolean get() = canChangeMembers && lifecycle == NativeHostingLifecycle.ACTIVE
     val canRetireInvitation: Boolean get() = canShareInvitation
     val canReplaceInvitation: Boolean get() = canChangeMembers && invitationGeneration != null && missingRetirementSlots == 0
+    /** False while the relays have yet to be told that an invitation is retired. */
+    val oldLinksStopped: Boolean get() = !binding.route.internet || pendingOriginals.isEmpty() && noticesOwedToRelays == 0
     val canResendRetirement: Boolean get() = canChangeMembers &&
         retirementOriginals.isNotEmpty()
     fun paused() = copy(status = if (status == NativeHostingStatus.FAILED) status else NativeHostingStatus.SUSPENDED)

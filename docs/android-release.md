@@ -1,3 +1,13 @@
+## 0.6.281 (304) — Retired links in nearby + Internet rooms
+
+In a room started with "Start nearby + Internet chat", retiring or replacing the link while somebody was nearby told them but not the relays. The old link could still give somebody the room's key. The notice now goes to the relays too.
+
+If you've retired or replaced a link in one of those rooms, open the room while you're online so this phone can tell the relays. The room says the old link may still work until a relay has been told. If somebody who shouldn't be in the room may have used the old link, use Change room key as well. That keeps new messages from them.
+
+If the relays can't be reached, the room keeps working and this phone keeps trying while the room is open.
+
+This is covered by unit tests and by emulator tests with a stand-in for the nearby link. It has not been tried between two phones. Rooms kept by a phone still use only the relays they were made on.
+
 ## 0.6.280 (303) — Clearer answers when you add a relay for everyone
 
 After you add a relay for everyone in a room, KithMoot's answer now takes the place of the button. Before, it appeared below the list, off the screen, so it could look as if nothing had happened. It says everyone will hear only once a relay the room already used has confirmed. If any of those relays didn't confirm, KithMoot names them.

@@ -31,6 +31,10 @@ internal fun nativeHostingLine(hosting: NativeHostingState): String = when (host
     NativeHostingStatus.CLOSED -> "Room closed"
 }
 
+/** Shown until a relay has taken the notice for every retired invitation. */
+internal const val OLD_LINK_MAY_STILL_WORK =
+    "The old link may still work, because the relays haven't been told yet. Keep this room open while you're online and this phone will tell them."
+
 @Composable
 internal fun NativeHostingPanel(hosting: NativeHostingState, busy: Boolean = false,
     onChangeKey: ((NativeHostingState) -> Unit)? = null,
@@ -56,6 +60,7 @@ internal fun NativeHostingPanel(hosting: NativeHostingState, busy: Boolean = fal
             "${hosting.pendingOriginals.size} saved room updates pending. Hosting state does not confirm delivery to members.",
             style = MaterialTheme.typography.bodySmall,
         )
+        if (hosting.noticesOwedToRelays > 0) Text(OLD_LINK_MAY_STILL_WORK, style = MaterialTheme.typography.bodySmall)
         if (busy) Text("Saving room update…", style = MaterialTheme.typography.bodySmall)
         if (onRecoverPending != null && hosting.pendingOriginals.isNotEmpty() &&
             hosting.lifecycle != NativeHostingLifecycle.CLOSED) {

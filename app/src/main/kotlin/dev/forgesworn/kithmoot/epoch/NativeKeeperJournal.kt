@@ -114,7 +114,9 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         val pending: List<NostrEvent>, val nearbyBytes: Int, val internetBytes: Int, val suspended: Boolean,
         val epochCause: String?, val retirementOriginals: List<String> = emptyList(), val missingRetirementSlots: Int = 0,
         val deviceCount: Int = 0, val invitationGeneration: Int = 0,
-        val replacement: ReplacementStatus? = null)
+        val replacement: ReplacementStatus? = null,
+        /** Archived notices no relay has taken yet. See [noticesOwedToRelays]. */
+        val noticesOwed: List<String> = emptyList())
     data class Handoff(val event: NostrEvent, val lane: RekeyLane, val attempt: Int, val pending: Boolean,
         val archived: Boolean = false, val invitationGeneration: Int? = null, val replacement: Boolean = false)
     enum class ReplacementStage { ORIGINALS_RETAINED, NOTICE_ARCHIVED, INDEX_VERIFIED }
@@ -252,8 +254,19 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
             data.retirements.map { it.event.id }, data.legacyRetirementSlots, data.devices.size,
             data.invitation.generation, data.replacement?.let { r -> ReplacementStatus(data.invitation.generation,
                 r.proposed.generation, invitationId(), invitationId(r.proposed), r.retirement.id,
-                r.proposed.welcome.id, r.stage) })
+                r.proposed.welcome.id, r.stage) }, noticesOwed(data.high))
     }
+    /** A notice only the nearby link took is still owed to the relays. Worked
+     * out from the retained counters, never stored. */
+    fun noticesOwedToRelays(): List<String> = lock.withLock {
+        usable(); val at = clock(); if (at < data.high) emptyList() else noticesOwed(at)
+    }
+    private fun noticesOwed(at: Long): List<String> = if (!binding.route.internet) emptyList() else
+        data.retirements.filter { owedToRelays(it) && mayResend(it, at) }.map { it.event.id }
+    private fun owedToRelays(kept: Retirement) = binding.route.internet && kept.offered["INTERNET:${kept.event.id}"] == null
+    private fun mayResend(kept: Retirement, at: Long) = !ended(at) && !(data.phase == KeeperPhase.CLOSED && data.destruct) &&
+        (data.phase != KeeperPhase.ACTIVE || data.history.any { it.retirement == kept.event.id }) &&
+        kept.event.tagValue("expiration")?.let { it.toLong() <= at } != true
     /** UI callback guard: no signing, storage IO, reservation or waiting. */
     fun canShareInvitation(revision: Long, epoch: Int): Boolean {
         if (!lock.tryLock()) return false
@@ -853,8 +866,9 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
             id == r.proposed.welcome.id && lane == RekeyLane.INTERNET && binding.route.internet && r.welcomeNextAt <= at -> r.proposed.welcome
             else -> return@withLock null
         }
-        if (r.offered.keys.any { it.substringAfter(':') == id }) return@withLock null
         val key = "${lane.name}:$id"; val count = (r.attempts[key] ?: 0) + 1
+        // Each lane takes the notice once: people nearby and the relays both need it.
+        if (r.offered[key] != null) return@withLock null
         if (count > 8) return@withLock null
         val nextAt = if (event.kind == KIND_GROUP_INVITATION) at + minOf(300L, 5L * (1L shl minOf(6, count - 1))) else r.welcomeNextAt
         val next = r.copy(attempts = r.attempts + (key to count), welcomeNextAt = nextAt)
@@ -953,15 +967,15 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         } }
     }
 
-    /** Explicit retry only; completion/reopen never gives a new attempt budget. */
+    /** Completion/reopen never gives a new attempt budget. The one exception is
+     * a notice still owed to the relays: its last attempt can be repeated. */
     fun reserveRetirement(id: String, lane: RekeyLane): Handoff? = lock.withLock {
         usable(); val at = time()
-        if (!allowed() || data.pending != null || data.replacement != null || !binding.permits(lane) || ended(at) ||
-            data.phase == KeeperPhase.CLOSED && data.destruct) return@withLock null
+        if (!allowed() || data.pending != null || data.replacement != null || !binding.permits(lane)) return@withLock null
         val kept = data.retirements.singleOrNull { it.event.id == id } ?: return@withLock null
-        if (data.phase == KeeperPhase.ACTIVE && data.history.none { it.retirement == id }) return@withLock null
-        if (kept.event.tagValue("expiration")?.let { it.toLong() <= at } == true) return@withLock null
-        val key = "${lane.name}:$id"; val attempt = (kept.attempts[key] ?: 0) + 1
+        if (!mayResend(kept, at)) return@withLock null
+        val key = "${lane.name}:$id"
+        val attempt = ((kept.attempts[key] ?: 0) + 1).let { if (lane == RekeyLane.INTERNET && owedToRelays(kept)) minOf(it, 8) else it }
         if (attempt > 8) return@withLock null
         val next = kept.copy(attempts = kept.attempts + (key to attempt))
         if (!reserve(at, lane, keeperBytes(kept.event), false,

@@ -254,6 +254,9 @@ class NativeHostEntryTest {
             val original = (f.phoneEvents + f.relayWrites).filter { it.kind == KIND_INVITATION_RETIREMENT }.distinctBy { it.id }.single()
             val archive = retired.getValue("retirements").jsonArray.single().jsonObject
             assertEquals(original, NostrEvent.fromJson(archive.getValue("event")))
+            // Retiring and resending each use one attempt on every lane that is up.
+            val lanes = archive.getValue("offered").jsonObject.size
+            if (route.internet) assertTrue("INTERNET:${original.id}" in archive.getValue("offered").jsonObject)
             val oldAttempts = archive.getValue("attempts").jsonObject.values.sumOf { it.jsonPrimitive.int }
             compose.onNodeWithTag("native-resend-${original.id}").performScrollTo().performClick()
             val beforeResendCancel = sourceDigest(f.source(saved))
@@ -261,9 +264,9 @@ class NativeHostEntryTest {
             assertEquals(beforeResendCancel, sourceDigest(f.source(saved)))
             compose.onNodeWithTag("native-resend-${original.id}").performScrollTo().performClick()
             compose.onNodeWithText("Resend notice").performClick()
-            f.awaitHost("confirmed resend retains original and increases permanent attempt count once") {
+            f.awaitHost("confirmed resend retains original and increases permanent attempt count once per lane") {
                 !f.model.room.value.nativeHostingBusy && f.source(saved).getValue("retirements").jsonArray.single()
-                    .jsonObject.getValue("attempts").jsonObject.values.sumOf { it.jsonPrimitive.int } == oldAttempts + 1
+                    .jsonObject.getValue("attempts").jsonObject.values.sumOf { it.jsonPrimitive.int } == oldAttempts + lanes
             }
             val after = f.source(saved).getValue("retirements").jsonArray.single().jsonObject
             assertEquals(original, NostrEvent.fromJson(after.getValue("event")))
@@ -306,7 +309,7 @@ class NativeHostEntryTest {
             assertEquals(beforeOldOwner, sourceDigest(f.source(saved)))
             val current = f.source(saved).getValue("retirements").jsonArray.single().jsonObject
             assertEquals(original, NostrEvent.fromJson(current.getValue("event")))
-            assertEquals(oldAttempts + 1, current.getValue("attempts").jsonObject.values.sumOf { it.jsonPrimitive.int })
+            assertEquals(oldAttempts + lanes, current.getValue("attempts").jsonObject.values.sumOf { it.jsonPrimitive.int })
             f.main { f.model.sendChat("host after retired saved reopen") }; peer.sendChat("member after retired saved reopen")
             f.awaitHost("same approved peer chats after retired saved reopen") {
                 peer.chat.value.any { it.body == "host after retired saved reopen" } &&

@@ -1638,11 +1638,13 @@ class NativeKeeperControllerTest {
         val notice = r.source.prepareRetirement()
         spendRecordPublish(r, assertNotNull(r.source.reservePending(notice.id, RekeyLane.NEARBY)))
         assertTrue(r.source.completePending(r.vault, r.live))
-        r.controller!!.retry(); runCurrent()
+        r.controller!!.retry(); runCurrent(); r.acknowledge(); runCurrent()
         assertEquals(KeeperPhase.RETIRED, r.source.snapshot().phase)
         assertNull(r.source.snapshot().replacement)
         assertTrue(r.source.snapshot().pending.isEmpty())
-        assertTrue(r.events(RekeyLane.INTERNET).none { it.id == notice.id })
+        // The relays are owed the notice, so recovery spends one Internet attempt on it.
+        assertEquals(1, r.events(RekeyLane.INTERNET).count { it.id == notice.id })
+        assertTrue(r.source.noticesOwedToRelays().isEmpty())
     }
 
     private suspend fun TestScope.spendRecordCases(age: Long) {
@@ -1672,7 +1674,7 @@ class NativeKeeperControllerTest {
                 val archives = archiveEvents(archiveRecord(r)).map { NostrEvent.fromJson(it.jsonObject.getValue("event")) }
                 assertEquals(15, archives.size)
                 assertTrue(archives.all(Events::verify))
-                assertTrue(archives.all { notice -> r.events(RekeyLane.INTERNET).none { it.id == notice.id } })
+                assertTrue(archives.all { notice -> r.events(RekeyLane.INTERNET).count { it.id == notice.id } == 1 })
                 repeat(15) { index ->
                     val deviceKey = Fixtures.key(40 + index).also(buffers::add)
                     val device = dev.forgesworn.kithmoot.crypto.Schnorr.publicKeyHex(deviceKey)
@@ -1696,8 +1698,9 @@ class NativeKeeperControllerTest {
                 assertNull(r.source.answerEpoch(requests.first(), RekeyLane.INTERNET))
                 assertTrue(rateBound.contentEquals(r.sourceStore.bytes))
                 assertEquals(rateWrites, r.sourceStore.writes)
-                var remainingInternet = target - 136
-                for (notice in archives) repeat(8) {
+                // Each of the fifteen notices has seven Internet attempts left.
+                var remainingInternet = target - 151
+                for (notice in archives) repeat(7) {
                     if (remainingInternet > 0) {
                         spendRecordPublish(r, assertNotNull(r.source.reserveRetirement(notice.id, RekeyLane.INTERNET)))
                         remainingInternet--
@@ -1707,12 +1710,12 @@ class NativeKeeperControllerTest {
                 var nearby = spendRecordRows(archiveRecord(r)).count { it.jsonObject["lane"] == JsonPrimitive("NEARBY") }
                 assertEquals(15, nearby)
                 for (notice in archives) repeat(7) {
-                    if (nearby < 39) {
+                    if (nearby < 54) {
                         spendRecordPublish(r, assertNotNull(r.source.reserveRetirement(notice.id, RekeyLane.NEARBY)))
                         nearby++
                     }
                 }
-                assertEquals(39, nearby)
+                assertEquals(54, nearby)
                 val constructed = archiveRecord(r)
                 assertEquals(target, spendRecordRows(constructed).size)
                 assertEquals(64, spendRecordAttempts(constructed))
@@ -1756,7 +1759,7 @@ class NativeKeeperControllerTest {
                 val fresh = retained.count { it.jsonObject.getValue("fresh").jsonPrimitive.boolean }
                 val eligible = retained.size + 1 <= 256
                 assertEquals(target, spendRecordRows(before).size)
-                assertEquals(if (age <= 60) target else 39, retained.size)
+                assertEquals(if (age <= 60) target else 54, retained.size)
                 assertEquals(if (age <= 60) 15 else 0, fresh)
                 assertTrue(fresh + 1 <= 16, "Signing must independently permit this spend measurement")
                 for (lane in RekeyLane.entries) {
@@ -1858,7 +1861,6 @@ class NativeKeeperControllerTest {
             val buffers = mutableListOf<ByteArray>()
             val requests = mutableListOf<NostrEvent>()
             var measured: JsonObject? = null
-            var rowPrefix = "NATIVE_ACTIVE_SPEND_RECORDS "
             try {
                 stores.forEach { store ->
                     store.bytes?.let(buffers::add)
@@ -1878,7 +1880,7 @@ class NativeKeeperControllerTest {
                 val archives = archiveEvents(archiveRecord(r)).map { NostrEvent.fromJson(it.jsonObject.getValue("event")) }
                 assertEquals(14, archives.size)
                 assertTrue(archives.all(Events::verify))
-                assertTrue(archives.all { notice -> r.events(RekeyLane.INTERNET).none { it.id == notice.id } })
+                assertTrue(archives.all { notice -> r.events(RekeyLane.INTERNET).count { it.id == notice.id } == 1 })
                 repeat(14) { index ->
                     val participantKey = Fixtures.key(40 + index).also(buffers::add)
                     val deviceKey = Fixtures.key(80 + index).also(buffers::add)
@@ -1911,67 +1913,21 @@ class NativeKeeperControllerTest {
                 var nearby = spendRecordRows(archiveRecord(r)).count { it.jsonObject["lane"] == JsonPrimitive("NEARBY") }
                 assertEquals(14, nearby)
                 for (notice in archives) repeat(7) {
-                    if (nearby < 39) {
+                    if (nearby < 53) {
                         spendRecordPublish(r, assertNotNull(r.source.reserveRetirement(notice.id, RekeyLane.NEARBY)))
                         nearby++
                     }
                 }
-                assertEquals(39, nearby)
-                var remainingInternet = 112
-                var constructionFailure: JsonObject? = null
-                for (notice in archives) repeat(8) {
-                    if (remainingInternet > 0 && constructionFailure == null) {
-                        val frozen = stores.map { it.bytes!!.clone().also(buffers::add) }
-                        val writes = stores.map { it.writes }
-                        val offers = RekeyLane.entries.associateWith { r.events(it).size }
-                        val before = archiveRecord(r)
-                        val reserved = r.source.reserveRetirement(notice.id, RekeyLane.INTERNET)
-                        if (reserved != null) {
-                            spendRecordPublish(r, reserved); remainingInternet--
-                        } else {
-                            assertEquals(255, target)
-                            assertTrue(Events.verify(notice))
-                            val kept = archiveEvents(before).single { it.jsonObject.getValue("event") == notice.toJson() }.jsonObject
-                            val attempts = kept.getValue("attempts").jsonObject["INTERNET:${notice.id}"]?.jsonPrimitive?.int ?: 0
-                            assertTrue(attempts < 8)
-                            val debt = spendRecordRows(before).filter { it.jsonObject["lane"] == JsonPrimitive("INTERNET") }
-                                .sumOf { it.jsonObject.getValue("bytes").jsonPrimitive.int }
-                            val eventBytes = notice.toJson().toString().toByteArray(Charsets.UTF_8).size
-                            assertTrue(debt <= 65536 && debt + eventBytes > 65536)
-                            assertEquals(253, spendRecordRows(before).size)
-                            assertEquals(14, spendRecordRows(before).count { it.jsonObject.getValue("fresh").jsonPrimitive.boolean })
-                            assertNotNull(r.source.preflightReplacement(r.index))
-                            assertEquals(writes, stores.map { it.writes })
-                            stores.zip(frozen).forEach { (store, exact) -> assertTrue(exact.contentEquals(store.bytes)) }
-                            assertTrue(RekeyLane.entries.all { r.events(it).size == offers.getValue(it) })
-                            constructionFailure = buildJsonObject {
-                                put("requestedAgeSeconds", age); put("observedAgeSeconds", 0)
-                                put("targetSpends", target); put("encodedSpends", spendRecordRows(before).size)
-                                put("freshAtGate", 14); put("nullAttempts", spendRecordAttempts(before))
-                                put("nearbyRecords", nearby); put("internetRecords", spendRecordRows(before).count { it.jsonObject["lane"] == JsonPrimitive("INTERNET") })
-                                put("internetBytes", debt); put("attemptedEventBytes", eventBytes); put("lifetimeAttempts", attempts)
-                                put("constructionComplete", false); put("boundaryMeasured", false); put("expiryMeasured", false)
-                                put("limitingGate", "internet-byte-budget"); put("replacementPreflightEligible", true)
-                                put("factoryEntries", 0); put("sourceWrites", 0); put("indexWrites", 0)
-                                put("receiverWrites", 0); put("courierWrites", 0); put("newOffers", 0)
-                                put("sourceJsonEdited", false); put("fullCapacityQualified", false)
-                                put("physicalTransport", false); put("participantReceipt", false)
-                            }
-                        }
+                assertEquals(53, nearby)
+                // Each of the fourteen notices has seven Internet attempts left.
+                var remainingInternet = 98
+                for (notice in archives) repeat(7) {
+                    if (remainingInternet > 0) {
+                        spendRecordPublish(r, assertNotNull(r.source.reserveRetirement(notice.id, RekeyLane.INTERNET)))
+                        remainingInternet--
                     }
                 }
-                if (constructionFailure != null) {
-                    assertEquals(2, remainingInternet)
-                    activeSpendColdOpen(r, buffers, stores)
-                    assertEquals(KeeperPhase.ACTIVE, r.source.verifyReceiver(r.vault, r.live))
-                    assertEquals(14, r.source.snapshot().invitationGeneration)
-                    val frozen = stores.map { it.bytes!!.clone().also(buffers::add) }
-                    archiveColdOpen(r, buffers, false)
-                    stores.zip(frozen).forEach { (store, exact) -> assertTrue(exact.contentEquals(store.bytes)) }
-                    measured = JsonObject(constructionFailure!! + ("coldReaderVerified" to JsonPrimitive(true)))
-                    rowPrefix = "NATIVE_ACTIVE_SPEND_CONSTRUCTION "
-                } else {
-                    assertEquals(0, remainingInternet)
+                assertEquals(0, remainingInternet)
                 val constructed = archiveRecord(r)
                 assertEquals(target, spendRecordRows(constructed).size)
                 assertEquals(64, spendRecordAttempts(constructed))
@@ -2001,7 +1957,7 @@ class NativeKeeperControllerTest {
                 val fresh = retained.count { it.jsonObject.getValue("fresh").jsonPrimitive.boolean }
                 val eligible = retained.size + 2 <= 256
                 assertEquals(target, spendRecordRows(before).size)
-                assertEquals(if (age <= 60) target else 39, retained.size)
+                assertEquals(if (age <= 60) target else 53, retained.size)
                 assertEquals(if (age <= 60) 14 else 0, fresh)
                 assertTrue(fresh + 2 <= 16, "Signing must independently permit this spend measurement")
                 for (lane in RekeyLane.entries) {
@@ -2065,7 +2021,6 @@ class NativeKeeperControllerTest {
                 assertEquals(eligible, r.source.snapshot().replacement != null)
                 assertEquals(14, r.source.snapshot().invitationGeneration)
                 measured = JsonObject(assertNotNull(measured) + ("coldReaderVerified" to JsonPrimitive(true)))
-                }
             } finally {
                 r.stop(); r.creation.close(); r.room.roomKey.fill(0)
                 stores.forEach { it.onWrite = {}; it.bytes?.fill(0) }
@@ -2074,7 +2029,7 @@ class NativeKeeperControllerTest {
             assertTrue(buffers.all { bytes -> bytes.all { it == 0.toByte() } })
             assertTrue(stores.all { it.bytes?.all { value -> value == 0.toByte() } != false })
             assertFalse(NativeKeeperJournal.hasActiveOwners())
-            println(rowPrefix + JsonObject(assertNotNull(measured) + ("cleanupVerified" to JsonPrimitive(true))))
+            println("NATIVE_ACTIVE_SPEND_RECORDS " + JsonObject(assertNotNull(measured) + ("cleanupVerified" to JsonPrimitive(true))))
         }
     }
 
@@ -2148,4 +2103,173 @@ class NativeKeeperControllerTest {
         })
     }
 
+    /** A relay that keeps what it accepts, so a stranger with an old link can ask it. */
+    private class KeepingRelay(val r: Rig) {
+        val held = LinkedHashMap<String, NostrEvent>()
+        var refuses: (NostrEvent) -> Boolean = { false }
+        fun answer() = r.sockets.opened.last().let { socket ->
+            socket.publishedFrames().map { NostrEvent.fromJson(Json.parseToJsonElement(it).jsonArray[1]) }.forEach { event ->
+                val taken = !refuses(event); if (taken) held[event.id] = event
+                socket.deliverOk(event.id, taken)
+            }
+        }
+        fun notices() = held.values.count { it.kind == KIND_INVITATION_RETIREMENT }
+        fun offeredNotices() = r.events(RekeyLane.INTERNET).count { it.kind == KIND_INVITATION_RETIREMENT }
+        suspend fun letsIn(link: RoomInvitation): Boolean = try {
+            requestPersistentAdmission(link) { asked -> held.values.filter { event -> asked.any { FakeRelay.matches(it, event) } } }
+                .secret.contentEquals(r.secret)
+        } catch (_: Exception) { false }
+    }
+    private fun TestScope.settle(relay: KeepingRelay) { repeat(4) { runCurrent(); relay.answer() }; runCurrent() }
+    private suspend fun TestScope.whileAnswering(relay: KeepingRelay, action: suspend () -> Unit) {
+        val work = async { action() }
+        settle(relay); assertTrue(work.isCompleted, "The command must finish"); work.await()
+    }
+    private fun TestScope.pass(relay: KeepingRelay, seconds: Int) = repeat(seconds / 5) { advanceTimeBy(5_000); settle(relay) }
+    private suspend fun TestScope.openMixed(): Pair<Rig, KeepingRelay> {
+        val r = Rig(this, RoomRoute.MIXED, currentTime / 1000); val relay = KeepingRelay(r)
+        r.enableReplacement(); r.start(); settle(relay)
+        assertEquals(NativeKeeperController.State.Ready(0, KeeperPhase.ACTIVE), r.controller!!.state.value)
+        assertTrue(relay.letsIn(r.invitation), "The relay must hold the invitation first")
+        return r to relay
+    }
+    private suspend fun TestScope.reopenMixed(r: Rig, relay: KeepingRelay) {
+        r.controller!!.stop(); r.controller = null; r.live.leave()
+        r.source = NativeKeeperJournal.open(r.sourceStore, r.binding) { currentTime / 1000 }
+        r.ledger = RoomRekeyLedger(r.queueStore, r.queueBinding, { currentTime }, false)
+        r.live = r.newSession(); r.start(); settle(relay)
+    }
+    private suspend fun TestScope.assertTold(r: Rig, relay: KeepingRelay, link: RoomInvitation) {
+        assertEquals(1, relay.notices(), "The relay must hold the notice")
+        assertFalse(relay.letsIn(link), "The relay must not let anybody in with the old link")
+        assertTrue(r.controller!!.hosting.value.oldLinksStopped); assertEquals(0, r.controller!!.hosting.value.noticesOwedToRelays)
+        val offers = relay.offeredNotices(); pass(relay, 600)
+        assertEquals(offers, relay.offeredNotices(), "A notice a relay has taken is never sent again by itself")
+    }
+
+    private suspend fun TestScope.noticeReachesEveryLane(somebodyNearby: Boolean, command: suspend (NativeKeeperController) -> Unit) {
+        val (r, relay) = openMixed()
+        try {
+            r.link.up = somebodyNearby
+            whileAnswering(relay) { command(r.controller!!) }
+            assertEquals(if (somebodyNearby) 1 else 0, r.events(RekeyLane.NEARBY).count { it.kind == KIND_INVITATION_RETIREMENT })
+            assertTold(r, relay, r.invitation)
+        } finally { r.stop() }
+    }
+    @Test fun lanes_retired_with_nobody_nearby() = runTest { noticeReachesEveryLane(false) { it.retireObservedInvitation(it.hosting.value) } }
+    @Test fun lanes_retired_with_somebody_nearby() = runTest { noticeReachesEveryLane(true) { it.retireObservedInvitation(it.hosting.value) } }
+    @Test fun lanes_replaced_with_nobody_nearby() = runTest { noticeReachesEveryLane(false) { it.replaceObservedInvitation(it.hosting.value) } }
+    @Test fun lanes_replaced_with_somebody_nearby() = runTest { noticeReachesEveryLane(true) { it.replaceObservedInvitation(it.hosting.value) } }
+    @Test fun lanes_ended_with_nobody_nearby() = runTest { noticeReachesEveryLane(false) { it.rekeyObservedMembers(it.hosting.value, closed = true) } }
+    @Test fun lanes_ended_with_somebody_nearby() = runTest { noticeReachesEveryLane(true) { it.rekeyObservedMembers(it.hosting.value, closed = true) } }
+
+    /** The counters of a notice only the nearby link has taken. */
+    private fun nearbyOnlyRetirement(r: Rig) {
+        val notice = r.source.prepareRetirement()
+        r.source.offered(assertNotNull(r.source.reservePending(notice.id, RekeyLane.NEARBY)))
+        assertTrue(r.source.completePending(r.vault, r.live))
+    }
+    @Test fun lanes_reopening_after_a_nearby_only_retirement_tells_the_relays_once() = runTest {
+        val (r, relay) = openMixed()
+        try {
+            nearbyOnlyRetirement(r); assertTrue(relay.letsIn(r.invitation))
+            reopenMixed(r, relay)
+            assertEquals(NativeKeeperController.State.Ready(0, KeeperPhase.RETIRED), r.controller!!.state.value)
+            assertTold(r, relay, r.invitation)
+        } finally { r.stop() }
+    }
+    @Test fun lanes_replacing_after_a_nearby_only_retirement_tells_the_relays_once() = runTest {
+        val (r, relay) = openMixed()
+        try {
+            nearbyOnlyRetirement(r)
+            whileAnswering(relay) { r.controller!!.retry() }
+            whileAnswering(relay) { r.controller!!.replaceObservedInvitation(r.controller!!.hosting.value) }
+            pass(relay, 10)
+            assertEquals(1, r.source.snapshot().invitationGeneration)
+            assertTold(r, relay, r.invitation)
+        } finally { r.stop() }
+    }
+    private suspend fun TestScope.reopenDuringNearbyOnlyReplacement(indexed: Boolean) {
+        val (r, relay) = openMixed()
+        try {
+            val plan = r.source.prepareReplacement(r.source.preflightReplacement(r.index), r.index)
+            r.source.offered(assertNotNull(r.source.reserveReplacement(plan.retirement, RekeyLane.NEARBY)))
+            assertTrue(r.source.archiveReplacementNotice())
+            if (indexed) {
+                r.source.offered(assertNotNull(r.source.reserveReplacement(plan.welcome, RekeyLane.INTERNET)))
+                r.source.reconcileReplacementIndex(r.index, r.vault, r.ledger)
+            }
+            assertEquals(if (indexed) NativeKeeperJournal.ReplacementStage.INDEX_VERIFIED else NativeKeeperJournal.ReplacementStage.NOTICE_ARCHIVED,
+                r.source.snapshot().replacement!!.stage)
+            reopenMixed(r, relay); pass(relay, 10)
+            assertEquals(NativeKeeperController.State.Ready(0, KeeperPhase.ACTIVE), r.controller!!.state.value)
+            assertEquals(1, r.source.snapshot().invitationGeneration)
+            assertTold(r, relay, r.invitation)
+        } finally { r.stop() }
+    }
+    @Test fun lanes_reopening_during_a_nearby_only_replacement_tells_the_relays_once() = runTest { reopenDuringNearbyOnlyReplacement(false) }
+    @Test fun lanes_reopening_after_a_nearby_only_replacement_was_indexed_tells_the_relays_once() = runTest { reopenDuringNearbyOnlyReplacement(true) }
+
+    @Test fun lanes_without_internet_the_room_keeps_working_and_the_relays_are_told_on_return() = runTest {
+        val (r, relay) = openMixed()
+        try {
+            r.sockets.opened.last().drop(); runCurrent()
+            val controller = r.controller!!
+            controller.retireObservedInvitation(controller.hosting.value)
+            assertEquals(NativeKeeperController.State.Ready(0, KeeperPhase.RETIRED), controller.state.value)
+            assertEquals(1, controller.hosting.value.noticesOwedToRelays); assertFalse(controller.hosting.value.oldLinksStopped)
+            val request = encodeEpochRequest(r.room.roomId, r.binding.authority, r.room.roomKey,
+                r.member.deviceSecretKey, r.member.credential, currentTime / 1000)
+            r.inject(request, RekeyLane.NEARBY); runCurrent()
+            assertEquals(1, r.events(RekeyLane.NEARBY).count { it.kind == KIND_EPOCH_GRANT })
+            controller.rekeyObservedMembers(controller.hosting.value); runCurrent()
+            assertEquals(NativeKeeperController.State.Ready(1, KeeperPhase.RETIRED), controller.state.value)
+            assertEquals(0, relay.notices()); assertTrue(relay.letsIn(r.invitation))
+            advanceTimeBy(120_000); runCurrent()
+            r.sockets.opened.last().open(); runCurrent(); pass(relay, 10)
+            assertTold(r, relay, r.invitation)
+        } finally { r.stop() }
+    }
+    @Test fun lanes_resending_reaches_the_relays_and_people_nearby_together() = runTest {
+        val (r, relay) = openMixed()
+        try {
+            r.sockets.opened.last().drop(); runCurrent()
+            val controller = r.controller!!
+            controller.retireObservedInvitation(controller.hosting.value)
+            advanceTimeBy(121_000); r.sockets.opened.last().open(); runCurrent()
+            assertEquals(0, relay.offeredNotices(), "Nothing is sent by itself before the next pass")
+            whileAnswering(relay) { controller.retryObservedRetirement(controller.hosting.value, controller.hosting.value.retirementOriginals.single()) }
+            assertEquals(2, r.events(RekeyLane.NEARBY).count { it.kind == KIND_INVITATION_RETIREMENT })
+            assertTold(r, relay, r.invitation)
+        } finally { r.stop() }
+    }
+    /** The app does not reopen an ended room, so this covers it while it is still on screen. */
+    @Test fun lanes_an_ended_room_tells_the_relays_on_return() = runTest {
+        val (r, relay) = openMixed()
+        try {
+            r.sockets.opened.last().drop(); runCurrent()
+            r.controller!!.rekeyObservedMembers(r.controller!!.hosting.value, closed = true); runCurrent()
+            assertEquals(NativeKeeperController.State.Closed(1), r.controller!!.state.value)
+            assertEquals(1, r.controller!!.hosting.value.noticesOwedToRelays)
+            advanceTimeBy(120_000); runCurrent()
+            r.sockets.opened.last().open(); runCurrent(); pass(relay, 10)
+            assertTold(r, relay, r.invitation)
+        } finally { r.stop() }
+    }
+    @Test fun lanes_a_refusing_relay_never_holds_up_the_room_and_is_asked_less_and_less_often() = runTest {
+        val (r, relay) = openMixed()
+        try {
+            relay.refuses = { it.kind == KIND_INVITATION_RETIREMENT }
+            whileAnswering(relay) { r.controller!!.retireObservedInvitation(r.controller!!.hosting.value) }
+            repeat(12) {
+                pass(relay, 300)
+                assertEquals(NativeKeeperController.State.Ready(0, KeeperPhase.RETIRED), r.controller!!.state.value)
+                assertEquals(1, r.controller!!.hosting.value.noticesOwedToRelays)
+            }
+            assertTrue(relay.offeredNotices() in 9..24, "One hour of refusals: ${relay.offeredNotices()} offers")
+            assertTrue(relay.letsIn(r.invitation))
+            relay.refuses = { false }; pass(relay, 330)
+            assertTold(r, relay, r.invitation)
+        } finally { r.stop() }
+    }
 }
