@@ -67,6 +67,23 @@ class NearbyCodeTest {
         assertEquals("Anyone with the link can join.", emptyRoomNote(other))
     }
 
+    @Test fun `somebody who joined a Bluetooth room is not told the link is enough`() {
+        val member = room(RoomRoute.NEARBY).copy(nativeHosting = null, inviteNote = INVITE_NOTE_WALK_IN)
+        assertTrue(member.canShareInvitation)
+        assertNull(nearbyCodeFor(member))
+        assertEquals(INVITE_NOTE_NEARBY_MEMBER, inviteSheetNote(member))
+        assertEquals(INVITE_NOTE_NEARBY_MEMBER, emptyRoomNote(member))
+        assertEquals("Joining over Bluetooth needs a nearby code", roomInfoWho(member))
+        // With the Internet as well, the link still works by itself.
+        assertEquals(INVITE_NOTE_WALK_IN, inviteSheetNote(member.copy(route = RoomRoute.MIXED)))
+    }
+
+    @Test fun `a retired link or an ended room lets nobody new in`() {
+        val room = room(RoomRoute.MIXED)
+        for (over in listOf(NativeHostingLifecycle.RETIRED, NativeHostingLifecycle.CLOSED))
+            assertEquals("Only members can join", roomInfoWho(room.copy(nativeHosting = room.nativeHosting!!.copy(lifecycle = over))))
+    }
+
     @Test fun `connections are not counted as people`() {
         fun line(route: RoomRoute, links: Int) =
             nearbyLine(room(route).copy(nearby = RoomBleState(RoomBlePhase.READY, writablePeers = links), relaysUp = 3))

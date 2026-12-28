@@ -307,6 +307,7 @@ internal fun EmptyRoom(onShare: () -> Unit, onShowQr: () -> Unit, modifier: Modi
  *  kept by this phone, lets nobody in on the link alone: they ask, and its
  *  keeper lets them in. On Bluetooth alone they need the nearby code too. */
 internal fun emptyRoomNote(state: RoomState): String = when {
+    nearbyMemberOnly(state) -> INVITE_NOTE_NEARBY_MEMBER
     state.nativeHosting != null && !state.route.internet -> "People nearby need the link and the nearby code to join, and you let them in."
     state.nativeHosting != null && state.route.nearby ->
         "People with the link ask to join, and you let them in. To join over Bluetooth, they need the nearby code too."

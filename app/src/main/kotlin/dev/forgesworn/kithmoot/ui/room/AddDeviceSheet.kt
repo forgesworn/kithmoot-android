@@ -363,8 +363,17 @@ internal const val INVITE_NOTE_KEEPER =
     "Anyone who scans this or is forwarded the link can ask to join, and you let them in. " +
         "Keep the room open here so this phone can answer them."
 
+/** A room somebody else keeps, opened here on Bluetooth alone: this phone has no code to give. */
+internal const val INVITE_NOTE_NEARBY_MEMBER =
+    "Over Bluetooth this link isn't enough. People also need the nearby code, from the phone that keeps this room."
+
+/** On this phone the room is Bluetooth only, and another phone keeps it. */
+internal fun nearbyMemberOnly(state: RoomState): Boolean =
+    state.nativeHosting == null && state.route.nearby && !state.route.internet
+
 /** The sheet's words for the room on screen. A room this phone keeps always asks, whatever kind of link it has. */
 internal fun inviteSheetNote(state: RoomState): String = when {
+    nearbyMemberOnly(state) -> INVITE_NOTE_NEARBY_MEMBER
     state.nativeHosting == null -> state.inviteNote
     state.route.internet -> INVITE_NOTE_KEEPER
     else -> INVITE_NOTE_NEARBY_ONLY
