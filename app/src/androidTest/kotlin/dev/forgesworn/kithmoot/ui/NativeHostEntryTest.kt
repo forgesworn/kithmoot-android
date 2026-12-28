@@ -221,7 +221,7 @@ class NativeHostEntryTest {
             compose.onNodeWithText("Retire invitation").performScrollTo().performClick()
             val revision = f.model.room.value.nativeHosting!!.revision
             f.join(saved, at, who = secondary).leave()
-            NativeHostFixture.await("retirement source refresh invalidates its confirmation") {
+            f.awaitHost("retirement source refresh invalidates its confirmation") {
                 f.model.room.value.nativeHosting?.revision != revision
             }
             compose.onNodeWithText("Retire link").assertIsNotEnabled()
