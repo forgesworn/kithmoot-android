@@ -61,6 +61,9 @@ internal class NativeHostFixture(relayPort: Int = 0, loseGrant: Boolean = false)
     @Volatile private var phone: ((RoomBleEvent) -> Unit)? = null
     @Volatile var welcomeAccepted = true
     @Volatile var retirementAccepted = true
+    /** Lets the screen catch up, then says if it shows the room as it is now. Set by [showNativeHost]. */
+    @Volatile var screenIsCurrent: () -> Boolean = { true }
+    @Volatile var drawnRoom: RoomState? = null
     @Volatile private var nearbyAvailable = true
     val server = MockWebServer().also {
         it.serverSocketFactory = object : ServerSocketFactory() {
@@ -183,7 +186,9 @@ internal class NativeHostFixture(relayPort: Int = 0, loseGrant: Boolean = false)
     }
 
     suspend fun awaitHost(label: String, diagnostic: () -> String = { "" }, predicate: () -> Boolean) {
-        try { await(label, predicate) }
+        // The state changes first and the screen follows. A tap or a check in
+        // between would meet the old screen, so wait for both.
+        try { await(label) { predicate() && screenIsCurrent() } }
         catch (error: AssertionError) {
             // Only explicit public counters/phases supplied by the fixture;
             // never stringify an authority/receiver snapshot or event body.
@@ -368,6 +373,11 @@ internal fun ComposeContentTestRule.showNativeHost(f: NativeHostFixture) = setCo
         val start by f.model.start.collectAsState()
         val stage by f.model.stage.collectAsState()
         val room by f.model.room.collectAsState()
+        val drawn = room
+        SideEffect {
+            f.drawnRoom = drawn
+            f.screenIsCurrent = { waitForIdle(); f.drawnRoom == f.model.room.value }
+        }
         if (stage == Stage.ROOM) RoomScreen(room, emptyMap(), null,
             {}, {}, {}, {}, {}, {}, {}, f.model::leave,
             chat = {}, onAnswerLetIn = f.model::answerLetIn,
