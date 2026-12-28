@@ -267,6 +267,27 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
     private fun mayResend(kept: Retirement, at: Long) = !ended(at) && !(data.phase == KeeperPhase.CLOSED && data.destruct) &&
         (data.phase != KeeperPhase.ACTIVE || data.history.any { it.retirement == kept.event.id }) &&
         kept.event.tagValue("expiration")?.let { it.toLong() <= at } != true
+    /** What this room's keeper signed that no relay has taken. [ended] covers
+     * an ending that is still waiting to be told to anybody. */
+    class OwedToRelays(val ended: Boolean, val notices: List<NostrEvent>)
+    /** The exact signed notices, oldest first, in whatever state the room is.
+     * An ended room never opens again, so [noticesOwedToRelays] is not asked
+     * and its own retries have stopped. Reading spends no attempt, writes
+     * nothing and exports no key. The old link of a replacement still being
+     * made is left out: it must not stop before the new one works. */
+    fun owedToRelays(): OwedToRelays = lock.withLock {
+        usable()
+        val pending = data.pending
+        val ending = data.phase == KeeperPhase.CLOSED || pending?.phase == KeeperPhase.CLOSED
+        if (!binding.route.internet) return@withLock OwedToRelays(ending, emptyList())
+        val at = clock()
+        val kept = data.retirements.filter { owedToRelays(it) &&
+            (data.phase != KeeperPhase.ACTIVE || data.history.any { old -> old.retirement == it.event.id }) }.map { it.event }
+        val waiting = pending?.events.orEmpty().filter { pending?.offered?.get("INTERNET:${it.id}") == null &&
+            (it.kind == KIND_INVITATION_RETIREMENT || pending?.phase == KeeperPhase.CLOSED) }
+        OwedToRelays(ending, (kept + waiting)
+            .filterNot { it.tagValue("expiration")?.let { end -> end.toLong() <= at } == true }.map(::keeperEvent))
+    }
     /** UI callback guard: no signing, storage IO, reservation or waiting. */
     fun canShareInvitation(revision: Long, epoch: Int): Boolean {
         if (!lock.tryLock()) return false

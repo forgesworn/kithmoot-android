@@ -1546,4 +1546,18 @@ class NativeKeeperJournalTest {
             assertContentEquals(completedLegacy, store.bytes)
         } finally { journal.close(); receiver.leave(); secret.fill(0) }
     }
+
+    @Test fun aNoticePastItsEndIsNotOwedAndANearbyOnlyRoomOwesTheRelaysNothing() {
+        val r = Rig(ends = 5_000L)
+        r.create().use { journal -> journal.select(); journal.prepareRekey(emptyList(), closed = true) }
+        r.open().use { journal ->
+            val owed = journal.owedToRelays()
+            assertTrue(owed.ended); assertEquals(listOf(KIND_INVITATION_RETIREMENT, KIND_ROOM_REKEY), owed.notices.map { it.kind })
+        }
+        r.at = 5_000L
+        r.open().use { journal -> assertEquals(emptyList(), journal.owedToRelays().notices.filter { it.kind == KIND_INVITATION_RETIREMENT }) }
+        val nearby = Rig(RoomRoute.NEARBY)
+        nearby.create().use { journal -> journal.select(); journal.prepareRekey(emptyList(), closed = true) }
+        nearby.open().use { journal -> assertEquals(emptyList(), journal.owedToRelays().notices) }
+    }
 }

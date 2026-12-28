@@ -1,8 +1,11 @@
 package dev.forgesworn.kithmoot.epoch
 
+import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.protocol.*
 import dev.forgesworn.kithmoot.relay.*
+import dev.forgesworn.kithmoot.service.OwedNoticeSweep
 import dev.forgesworn.kithmoot.session.*
+import dev.forgesworn.kithmoot.storage.OwedNotices
 import dev.forgesworn.kithmoot.storage.RoomStorage
 import dev.forgesworn.kithmoot.storage.RoomRepository
 import dev.forgesworn.kithmoot.storage.SavedRoom
@@ -2107,7 +2110,8 @@ class NativeKeeperControllerTest {
     private class KeepingRelay(val r: Rig) {
         val held = LinkedHashMap<String, NostrEvent>()
         var refuses: (NostrEvent) -> Boolean = { false }
-        fun answer() = r.sockets.opened.last().let { socket ->
+        fun answer() = answer(r.sockets.opened.last())
+        fun answer(socket: FakeSocket) {
             socket.publishedFrames().map { NostrEvent.fromJson(Json.parseToJsonElement(it).jsonArray[1]) }.forEach { event ->
                 val taken = !refuses(event); if (taken) held[event.id] = event
                 socket.deliverOk(event.id, taken)
@@ -2270,6 +2274,192 @@ class NativeKeeperControllerTest {
             assertTrue(relay.letsIn(r.invitation))
             relay.refuses = { false }; pass(relay, 330)
             assertTold(r, relay, r.invitation)
+        } finally { r.stop() }
+    }
+
+    /** What this phone does for a room it no longer has open, with the relay's side of it. */
+    private class Sweeping(val test: TestScope, val r: Rig, val relay: KeepingRelay) {
+        val store = Store()
+        private val now = { test.currentTime / 1000 }
+        val box = OwedNotices(store, now, OwedNotices.Schedule())
+        var saved = true; var online = true; var reachable = true; var looks = 0; var copies = 0
+        val sockets = mutableListOf<FakeSocketFactory>()
+        val sweep = OwedNoticeSweep(box, { if (saved) listOf(r.room.roomId) else emptyList() }, { copy() }, { relays, events ->
+            looks += 1
+            if (!online) null else {
+                val opened = FakeSocketFactory().also { sockets += it }
+                val pool = RelayPool(relays, opened, test.backgroundScope, now = { test.currentTime }, gate = RelayGate())
+                try { OwedNoticeSweep.offer(pool, relays, events) } finally { pool.stop() }
+            }
+        }, now)
+        fun copy() = OwedNoticeSweep.keepOwed(box, r.binding.relays.also { copies += 1 },
+            NativeKeeperJournal.open(r.sourceStore, r.binding, now).use { it.owedToRelays() }) {
+            RoomRekeyLedger(r.queueStore, r.queueBinding, { test.currentTime }).use { it.notTakenByRelays() }
+        }
+        /** One look by the app, with the relay answering whatever it is sent. */
+        suspend fun look(open: Boolean = false) {
+            val work = test.async { sweep.run { open } }
+            repeat(400) {
+                test.runCurrent()
+                if (reachable) sockets.lastOrNull()?.opened?.forEach { if (!work.isCompleted) { it.open(); test.runCurrent(); relay.answer(it) } }
+                if (work.isCompleted) return work.await()
+                test.advanceTimeBy(50)
+            }
+            fail("The sweep must finish")
+        }
+        suspend fun pass(seconds: Int) = repeat(seconds / 5) { test.advanceTimeBy(5_000); look() }
+        fun offers() = sockets.flatMap { it.opened }.flatMap { it.publishedFrames() }.size
+        /** Nothing kept here may open the room or speak for its keeper. */
+        fun holdsNoSecret() {
+            val kept = store.bytes!!.decodeToString()
+            for (secret in listOf(r.secret, r.invitation.bearer)) {
+                assertFalse(secret.toHex() in kept); assertFalse(java.util.Base64.getEncoder().encodeToString(secret).trimEnd('=') in kept)
+            }
+            assertEquals(setOf("id", "since", "event", "relays", "taken", "tries", "after"),
+                Json.parseToJsonElement(kept).jsonArray.flatMap { it.jsonObject.keys }.toSet() + setOf("event", "relays", "taken", "tries", "after"))
+        }
+    }
+    private suspend fun leaveForGood(r: Rig) { r.controller!!.stop(); r.live.leave(); r.internet!!.stop() }
+    private suspend fun TestScope.endedAndLeft(internet: Boolean, nearby: Boolean, destruct: Boolean = false,
+        before: suspend (Rig, KeepingRelay) -> Unit = { _, _ -> }): Triple<Rig, KeepingRelay, Sweeping> {
+        val (r, relay) = openMixed()
+        before(r, relay)
+        if (!internet) { r.sockets.opened.last().drop(); runCurrent() }
+        r.link.up = nearby
+        if (destruct) r.controller!!.rekeyMembers(closed = true, destruct = true)
+        else r.controller!!.rekeyObservedMembers(r.controller!!.hosting.value, closed = true)
+        runCurrent()
+        leaveForGood(r)
+        assertTrue(relay.letsIn(r.invitation), "Leaving must leave the old link working, or this proves nothing")
+        return Triple(r, relay, Sweeping(this, r, relay))
+    }
+    private suspend fun assertToldAfterLeaving(r: Rig, relay: KeepingRelay, sweeping: Sweeping) {
+        assertEquals(1, relay.notices(), "The relay must hold the notice")
+        assertEquals(1, relay.held.values.count { it.kind == KIND_ROOM_REKEY }, "Members must be able to learn that the room ended")
+        assertFalse(relay.letsIn(r.invitation), "The old link must not let anybody in")
+        val offers = sweeping.offers()
+        sweeping.sweep.roomClosed(); sweeping.pass(600)
+        assertEquals(offers, sweeping.offers(), "A notice a relay has taken is never sent again")
+    }
+
+    @Test fun owed_a_room_ended_with_nobody_in_reach_is_told_to_the_relays_after_it_is_left() = runTest {
+        val (r, relay, sweeping) = endedAndLeft(internet = false, nearby = false)
+        try {
+            val journal = r.sourceStore.bytes!!.clone()
+            sweeping.look()
+            assertContentEquals(journal, r.sourceStore.bytes, "The sweep must not write to the keeper's journal")
+            assertToldAfterLeaving(r, relay, sweeping)
+            assertContentEquals(journal, r.sourceStore.bytes)
+        } finally { r.stop() }
+    }
+    @Test fun owed_a_room_ended_with_only_somebody_nearby_is_told_to_the_relays_after_it_is_left() = runTest {
+        val (r, relay, sweeping) = endedAndLeft(internet = false, nearby = true)
+        try { sweeping.look(); assertToldAfterLeaving(r, relay, sweeping) } finally { r.stop() }
+    }
+    @Test fun owed_a_room_removed_from_the_phone_before_a_relay_was_reached_still_tells_them() = runTest {
+        val (r, relay, sweeping) = endedAndLeft(internet = false, nearby = false)
+        try {
+            sweeping.copy(); sweeping.saved = false; r.sourceStore.bytes = null; r.queueStore.bytes = null
+            sweeping.holdsNoSecret()
+            sweeping.look(); assertToldAfterLeaving(r, relay, sweeping); sweeping.holdsNoSecret()
+        } finally { r.stop() }
+    }
+    @Test fun owed_a_link_is_still_retired_when_the_key_changes_cannot_be_read() = runTest {
+        for (removed in listOf(false, true)) {
+            val (r, relay, sweeping) = endedAndLeft(internet = false, nearby = false)
+            try {
+                r.queueStore.bytes = if (removed) null else byteArrayOf(1, 2, 3)
+                if (removed) { assertFails { sweeping.copy() }; sweeping.saved = false; r.sourceStore.bytes = null }
+                sweeping.look()
+                assertEquals(1, relay.notices()); assertFalse(relay.letsIn(r.invitation))
+            } finally { r.stop() }
+        }
+    }
+    @Test fun owed_a_room_kept_in_the_first_format_still_read_is_told_to_the_relays() = runTest {
+        val (r, relay, sweeping) = endedAndLeft(internet = false, nearby = false)
+        try {
+            val root = Json.parseToJsonElement(r.sourceStore.bytes!!.decodeToString()).jsonObject
+            assertEquals("5", root.getValue("v").toString())
+            val old = JsonObject(root - "retirements" - "legacyRetirementSlots" + ("v" to JsonPrimitive(4))).toString().toByteArray()
+            r.sourceStore.bytes = old.clone()
+            sweeping.look(); assertToldAfterLeaving(r, relay, sweeping)
+            assertContentEquals(old, r.sourceStore.bytes, "The sweep must not rewrite an old journal")
+        } finally { r.stop() }
+    }
+    @Test fun owed_a_room_still_closing_when_it_says_so_is_looked_at_again() = runTest {
+        val (r, relay, sweeping) = endedAndLeft(internet = false, nearby = false)
+        try {
+            sweeping.sweep.roomClosed(); sweeping.look(open = true); assertEquals(0, sweeping.copies)
+            sweeping.pass(310); assertToldAfterLeaving(r, relay, sweeping)
+        } finally { r.stop() }
+    }
+    @Test fun owed_a_self_destructed_room_still_tells_the_relays() = runTest {
+        val (r, relay, sweeping) = endedAndLeft(internet = false, nearby = true, destruct = true)
+        try {
+            sweeping.copy(); sweeping.saved = false; r.sourceStore.bytes = null
+            sweeping.look(); assertToldAfterLeaving(r, relay, sweeping)
+            assertEquals("{\"v\":1,\"ended\":true,\"destruct\":true}", relay.held.values.single { it.kind == KIND_INVITATION_RETIREMENT }.content)
+        } finally { r.stop() }
+    }
+    @Test fun owed_a_link_replaced_nearby_and_then_an_ending_offline_are_both_told() = runTest {
+        var newer: RoomInvitation? = null
+        val (r, relay, sweeping) = endedAndLeft(internet = false, nearby = false) { r, relay ->
+            val plan = r.source.prepareReplacement(r.source.preflightReplacement(r.index), r.index)
+            r.source.offered(assertNotNull(r.source.reserveReplacement(plan.retirement, RekeyLane.NEARBY)))
+            assertTrue(r.source.archiveReplacementNotice())
+            r.source.offered(assertNotNull(r.source.reserveReplacement(plan.welcome, RekeyLane.INTERNET)))
+            r.source.reconcileReplacementIndex(r.index, r.vault, r.ledger)
+            relay.refuses = { it.kind == KIND_INVITATION_RETIREMENT }
+            pass(relay, 10); newer = r.source.invitation()
+            assertEquals(1, r.controller!!.hosting.value.noticesOwedToRelays)
+        }
+        try {
+            relay.refuses = { false }
+            sweeping.look()
+            assertEquals(2, relay.notices()); assertFalse(relay.letsIn(r.invitation)); assertFalse(relay.letsIn(newer!!))
+        } finally { r.stop() }
+    }
+    @Test fun owed_a_link_retired_offline_is_told_without_opening_the_room_again() = runTest {
+        val (r, relay) = openMixed(); val sweeping = Sweeping(this, r, relay)
+        try {
+            r.sockets.opened.last().drop(); r.link.up = false; runCurrent()
+            r.controller!!.retireObservedInvitation(r.controller!!.hosting.value); runCurrent()
+            leaveForGood(r); assertTrue(relay.letsIn(r.invitation))
+            sweeping.look()
+            assertFalse(relay.letsIn(r.invitation)); assertEquals(1, relay.notices())
+        } finally { r.stop() }
+    }
+    @Test fun owed_nothing_is_sent_for_a_room_that_is_open_or_a_replacement_still_being_made() = runTest {
+        val (r, relay) = openMixed(); val sweeping = Sweeping(this, r, relay)
+        try {
+            sweeping.look(open = true); assertEquals(0, sweeping.copies, "An open room sends its own")
+            r.controller!!.stop()
+            r.source = NativeKeeperJournal.open(r.sourceStore, r.binding) { currentTime / 1000 }
+            r.source.bind { true }; r.source.prepareReplacement(r.source.preflightReplacement(r.index), r.index)
+            sweeping.sweep.roomClosed(); r.source.close(); sweeping.look()
+            assertEquals(1, sweeping.copies); assertNull(sweeping.store.bytes)
+            // Taken nearby and set aside for the relays, but the new link has yet to work.
+            r.source = NativeKeeperJournal.open(r.sourceStore, r.binding) { currentTime / 1000 }; r.source.bind { true }
+            r.source.offered(assertNotNull(r.source.reserveReplacement(r.source.snapshot().replacement!!.retirement, RekeyLane.NEARBY)))
+            assertTrue(r.source.archiveReplacementNotice()); r.source.close()
+            sweeping.sweep.roomClosed(); sweeping.look()
+            assertEquals(2, sweeping.copies); assertNull(sweeping.store.bytes); assertTrue(relay.letsIn(r.invitation))
+        } finally { r.stop() }
+    }
+    @Test fun owed_offline_and_refusing_relays_are_asked_again_until_one_takes_it() = runTest {
+        val (r, relay, sweeping) = endedAndLeft(internet = false, nearby = false)
+        try {
+            sweeping.online = false; sweeping.look(); sweeping.pass(1_200)
+            assertTrue(sweeping.looks >= 15, "Being offline must not lengthen the pause: ${sweeping.looks} looks")
+            assertTrue(sweeping.sockets.isEmpty(), "Nothing is connected to while the phone has no network")
+            sweeping.online = true; sweeping.reachable = false; sweeping.pass(1_800)
+            val silent = sweeping.sockets.size; assertTrue(silent in 4..7, "$silent tries in half an hour of silence")
+            sweeping.reachable = true; relay.refuses = { it.kind == KIND_INVITATION_RETIREMENT }
+            sweeping.pass(3_600)
+            val refused = sweeping.sockets.size - silent; assertTrue(refused in 1..3, "$refused more tries in an hour of refusals")
+            assertTrue(relay.letsIn(r.invitation))
+            relay.refuses = { false }; sweeping.pass(7_200)
+            assertToldAfterLeaving(r, relay, sweeping)
         } finally { r.stop() }
     }
 }

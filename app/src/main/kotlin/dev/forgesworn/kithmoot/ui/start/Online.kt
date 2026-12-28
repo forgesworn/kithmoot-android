@@ -33,4 +33,4 @@ internal fun rememberOnline(): Boolean {
     return online
 }
 
-private fun NetworkCapabilities?.reachesInternet() = this?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+internal fun NetworkCapabilities?.reachesInternet() = this?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
