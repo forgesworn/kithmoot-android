@@ -214,6 +214,8 @@ class RoomSelfDestructor internal constructor(
             RoomWipeStep.CALL_RING_SETTING to { t -> CallRingSettings(app).forget(t.roomId) },
             RoomWipeStep.NOTIFICATION_SETTING to { t -> dev.forgesworn.kithmoot.notifications.RoomNotificationSettings(app).forget(t.roomId) },
             RoomWipeStep.NATIVE_COURIER to { t -> app.savedRooms.get(t.roomId)?.nativeAuthority?.let { b ->
+                // Signed and finished, and the only copies: the link must stop on the relays too.
+                app.savedRooms.get(t.roomId)?.let { saved -> runCatching { OwedNoticeSweep.keepOwed(app, saved) } }
                 dev.forgesworn.kithmoot.storage.RoomRekeyVault(app, dev.forgesworn.kithmoot.epoch.RoomRekeyBinding(
                     b.room, b.authority, b.device, b.meshScope, b.relays, b.route)).forget()
             }

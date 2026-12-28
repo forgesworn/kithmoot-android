@@ -12,9 +12,13 @@ import dev.forgesworn.kithmoot.protocol.KIND_ROOM_REKEY
 import dev.forgesworn.kithmoot.session.RoomEpochState
 import dev.forgesworn.kithmoot.ui.room.ROOM_TITLE_TAG
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -55,6 +59,48 @@ class NativeHostClosureTest {
             assertFalse(fixture.model.room.value.canShareInvitation)
             assertEquals(1, fixture.phoneEvents.filter { it.kind == KIND_INVITATION_RETIREMENT }.distinctBy { it.id }.size)
             assertEquals(1, fixture.phoneEvents.filter { it.kind == KIND_ROOM_REKEY }.distinctBy { it.id }.size)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    /** The relay turns the notice down until the room is gone from this phone. */
+    @Test fun relaysAreStillToldAfterAnEndedRoomIsRemoved() = runBlocking {
+        val fixture = NativeHostFixture()
+        try {
+            fixture.startModel()
+            compose.showNativeHost(fixture)
+            compose.onNodeWithText("Start nearby + Internet chat").performScrollTo().performClick()
+            val saved = fixture.opened()
+            fixture.awaitHost("keeper may end the room") {
+                fixture.model.room.value.nativeHosting?.canChangeMembers == true
+            }
+            fixture.retirementAccepted = false
+            compose.onNodeWithTag(ROOM_TITLE_TAG).performClick()
+            compose.onNodeWithText("End room for everyone…").performScrollTo().performClick()
+            compose.onNodeWithText("End room").performClick()
+            fixture.awaitHost("the keeper sends the notice and is turned down") {
+                !fixture.model.room.value.nativeHostingBusy &&
+                    fixture.relayWrites.any { it.kind == KIND_INVITATION_RETIREMENT }
+            }
+            fixture.main { fixture.model.leave() }
+            NativeHostFixture.await("the ended room is left") {
+                fixture.model.stage.value == Stage.START && !fixture.model.start.value.busy && fixture.radios.all { it.closed }
+            }
+            fixture.main { fixture.model.forgetRoom(saved.id) }
+            NativeHostFixture.await("the ended room is removed") {
+                !fixture.model.start.value.busy && fixture.app.savedRooms.get(saved.id) == null
+            }
+            assertNull(fixture.sourceStore(saved).read())
+            assertNull(fixture.courierStore(saved).read())
+            assertTrue(fixture.stored.none { it.kind == KIND_INVITATION_RETIREMENT })
+
+            fixture.retirementAccepted = true
+            // A try turned down just before this waits a minute, and the app looks every 15 seconds.
+            withTimeout(150_000) { while (fixture.stored.none { it.kind == KIND_INVITATION_RETIREMENT }) delay(250) }
+            val notice = fixture.stored.single { it.kind == KIND_INVITATION_RETIREMENT }
+            assertEquals(notice, fixture.relayWrites.first { it.kind == KIND_INVITATION_RETIREMENT })
+            assertEquals(1, fixture.stored.count { it.kind == KIND_ROOM_REKEY })
         } finally {
             fixture.close()
         }

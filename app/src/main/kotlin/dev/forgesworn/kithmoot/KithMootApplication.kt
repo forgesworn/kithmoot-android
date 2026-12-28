@@ -170,6 +170,9 @@ class KithMootApplication : Application() {
         )
     }
 
+    /** Gives relays the notices they are owed by rooms this phone keeps, or kept. */
+    internal val owedNotices by lazy { dev.forgesworn.kithmoot.service.OwedNoticeSweep.android(this) }
+
     /** Tidies self-destructing rooms away, for the app and the background service alike. */
     val selfDestructor: dev.forgesworn.kithmoot.service.RoomSelfDestructor by lazy { dev.forgesworn.kithmoot.service.RoomSelfDestructor(this) }
 

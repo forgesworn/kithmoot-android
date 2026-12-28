@@ -160,6 +160,12 @@ internal class RoomRekeyLedger(private val storage: RoomStorage, val binding: Ro
             spends.filter { it.lane == RekeyLane.NEARBY }.sumOf { it.bytes },
             spends.filter { it.lane == RekeyLane.INTERNET }.sumOf { it.bytes })
     }
+    /** Key changes no relay has taken, oldest first: each is read with the key the one before it gave. */
+    fun notTakenByRelays(): List<NostrEvent> = lock.withLock {
+        usable()
+        if (!binding.route.internet) emptyList()
+        else entries.filter { it.internet.state != RekeyLaneState.ACCEPTED }.sortedBy { it.epoch }.map { copyEvent(it.event) }
+    }
     fun persistenceFailed(): Boolean = failed
     override fun close() = lock.withLock {
         if (!closed) {

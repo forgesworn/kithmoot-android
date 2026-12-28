@@ -251,6 +251,7 @@ class BackgroundCallListenerService : Service() {
                 val application = application as KithMootApplication
                 runCatching { application.selfDestructor.sendHeadsUps(skip = ActiveRoomRegistry::isOpen) }
                 runCatching { application.selfDestructor.runDue(skip = ActiveRoomRegistry::isOpen) }
+                launch { runCatching { application.owedNotices.run(ActiveRoomRegistry::isOpen) } }
                 launch { runCatching { dev.forgesworn.kithmoot.storage.MediaUploadLedger(applicationContext).retry() } }
                 launch { runCatching { application.recordingUploadJournal.retry { origin, hash, auth ->
                     dev.forgesworn.kithmoot.session.deleteUploadedMedia(origin, hash, auth)

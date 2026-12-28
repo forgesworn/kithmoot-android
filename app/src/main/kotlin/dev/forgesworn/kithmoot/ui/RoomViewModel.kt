@@ -3692,6 +3692,7 @@ class RoomViewModel @JvmOverloads constructor(
                         runCatching { savedRoomSummaries() }.getOrNull()?.let { rooms -> _start.update { it.copy(savedRooms = rooms) } }
                     }
                 }
+                launch { runCatching { getApplication<KithMootApplication>().owedNotices.run(dev.forgesworn.kithmoot.notifications.ActiveRoomRegistry::isOpen) } }
                 launch { runCatching { dev.forgesworn.kithmoot.storage.MediaUploadLedger(getApplication()).retry() } }
                 launch { runCatching { recordingApplication.recordingUploadJournal.retry { origin, hash, auth ->
                     dev.forgesworn.kithmoot.session.deleteUploadedMedia(origin, hash, auth)
@@ -6062,6 +6063,8 @@ class RoomViewModel @JvmOverloads constructor(
     private fun forgetNativeStores(saved: SavedRoom) {
         saved.nativeAuthority?.let { b ->
             check(savedRoom?.id != saved.id) { "Leave this room before forgetting its host state." }
+            // Never a reason the room cannot be removed.
+            runCatching { dev.forgesworn.kithmoot.service.OwedNoticeSweep.keepOwed(getApplication(), saved) }
             RoomRekeyVault(getApplication(), dev.forgesworn.kithmoot.epoch.RoomRekeyBinding(
                 b.room, b.authority, b.device, b.meshScope, b.relays, b.route)).forget()
             NativeKeeperVault.forSavedRoom(getApplication(), saved).forget()
@@ -10544,7 +10547,10 @@ class RoomViewModel @JvmOverloads constructor(
             session?.holdKeeperStartup(); entry.close()
             nativeKeeperEntry = null; nativeKeeperController = null
             val previous = closingKeeper
-            closingKeeper = CoroutineScope(Dispatchers.IO).launch { previous?.join(); entry.stop() }
+            closingKeeper = CoroutineScope(Dispatchers.IO).launch {
+                previous?.join(); entry.stop()
+                getApplication<KithMootApplication>().owedNotices.roomClosed()
+            }
         }
         stopRoomSharing()
         stopGroupFiles()

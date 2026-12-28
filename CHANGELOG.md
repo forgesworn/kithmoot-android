@@ -1,3 +1,10 @@
+## 0.6.282 (28 December 2026)
+
+- In a room started with "Start nearby + Internet chat", ending the room could leave its old link working on the relays: when none could be reached, or, on older versions, when somebody was nearby. That link could still open messages from before the room's key was first changed. This phone now retires the link on the relays once it's online. You don't need to open the room.
+- That includes rooms that ended before this update, as long as they're still in your list.
+- It also covers rooms you remove, and rooms that delete themselves, from now on. A room already removed from this phone can't be repaired, because its records went with it.
+- The phone tries every one of the room's relays, less often as time goes on, for up to a month. KithMoot has to be running, or ready for calls in the background.
+
 ## 0.6.281 (28 December 2026)
 
 - In a room started with "Start nearby + Internet chat", retiring or replacing the link while somebody was nearby told them but not the relays. The old link could still give somebody the room's key. The notice now goes to the relays too.

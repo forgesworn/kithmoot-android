@@ -33,6 +33,9 @@ internal class NativeKeeperVault private constructor(context: Context, private v
             return source
         } catch (error: Exception) { source.close(); throw error }
     }
+    /** For a room nobody has open. Somebody opening it meanwhile waits for this read. */
+    fun owedToRelays(): NativeKeeperJournal.OwedToRelays =
+        NativeKeeperJournal.withInactiveOwner(binding.owner) { NativeKeeperJournal.open(storage, binding).use { it.owedToRelays() } }
     fun forget() = NativeKeeperJournal.withInactiveOwner(binding.owner) { storage.reset() }
 
     companion object {
