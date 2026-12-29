@@ -118,4 +118,15 @@ class InACallTest {
             inACall(onCall = false, mediaRunning = false, micOn = true, cameraOn = true, screenOn = true, connected = true),
         )
     }
+
+    @Test
+    fun `the phone keeping a room stays on only while somebody waits to be let in`() {
+        val asked = RoomState(letInAsks = listOf(dev.forgesworn.kithmoot.ui.LetInAsk("41".repeat(32), "Alex")))
+        assertFalse(keepAwakeToLetIn(asked), "Another kind of room answers with its screen off")
+        val binding = dev.forgesworn.kithmoot.epoch.NativeKeeperBinding("1".repeat(64), "2".repeat(64), "3".repeat(64), "4".repeat(64),
+            dev.forgesworn.kithmoot.relay.RoomRoute.NEARBY, emptyList())
+        val keeping = asked.copy(nativeHosting = dev.forgesworn.kithmoot.epoch.NativeHostingState.starting(binding, 1))
+        assertTrue(keepAwakeToLetIn(keeping))
+        assertFalse(keepAwakeToLetIn(keeping.copy(letInAsks = emptyList())))
+    }
 }

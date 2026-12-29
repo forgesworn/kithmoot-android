@@ -66,7 +66,11 @@ the measured one, and `NearbyJoinSlowLinkTest` joins over it.
 - **The keeper answers when the person is let in.** A question refused as
   "unknown" is answered again once its asker is approved, as `hostRoomEpoch`
   in fold-kit does. The approval is saved first and stands if the answer can't
-  be sent; the next question gets it.
+  be sent. The next question gets it, or with the allowance below spent, the
+  next one after some of it returns.
+- **Both screens stay on.** The keeping phone stops keeping the room when its
+  screen goes off, so it stays on while a request waits for an answer. The
+  joining phone stays on for the whole wait.
 - **Questions are few.** The keeper may send 48 KB nearby in 62 minutes. The
   same question repeats every 15 s only until anything answers it, goes again
   if a lost link returns, and is renewed after 60 s. A join costs the keeper

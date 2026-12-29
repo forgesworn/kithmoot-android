@@ -64,6 +64,8 @@ internal class NativeHostFixture(relayPort: Int = 0, loseGrant: Boolean = false)
     /** Lets the screen catch up, then says if it shows the room as it is now. Set by [showNativeHost]. */
     @Volatile var screenIsCurrent: () -> Boolean = { true }
     @Volatile var drawnRoom: RoomState? = null
+    /** The view the room is drawn in, which says if the display may time out. */
+    @Volatile var view: android.view.View? = null
     @Volatile private var nearbyAvailable = true
     val server = MockWebServer().also {
         it.serverSocketFactory = object : ServerSocketFactory() {
@@ -382,7 +384,9 @@ internal fun ComposeContentTestRule.showNativeHost(f: NativeHostFixture) = setCo
         val stage by f.model.stage.collectAsState()
         val room by f.model.room.collectAsState()
         val drawn = room
+        val shownIn = androidx.compose.ui.platform.LocalView.current
         SideEffect {
+            f.view = shownIn
             f.drawnRoom = drawn
             f.screenIsCurrent = { waitForIdle(); f.drawnRoom == f.model.room.value }
         }

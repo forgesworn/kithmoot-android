@@ -131,8 +131,8 @@ fun StartScreen(
     onForgetIdentityCheck: ((pubkey: String) -> Unit)? = null,
 ) {
     val startView = androidx.compose.ui.platform.LocalView.current
-    DisposableEffect(startView, state.joiningNearby) {
-        startView.keepScreenOn = state.joiningNearby
+    if (state.joiningNearby) DisposableEffect(startView) {
+        startView.keepScreenOn = true
         onDispose { startView.keepScreenOn = false }
     }
     val context = LocalContext.current

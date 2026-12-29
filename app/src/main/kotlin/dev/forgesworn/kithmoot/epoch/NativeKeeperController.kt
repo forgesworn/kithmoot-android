@@ -163,11 +163,14 @@ internal class NativeKeeperController private constructor(private val source: Na
 
     suspend fun approve(participant: String) = command {
         source.verifyReceiver(receiver, live); source.approve(participant)
-        answerWaiting(participant)
+        // Saved by now, so nothing below may report the approval as failed.
+        try { answerWaiting(participant) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) { if (source.persistenceFailed()) throw error }
     }
     /** The person let in is waiting on a question already refused, so answer it
-     * now. The approval stands whatever happens here: with the link down or the
-     * sending allowance spent, their next question gets the same answer. */
+     * now. With the link down, their next question gets the answer instead; with
+     * the sending allowance spent, the next one after some of it returns. */
     private suspend fun answerWaiting(participant: String) {
         for ((request, lane) in source.overtakenRequests(participant)) {
             if (!source.binding.permits(lane) || !endpoints.ready(lane)) continue

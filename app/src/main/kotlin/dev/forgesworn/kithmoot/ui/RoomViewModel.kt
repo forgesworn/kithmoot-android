@@ -1284,7 +1284,7 @@ internal fun roomEntryFailureMessage(error: Exception): String = when (error) {
         dev.forgesworn.kithmoot.session.LiveEntryUnansweredException.Reason.NO_ANSWER ->
             "The phone keeping this room did not answer. Keep the room open there and the two phones close together, then try again."
         dev.forgesworn.kithmoot.session.LiveEntryUnansweredException.Reason.NOT_LET_IN ->
-            "Nobody let you in this time. Ask the person keeping the room to tap Let in, then try again."
+            "Nobody let you in this time. Try again, and ask the person keeping the room to tap Let in when your new request appears."
     }
     is SignerException,
     is RoomRecoveryException,

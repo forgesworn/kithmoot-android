@@ -10,6 +10,10 @@ internal fun keepCallScreenAwake(state: RoomState, showingVideo: Boolean): Boole
             state.broadcastOutput != null || state.broadcastProducerNotice != null ||
             state.broadcastNotice != null || state.sharing?.enabled == true))
 
+/** A phone that keeps a room stops keeping it when its screen goes off, which
+ * takes the request away and leaves the person asking unanswered. */
+internal fun keepAwakeToLetIn(state: RoomState): Boolean = state.nativeHosting != null && state.letInAsks.isNotEmpty()
+
 /** Whether this device is publishing local media. */
 fun isOnCall(micOn: Boolean, cameraOn: Boolean, screenOn: Boolean): Boolean =
     micOn || cameraOn || screenOn

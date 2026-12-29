@@ -126,7 +126,7 @@ class RoomEntryFailureTest {
             roomEntryFailureMessage(dev.forgesworn.kithmoot.session.LiveEntryUnansweredException(it))
         }
         assertEquals(3, words.distinct().size)
-        assertTrue(words.all { it.endsWith("then try again.") })
-        assertTrue(words.last().contains("tap Let in"))
+        // Each try is a new request, so letting somebody in after they gave up does nothing: the try comes first.
+        assertTrue(words.last().indexOf("Try again") in 0 until words.last().indexOf("tap Let in"))
     }
 }
