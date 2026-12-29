@@ -99,11 +99,11 @@ run_tests account-menu-keys-ui 1 -e class dev.forgesworn.kithmoot.ui.ShellAccoun
 run_tests relay-account-auth-ui 4 -e class dev.forgesworn.kithmoot.ui.RelayAuthenticationUiTest
 pull_proof "/sdcard/Android/data/dev.forgesworn.kithmoot/files/relay-auth"
 run_tests update-release-notes-ui 4 -e class dev.forgesworn.kithmoot.update.UpdateViewsTest
-run_tests nearby-room-ui 3 -e class dev.forgesworn.kithmoot.ui.NearbyRoomUiTest
+run_tests nearby-room-ui 4 -e class dev.forgesworn.kithmoot.ui.NearbyRoomUiTest
 run_tests room-sharing-ui 2 -e class dev.forgesworn.kithmoot.ui.RoomSharingUiTest
 run_tests room-sharing-entry 2 -e class dev.forgesworn.kithmoot.ui.RoomSharingEntryTest
 run_tests nearby-room-entry 1 -e class dev.forgesworn.kithmoot.ui.NearbyRoomEntryTest
-run_tests fresh-nearby-entry 6 -e class dev.forgesworn.kithmoot.ui.FreshNearbyEntryTest
+run_tests fresh-nearby-entry 7 -e class dev.forgesworn.kithmoot.ui.FreshNearbyEntryTest
 run_tests native-host-entry 11 -e class dev.forgesworn.kithmoot.ui.NativeHostEntryTest
 run_tests native-host-closure 2 -e class dev.forgesworn.kithmoot.ui.NativeHostClosureTest
 run_tests native-invitation-replacement 3 -e class dev.forgesworn.kithmoot.ui.NativeInvitationReplacementTest
