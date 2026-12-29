@@ -1,3 +1,21 @@
+## 0.6.284 (307) — Joining a room over Bluetooth
+
+If your phone keeps a room started with "Start nearby chat" or "Start nearby + Internet chat", you can now send or copy its nearby code. It's under the link when you invite people. Joining over Bluetooth needs both, and until now KithMoot never showed the code in these rooms.
+
+To join, put the link into KithMoot, tap Join nearby with Bluetooth and enter the code. The phone that keeps the room lets you in, so it needs to have the room on screen.
+
+Joining over Bluetooth now gives people time. KithMoot waits for the two phones to connect before it asks, then for up to three minutes while the person keeping the room decides. Before, it gave up after 20 seconds, and tapping Let in could do nothing.
+
+Both phones keep their screens on while somebody waits to be let in. The phone that keeps the room can only answer while the room is on screen.
+
+If joining doesn't work, KithMoot now says why: no phone was in reach, the phone keeping the room didn't answer, or nobody let you in.
+
+A phone that keeps a room sends much less over Bluetooth. It was announcing itself every five seconds, which slowed down everything else.
+
+A new link comes with a new nearby code. Only the phone that keeps the room can give it out. In a "Start nearby chat" room, KithMoot tells the other members that.
+
+These rooms now say "Connected nearby" instead of a number of nearby links. The number counted connections, not people.
+
 ## 0.6.282 (305) — Links of ended nearby + Internet rooms
 
 In a room started with "Start nearby + Internet chat", ending the room could leave its old link working on the relays: when none could be reached, or, on older versions, when somebody was nearby. That link could still open messages from before the room's key was first changed. This phone now retires the link on the relays once it's online. You don't need to open the room.
