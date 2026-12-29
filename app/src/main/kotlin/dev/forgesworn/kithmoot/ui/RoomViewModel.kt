@@ -526,6 +526,9 @@ data class StartState(
     /** "Opening Wednesday standup…" while a tapped room opens, so a slow
      *  relay never looks like a tap that did nothing. */
     val opening: String? = null,
+    /** Joining through the phone that keeps a room. It ends if this phone's screen
+     *  goes off, and a person may take minutes to decide, so the screen stays on. */
+    val joiningNearby: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
     /** Rooms that self-destructed on this device, newest first: one greyed row
@@ -1272,7 +1275,17 @@ catch (timeout: TimeoutCancellationException) {
 internal fun askFirstRekeyFailure(error: Exception): String =
     if (error is dev.forgesworn.kithmoot.session.RekeyUnconfirmedException) ASK_FIRST_UNCONFIRMED else ASK_FIRST_KEY_UNFINISHED
 
+internal const val WAITING_TO_BE_LET_IN = "Waiting for the person keeping this room to let you in…"
+
 internal fun roomEntryFailureMessage(error: Exception): String = when (error) {
+    is dev.forgesworn.kithmoot.session.LiveEntryUnansweredException -> when (error.reason) {
+        dev.forgesworn.kithmoot.session.LiveEntryUnansweredException.Reason.NOT_REACHED ->
+            "This phone could not reach the one keeping the room. Open the room there, keep the two phones close together, then try again."
+        dev.forgesworn.kithmoot.session.LiveEntryUnansweredException.Reason.NO_ANSWER ->
+            "The phone keeping this room did not answer. Keep the room open there and the two phones close together, then try again."
+        dev.forgesworn.kithmoot.session.LiveEntryUnansweredException.Reason.NOT_LET_IN ->
+            "Nobody let you in this time. Try again, and ask the person keeping the room to tap Let in when your new request appears."
+    }
     is SignerException,
     is RoomRecoveryException,
     is GroupInvitationException -> error.message ?: "The room could not be opened. Try again."
@@ -7482,6 +7495,7 @@ class RoomViewModel @JvmOverloads constructor(
             var admittedSecret: ByteArray? = null
             var committed = false
             freshNearbyOpening = true
+            _start.update { it.copy(joiningNearby = true) }
             try {
                 val discovery = RoomNearbyDiscovery.scope(context.roomId)
                 owner = roomNearbyOwnership.open(RoomBleConfig(discovery, Entropy.bytes(32).toHex(), RoomNearbyDiscovery.serviceUuid(discovery))) {
@@ -7507,6 +7521,8 @@ class RoomViewModel @JvmOverloads constructor(
                     check(savedRooms.get(derived.roomId) == null) { "This room is already saved. Choose Nearby in its Connection menu." }
                     check(linkConsents.all().none { it.roomId == derived.roomId }) { "Disconnect this room's Bothy before joining nearby." }
                     freshNearbyRoomId = derived.roomId
+                    // The keeper has answered. What is left is a person's decision.
+                    _start.update { if (it.busy) it.copy(opening = WAITING_TO_BE_LET_IN) else it }
                     val at = epochSeconds()
                     val localKey = Entropy.bytes(32).also { participantKey = it }
                     val identity = PrimaryIdentity.create(derived.roomId, at + CREDENTIAL_TTL_SECONDS, at, participantSecretKey = localKey, deviceSecretKey = deviceKey)
@@ -7520,6 +7536,7 @@ class RoomViewModel @JvmOverloads constructor(
                 committed = true
             } finally {
                 freshNearbyOpening = false
+                _start.update { it.copy(joiningNearby = false) }
                 try {
                     if (!committed) withContext(NonCancellable) {
                         try {

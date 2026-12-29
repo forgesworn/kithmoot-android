@@ -17,6 +17,32 @@ private object LiveAdmissionOwners {
     @Synchronized fun release(owner: String) { active -= owner }
 }
 
+/** Joining through the phone that keeps a room ended with nobody's answer. Never a refusal. */
+class LiveEntryUnansweredException(val reason: Reason) : IllegalStateException("Live entry unanswered: ${reason.name}") {
+    enum class Reason {
+        /** No link to any phone or relay in time. */
+        NOT_REACHED,
+        /** Linked, but the keeper said nothing. */
+        NO_ANSWER,
+        /** The keeper heard, and nobody let this person in. */
+        NOT_LET_IN,
+    }
+}
+
+/** Two phones can take many seconds to find each other over Bluetooth. */
+internal const val LIVE_LINK_WAIT_MS = 90_000L
+
+/** Nothing is signed before it can be sent. A request offered with no phone
+ * linked is lost without an error, and its 90 seconds run out all the same. */
+private suspend fun awaitLiveLink(transport: RoomTransport, retired: () -> Boolean) {
+    withTimeoutOrNull(LIVE_LINK_WAIT_MS) {
+        while (!transport.reachable()) {
+            check(!retired()) { "This invitation was retired" }
+            delay(250)
+        }
+    } ?: throw LiveEntryUnansweredException(LiveEntryUnansweredException.Reason.NOT_REACHED)
+}
+
 /** Caller-owned explicit route; cancellation removes every collector and erases the reply key. */
 suspend fun requestLivePersistentAdmission(
     context: LivePersistentContext,
@@ -34,6 +60,7 @@ suspend fun requestLivePersistentAdmission(
     var pqKey: PqSealKey? = null
     try {
         check(!retired()) { "This invitation was retired" }
+        awaitLiveLink(transport, retired)
         val replyKey = Entropy.bytes(32).also { key = it }
         val ephPq = generatePqSealKey().also { pqKey = it }
         val started = monotonicMs()
@@ -43,12 +70,12 @@ suspend fun requestLivePersistentAdmission(
         val request = encodeLivePersistentRequest(context, replyKey, wall, pqEk = ephPq.ek)
         fun checkLive() = synchronized(clockLock) {
             val at = now(); val mono = monotonicMs()
-            check(at >= wall && at < request.createdAt + 90 && mono >= tick && mono - started in 0 until 90_000 && !retired()) {
-                "Live admission expired, was retired or the clock moved backwards"
-            }
+            check(at >= wall && mono >= tick && !retired()) { "Live admission was retired or the clock moved backwards" }
+            if (at >= request.createdAt + 90 || mono - started >= 90_000)
+                throw LiveEntryUnansweredException(LiveEntryUnansweredException.Reason.NO_ANSWER)
             wall = at; tick = mono
         }
-        return withTimeout(90_000) {
+        return withTimeoutOrNull(90_000) {
             coroutineScope {
                 val answer = CompletableDeferred<LivePersistentAnswer>()
                 var checked = 0
@@ -88,7 +115,7 @@ suspend fun requestLivePersistentAdmission(
                 try { answer.await().also { checkLive() } }
                 finally { listener.cancel(); monitor.cancel(); offers.cancel() }
             }
-        }
+        } ?: throw LiveEntryUnansweredException(LiveEntryUnansweredException.Reason.NO_ANSWER)
     } finally {
         key?.fill(0)
         pqKey?.seed?.fill(0)

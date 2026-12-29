@@ -130,6 +130,11 @@ fun StartScreen(
     onMarkIdentityChecked: ((pubkey: String, name: String) -> Unit)? = null,
     onForgetIdentityCheck: ((pubkey: String) -> Unit)? = null,
 ) {
+    val startView = androidx.compose.ui.platform.LocalView.current
+    if (state.joiningNearby) DisposableEffect(startView) {
+        startView.keepScreenOn = true
+        onDispose { startView.keepScreenOn = false }
+    }
     val context = LocalContext.current
     val is24Hour = remember { android.text.format.DateFormat.is24HourFormat(context) }
     val zone = remember { java.time.ZoneId.systemDefault() }

@@ -66,7 +66,7 @@ internal suspend fun <T> withLivePersistentRoomAdmission(
                     check(room == null) { "The admission already has a session" }
                     room = candidate
                     currentCoroutineContext().ensureActive()
-                    candidate.joinFromLiveAdmission(context, ownerDevice, proof.epochHint.toInt(), proof.expiresAt, transport)
+                    candidate.joinFromLiveAdmission(context, ownerDevice, proof.epochHint.toInt(), proof.expiresAt, transport, ::checkLive)
                     confirmed = true
                 }
                 check(confirmed) { "The entry did not confirm its room session" }

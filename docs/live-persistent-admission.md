@@ -47,3 +47,33 @@ BIP-340 auxiliary randomness. Fixture source: fold-kit `476edf3`; SHA-256
 `3797de22214968fc91b4e052d22f496b7ab982c8a0ee9307784de596a54f3a9a`.
 App build/lint and hosted checks are recorded by the pull request, separately
 from this local JVM proof.
+
+## Joining over a real Bluetooth link
+
+Two phones could not complete a join on 29 December 2026 (Galaxy A32 keeping,
+Pixel 10 Pro XL joining), though every fixture passed. The fixtures delivered
+in a millisecond over a link that was always up. `SlowMeshPair` stands in for
+the measured one, and `NearbyJoinSlowLinkTest` joins over it.
+
+- **Nothing is signed before it can be sent.** The joiner waits up to 90 s for
+  a link, then starts the challenge and its own 90 s.
+- **The proof starts the second stage and no more.** The shared profile calls a
+  verified answer "evidence of the root's state at the time it was signed, not
+  a lease", and leaves an unknown participant "pending for the existing
+  admission decision". So the proof must be live when the stage starts, and
+  then a person has three minutes. Entry still needs the root's own unexpired
+  grant for the joiner's latest question. A retired link still ends the wait.
+- **The keeper answers when the person is let in.** A question refused as
+  "unknown" is answered again once its asker is approved, as `hostRoomEpoch`
+  in fold-kit does. The approval is saved first and stands if the answer can't
+  be sent. The next question gets it, or with the allowance below spent, the
+  next one after some of it returns.
+- **Both screens stay on.** The keeping phone stops keeping the room when its
+  screen goes off, so it stays on while a request waits for an answer. The
+  joining phone stays on for the whole wait.
+- **Questions are few.** The keeper may send 48 KB nearby in 62 minutes. The
+  same question repeats every 15 s only until anything answers it, goes again
+  if a lost link returns, and is renewed after 60 s. A join costs the keeper
+  about 8 KB, and a wait nobody answers about 17 KB.
+- **The keeper announces itself once a heartbeat.** Its five-second self-check
+  used to announce each time, which filled the link.

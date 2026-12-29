@@ -27,6 +27,7 @@ import dev.forgesworn.kithmoot.protocol.encodeSpryDescriptor
 import dev.forgesworn.kithmoot.protocol.EpochKeys
 import dev.forgesworn.kithmoot.protocol.RekeyNotice
 import dev.forgesworn.kithmoot.protocol.RekeyRecipient
+import dev.forgesworn.kithmoot.protocol.EPOCH_MAX_AGE_SECONDS
 import dev.forgesworn.kithmoot.protocol.EpochGrant
 import dev.forgesworn.kithmoot.protocol.RoomEpoch
 import dev.forgesworn.kithmoot.protocol.LeftEpoch
@@ -742,16 +743,22 @@ class RoomSession(
 
     internal fun releaseKeeperStartup(stableRoom: String, root: String, participant: String, device: String,
         stillAllowed: () -> Boolean = { true }) {
-        lock.withStateLock {
-            if (!stillAllowed()) { keeperStartupHeld = true; return@withStateLock }
+        val released = lock.withStateLock {
+            if (!stillAllowed()) { keeperStartupHeld = true; return@withStateLock false }
             require(keeperProfileMatches(stableRoom, root, participant, device) && publicationAllowed &&
                 _epochState.value is RoomEpochState.Active)
-            keeperStartupHeld = false
+            keeperStartupHeld.also { keeperStartupHeld = false }
         }
-        announceIfPublishing()
+        // The keeper checks itself every few seconds and says so here each time.
+        // Announcing on every check filled a Bluetooth link with 6 KB of
+        // presence every five seconds, so nobody could join through it.
+        if (released) announceIfPublishing()
     }
     @Volatile private var freshJoinJob: Job? = null
-    private var freshProofExpiresAt: Long? = null
+    /** Joining through the phone that keeps the room: a last look at the link
+     * before anything is sent. Null for every other join. */
+    private var liveEntryCheck: (() -> Unit)? = null
+    private var liveGrantExpiresAt: Long? = null
     @Volatile private var transportBlocked = false
 
     private val signedMediaChosen = requireFleetwing
@@ -1203,15 +1210,19 @@ class RoomSession(
         epochHint: Int,
         proofExpiresAt: Long,
         selectedTransport: RoomTransport,
+        stillAllowed: () -> Unit = {},
     ) {
         check(requireFreshEpoch && authority == context.invitation.inviter && room.roomId == context.roomId &&
             identity.devicePubkey == ownerDevice && expectedEpoch == epochHint && transport === selectedTransport && !joined) {
             "The session does not match this fresh admission"
         }
-        val remaining = proofExpiresAt - now()
-        check(remaining in 1..30) { "The live admission proof expired" }
-        freshProofExpiresAt = proofExpiresAt
-        withTimeout(remaining * 1000) { join() }
+        // The proof is the root's word at the time it signed, not a lease: it
+        // starts this stage and no more. What lets this device in is a grant the
+        // root signs for a question asked from here on, so a person has time to
+        // decide. [confirmFreshEpoch] takes no other answer.
+        check(proofExpiresAt - now() in 1..30) { "The live admission proof expired" }
+        liveEntryCheck = stillAllowed
+        withTimeout(LET_IN_WAIT_MS + 30_000) { join() }
     }
 
     suspend fun join() {
@@ -1296,7 +1307,10 @@ class RoomSession(
                 }
             }
         }
-        if (requireFreshEpoch) freshProofExpiresAt?.let { check(now() < it) { "The live admission proof expired" } }
+        liveEntryCheck?.let { stillAllowed ->
+            check(now() < requireNotNull(liveGrantExpiresAt)) { "The room's answer expired" }
+            stillAllowed()
+        }
         settled = true
         var resumedTransition = false
         if (_epochState.value is RoomEpochState.Active) {
@@ -3563,8 +3577,10 @@ class RoomSession(
     private suspend fun confirmFreshEpoch() = epochMutex.withLock {
         blockForRekey()
         val floor = { maxOf(epochKeys().epoch, expectedEpoch ?: 0, rekeyFloor.get()) }
+        val live = liveEntryCheck != null
         val response = requestFreshRootEpoch(room, requireNotNull(authority), identity, transport,
-            floor, now, freshEpochTimeoutMs, proof, signingEnd())
+            floor, now, if (live) LET_IN_WAIT_MS else freshEpochTimeoutMs, proof, signingEnd(), awaitLetIn = live)
+        liveGrantExpiresAt = response.event.createdAt + EPOCH_MAX_AGE_SECONDS
         currentCoroutineContext().ensureActive()
         val grant = response.grant
         check(joined && grant.epoch >= floor()) { "Room admission changed while awaiting its authority" }

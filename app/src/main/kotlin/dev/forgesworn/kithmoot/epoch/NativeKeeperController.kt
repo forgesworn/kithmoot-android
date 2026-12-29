@@ -161,7 +161,24 @@ internal class NativeKeeperController private constructor(private val source: Na
         }
     }
 
-    suspend fun approve(participant: String) = command { source.verifyReceiver(receiver, live); source.approve(participant) }
+    suspend fun approve(participant: String) = command {
+        source.verifyReceiver(receiver, live); source.approve(participant)
+        // Saved by now, so nothing below may report the approval as failed.
+        try { answerWaiting(participant) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) { if (source.persistenceFailed()) throw error }
+    }
+    /** The person let in is waiting on a question already refused, so answer it
+     * now. With the link down, their next question gets the answer instead; with
+     * the sending allowance spent, the next one after some of it returns. */
+    private suspend fun answerWaiting(participant: String) {
+        for ((request, lane) in source.overtakenRequests(participant)) {
+            if (!source.binding.permits(lane) || !endpoints.ready(lane)) continue
+            val generation = endpoints.generation(lane)
+            val reserved = source.answerEpoch(request, lane) ?: continue
+            if (offer(reserved, generation, answer = true)) source.offered(reserved)
+        }
+    }
     suspend fun rekey(credentials: List<NostrEvent>, removed: List<String> = emptyList(),
         closed: Boolean = false, destruct: Boolean = false, scheduled: Boolean = false) {
         val frozen = credentials.map { it.copy(tags = it.tags.map { row -> row.toList() }) }

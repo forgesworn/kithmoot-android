@@ -699,7 +699,7 @@ private fun RoomScreenContent(
     var showLiveAudioGallery by rememberSaveable(state.roomId, state.onCall, state.liveAudio) { mutableStateOf(false) }
     val audioStage = state.liveAudio && !showLiveAudioGallery && !actions.lockedCallOnly
     val showingVideo = ((callShowing && !audioStage) || actions.inPictureInPicture) && videoShowing(state, videos)
-    val stayAwake = keepCallScreenAwake(state, showingVideo)
+    val stayAwake = keepCallScreenAwake(state, showingVideo) || keepAwakeToLetIn(state)
     DisposableEffect(view, stayAwake) {
         view.keepScreenOn = stayAwake
         onDispose { view.keepScreenOn = false }

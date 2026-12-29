@@ -119,4 +119,14 @@ class RoomEntryFailureTest {
         assertTrue(sawCancellation)
         assertEquals("released", RoomRekeyLedger.withInactiveOwner(binding.owner) { "released" })
     }
+
+    @Test
+    fun `a nearby join nobody answered says which part went unanswered`() {
+        val words = dev.forgesworn.kithmoot.session.LiveEntryUnansweredException.Reason.entries.map {
+            roomEntryFailureMessage(dev.forgesworn.kithmoot.session.LiveEntryUnansweredException(it))
+        }
+        assertEquals(3, words.distinct().size)
+        // Each try is a new request, so letting somebody in after they gave up does nothing: the try comes first.
+        assertTrue(words.last().indexOf("Try again") in 0 until words.last().indexOf("tap Let in"))
+    }
 }

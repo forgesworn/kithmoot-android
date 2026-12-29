@@ -1007,25 +1007,53 @@ class NativeKeeperJournalTest {
         r.open().use { journal -> journal.select(); assertNotNull(journal.answer(request, RekeyLane.NEARBY)) }
     }
 
-    @Test fun epochDeskRefusesUnknownMembersUntilPersistedApprovalAndNeverReplacesCachedRefusals() {
+    /** As fold-kit's `hostRoomEpoch` does: "unknown" is not final, and a question
+     * still waiting is answered again once the person who asked it is known. */
+    @Test fun epochDeskRefusesUnknownMembersUntilPersistedApprovalThenAnswersTheSameQuestion() {
         val r = Rig(); val request = r.epochRequest(); lateinit var refused: NativeKeeperJournal.Handoff
+        fun decoded(event: NostrEvent, asked: NostrEvent) = decodeEpochGrant(event, r.room.roomId, r.binding.authority,
+            r.member.deviceSecretKey, asked.id, r.at, sealSks = r.member.sealKeys, pqSealKeys = r.member.pqSealKeys)
         r.create().use { journal ->
             journal.select(); refused = assertNotNull(journal.answerEpoch(request, RekeyLane.INTERNET))
-            val verdict = decodeEpochGrant(refused.event, r.room.roomId, r.binding.authority,
-                r.member.deviceSecretKey, request.id, r.at,
-                sealSks = r.member.sealKeys, pqSealKeys = r.member.pqSealKeys) as EpochGrant.Refused
-            assertEquals("unknown", verdict.reason)
+            assertEquals("unknown", (decoded(refused.event, request) as EpochGrant.Refused).reason)
+            // Until somebody decides, asking again gets the same signed refusal and no more.
+            assertEquals(refused.event, assertNotNull(journal.answerEpoch(request, RekeyLane.INTERNET)).event)
+            assertTrue(journal.overtakenRequests(r.member.participant).isEmpty())
             journal.approve(r.member.participant)
+            assertEquals(listOf(request to RekeyLane.INTERNET), journal.overtakenRequests(r.member.participant))
         }
         r.open().use { journal ->
-            journal.select(); assertEquals(refused.event, assertNotNull(journal.answerEpoch(request, RekeyLane.INTERNET)).event)
-            val fresh = r.epochRequest()
-            val grant = assertNotNull(journal.answerEpoch(fresh, RekeyLane.INTERNET))
-            val decoded = decodeEpochGrant(grant.event, r.room.roomId, r.binding.authority,
-                r.member.deviceSecretKey, fresh.id, r.at,
-                sealSks = r.member.sealKeys, pqSealKeys = r.member.pqSealKeys) as EpochGrant.Current
-            assertEquals(0, decoded.epoch); assertNull(decoded.secret)
-            assertEquals(listOf(r.member.participant, r.owner.participant).sorted(), decoded.members)
+            journal.select()
+            val grant = assertNotNull(journal.answerEpoch(request, RekeyLane.INTERNET))
+            val current = decoded(grant.event, request) as EpochGrant.Current
+            assertEquals(0, current.epoch); assertNull(current.secret)
+            assertEquals(listOf(r.member.participant, r.owner.participant).sorted(), current.members)
+            // One answer stands for a question: the refusal can no longer be sent, and the grant repeats exactly.
+            assertFalse(journal.canHandoff(refused)); assertTrue(journal.canHandoff(grant))
+            assertTrue(journal.overtakenRequests(r.member.participant).isEmpty())
+            val again = assertNotNull(journal.answerEpoch(request, RekeyLane.INTERNET))
+            assertEquals(grant.event, again.event); assertEquals(2, again.attempt)
+        }
+        // The replaced answer is a valid record to reopen from.
+        r.open().use { journal -> journal.select(); assertTrue(journal.unknownParticipants().isEmpty()) }
+    }
+
+    @Test fun anOvertakenRefusalIsNotAnsweredOnceTheQuestionLapsesOrTheRoomMovesOn() {
+        val lapsed = Rig(); val question = lapsed.epochRequest()
+        lapsed.create().use { journal ->
+            journal.select(); assertNotNull(journal.answerEpoch(question, RekeyLane.NEARBY)); journal.approve(lapsed.member.participant)
+            lapsed.at += EPOCH_MAX_AGE_SECONDS
+            assertTrue(journal.overtakenRequests(lapsed.member.participant).isEmpty())
+            assertNull(journal.answerEpoch(question, RekeyLane.NEARBY))
+        }
+        val r = Rig(); val old = r.epochRequest()
+        r.create().use { journal ->
+            journal.select(); assertNotNull(journal.answerEpoch(old, RekeyLane.NEARBY)); r.at += 5
+            val newer = r.epochRequest(); assertNotNull(journal.answerEpoch(newer, RekeyLane.NEARBY))
+            journal.approve(r.member.participant)
+            // One device waits on its newest question only.
+            assertEquals(listOf(newer to RekeyLane.NEARBY), journal.overtakenRequests(r.member.participant))
+            assertTrue(journal.overtakenRequests(r.owner.participant).isEmpty())
         }
     }
 

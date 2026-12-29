@@ -521,10 +521,13 @@ class NativeHostEntryTest {
                 f.model.room.value.letInAsks.any { it.participant == who.participant }
             }
             assertFalse("Unknown member cannot enter without approval", joining.isCompleted)
+            // Drawing first: nothing is redrawn here until the test waits for the screen.
+            f.awaitHost("the keeping phone stays on while somebody waits") { f.screenIsCurrent() && f.view?.keepScreenOn == true }
             compose.onNodeWithText("Let in").performClick()
             val peer = joining.await()
             assertEquals(2, f.grants.size)
             assertEquals(f.grants.first(), f.grants.last())
+            f.awaitHost("the keeping phone may turn its screen off again") { f.screenIsCurrent() && f.view?.keepScreenOn == false }
             NativeHostFixture.await("approval is in the real source") {
                 f.source(saved).getValue("members").jsonArray.any { it.jsonPrimitive.content == who.participant }
             }

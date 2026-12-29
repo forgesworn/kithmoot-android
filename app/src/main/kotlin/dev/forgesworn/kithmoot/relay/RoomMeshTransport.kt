@@ -322,6 +322,7 @@ class RoomMeshTransport(
     /** Original keeper notices remain available through the chat barrier,
      * after reset discarded old queued frames. Never a peer receipt. */
     internal fun keeperControlReady(): Boolean = synchronized(lock) { !closed && resetReady && link.reachable() }
+    override fun recoveryReachable(): Boolean = keeperControlReady()
     internal suspend fun publishKeeperControlGuarded(event: NostrEvent, generation: Long,
         stillAllowed: () -> Boolean): Boolean {
         require(event.kind in setOf(1461, 1462)) { "Not a keeper authority notice" }
