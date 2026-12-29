@@ -70,4 +70,21 @@ class NearbyRoomUiTest {
         compose.onNodeWithText("Nearby fixture").performClick()
         compose.runOnIdle { assertEquals("room" to RoomRoute.NEARBY, opened) }
     }
+
+    @Test fun the_screen_stays_on_only_while_a_nearby_join_is_waiting() {
+        var state by mutableStateOf(StartState(loadingRooms = false))
+        lateinit var view: android.view.View
+        compose.setContent {
+            view = androidx.compose.ui.platform.LocalView.current
+            KithMootTheme {
+                StartScreen(state = state, onRoomNameChanged = {}, onJoinUrlChanged = {}, onRelaysChanged = {},
+                    onAnonymousModeChanged = {}, onPersistentGroupChanged = {}, onStartRoom = {}, onJoin = {},
+                    onReopen = {}, onForget = {}, onProject = { _, _ -> }, onRetryStorage = {}, onResetStorage = {})
+            }
+        }
+        compose.runOnIdle { assertFalse(view.keepScreenOn); state = state.copy(busy = true, opening = WAITING_TO_BE_LET_IN, joiningNearby = true) }
+        compose.onNodeWithText(WAITING_TO_BE_LET_IN).assertIsDisplayed()
+        compose.runOnIdle { assertTrue(view.keepScreenOn); state = StartState(loadingRooms = false) }
+        compose.runOnIdle { assertFalse(view.keepScreenOn) }
+    }
 }

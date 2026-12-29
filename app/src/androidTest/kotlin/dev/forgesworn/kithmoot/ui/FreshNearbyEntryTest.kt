@@ -71,6 +71,32 @@ class FreshNearbyEntryTest {
         } finally { f.close() }
     }
 
+    @Test fun nothing_is_asked_before_a_phone_is_linked_and_waiting_to_be_let_in_says_so() = runBlocking {
+        val f = Fixture(answerEpoch = false)
+        try {
+            f.linked = false
+            f.start(); f.main { f.model.joinNearbyFromUrl(f.url, f.descriptor) }
+            await("radio starts") { f.radios.isNotEmpty() || f.model.start.value.error != null }
+            delay(3_000)
+            assertNull(f.model.start.value.error)
+            assertTrue("Nothing is signed for nobody", f.phoneEvents.isEmpty())
+            assertTrue("The screen stays on while joining", f.model.start.value.joiningNearby)
+            assertEquals("Waiting for the nearby room keeper…", f.model.start.value.opening)
+            f.link()
+            await("the keeper is asked") { f.epochRequests.isNotEmpty() || f.model.start.value.error != null }
+            assertNull(f.model.start.value.error)
+            assertEquals(WAITING_TO_BE_LET_IN, f.model.start.value.opening)
+            // Longer than the whole join used to be allowed.
+            delay(32_000)
+            assertNull(f.model.start.value.error)
+            assertTrue(f.model.start.value.busy); assertTrue(f.model.start.value.joiningNearby)
+            assertFalse(f.phoneEvents.any { it.kind == KIND_ROSTER })
+            f.main { f.model.stopOpening() }
+            await("stopping ends the wait") { f.radios.all { it.closed } && !f.model.start.value.joiningNearby }
+            assertNull(f.app.savedRooms.get(f.room.roomId))
+        } finally { f.close() }
+    }
+
     @Test fun cancellation_at_the_epoch_gate_leaves_no_saved_room_or_presence() = runBlocking {
         val f = Fixture(answerEpoch = false)
         try {
@@ -235,6 +261,9 @@ class FreshNearbyEntryTest {
         private val stored = CopyOnWriteArrayList<NostrEvent>()
         @Volatile var meshEnabled = true
         @Volatile var relayEnabled = true
+        /** Whether the other phone has been found. The radio can be on for many seconds before it is. */
+        @Volatile var linked = true
+        fun link() { linked = true; phone?.invoke(RoomBleEvent.Status(true, 1)) }
         private var rootPool: RelayPool? = null
         val store = ViewModelStore()
         lateinit var model: RoomViewModel
@@ -342,7 +371,7 @@ class FreshNearbyEntryTest {
         }
         inner class Radio(private val receive: (RoomBleEvent) -> Unit) : RoomBleRadio {
             @Volatile var closed = false
-            override fun start(config: RoomBleConfig) { phone = receive; receive(RoomBleEvent.Status(true, 1)) }
+            override fun start(config: RoomBleConfig) { phone = receive; receive(RoomBleEvent.Status(true, if (linked) 1 else 0)) }
             override fun offer(bytes: ByteArray, to: String?): Int {
                 if (!meshEnabled) return 0
                 val e = event(bytes)

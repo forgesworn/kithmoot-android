@@ -78,6 +78,10 @@ interface RoomTransport {
      *  it is worth a try. Cheap and in memory; a transport that cannot say answers yes. */
     fun reachable(): Boolean = true
 
+    /** Whether an epoch question ([publishRecovery]) could leave this device now. Unlike
+     *  [reachable], it can be yes while a key change holds everything else back. */
+    fun recoveryReachable(): Boolean = reachable()
+
     /** Whether a relay has said OK to this exact event while this transport has been up. In memory only. */
     fun relayAccepted(eventId: String): Boolean = false
 
@@ -630,6 +634,7 @@ class RelayPool(
     /** Guarded original retirement/rekey only, available after queue reset
      * while ordinary publication is held. Relay OK is not a member receipt. */
     internal fun keeperControlReady(): Boolean = started && keeperResetReady && reachable()
+    override fun recoveryReachable(): Boolean = keeperControlReady()
     internal suspend fun publishKeeperControlGuarded(event: NostrEvent, generation: Long,
         stillAllowed: () -> Boolean, timeoutMs: Long): Boolean {
         require(event.kind in setOf(1461, 1462) && dev.forgesworn.kithmoot.protocol.Events.verify(event))

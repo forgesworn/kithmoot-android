@@ -549,12 +549,15 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
             requestEvent.kind != kind) return null
         if (keeperBytes(requestEvent) > MAX_REQUEST_BYTES || !reserve(at, null, 0, false)) return null
         val kept = data.answers.filter { requestDeadline(it.request) > at }
-        val previous = kept.firstOrNull { it.request.id == requestEvent.id }
+        val held = kept.firstOrNull { it.request.id == requestEvent.id }
+        if (held != null && held.request != requestEvent) return null
+        // Let in since: the refusal no longer stands, and the same question gets a new answer.
+        val previous = held?.takeIf { overtakenRefusal(it, at) == null }
         if (previous?.request?.kind == KIND_INVITATION_REQUEST && previous.generation != data.invitation.generation) return null
         if (previous != null && !epochAnswerAllowed(previous, at)) return null
-        if (previous != null && (previous.request != requestEvent || previous.epoch != data.epoch || previous.offers >= 3 ||
+        if (previous != null && (previous.epoch != data.epoch || previous.offers >= 3 ||
                 answerDeadline(previous) <= at)) return null
-        if (previous == null && (kept.size >= MAX_ANSWERS ||
+        if (previous == null && (kept.count { it !== held } >= MAX_ANSWERS ||
                 data.spends.count { it.fresh && at - it.at <= 60 } >= 16)) return null
         val (answer, freshPqSs) = if (previous != null) previous.answer to previous.pqSs else (freshAnswer(at) ?: return null)
         val answerPqSs = if (previous != null) previous.pqSs else freshPqSs
@@ -581,17 +584,37 @@ internal class NativeKeeperJournal private constructor(private val storage: Room
         if (cached.answer.kind == KIND_INVITATION_GRANT) cached.answer.tagValue("expiration")!!.toLong()
         else cached.answer.createdAt + EPOCH_MAX_AGE_SECONDS, ends() ?: KEEPER_MAX_TIME)
 
+    private fun refusal(cached: Cached, qualified: VerifiedEpochRequest): String? {
+        val targetPk = sealTarget(qualified.request.device, qualified.credential())
+        val targetPq = verifiedPqSealEk(qualified.request.pqSeal, qualified.credential())
+        val plain = openCachedAnswer(cached.answer.content, targetPk, targetPq, cached.pqSs)
+        return Json.parseToJsonElement(plain).jsonObject["refused"]?.jsonPrimitive?.content
+    }
+
+    /** A current question answered "unknown" by somebody who has been let in since; otherwise null. */
+    private fun overtakenRefusal(cached: Cached, at: Long): VerifiedEpochRequest? {
+        if (cached.request.kind != KIND_EPOCH_REQUEST || cached.epoch != data.epoch || requestDeadline(cached.request) <= at) return null
+        val qualified = verifiedRequest(cached.request, at) ?: return null
+        if (qualified.request.participant !in data.members || qualified.request.participant in data.removed) return null
+        return qualified.takeIf { refusal(cached, it) == "unknown" }
+    }
+
+    /** After [approve]: the newest question from each of this person's devices that still
+     * holds the refusal they got before it, with the lane it came in on. */
+    fun overtakenRequests(participant: String): List<Pair<NostrEvent, RekeyLane>> = lock.withLock {
+        usable(); val at = time()
+        data.answers.mapNotNull { kept -> overtakenRefusal(kept, at)?.takeIf { it.request.participant == participant }?.let { it.request.device to kept } }
+            .groupBy({ it.first }, { it.second }).values.map { asked -> asked.sortedBy { it.request.createdAt }.last() }
+            .map { keeperEvent(it.request) to it.lane }
+    }
+
     /** A refreshed registry credential cannot extend an old request's authority.
      * Recheck its own credential and present membership on retry and handoff. */
     private fun epochAnswerAllowed(cached: Cached, at: Long): Boolean {
         if (cached.request.kind != KIND_EPOCH_REQUEST) return true
         val qualified = verifiedRequest(cached.request, at) ?: return false
         val request = qualified.request
-        val targetPk = sealTarget(request.device, qualified.credential())
-        val targetPq = verifiedPqSealEk(request.pqSeal, qualified.credential())
-        val plain = openCachedAnswer(cached.answer.content, targetPk, targetPq, cached.pqSs)
-        val body = Json.parseToJsonElement(plain).jsonObject
-        if (body["refused"] != null) return true // No epoch secret was released.
+        if (refusal(cached, qualified) != null) return true // No epoch secret was released.
         return request.participant in data.members && request.participant !in data.removed &&
             data.devices.any { it.device == request.device && it.participant == request.participant && !it.removed }
     }

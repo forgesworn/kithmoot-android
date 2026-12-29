@@ -84,6 +84,7 @@ class HybridRoomTransport(private val nearby: RoomTransport, private val interne
     override fun guardedConfirmationTimeoutMs(kind: Int): Long = internet.guardedConfirmationTimeoutMs(kind)
     override fun publicationGeneration(): Long = generation.get()
     override fun reachable(): Boolean = !blocked && (nearby.reachable() || internet.reachable())
+    override fun recoveryReachable(): Boolean = resetReady && (nearby.recoveryReachable() || internet.recoveryReachable())
     override fun relayAccepted(eventId: String): Boolean = internet.relayAccepted(eventId)
     override fun refusedOutright(eventId: String): Boolean =
         synchronized(lock) { eventId !in handedNearby } && internet.refusedOutright(eventId)
