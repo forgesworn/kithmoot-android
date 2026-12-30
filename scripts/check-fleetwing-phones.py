@@ -55,8 +55,7 @@ def run_pair(adb, logins, mode, observe=None):
             for line in result.splitlines():
                 if "FW " in line:
                     print("VPN" if i == 0 else "control", line.split("FW ", 1)[1], flush=True)
-            expected = "mismatch blocked" if mode == "mixed" else "media passed"
-            if "OK (1 test)" not in result or "FW " + expected not in result:
+            if "OK (1 test)" not in result or "FW media passed" not in result:
                 raise RuntimeError(f"Probe failed on phone {i+1}")
 
         workers = stack.enter_context(ThreadPoolExecutor(max_workers=2))
@@ -76,7 +75,7 @@ def run_pair(adb, logins, mode, observe=None):
         for i in range(2):
             sockets[i].sendall(b"start\n")
             threading.Thread(target=forward, args=(readers[i], sockets[1-i]), daemon=True).start()
-        if observe and mode != "mixed":
+        if observe:
             observe(shared["salt"], observed)
         for job in jobs:
             job.result()

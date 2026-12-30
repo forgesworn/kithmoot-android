@@ -5,7 +5,8 @@ import dev.forgesworn.kithmoot.session.NewRoomCallMode
 import dev.forgesworn.kithmoot.storage.SavedRoom
 
 internal data class NodeJoinView(val node: NodeRoomRecord, val url: String, val busy: Boolean = false,
-    val waitingUntil: Long? = null, val message: String? = null, val contactAccount: String? = null, val contactPeer: String? = null)
+    val waitingUntil: Long? = null, val message: String? = null, val contactAccount: String? = null, val contactPeer: String? = null,
+    val ownerRecovery: Boolean = false)
 internal data class NodeHostChoice(val origin: String, val pendingRoom: String?, val mode: NewRoomCallMode,
     val pendingMode: NewRoomCallMode, val finite: Boolean = false, val groups: List<NodeVeilChoice> = emptyList())
 
@@ -57,7 +58,14 @@ internal fun savedNodeAdmission(
  * phone went on to wait for a keeper that might never answer, with nothing
  * on screen to say what had happened.
  */
+internal class NodeOwnerNotRecognised : Exception(
+    "The node does not recognise this room or its owner key. Check whether setup finished on the device that created it. If you see two rooms with this name, open the one with your messages.",
+)
+
 internal fun ownAdmissionFailure(error: Throwable): String = when {
+    // No keeper can grant a device access with an authority the node does
+    // not recognise. Do not send a second, misleading guest request.
+    error is NodeRequestException && error.status == 403 && error.code == "room-authority-required" -> throw NodeOwnerNotRecognised()
     error is NodeRequestException && error.alreadyGranted -> "the node already holds another pass for this phone"
     error is NodeRequestException && error.status == 0 -> "the node did not answer"
     error is NodeRequestException && error.status == 429 -> "the node is busy"

@@ -769,6 +769,19 @@ class RoomSession(
     /** Every device on the call has to sign and encrypt its media, by this
      * person's own choice or because a node forwards it. */
     val requireFleetwing: Boolean get() = signedMediaChosen || forwardsCalls
+    private var fleetwingReady = false
+    private var legacySignedJoin: String? = null
+
+    /** Only mark support after the native library and both codecs are available.
+     * A room may already have a call when the media engine finishes starting. */
+    internal fun enableFleetwingSupport() {
+        val active = lock.withStateLock {
+            if (fleetwingReady || requireFleetwing || !CALL_PROFILE_2_ENABLED) return@withStateLock false
+            fleetwingReady = true
+            callJoin != null
+        }
+        if (active) { recompute(); announceIfPublishing(reply = true) }
+    }
 
     internal fun forwardCalls() {
         val changed = lock.withStateLock {
@@ -1399,6 +1412,7 @@ class RoomSession(
                     onRetry = { urls, force -> control?.retryRelays(urls, force) },
                     relayBacked = relays.isNotEmpty(),
                     initialLastConfirmedAt = _historyCatchUp.value.lastConfirmedAt,
+                    nodeBacked = nodeRoom != null,
                     now = now,
                 )
                 catchUpController = controller
@@ -1712,7 +1726,8 @@ class RoomSession(
                 // it publishes should not say it is.
                 call = if (left) null else call,
                 callJoin = if (left) null else callJoin,
-                fleetwing = if (requireFleetwing && !left && callJoin != null) 1 else null,
+                fleetwing = if (!left && callJoin != null && (requireFleetwing || legacySignedJoin == callJoin)) 1 else null,
+                fleetwingReady = if (!left && callJoin != null && (requireFleetwing || fleetwingReady)) 1 else null,
                 callAway = !left && call != null && callAway,
                 callDeclined = callDeclined?.takeIf { !left && now() - it.since < 60 }?.id,
                 pqSeal = if (left) null else identity.activePqSealEk,
@@ -1893,6 +1908,7 @@ class RoomSession(
             val next = membership?.let { CallMembership(it.id.lowercase(), it.since) }
             if (next?.id != previous?.id) {
                 callJoin = next?.let { Entropy.bytes(16).toHex() }
+                legacySignedJoin = null
                 retiredRtpReferences = emptyMap()
                 if (rtpTrackOwner != null || forwardsCalls) {
                     tracks = emptyList()
@@ -3401,8 +3417,18 @@ class RoomSession(
         _remoteDevices.value = remote
             .filter { nodeRoom == null || localCall != null && it.call?.id == localCall }
             .map { it.device }.toSet()
+        // Older required clients only recognise a requirement. Commit to
+        // signed media for this join if no ordinary caller would lose a link.
+        if (joined && join != null && fleetwingReady && !requireFleetwing && legacySignedJoin != join) {
+            val peers = remote.filter { !it.left && it.call?.id == localCall }
+            if (peers.any { it.fleetwing == 1 && it.fleetwingReady != 1 } && peers.all { it.fleetwing == 1 }) {
+                legacySignedJoin = join
+                announceIfPublishing(reply = true)
+            }
+        }
         _mediaRoster.value = if (joined) {
-            mediaRosterFor(remote, identity.devicePubkey, localCall, join, requireFleetwing, nodeRoom != null)
+            mediaRosterFor(remote, identity.devicePubkey, localCall, join,
+                requireFleetwing || (join != null && legacySignedJoin == join), nodeRoom != null, fleetwingReady)
         } else MediaRoster()
         val me = grouped.firstOrNull { it.participant == identity.participant }
         _localRoles.value = LocalRoles(

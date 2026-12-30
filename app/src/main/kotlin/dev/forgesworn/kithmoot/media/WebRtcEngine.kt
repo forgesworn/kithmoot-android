@@ -437,14 +437,20 @@ class WebRtcEngine(
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
             .createPeerConnectionFactory()
-        fleetwingCodecs = if (session.requireFleetwing) try {
+        fleetwingCodecs = try {
+            FleetwingNative
             FleetwingCodecs(factory)
-        } catch (failure: Exception) {
-            factory.dispose()
-            audioDevice.release()
-            eglBase.release()
-            throw failure
-        } else null
+        } catch (failure: Throwable) {
+            if (session.requireFleetwing || failure is kotlinx.coroutines.CancellationException ||
+                failure !is IllegalStateException && failure !is LinkageError) {
+                factory.dispose()
+                audioDevice.release()
+                eglBase.release()
+                throw failure
+            }
+            null
+        }
+        if (fleetwingCodecs != null) session.enableFleetwingSupport()
         localMedia = LocalMedia(context.applicationContext, factory, eglBase, playbackAudio)
         forwarded = forwarding?.let { node ->
             ForwardedCallHost(session, node, factory, localMedia, engineScope, { callActive }, ::ownMicrophone, _remoteTracks, _connections)
@@ -934,8 +940,8 @@ class WebRtcEngine(
     private fun updateFleetwingNotice() {
         _fleetwingNotice.value = when {
             !callActive -> null
-            session.mediaRoster.value.mismatch -> "Some devices cannot exchange media. Match Fleetwing settings and reopen the room."
-            !session.requireFleetwing -> null
+            session.mediaRoster.value.mismatch -> "Some devices cannot exchange media yet. If this continues, update KithMoot on those devices to use signed media."
+            !session.requireFleetwing && session.mediaRoster.value.signed.isEmpty() -> null
             fleetwingCounts(false).any { counters -> counters.any { it > 0 } } -> "Fleetwing · Received signed media"
             else -> "Fleetwing · Waiting for signed media"
         }
@@ -1097,22 +1103,6 @@ class WebRtcEngine(
         _remoteTracks.update { current -> current.filterNot { it.device == device } }
     }
 
-    private fun rtcConfiguration(servers: List<PeerConnection.IceServer>) = PeerConnection.RTCConfiguration(servers.also(::assertNodeConfiguration)).apply {
-            if (session.requireFleetwing) cryptoOptions = org.webrtc.CryptoOptions.builder()
-                .setRequireFrameEncryption(true).createCryptoOptions()
-            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-            // Max-bundle with required rtcp-mux means one transport for the
-            // whole connection, which is what lets a trickled candidate travel
-            // as a bare string with no m-line index attached.
-            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
-            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
-            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
-            // Rollback is done explicitly in PeerLink, where it is tested.
-            enableImplicitRollback = false
-            // Relay candidates only: the far end sees the relay's address, never this phone's.
-            if (relayOnly) iceTransportsType = PeerConnection.IceTransportsType.RELAY
-        }
-
     /** Never in a room whose node forwards its calls. */
     private fun openLink(
         device: String,
@@ -1125,9 +1115,8 @@ class WebRtcEngine(
         binding: String? = bindings().getValue(device),
         health: PairHealth = PairHealth(),
     ): ManagedLink {
-        check(!session.forwardsCalls && (!session.requireFleetwing || binding != null && profileTwo))
+        check(!session.forwardsCalls && (!session.requireFleetwing || binding != null) && (binding == null || profileTwo))
         val servers = nodeLease?.servers() ?: iceServers
-        val configuration = rtcConfiguration(servers)
 
         _connections.update { it + (device to "connecting") }
         // A pair is profile 2 only when both ends say so: this build behind its
@@ -1144,7 +1133,7 @@ class WebRtcEngine(
             nativeMicrophoneOwners.add(managed)
         }
         try {
-            val connection = factory.createPeerConnection(configuration, managed.observer)
+            val connection = factory.createPeerConnection(managed.rtcConfiguration(servers), managed.observer)
                 ?: throw IllegalStateException("could not create a peer connection to \$device")
             managed.attach(connection)
             // Judged per link rather than per publish, so a device that arrives
@@ -1350,6 +1339,24 @@ class WebRtcEngine(
         private val nodeRoute: String? = null,
         val cipher: Fleetwing? = null,
     ) {
+
+        // A login change must retain the frame protection agreed for this
+        // pair, including when only the other caller required signed media.
+        fun rtcConfiguration(servers: List<PeerConnection.IceServer>) = PeerConnection.RTCConfiguration(servers.also(::assertNodeConfiguration)).apply {
+            if (cipher != null) cryptoOptions = org.webrtc.CryptoOptions.builder()
+                .setRequireFrameEncryption(true).createCryptoOptions()
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            // Max-bundle with required rtcp-mux means one transport for the
+            // whole connection, which is what lets a trickled candidate travel
+            // as a bare string with no m-line index attached.
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            // Rollback is done explicitly in PeerLink, where it is tested.
+            enableImplicitRollback = false
+            // Relay candidates only: the far end sees the relay's address, never this phone's.
+            if (relayOnly) iceTransportsType = PeerConnection.IceTransportsType.RELAY
+        }
 
         private val incomingAudio = IncomingAudioHealth()
         @Volatile private var samples = emptyList<CallSample>()

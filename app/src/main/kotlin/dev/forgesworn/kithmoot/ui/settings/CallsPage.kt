@@ -128,7 +128,7 @@ internal fun CallsPage(
         SettingsSwitchRow("Prioritise speech", "Reduce or pause outgoing camera video to keep speech clear. Retry at low quality when audio improves. Screen sharing continues.",
             checked = prioritiseSpeech, onCheckedChange = onPrioritiseSpeech)
         SettingsSwitchRow("Require Fleetwing for calls (experimental)",
-            "Sign and encrypt voice, video and screen sharing. Match this setting on every device and reopen the room. Incompatible devices can still chat. Relay settings stay the same.",
+            "Accept only signed voice, video and screen sharing. Compatible devices use Fleetwing automatically when another caller requires it. Reopen the room after changing this setting.",
             checked = requireFleetwing, onCheckedChange = onRequireFleetwing)
     }
     Column(Modifier.fillMaxWidth().padding(start = RowHorizontal, end = RowHorizontal, top = 12.dp, bottom = 4.dp)) {

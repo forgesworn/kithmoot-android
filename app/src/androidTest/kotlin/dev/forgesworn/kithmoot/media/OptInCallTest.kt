@@ -17,30 +17,32 @@ import org.junit.Test
 import org.webrtc.AudioTrack
 import org.webrtc.VideoTrack
 
-/** Ordinary local calls in the disposable two-switch tester. Use an emulator
+/** Local calls in a disposable tester. Use an emulator
  * with synthetic cameras and host audio disabled. No remote relay or ICE server. */
 class OptInCallTest {
     @Test fun signedMedia() = exercise(false)
-    @Test fun mismatchedSettingsKeepChat() = exercise(true)
+    @Test fun defaultReceiverVerifiesSignedMedia() = exercise(true)
+    @Test fun defaultSenderSignsForReceiver() = exercise(true, defaultSender = true)
 
-    private fun exercise(mixed: Boolean) {
+    private fun exercise(mixed: Boolean, defaultSender: Boolean = false) {
         val probe = InstrumentationRegistry.getInstrumentation()
         assumeTrue(InstrumentationRegistry.getArguments().getString("optInCall") == "true")
         check(Build.HARDWARE in setOf("ranchu", "goldfish"))
         val app = probe.targetContext.applicationContext as KithMootApplication
-        check(app.packageName == "dev.forgesworn.kithmoot.mlstest")
-        check(app.vmlsPreview.value && app.vmlsBoxes != null)
-        val signed = app.getSharedPreferences("kithmoot.display", android.content.Context.MODE_PRIVATE)
-            .getBoolean("requireFleetwingV1", false)
-        check(signed)
+        if (app.packageName != "dev.forgesworn.kithmoot.callprobe") {
+            check(app.packageName == "dev.forgesworn.kithmoot.mlstest")
+            check(app.vmlsPreview.value && app.vmlsBoxes != null)
+            check(app.getSharedPreferences("kithmoot.display", android.content.Context.MODE_PRIVATE)
+                .getBoolean("requireFleetwingV1", false))
+        }
         for (permission in listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA))
             probe.uiAutomation.grantRuntimePermission(app.packageName, permission)
         ActivityScenario.launch(ComponentActivity::class.java).use {
-            runBlocking { call(app, signed, mixed) }
+            runBlocking { call(app, !defaultSender, !mixed || defaultSender) }
         }
     }
 
-    private suspend fun call(app: KithMootApplication, signed: Boolean, mixed: Boolean) {
+    private suspend fun call(app: KithMootApplication, senderRequires: Boolean, receiverRequires: Boolean) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val events = MutableSharedFlow<NostrEvent>(extraBufferCapacity = 256)
         val transport = object : RoomTransport {
@@ -54,8 +56,8 @@ class OptInCallTest {
         val membership = CallMembership("ab".repeat(16), now)
         fun session(required: Boolean) = RoomSession(room,
             PrimaryIdentity.create(room.roomId, now + 600, now), transport, scope, requireFleetwing = required)
-        val a = session(signed)
-        val b = session(!mixed)
+        val a = session(senderRequires)
+        val b = session(receiverRequires)
         val sender = WebRtcEngine(app, a, scope, emptyList())
         val receiver = WebRtcEngine(app, b, scope, emptyList())
         fun report(message: String) = InstrumentationRegistry.getInstrumentation().sendStatus(0,
@@ -84,18 +86,9 @@ class OptInCallTest {
                 a.chat.first { rows -> rows.any { it.body == "two" } }
                 b.chat.first { rows -> rows.any { it.body == "one" } }
             }
-            report("two-way chat mixed=$mixed")
-            if (mixed) {
-                withTimeout(10_000) {
-                    a.mediaRoster.first { it.mismatch }
-                    b.mediaRoster.first { it.mismatch }
-                }
-                delay(4_000)
-                check(sender.connections.value.isEmpty() && receiver.connections.value.isEmpty())
-                report("mixed media refused")
-                return
-            }
+            report("two-way chat senderRequires=$senderRequires receiverRequires=$receiverRequires")
             withTimeout(30_000) { sender.connections.first { "connected" in it.values } }
+            check(a.mediaRoster.value.signed.isNotEmpty() && b.mediaRoster.value.signed.isNotEmpty())
             a.claim(Roles.MIC)
             a.claim(Roles.CAMERA)
             checkNotNull(sender.localMedia.startMicrophone())

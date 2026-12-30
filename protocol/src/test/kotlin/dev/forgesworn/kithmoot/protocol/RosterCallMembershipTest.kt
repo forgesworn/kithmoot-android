@@ -31,6 +31,22 @@ class RosterCallMembershipTest {
     private fun entry(call: CallMembership? = null) =
         RosterEntry("aa".repeat(32), "bb".repeat(32), credential, updatedAt = 1_800_000_000, call = call)
 
+    @Test fun readinessIsNotARequirementAndNeedsCurrentProfileTwoAttendance() {
+        val json = entry(CallMembership("aa".repeat(16), 1_800_000_000)).copy(
+            callProfile = 2, callJoin = "de".repeat(16), fleetwingReady = 1,
+        ).toJson()
+        assertEquals(1, RosterEntry.fromJson(json).fleetwingReady)
+        assertNull(RosterEntry.fromJson(json).fleetwing)
+        for (field in listOf("call", "callJoin", "callProfile", "fleetwingReady")) {
+            assertNull(RosterEntry.fromJson(JsonObject(json - field)).fleetwingReady)
+        }
+        for ((field, value) in listOf(
+            "callProfile" to JsonPrimitive(1), "left" to JsonPrimitive(true),
+            "fleetwingReady" to JsonPrimitive("1"), "fleetwingReady" to JsonPrimitive(2),
+            "callJoin" to JsonPrimitive("wrong"),
+        )) assertNull(RosterEntry.fromJson(JsonObject(json + (field to value))).fleetwingReady)
+    }
+
     @Test fun fleetwingRequiresCurrentProfileTwoAttendance() {
         val json = entry(CallMembership("aa".repeat(16), 1_800_000_000)).copy(
             callProfile = 2, callJoin = "de".repeat(16), fleetwing = 1,

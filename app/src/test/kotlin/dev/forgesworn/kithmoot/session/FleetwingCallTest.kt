@@ -15,6 +15,40 @@ import kotlin.test.*
 class FleetwingCallTest {
     private val call = CallMembership("ab".repeat(16), 1)
 
+    @Test fun defaultDeviceMeetsASignedRequirementWithoutLosingOrdinaryPeers() = runTest {
+        val room = Fixtures.room()
+        val relay = FakeRelay()
+        val strict = RoomSession(room, Fixtures.primary(room, 11, 12), relay.transport(),
+            backgroundScope, timing = Fixtures.QUIET, now = { currentTime / 1000 }, requireFleetwing = true)
+        val capable = session(room, Fixtures.primary(room, 13, 14), relay)
+        val other = session(room, Fixtures.primary(room, 15, 16), relay)
+        suspend fun settle() { advanceTimeBy(3000); runCurrent() }
+        strict.join(); capable.join(); other.join()
+        capable.enableFleetwingSupport()
+        other.enableFleetwingSupport()
+        capable.setCall(call); other.setCall(call)
+        settle()
+        val device = strict.identity.devicePubkey
+        val ordinary = other.identity.devicePubkey
+        assertNull(capable.mediaRoster.value.bindings(0).getValue(ordinary))
+        strict.setCall(call)
+        settle()
+        val roster = capable.mediaRoster.value
+        val binding = assertNotNull(roster.bindings(0)[device])
+        assertEquals(binding, strict.mediaRoster.value.bindings(0)[capable.identity.devicePubkey])
+        assertNull(roster.bindings(0).getValue(ordinary))
+        assertFalse(roster.mismatch)
+        assertFalse(strict.mediaRoster.value.mismatch)
+        assertFalse(capable.requireFleetwing)
+        assertFalse(device in roster.bindings(null))
+        assertNotEquals(binding, roster.bindings(1)[device])
+        capable.setCall(null); settle()
+        assertFalse(device in capable.mediaRoster.value.bindings(0))
+        capable.setCall(call); settle()
+        assertNotEquals(binding, assertNotNull(capable.mediaRoster.value.bindings(0)[device]))
+        strict.leave(); capable.leave(); other.leave()
+    }
+
     @Test fun bothSidesDeriveTheSameBindingAndRetireOnRejoinOrRekey() = runTest {
         val room = Fixtures.room()
         val relay = FakeRelay()

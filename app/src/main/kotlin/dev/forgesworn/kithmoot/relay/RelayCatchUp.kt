@@ -58,6 +58,7 @@ data class HistoryCatchUpView(
     val unfinishedRelays: List<String> = emptyList(),
     val lastConfirmedAt: Long? = null,
     val relays: List<RelayCheckState> = emptyList(),
+    val relayDetail: String = "",
 )
 
 interface CatchUpSubscriptionControl {
@@ -84,7 +85,7 @@ interface MonitoredCatchUpTransport : RoomTransport {
 val AUTO_RETRY_DELAYS_MS: List<Long> = listOf(3_000L, 8_000L, 20_000L)
 
 fun relayHostLabel(url: String): String =
-    runCatching { URI(url).host?.takeIf { it.isNotBlank() } ?: url }.getOrDefault(url)
+    runCatching { URI(url).host?.takeIf { it.isNotBlank() } }.getOrNull() ?: "Unknown relay"
 
 private fun formatCheckedTime(unixSeconds: Long): String =
     SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(unixSeconds * 1_000L))
@@ -94,6 +95,7 @@ fun computeHistoryCatchUpView(
     online: Boolean = true,
     lastConfirmedAt: Long? = null,
     relayBacked: Boolean = relays.isNotEmpty(),
+    nodeBacked: Boolean = false,
 ): HistoryCatchUpView {
     if (!relayBacked || relays.isEmpty()) {
         return HistoryCatchUpView(
@@ -108,21 +110,37 @@ fun computeHistoryCatchUpView(
     }
 
     val complete = relays.filter { it.phase == RelayCatchUpPhase.COMPLETE }
-    val checking = relays.filter { it.phase == RelayCatchUpPhase.CHECKING }
     val unfinished = relays.filter { it.phase != RelayCatchUpPhase.COMPLETE }
     val unfinishedUrls = unfinished.map { it.url }
     val failedNonChecking = unfinished.filter { it.phase != RelayCatchUpPhase.CHECKING }
-    val anyReachable = complete.isNotEmpty() || relays.any {
-        it.phase in setOf(RelayCatchUpPhase.CAPPED, RelayCatchUpPhase.TIMEOUT, RelayCatchUpPhase.REFUSED, RelayCatchUpPhase.LOST_EVENTS)
+    val relayDetail = if (nodeBacked || !online || failedNonChecking.isEmpty()) "" else unfinished.joinToString("\n") { entry ->
+        val reason = when (entry.phase) {
+            RelayCatchUpPhase.CHECKING -> "retrying"
+            RelayCatchUpPhase.CAPPED -> "reached page limit"
+            RelayCatchUpPhase.TIMEOUT -> "timed out"
+            RelayCatchUpPhase.DISCONNECTED -> "connection failed"
+            RelayCatchUpPhase.LOST_EVENTS -> "events dropped"
+            RelayCatchUpPhase.REFUSED -> when (entry.reason) {
+                "authentication required", "rate limited", "closed by relay" -> entry.reason
+                else -> "refused"
+            }
+            RelayCatchUpPhase.COMPLETE -> "checked"
+        }
+        "${relayHostLabel(entry.url)} ($reason)"
     }
 
-    if (!online || (!anyReachable && checking.isEmpty() && relays.all { it.phase == RelayCatchUpPhase.DISCONNECTED })) {
+    if (!online || relays.all { it.phase == RelayCatchUpPhase.DISCONNECTED }) {
         val last = lastConfirmedAt?.let { " Last confirmed check at ${formatCheckedTime(it)}." }.orEmpty()
         return HistoryCatchUpView(
             status = HistoryCatchUpStatus.OFFLINE,
-            detail = "No usable relay connection. Showing saved messages.$last",
+            detail = when {
+                !online -> "Waiting for a network connection."
+                nodeBacked -> "Lost contact with this room’s node."
+                else -> "No relay is connected."
+            } + " Showing saved messages.$last",
+            relayDetail = relayDetail,
             canShowEmptyChat = false,
-            canRetry = true,
+            canRetry = online,
             unfinishedRelays = unfinishedUrls,
             lastConfirmedAt = lastConfirmedAt,
             relays = relays,
@@ -132,7 +150,8 @@ fun computeHistoryCatchUpView(
     if (complete.size == relays.size) {
         return HistoryCatchUpView(
             status = HistoryCatchUpStatus.UP_TO_DATE,
-            detail = "All configured relays checked for this window. Older history can still have gaps.",
+            detail = if (nodeBacked) "Checked this room’s node for recent messages."
+                else "All configured relays checked for this window. Older history can still have gaps.",
             canShowEmptyChat = true,
             canRetry = false,
             unfinishedRelays = emptyList(),
@@ -142,7 +161,9 @@ fun computeHistoryCatchUpView(
     }
 
     if (failedNonChecking.isEmpty()) {
-        val detail = if (complete.isNotEmpty()) {
+        val detail = if (nodeBacked) {
+            "Checking this room’s node for missed messages."
+        } else if (complete.isNotEmpty()) {
             "Checked ${complete.size} of ${relays.size} relays. Checking remaining relays for missed messages."
         } else {
             "Checking relays for missed messages."
@@ -158,22 +179,15 @@ fun computeHistoryCatchUpView(
         )
     }
 
-    val missingSummary = unfinished.joinToString(", ") { entry ->
-        val suffix = when {
-            !entry.reason.isNullOrBlank() -> " (${entry.reason})"
-            entry.phase == RelayCatchUpPhase.CHECKING -> " (retrying)"
-            else -> ""
-        }
-        "${relayHostLabel(entry.url)}$suffix"
-    }
-    val prefix = if (complete.isNotEmpty()) {
-        "${complete.size} of ${relays.size} relays checked; still incomplete: "
-    } else {
-        "No relay finished checking: "
+    val prefix = when {
+        nodeBacked -> "The check on this room’s node is incomplete."
+        complete.isNotEmpty() -> "${complete.size} of ${relays.size} relays checked."
+        else -> "No relay finished checking."
     }
     return HistoryCatchUpView(
         status = HistoryCatchUpStatus.PARTIALLY_SYNCHRONISED,
-        detail = "$prefix$missingSummary.",
+        detail = "$prefix Some messages may be missing.",
+        relayDetail = relayDetail,
         canShowEmptyChat = false,
         canRetry = unfinishedUrls.isNotEmpty(),
         unfinishedRelays = unfinishedUrls,
@@ -197,6 +211,7 @@ class HistoryCatchUpController(
     private val retryDelaysMs: List<Long> = AUTO_RETRY_DELAYS_MS,
     private val now: () -> Long = { System.currentTimeMillis() / 1_000L },
     private val onConfirmed: (Long) -> Unit = {},
+    private val nodeBacked: Boolean = false,
 ) {
     private val lock = Any()
     private val entries = LinkedHashMap<String, RelayCheckState>()
@@ -237,6 +252,10 @@ class HistoryCatchUpController(
             isOnline = online
             if (!online) {
                 cancelTimersLocked()
+                for ((url, entry) in entries) {
+                    if (entry.phase == RelayCatchUpPhase.COMPLETE)
+                        entries[url] = entry.copy(phase = RelayCatchUpPhase.DISCONNECTED)
+                }
             } else {
                 val unfinished = entries.values.filter {
                     it.phase != RelayCatchUpPhase.COMPLETE && !it.permanent && it.phase != RelayCatchUpPhase.CAPPED
@@ -257,7 +276,7 @@ class HistoryCatchUpController(
     fun onRelayUpdate(update: RelayCatchUpUpdate) {
         var confirmed: Long? = null
         val next = synchronized(lock) {
-            if (closed) return
+            if (closed || !isOnline) return
             val existing = entries[update.url] ?: RelayCheckState(url = update.url).also {
                 isRelayBacked = true
             }
@@ -270,6 +289,7 @@ class HistoryCatchUpController(
                         permanent = false,
                         eventsSeen = update.eventsSeen,
                         checkedAt = now(),
+                        autoRetries = 0,
                     )
                     if (isRelayBacked && entries.isNotEmpty() && entries.values.all { it.phase == RelayCatchUpPhase.COMPLETE }) {
                         val at = now()
@@ -278,8 +298,10 @@ class HistoryCatchUpController(
                     }
                 }
                 RelayCatchUpPhase.CHECKING -> {
+                    cancelTimerLocked(update.url)
                     entries[update.url] = existing.copy(
                         phase = RelayCatchUpPhase.CHECKING,
+                        permanent = false,
                         reason = null,
                     )
                 }
@@ -308,7 +330,7 @@ class HistoryCatchUpController(
     fun retryUnfinished(): Set<String> {
         val unfinished: Set<String>
         val next = synchronized(lock) {
-            if (closed) return emptySet()
+            if (closed || !isOnline) return emptySet()
             unfinished = entries.values.filter { it.phase != RelayCatchUpPhase.COMPLETE }.mapTo(LinkedHashSet()) { it.url }
             if (unfinished.isEmpty()) return emptySet()
             for (url in unfinished) {
@@ -373,5 +395,5 @@ class HistoryCatchUpController(
     }
 
     private fun computeLocked(): HistoryCatchUpView =
-        computeHistoryCatchUpView(entries.values.toList(), isOnline, lastConfirmedAt, isRelayBacked)
+        computeHistoryCatchUpView(entries.values.toList(), isOnline, lastConfirmedAt, isRelayBacked, nodeBacked)
 }

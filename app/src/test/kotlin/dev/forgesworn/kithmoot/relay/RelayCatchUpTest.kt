@@ -100,8 +100,9 @@ class RelayCatchUpTest {
         // Advance past EOSE deadline (8s): silent relay times out.
         advanceTimeBy(8_000L); runCurrent()
         assertEquals(HistoryCatchUpStatus.PARTIALLY_SYNCHRONISED, controller.view.value.status)
-        assertTrue("silent.example" in controller.view.value.detail)
-        assertTrue("refused.example" in controller.view.value.detail)
+        assertEquals("1 of 3 relays checked. Some messages may be missing.", controller.view.value.detail)
+        assertTrue("silent.example" in controller.view.value.relayDetail)
+        assertTrue("refused.example" in controller.view.value.relayDetail)
         assertTrue(controller.view.value.canRetry)
 
         // Unrelated live message arriving on working relay never clears Partially synchronised.
@@ -184,12 +185,91 @@ class RelayCatchUpTest {
 
         assertEquals(HistoryCatchUpStatus.PARTIALLY_SYNCHRONISED, controller.view.value.status)
         assertFalse(controller.view.value.canShowEmptyChat)
-        assertTrue("reached page limit" in controller.view.value.detail)
+        assertTrue("reached page limit" in controller.view.value.relayDetail)
         assertEquals(0, completeCount)
 
         controller.close()
         job.cancel()
         pool.stop()
+    }
+
+    @Test
+    fun `only relay details name public hosts and only the node is named for node rooms`() {
+        val entries = listOf(
+            RelayCheckState(working, RelayCatchUpPhase.COMPLETE),
+            RelayCheckState("$refused/secret?code=123", RelayCatchUpPhase.REFUSED, "authentication required"),
+            RelayCheckState("invalid url", RelayCatchUpPhase.REFUSED, "untrusted detail"),
+        )
+        val partial = computeHistoryCatchUpView(entries)
+        assertEquals("1 of 3 relays checked. Some messages may be missing.", partial.detail)
+        assertEquals("refused.example (authentication required)\nUnknown relay (refused)", partial.relayDetail)
+        val node = computeHistoryCatchUpView(entries, nodeBacked = true)
+        assertEquals("The check on this room’s node is incomplete. Some messages may be missing.", node.detail)
+        assertTrue(node.relayDetail.isEmpty())
+        val lost = computeHistoryCatchUpView(listOf(RelayCheckState(silent, RelayCatchUpPhase.DISCONNECTED)), nodeBacked = true)
+        assertTrue("Lost contact with this room’s node" in lost.detail)
+        assertTrue(lost.relayDetail.isEmpty())
+    }
+
+    @Test
+    fun `a completed read becomes offline on socket loss and a silent reconnect gets its own deadline`() = runTest {
+        val sockets = FakeSocketFactory()
+        val pool = pool(listOf(working), sockets)
+        sockets.openAll(); runCurrent()
+        val controller = HistoryCatchUpController(listOf(working), backgroundScope, { _, _ -> },
+            retryDelaysMs = emptyList(), now = { nowSeconds() })
+        val job = backgroundScope.launch {
+            pool.subscribeCatchingUpMonitored(
+                filters = { listOf(Filter(kinds = listOf(KIND_CHAT))) },
+                skewSeconds = CHAT_CATCH_UP_SKEW_SECONDS,
+                onRelay = controller::onRelayUpdate,
+            ).collect { }
+        }
+        runCurrent()
+        val socket = sockets.forUrl(working).single()
+        val id = socket.requestedSubscriptions().single()
+        socket.deliverRaw("[\"EOSE\",\"$id\"]")
+        runCurrent()
+        assertEquals(HistoryCatchUpStatus.UP_TO_DATE, controller.view.value.status)
+        socket.drop(); runCurrent()
+        assertEquals(HistoryCatchUpStatus.OFFLINE, controller.view.value.status)
+        assertFalse(controller.view.value.canShowEmptyChat)
+        advanceTimeBy(5_000); runCurrent()
+        val again = sockets.forUrl(working).last()
+        again.open(); runCurrent()
+        assertEquals(HistoryCatchUpStatus.CATCHING_UP, controller.view.value.status)
+        advanceTimeBy(8_000); runCurrent()
+        assertEquals(RelayCatchUpPhase.TIMEOUT, controller.view.value.relays.single().phase)
+        again.deliverRaw("[\"EOSE\",\"$id\"]"); runCurrent()
+        assertEquals(HistoryCatchUpStatus.UP_TO_DATE, controller.view.value.status)
+        controller.close(); job.cancel(); pool.stop()
+    }
+
+    @Test
+    fun `a fresh connection cannot inherit the previous success or consume the next retry budget`() = runTest {
+        val retries = mutableListOf<Set<String>>()
+        val controller = HistoryCatchUpController(listOf(working), backgroundScope,
+            { targets, _ -> retries.add(targets) }, retryDelaysMs = listOf(100L), now = { nowSeconds() })
+        controller.onRelayUpdate(RelayCatchUpUpdate(working, RelayCatchUpPhase.TIMEOUT))
+        advanceTimeBy(100); runCurrent()
+        assertEquals(1, retries.size)
+        controller.onRelayUpdate(RelayCatchUpUpdate(working, RelayCatchUpPhase.COMPLETE))
+        controller.setOnline(false)
+        controller.onRelayUpdate(RelayCatchUpUpdate(working, RelayCatchUpPhase.COMPLETE))
+        assertEquals(HistoryCatchUpStatus.OFFLINE, controller.view.value.status)
+        assertFalse(controller.view.value.canRetry)
+        assertTrue(controller.retryUnfinished().isEmpty())
+        controller.setOnline(true)
+        assertEquals(HistoryCatchUpStatus.CATCHING_UP, controller.view.value.status)
+        assertEquals(2, retries.size)
+        controller.onRelayUpdate(RelayCatchUpUpdate(working, RelayCatchUpPhase.TIMEOUT))
+        advanceTimeBy(100); runCurrent()
+        assertEquals(3, retries.size)
+        controller.onRelayUpdate(RelayCatchUpUpdate(working, RelayCatchUpPhase.COMPLETE))
+        controller.onRelayUpdate(RelayCatchUpUpdate(working, RelayCatchUpPhase.TIMEOUT))
+        advanceTimeBy(100); runCurrent()
+        assertEquals(4, retries.size)
+        controller.close()
     }
 
     @Test

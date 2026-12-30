@@ -22,7 +22,7 @@ internal const val ACCOUNT_NOT_CONNECTED_FOR_ASK = "Your Nostr account is not co
  * do was reconnect their signer (11 November 2026).
  */
 internal fun nodeAskStoppedHere(error: Throwable): String? = when (error) {
-    is NodeJoinRefusal, is RoomRecoveryException -> error.message
+    is NodeJoinRefusal, is RoomRecoveryException, is NodeOwnerNotRecognised -> error.message
     is SignerTimeoutException -> ACCOUNT_NOT_CONNECTED_FOR_ASK
     is SignerException -> error.message ?: ACCOUNT_NOT_CONNECTED_FOR_ASK
     else -> null
@@ -66,7 +66,7 @@ internal class NodeJoinController(private val scope: CoroutineScope, private val
         val ticket = Any()
         val offer = synchronized(lock) {
             val held = state.value ?: return false
-            if (held.busy) return false
+            if (held.busy || held.ownerRecovery) return false
             if (!allowed()) {
                 state.value = held.copy(message = "Your account or connection changed. Check it before asking again.")
                 return false
@@ -105,7 +105,7 @@ internal class NodeJoinController(private val scope: CoroutineScope, private val
                 synchronized(lock) {
                     if (current()) {
                         token = null
-                        state.value = offer.copy(message = nodeAskStoppedHere(error)
+                        state.value = offer.copy(ownerRecovery = error is NodeOwnerNotRecognised, message = nodeAskStoppedHere(error)
                             ?: "The room could not be opened. Ask again when the keeper is available.")
                     }
                     else if (token === ticket) { token = null; state.value = null }
