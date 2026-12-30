@@ -1103,22 +1103,6 @@ class WebRtcEngine(
         _remoteTracks.update { current -> current.filterNot { it.device == device } }
     }
 
-    private fun rtcConfiguration(servers: List<PeerConnection.IceServer>, signed: Boolean) = PeerConnection.RTCConfiguration(servers.also(::assertNodeConfiguration)).apply {
-            if (signed) cryptoOptions = org.webrtc.CryptoOptions.builder()
-                .setRequireFrameEncryption(true).createCryptoOptions()
-            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-            // Max-bundle with required rtcp-mux means one transport for the
-            // whole connection, which is what lets a trickled candidate travel
-            // as a bare string with no m-line index attached.
-            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
-            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
-            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
-            // Rollback is done explicitly in PeerLink, where it is tested.
-            enableImplicitRollback = false
-            // Relay candidates only: the far end sees the relay's address, never this phone's.
-            if (relayOnly) iceTransportsType = PeerConnection.IceTransportsType.RELAY
-        }
-
     /** Never in a room whose node forwards its calls. */
     private fun openLink(
         device: String,
@@ -1133,7 +1117,6 @@ class WebRtcEngine(
     ): ManagedLink {
         check(!session.forwardsCalls && (!session.requireFleetwing || binding != null) && (binding == null || profileTwo))
         val servers = nodeLease?.servers() ?: iceServers
-        val configuration = rtcConfiguration(servers, binding != null)
 
         _connections.update { it + (device to "connecting") }
         // A pair is profile 2 only when both ends say so: this build behind its
@@ -1150,7 +1133,7 @@ class WebRtcEngine(
             nativeMicrophoneOwners.add(managed)
         }
         try {
-            val connection = factory.createPeerConnection(configuration, managed.observer)
+            val connection = factory.createPeerConnection(managed.rtcConfiguration(servers), managed.observer)
                 ?: throw IllegalStateException("could not create a peer connection to \$device")
             managed.attach(connection)
             // Judged per link rather than per publish, so a device that arrives
@@ -1357,6 +1340,24 @@ class WebRtcEngine(
         val cipher: Fleetwing? = null,
     ) {
 
+        // A login change must retain the frame protection agreed for this
+        // pair, including when only the other caller required signed media.
+        fun rtcConfiguration(servers: List<PeerConnection.IceServer>) = PeerConnection.RTCConfiguration(servers.also(::assertNodeConfiguration)).apply {
+            if (cipher != null) cryptoOptions = org.webrtc.CryptoOptions.builder()
+                .setRequireFrameEncryption(true).createCryptoOptions()
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            // Max-bundle with required rtcp-mux means one transport for the
+            // whole connection, which is what lets a trickled candidate travel
+            // as a bare string with no m-line index attached.
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            // Rollback is done explicitly in PeerLink, where it is tested.
+            enableImplicitRollback = false
+            // Relay candidates only: the far end sees the relay's address, never this phone's.
+            if (relayOnly) iceTransportsType = PeerConnection.IceTransportsType.RELAY
+        }
+
         private val incomingAudio = IncomingAudioHealth()
         @Volatile private var samples = emptyList<CallSample>()
         @Volatile private var signalsStarted = 0
@@ -1427,7 +1428,7 @@ class WebRtcEngine(
                 if (peer.signalingState() != PeerConnection.SignalingState.STABLE
                     || localUfrag(peer.localDescription?.description) == null) return false
                 // A connection that refuses the new login is replaced, not closed.
-                if (!runCatching { peer.setConfiguration(rtcConfiguration(fresh, cipher != null)) }.getOrDefault(false)) return false
+                if (!runCatching { peer.setConfiguration(rtcConfiguration(fresh)) }.getOrDefault(false)) return false
                 // Recorded after the new login is in place: any later local ICE
                 // generation, ours or one answering the far end, gathers with it.
                 localUfrag(peer.localDescription?.description)
@@ -1515,7 +1516,7 @@ class WebRtcEngine(
             synchronized(statsLock) {
                 if (closed) return
                 val peer = connection ?: return
-                if (peer.setConfiguration(rtcConfiguration(servers, cipher != null))) peer.restartIce()
+                if (peer.setConfiguration(rtcConfiguration(servers))) peer.restartIce()
             }
         }
 
