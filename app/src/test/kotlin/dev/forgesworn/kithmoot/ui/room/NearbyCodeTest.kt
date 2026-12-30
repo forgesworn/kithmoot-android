@@ -92,4 +92,11 @@ class NearbyCodeTest {
         assertEquals("Connected nearby · delivery unconfirmed · 3 relays up", line(RoomRoute.MIXED, 3))
         assertEquals("Looking for nearby room members", line(RoomRoute.NEARBY, 0))
     }
+
+    @Test fun `an old error is not shown once a phone is connected again`() {
+        fun line(links: Int) = nearbyLine(room(RoomRoute.NEARBY).copy(
+            nearby = RoomBleState(RoomBlePhase.READY, writablePeers = links, error = "BLE characteristic write failed (133)")))
+        assertEquals("Connected nearby · delivery unconfirmed", line(1))
+        assertEquals("Bluetooth unavailable: BLE characteristic write failed (133)", line(0))
+    }
 }

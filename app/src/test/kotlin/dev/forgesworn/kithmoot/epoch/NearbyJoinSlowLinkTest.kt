@@ -38,7 +38,9 @@ class NearbyJoinSlowLinkTest {
         private val mesh = RoomMeshTransport(scope, link) { test.currentTime / 1000 }
         val live = test.session(room, who, FakeRelay(), timing = SessionTiming(), authority = authority, transport = mesh,
             epochGate = { event, notice ->
-                assertNotNull(vault.follow(room.roomId, notice, event.id, test.currentTime / 1000)); EpochGateResult.COMMITTED
+                if (notice.closed) vault.terminal(room.roomId, notice.epoch - 1, notice, event.id, test.currentTime / 1000)
+                else assertNotNull(vault.follow(room.roomId, notice, event.id, test.currentTime / 1000))
+                EpochGateResult.COMMITTED
             })
         private val queue = RoomRekeyBinding(room.roomId, authority, who.devicePubkey, binding.meshScope, emptyList(), RoomRoute.NEARBY)
         private val kept = Store()
@@ -163,5 +165,42 @@ class NearbyJoinSlowLinkTest {
             advanceTimeBy(40_000); keeper.controller.retire()
         }
         assertEquals("This invitation was retired", error.message)
+    }
+
+    /** Lets one person in, then does [change] while both are connected. The keeper's radio starts again as it does. */
+    private suspend fun TestScope.changed(change: suspend (NativeKeeperController, String) -> Unit, done: (RoomSession, Keeper) -> Boolean) {
+        val pair = SlowMeshPair(this, connectMs = 3_000, bytesPerSecond = 1_000)
+        val keeper = Keeper(this, pair.keeper); val guest = Fixtures.primary(keeper.room, 1, 2)
+        try {
+            keeper.start(); val joining = joinFrom(keeper, pair, guest); runCurrent(); pair.connect()
+            assertNotNull(withTimeoutOrNull(120_000) { keeper.controller.unknownParticipants.first { guest.participant in it } })
+            keeper.controller.approve(guest.participant); runCurrent()
+            val client = assertNotNull(withTimeoutOrNull(120_000) { joining.await() }, "The join never ended").getOrThrow()
+            advanceTimeBy(40_000); runCurrent()
+            val began = currentTime; val before = pair.frames.size
+            change(keeper.controller, guest.participant); runCurrent()
+            var closedHere = -1L
+            while (!done(client, keeper) && currentTime - began < 120_000) {
+                advanceTimeBy(500); runCurrent()
+                if (closedHere < 0 && keeper.controller.state.value is NativeKeeperController.State.Closed) closedHere = currentTime - began
+            }
+            println("SLOW_LINK told=${done(client, keeper)} after ${currentTime - began}ms, this phone said closed at $closedHere, state=${client.epochState.value}, hosting=${keeper.controller.state.value}, " +
+                pair.frames.drop(before).filter { it.from == "keeper" }.joinToString { "${kind(it.event)}@${it.at - began}${if (it.lost) " lost" else ""}" })
+            assertTrue(done(client, keeper), "The other phone was never told")
+            client.leave()
+        } finally { keeper.stop() }
+    }
+
+    @Test fun `the other phone is told when the room is ended`() = runTest {
+        changed({ keeper, _ -> keeper.rekeyMembers(closed = true) }) { client, keeper ->
+            client.epochState.value is RoomEpochState.Closed && keeper.controller.state.value is NativeKeeperController.State.Closed }
+    }
+
+    @Test fun `a person removed is told so`() = runTest {
+        changed({ keeper, who -> keeper.rekeyMembers(listOf(who)) }) { client, _ -> client.epochState.value is RoomEpochState.Removed }
+    }
+
+    @Test fun `everybody follows a new key`() = runTest {
+        changed({ keeper, _ -> keeper.rekeyMembers() }) { client, _ -> (client.epochState.value as? RoomEpochState.Active)?.epoch == 1 }
     }
 }

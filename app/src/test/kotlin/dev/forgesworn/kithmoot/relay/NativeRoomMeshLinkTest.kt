@@ -20,9 +20,12 @@ class NativeRoomMeshLinkTest {
         var failure: String? = null
         var failClose = false
         var queuedPeers = 1
+        /** Android can report a phone that is still connected before the engine has finished starting. */
+        var reportsStoppedFirst = false
         override fun start(config: RoomBleConfig) {
             this.config = config
             failure?.let { error(it) }
+            if (reportsStoppedFirst) event(RoomBleEvent.Status(false, 0))
             event(RoomBleEvent.Status(true, 1))
         }
         override fun offer(bytes: ByteArray, to: String?): Int {
@@ -128,6 +131,18 @@ class NativeRoomMeshLinkTest {
         assertEquals(RoomBlePhase.FAILED, link.state.value.phase)
         assertEquals("Bluetooth event queue full", link.state.value.error)
         assertFailsWith<IllegalStateException> { link.offer(byteArrayOf(1)) }
+        link.close(); link.awaitClosed()
+    }
+
+    @Test fun `a phone still connected while the radio starts again can still be reached`() = runTest {
+        val radios = mutableListOf<Radio>(); val link = link(radios) { it.reportsStoppedFirst = true }
+        link.start(config); runCurrent()
+        assertEquals(RoomBlePhase.READY, link.state.value.phase); assertTrue(link.reachable())
+        link.resetQueued(); runCurrent()
+        assertEquals(RoomBlePhase.READY, link.state.value.phase); assertTrue(link.reachable())
+        val received = mutableListOf<Byte>(); link.subscribe { data, _ -> received += data[0] }
+        radios.last().event(RoomBleEvent.Frame(byteArrayOf(7), "peer")); link.offer(byteArrayOf(1)); runCurrent()
+        assertEquals(listOf<Byte>(7), received); assertEquals(1, radios.last().sent.size)
         link.close(); link.awaitClosed()
     }
 

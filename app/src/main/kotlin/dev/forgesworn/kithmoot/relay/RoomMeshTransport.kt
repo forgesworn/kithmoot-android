@@ -246,9 +246,15 @@ class RoomMeshTransport(
                 retained.values.filter { row -> (!inboundOnly || row.inbound) && frozen.any { matches(it, row.event) } }.forEach {
                     reader.event(it.event.copy(tags = it.event.tags.map { tag -> tag.toList() }))
                 }
-                if (!blocked) link.offer(RoomMeshWire.encode(RoomMeshWire.QUERY, buildJsonObject {
+                val query = RoomMeshWire.encode(RoomMeshWire.QUERY, buildJsonObject {
                     put("scope", meshScope); put("filters", JsonArray(frozen.map { it.toJson() }))
-                }))
+                })
+                // This only asks for what was missed. A radio that is down or full
+                // says so on the link itself, and what arrives later is still heard,
+                // so it must not end a room's subscription, or the app with it. The
+                // keeper's own reader has to know, and starts again.
+                if (!blocked) try { link.offer(query) }
+                catch (error: IllegalStateException) { if (inboundOnly) throw error }
             }
             // A callback may resume an owner inline. Never invoke it while
             // holding the mesh monitor; the finally path owns reader cleanup.

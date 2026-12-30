@@ -1571,9 +1571,10 @@ private fun roomSubline(state: RoomState): String = when {
 internal fun nearbyLine(state: RoomState): String {
     val nearby = state.nearby
     val bluetooth = when {
+        // First: the radio keeps its last error after it has connected again.
+        (nearby?.writablePeers ?: 0) > 0 -> "Connected nearby · delivery unconfirmed"
         nearby?.error != null -> "Bluetooth unavailable: ${nearby.error}"
         nearby?.phase == dev.forgesworn.kithmoot.relay.RoomBlePhase.CLOSED -> "Bluetooth paused"
-        (nearby?.writablePeers ?: 0) > 0 -> "Connected nearby · delivery unconfirmed"
         else -> "Looking for nearby room members"
     }
     val connection = if (state.route.internet) "$bluetooth · ${state.relaysUp} relays up" else bluetooth

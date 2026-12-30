@@ -3452,6 +3452,10 @@ class RoomSession(
             noteConflict(EpochConflict(epoch, known, event.id))
             return
         }
+        // Heard again, as every notice is that this device sends out itself.
+        // One that ended its time in the room leaves the epoch where it was, so
+        // the check below would not stop it from being followed a second time.
+        if (followed[epoch] == event.id) return
         val current = epochKeys()
         if (epoch <= current.epoch) return
         pendingRekeys[epoch] = event
@@ -3516,6 +3520,7 @@ class RoomSession(
             when {
                 notice.closed -> {
                     stopTraffic()
+                    followed[notice.epoch] = nextEvent.id
                     pendingRekeys.remove(notice.epoch)
                     _epochState.value = RoomEpochState.Closed(notice.epoch)
                     _movedOn.value = notice.epoch
@@ -3523,6 +3528,7 @@ class RoomSession(
                 }
                 notice.secret == null && notice.removed.any { it.equals(identity.participant, ignoreCase = true) } -> {
                     stopTraffic()
+                    followed[notice.epoch] = nextEvent.id
                     pendingRekeys.remove(notice.epoch)
                     _epochState.value = RoomEpochState.Removed(notice.epoch)
                     _movedOn.value = notice.epoch
