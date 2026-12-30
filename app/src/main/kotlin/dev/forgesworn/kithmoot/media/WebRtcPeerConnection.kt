@@ -1,9 +1,11 @@
 package dev.forgesworn.kithmoot.media
 
+import android.util.Log
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.webrtc.IceCandidate
 import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
+import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
@@ -70,6 +72,9 @@ class WebRtcPeerConnection(
 
     override suspend fun setLocalDescription(): SdpData {
         awaitSet { observer -> lifetime.use { connection.setLocalDescription(observer) } }
+        // Only now does a sender have a stream to stop: on the answering side
+        // it gets one when the answer is applied, not when its slot is bound.
+        settleAudioSenders()
         val local = lifetime.use { connection.localDescription } ?: throw IllegalStateException("no local description after setting one")
         // A transceiver's current direction only settles when an answer is
         // applied. On the answering side that answer is our own, so the
@@ -152,8 +157,31 @@ class WebRtcPeerConnection(
         return withTransceiver(mid) {
             val bound = it.sender.setTrack(media as MediaStreamTrack?, false)
             if (bound && media is VideoTrack && isCameraTrackId(media.id())) capSender(it.sender, cameraBitrate(), speechCamera())
+            if (bound && it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO) settleAudioSender(it.sender, media != null)
             bound
         }
+    }
+
+    /**
+     * Stop every audio stream that has no track, and start every one that has.
+     *
+     * libwebrtc starts an audio stream whether or not it has a track, and
+     * Android's audio device feeds the one microphone to all of them. A slot
+     * left empty would send a second copy of the voice beside the real one.
+     */
+    private fun settleAudioSenders() = readNative(Unit) {
+        for (transceiver in connection.transceivers) {
+            if (transceiver.mediaType != MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO) continue
+            settleAudioSender(transceiver.sender, transceiver.sender.track() != null)
+        }
+    }
+
+    /** A sender with no stream yet has no encodings, and nothing to stop. */
+    private fun settleAudioSender(sender: RtpSender, sending: Boolean) {
+        val parameters = sender.parameters
+        if (parameters.encodings.all { it.active == sending }) return
+        for (encoding in parameters.encodings) encoding.active = sending
+        if (!sender.setParameters(parameters)) Log.w("KithMootMedia", "audio stream could not be ${if (sending) "started" else "stopped"}")
     }
 
     /**

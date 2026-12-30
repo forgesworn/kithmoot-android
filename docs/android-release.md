@@ -1,3 +1,13 @@
+## 0.6.286 (309) — Rooms and calls across devices
+
+If somebody on a call requires Fleetwing, updated devices can now sign audio and video with them automatically. Your own call setting stays the same. Update both ends of the call to use this with different settings.
+
+Calls between Android devices no longer send the same voice twice. Calls that use a relay now move onto the renewed login before the old one expires, so you can keep talking.
+
+KithMoot now sends new rooms ahead of older saves waiting for a retry. If a room’s node doesn’t recognise you as its owner, the app explains how to recover access instead of asking you to join your own room.
+
+When a relay reconnects, KithMoot rechecks the messages it may have missed. You can see which relays still need checking.
+
 ## 0.6.284 (307) — Joining a room over Bluetooth
 
 If your phone keeps a room started with "Start nearby chat" or "Start nearby + Internet chat", you can now send or copy its nearby code. It's under the link when you invite people. Joining over Bluetooth needs both, and until now KithMoot never showed the code in these rooms.

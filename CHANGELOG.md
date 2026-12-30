@@ -1,3 +1,9 @@
+## 0.6.286 (30 December 2026)
+
+- If one caller requires Fleetwing, compatible devices sign audio and video automatically. Your call setting stays the same.
+- Android stops sending a second copy of the microphone. Calls move to a renewed relay login before the old one expires.
+- New rooms sync first. KithMoot explains how to finish room setup and checks for missed messages when a relay reconnects.
+
 ## 0.6.284 (29 December 2026)
 
 - If your phone keeps a room started with "Start nearby chat" or "Start nearby + Internet chat", you can now send or copy its nearby code. It's under the link when you invite people. Joining over Bluetooth needs both, and until now KithMoot never showed the code in these rooms.
