@@ -2359,7 +2359,7 @@ class RoomViewModel @JvmOverloads constructor(
      *  Closing a stranger's dialog records nothing, so the room still asks
      *  straight away once it shows up as the account's own. */
     internal fun stopNodeJoin() {
-        nodeJoin.value?.node?.room?.takeIf { it == ownNodeOffer }?.let(nodeAsksStopped::add)
+        nodeJoin.value?.takeUnless { it.ownerRecovery }?.node?.room?.takeIf { it == ownNodeOffer }?.let(nodeAsksStopped::add)
         cancelNodeJoin()
     }
 
@@ -2433,7 +2433,7 @@ class RoomViewModel @JvmOverloads constructor(
             allowed = { accountSigner === actor && networkPolicy.current(networkToken) &&
                 (offer?.contactAccount == null || offer.contactAccount == actor?.pubkey &&
                     offer.contactPeer?.let { peer -> signetContacts?.let { !blockedFor(it, peer) } } == true) },
-            enter = { request -> enter(opening = "Asking to join…", nodeAdmission = true,
+            enter = { request -> enter(opening = if (offer?.node?.room != null && offer.node.room == ownNodeOffer) "Opening your room…" else "Asking to join…", nodeAdmission = true,
                 diagnostic = DiagnosticEntry("Room invitation", offer?.node?.room, ::askToJoinNode)) {
                 try { request() }
                 catch (cancelled: CancellationException) { throw cancelled }

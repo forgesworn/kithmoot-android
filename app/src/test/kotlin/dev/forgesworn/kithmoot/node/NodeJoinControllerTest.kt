@@ -193,6 +193,26 @@ class NodeJoinControllerTest {
         controller.cancel(); controller.explain("late"); assertNull(controller.view.value)
     }
 
+    @Test fun `a node that does not recognise the owner cannot be repaired by asking as a guest`(): Unit = runTest {
+        val controller = NodeJoinController(backgroundScope, StandardTestDispatcher(testScheduler))
+        controller.offer(offer())
+        var asked = false
+        controller.request(false, { true }, { fail("Must not enter") }, ask = { _, _, waiting ->
+            ownAdmissionFailure(NodeRequestException(403, "room-authority-required"))
+            asked = true
+            waiting(now + 600)
+        }, admitted = { _, _ -> fail("Must not admit") })
+        runCurrent()
+        val view = requireNotNull(controller.view.value)
+        assertFalse(asked)
+        assertTrue(view.ownerRecovery)
+        assertFalse(view.busy)
+        assertNull(view.waitingUntil)
+        assertTrue(view.message.orEmpty().contains("created"))
+        assertFalse(view.message.orEmpty().contains("room-authority-required"))
+        assertEquals("the node had a fault", ownAdmissionFailure(NodeRequestException(500, "room-authority-required")))
+    }
+
     @Test fun `own admission failures read as plain words`() {
         assertEquals("the node did not answer", ownAdmissionFailure(NodeRequestException(0)))
         assertEquals("the node is busy", ownAdmissionFailure(NodeRequestException(429)))

@@ -81,11 +81,13 @@ internal fun NodeAdmissionPanel(
 }
 
 @Composable
-internal fun NodeJoinDialog(waiting: Boolean, busy: Boolean, host: String, message: String?, onAsk: () -> Unit, onCancel: () -> Unit, onDiagnostics: () -> Unit = {}) {
+internal fun NodeJoinDialog(waiting: Boolean, busy: Boolean, host: String, message: String?, onAsk: () -> Unit, onCancel: () -> Unit,
+    onDiagnostics: () -> Unit = {}, ownerRecovery: Boolean = false) {
     AlertDialog(
         onDismissRequest = onCancel,
         title = {
             Text(when {
+                ownerRecovery -> "Couldn’t open your room"
                 waiting -> "Waiting for the room host"
                 busy -> "Opening the room…"
                 else -> "Ask to join this room?"
@@ -94,6 +96,7 @@ internal fun NodeJoinDialog(waiting: Boolean, busy: Boolean, host: String, messa
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
+                    ownerRecovery -> Text("Room setup on $host needs checking.")
                     waiting -> {
                         Text("Hosted on $host.")
                         Text("Ask the host to open this room in KithMoot and look for your request.")
@@ -110,8 +113,8 @@ internal fun NodeJoinDialog(waiting: Boolean, busy: Boolean, host: String, messa
                 if (waiting || message != null) TextButton(onDiagnostics) { Text("Run diagnostics") }
             }
         },
-        confirmButton = { if (!busy && !waiting) TextButton(onClick = onAsk) { Text("Ask to join") } },
-        dismissButton = { TextButton(onClick = onCancel) { Text(if (waiting) "Stop asking" else "Cancel") } },
+        confirmButton = { if (!busy && !waiting && !ownerRecovery) TextButton(onClick = onAsk) { Text("Ask to join") } },
+        dismissButton = { TextButton(onClick = onCancel) { Text(if (ownerRecovery) "Close" else if (waiting) "Stop asking" else "Cancel") } },
     )
 }
 

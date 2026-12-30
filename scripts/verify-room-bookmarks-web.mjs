@@ -20,6 +20,7 @@ import { RoomBookmarks } from './app/src/room-bookmarks.ts'
 import { memoryDeviceStore } from './app/src/device-store.ts'
 import { knownRooms } from './app/src/rooms-store.ts'
 import { encodeRoomLink } from './src/link.ts'
+import { deriveRoom } from './src/room.ts'
 import { dmPolicy } from './src/dm.ts'
 import { getPublicKey, finalizeEvent } from 'nostr-tools/pure'
 import { encrypt, decrypt, getConversationKey } from 'nostr-tools/nip44'
@@ -39,8 +40,25 @@ if (${JSON.stringify(prepare)}) {
   const room = { roomId: 'a'.repeat(64), link, name: 'Browser private chat', openedAt: Date.now() / 1000, readAt: 123, keep: true }
   bookmarks.save(room)
   while (sent.length < 1) await new Promise(resolve => setTimeout(resolve, 5))
+  // A fresh desktop group has no member admission saved on a second
+  // device, and its creator may have gone offline before that device opens.
+  const groupKey = new Uint8Array(32).fill(6)
+  const groupSecret = new Uint8Array(32).fill(7)
+  const groupLink = encodeRoomLink('https://example.test/j/', { invitation: { bearer: new Uint8Array(32).fill(5),
+    inviter: getPublicKey(groupKey), persistent: true }, relays: ['wss://relay.example'], iceUrls: [] })
+  const group = new RoomBookmarks(memoryDeviceStore(), signer, {
+    publish: async event => { sent.push(event) }, subscribe: () => () => {}, close: () => {},
+  }, () => {}, () => {}, {
+    current: () => Buffer.from(groupSecret).toString('hex'),
+    owner: () => ({ key: Buffer.from(groupKey).toString('hex'), members: [], removed: [] }),
+    adopt: () => {},
+  })
+  group.save({ roomId: deriveRoom(groupSecret).roomId, link: groupLink, name: 'Created on desktop', openedAt: Date.now() / 1000, readAt: 0, keep: true })
+  for (let n = 0; n < 500 && sent.length < 2; n++) await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(sent.length, 2)
+  group.close()
   fs.mkdirSync(${JSON.stringify(path.join(root, 'app/src/test/resources'))}, { recursive: true })
-  fs.writeFileSync(${JSON.stringify(path.join(root, 'app/src/test/resources/room-bookmarks-web.json'))}, JSON.stringify({ room, event: sent[0] }, null, 2) + '\\n')
+  fs.writeFileSync(${JSON.stringify(path.join(root, 'app/src/test/resources/room-bookmarks-web.json'))}, JSON.stringify({ room, event: sent[0], group: sent[1] }, null, 2) + '\\n')
 } else {
   const fixture = JSON.parse(fs.readFileSync(${JSON.stringify(path.join(root, 'app/build/interop/room-bookmarks-android.json'))}, 'utf8'))
   await bookmarks.receive(fixture.saved)

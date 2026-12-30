@@ -101,7 +101,10 @@ class RoomBookmarks(
      */
     private val onTombstone: (String) -> Unit = {},
 ) {
-    private data class Record(val event: NostrEvent, val value: JsonObject) {
+    // Validation parses the link, checks the room secret and verifies any
+    // owner key. Keep that result for this exact, immutable record. Repeating
+    // it for every room on each arrival makes loading the list quadratic.
+    private class Record(val event: NostrEvent, val value: JsonObject, val room: AccountRoom?) {
         val roomId get() = value.getValue("roomId").jsonPrimitive.content
         val d get() = event.tags.first { it.firstOrNull() == "d" }[1]
     }
@@ -112,7 +115,7 @@ class RoomBookmarks(
     private var pending = linkedMapOf<String, Record>()
     /** Records this lookup found still on a relay, sent again quietly after
      *  [pending] in case another relay has dropped them. */
-    private val resend = ArrayDeque<NostrEvent>()
+    private val resend = ArrayDeque<Record>()
     /** Records already put back by this instance, by `d`. */
     private val repaired = mutableSetOf<String>()
     private var collector: Job? = null
@@ -132,8 +135,8 @@ class RoomBookmarks(
     private fun live() = check(!closed) { "Room sync has closed" }
     private fun emit() {
         val current = records + pending
-        removedRoomIds = current.values.filter { room(it.value) == null }.map { it.roomId }.toSet()
-        mutable.value = RoomBookmarkSnapshot(current.values.mapNotNull { room(it.value) }
+        removedRoomIds = current.values.filter { it.room == null }.map { it.roomId }.toSet()
+        mutable.value = RoomBookmarkSnapshot(current.values.mapNotNull { it.room }
             .sortedWith(compareByDescending<AccountRoom> { it.openedAt }.thenBy { it.roomId }),
             ready && fatal == null && !closed, syncing && !closed, pending.size, fatal ?: error,
             if (fatal != null) RoomBookmarkFailure.CACHE else lookupFailure)
@@ -148,8 +151,7 @@ class RoomBookmarks(
         require(HEX.matches(value.getValue("roomId").jsonPrimitive.content))
         val at = value.getValue("at").jsonPrimitive
         require(!at.isString && at.long in 0..9_007_199_254_740_991L && at.long / 1000 == e.createdAt)
-        room(value)
-        return Record(e, value)
+        return Record(e, value, room(value))
     }
 
     private fun room(value: JsonObject): AccountRoom? {
@@ -288,7 +290,7 @@ class RoomBookmarks(
         val lost = linkedMapOf<String, Record>()
         for ((roomId, record) in records) {
             if (roomId in pending || !repaired.add(record.d)) continue
-            if ((seen[record.d] ?: -1) >= record.event.createdAt) resend.addLast(record.event)
+            if ((seen[record.d] ?: -1) >= record.event.createdAt) resend.addLast(record)
             else lost[roomId] = record
         }
         if (lost.isEmpty()) return
@@ -303,7 +305,7 @@ class RoomBookmarks(
 
     /** The room a newly taken tombstone removes, once the first lookup has settled; null otherwise. */
     private suspend fun receiveLocked(event: NostrEvent): String? = gate.withLock {
-        live(); if (fatal != null || !isRecord(event) || records.values.any { it.event.id == event.id }) return@withLock null
+        live(); if (fatal != null || records.values.any { it.event.id == event.id } || !isRecord(event)) return@withLock null
         // An empty signed record has no ciphertext to send to the signer.
         if (event.content.isEmpty()) return@withLock null
         val text = try { signer.nip44Decrypt(identity, event.content) }
@@ -334,7 +336,7 @@ class RoomBookmarks(
         gate.withLock {
             live(); check(loaded && fatal == null) { "Room bookmarks are unavailable" }
             val old = pending[roomId] ?: records[roomId]
-            val previous = old?.let { room(it.value) }
+            val previous = old?.room
             // A save from a device that holds no secret keeps the one the record
             // carries: the record is last-writer-wins and would otherwise drop it.
             // Likewise the end, the start and self-destruct, which no save takes back,
@@ -367,40 +369,59 @@ class RoomBookmarks(
             val out = LinkedHashMap(pending).apply { put(roomId, validate(event, value)) }
             persist(out = out); pending = out; emit()
         }
-        retry()
+        sendChanges(roomId)
     }
 
     /** Retries exact ciphertext already saved before its first publication. */
-    suspend fun retry() = sendGate.withLock {
+    suspend fun retry() = sendChanges(null)
+
+    /** A new save sends its own record. A retry visits each outstanding
+     * record once, yielding the send lock between attempts so an older
+     * repair cannot hold up a new room for the entire backlog. */
+    private suspend fun sendChanges(onlyRoom: String?) {
         try {
-            while (true) {
-                if (gate.withLock { pending.isEmpty() }) break
+            val changes = gate.withLock {
+                if (onlyRoom == null) pending.values.toList() else listOfNotNull(pending[onlyRoom])
+            }
+            for (record in changes) sendGate.withLock attempt@{
                 beforePublish()
-                val record = gate.withLock { live(); check(loaded && fatal == null); pending.values.firstOrNull() } ?: break
-                check(transport.publishConfirmed(record.event)) { "No relay acknowledgement" }
+                if (!gate.withLock { live(); check(loaded && fatal == null); pending[record.roomId] === record }) return@attempt
+                val accepted = try { transport.publishConfirmed(record.event) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { false }
                 gate.withLock {
                     live()
+                    if (pending[record.roomId] !== record) return@withLock
+                    if (!accepted) {
+                        error = SYNC_UNCONFIRMED
+                        emit()
+                        return@withLock
+                    }
                     val next = LinkedHashMap(records)
                     if (next[record.roomId]?.let { newer(it.event, record.event) } != true) next[record.roomId] = record
                     val out = LinkedHashMap(pending).apply { if (get(record.roomId)?.event?.id == record.event.id) remove(record.roomId) }
-                    persist(next, out); records = next; pending = out; error = null; emit()
+                    persist(next, out); records = next; pending = out
+                    if (out.isEmpty() && lookupFailure == null) error = null
+                    emit()
                 }
             }
-            while (true) {
+            if (onlyRoom != null) return
+            while (true) sendGate.withLock {
                 beforePublish()
                 val event = gate.withLock {
                     live()
-                    // A record changed since the lookup has its newer copy sent already.
+                    // Check the exact record in constant time. A later edit or
+                    // removal must not be followed by an old repair.
                     generateSequence { resend.removeFirstOrNull() }.firstOrNull { old ->
-                        records.values.any { it.event.id == old.id } && pending.values.none { it.d == old.tags.first { t -> t.firstOrNull() == "d" }[1] }
-                    }
-                } ?: break
+                        records[old.roomId] === old && old.roomId !in pending
+                    }?.event
+                } ?: return
                 // Best effort: the relay that dropped it, or the next lookup.
                 try { transport.publishConfirmed(event) } catch (e: Exception) { if (e is CancellationException) throw e }
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            gate.withLock { error = "Room changes are saved on this phone, but relay sync was not confirmed. Retry room sync."; emit() }
+            gate.withLock { error = SYNC_UNCONFIRMED; emit() }
         }
     }
 
@@ -410,6 +431,7 @@ class RoomBookmarks(
     }
 
     companion object {
+        private const val SYNC_UNCONFIRMED = "Room changes are saved on this phone, but relay sync was not confirmed. Retry room sync."
         const val APP = "kithmoot.rooms.v1"
         const val KIND = 30078
         const val MAX_CACHE_BYTES = 8 * 1024 * 1024

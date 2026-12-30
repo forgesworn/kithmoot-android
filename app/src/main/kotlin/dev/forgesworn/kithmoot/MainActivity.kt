@@ -270,6 +270,7 @@ class MainActivity : ComponentActivity() {
                 }
                 nodeJoin?.takeIf { diagnostics == null && nodeVeil == null }?.let { offer ->
                     NodeJoinDialog(
+                        ownerRecovery = offer.ownerRecovery,
                         waiting = offer.waitingUntil != null,
                         busy = offer.busy,
                         host = java.net.URI(offer.node.origin).host,

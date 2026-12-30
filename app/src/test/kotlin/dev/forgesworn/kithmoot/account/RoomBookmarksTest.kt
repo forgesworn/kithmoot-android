@@ -27,7 +27,7 @@ class RoomBookmarksTest {
     private class Network : RoomTransport {
         val events = MutableSharedFlow<NostrEvent>(extraBufferCapacity = 64)
         val history = mutableListOf<NostrEvent>(); val sent = mutableListOf<NostrEvent>()
-        var ack = true; var failQuery = false; var beforeSend: () -> Unit = {}
+        var ack = true; var failQuery = false; var beforeSend: suspend () -> Unit = {}
         override fun publish(event: NostrEvent) = error("Bookmarks require confirmed publication")
         override fun subscribe(filters: List<Filter>): Flow<NostrEvent> = events
         override suspend fun queryStored(filters: List<Filter>, timeoutMs: Long): List<NostrEvent> {
@@ -41,6 +41,31 @@ class RoomBookmarksTest {
     }
     private fun TestScope.log(store: Store, net: Network, actor: ParticipantSigner = signer) =
         RoomBookmarks(actor, net, store, backgroundScope, { now })
+
+    @Test fun oneUnconfirmedChangeDoesNotHoldUpTheNextRoom() = runTest {
+        val net = Network()
+        val first = log(Store(), net)
+        val independent = room.copy(roomId = "b".repeat(64), name = "Second conversation")
+        first.open()
+        net.ack = false
+        first.save(room)
+        val original = net.sent.single()
+        net.beforeSend = { net.ack = net.sent.size == 1 }
+        first.save(independent)
+        assertEquals(2, net.sent.size)
+        assertEquals(1, first.state.value.pending)
+        assertNotNull(first.state.value.error)
+        val other = log(Store(), net)
+        other.open()
+        assertEquals(listOf(independent.roomId), other.state.value.rooms.map { it.roomId })
+        net.beforeSend = {}
+        net.ack = true
+        first.retry()
+        assertEquals(original, net.sent.last())
+        assertEquals(0, first.state.value.pending)
+        assertNull(first.state.value.error)
+        first.close(); other.close()
+    }
 
     @Test fun refusedDecryptionOnFreshDeviceIsReportedAndCanBeRetried() = runTest {
         val net = Network()
@@ -131,6 +156,25 @@ class RoomBookmarksTest {
         log.close()
     }
 
+    @Test fun firstBrowserGroupBookmarkAdmitsTheSameAccountWithoutTheCreatorOnline() = runTest {
+        val fixture = javaClass.getResourceAsStream("/room-bookmarks-web.json")!!.bufferedReader().use {
+            Json.parseToJsonElement(it.readText()).jsonObject
+        }
+        val net = Network()
+        net.history.add(NostrEvent.fromJson(fixture.getValue("group")))
+        val log = log(Store(), net)
+        log.open()
+        val rooms = log.state.value.rooms
+        val group = rooms.single()
+        assertEquals("Created on desktop", group.name)
+        val invitation = assertNotNull(decodeInvitationUrl(group.link)).invitation
+        val synced = assertNotNull(syncedGroup(rooms, invitation))
+        assertContentEquals(ByteArray(32) { 7 }, synced.admission.secret)
+        assertEquals("06".repeat(32), assertNotNull(group.owner).key)
+        assertTrue(net.sent.isEmpty())
+        log.close()
+    }
+
     @Test fun putsBackRecordsTheRelaysLostAsTheirExactEvents() = runTest {
         val store = Store(); val net = Network()
         val first = log(store, net); first.open()
@@ -143,6 +187,49 @@ class RoomBookmarksTest {
         second.retry(); runCurrent()
         assertEquals(listOf(lost.id, kept.id), net.sent.map { it.id })
         assertEquals(0, second.state.value.pending)
+        second.close()
+    }
+
+    @Test fun aNewRoomTakesTheNextTurnDuringSlowRepairs() = runTest {
+        val net = Network()
+        val log = log(Store(), net)
+        log.open()
+        net.ack = false
+        for (letter in listOf("a", "b", "c")) log.save(room.copy(roomId = letter.repeat(64)))
+        val old = net.sent.map { it.id }.toSet()
+        assertEquals(3, old.size)
+        net.sent.clear()
+        net.ack = true
+        val release = CompletableDeferred<Unit>()
+        net.beforeSend = { if (net.sent.isEmpty()) release.await() }
+        val repairing = launch { log.retry() }
+        runCurrent()
+        val newRoom = launch { log.save(room.copy(roomId = "d".repeat(64))) }
+        runCurrent()
+        release.complete(Unit)
+        joinAll(repairing, newRoom)
+        assertEquals(listOf(true, false, true, true), net.sent.map { it.id in old })
+        assertEquals(0, log.state.value.pending)
+        log.close()
+    }
+
+    @Test fun aRenameSupersedesAnOlderQueuedRepair() = runTest {
+        val store = Store()
+        val net = Network()
+        val first = log(store, net)
+        first.open()
+        first.save(room)
+        runCurrent()
+        first.close()
+        val old = net.sent.single()
+        net.sent.clear()
+        val second = log(store, net)
+        second.open()
+        second.save(room.copy(name = "New name"))
+        second.retry()
+        runCurrent()
+        assertNotEquals(old.id, net.sent.single().id)
+        assertEquals("New name", second.state.value.rooms.single().name)
         second.close()
     }
 
