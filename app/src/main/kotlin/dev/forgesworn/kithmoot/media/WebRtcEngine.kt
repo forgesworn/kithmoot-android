@@ -167,7 +167,8 @@ class WebRtcEngine(
     /**
      * New ICE servers (a renewed TURN credential, or a relay added or removed)
      * for every link: new links are built with them, and each link already
-     * made gets them through `setConfiguration` and restarts ICE. Called only
+     * made gets them through `setConfiguration`, and one that is using a relay
+     * restarts ICE to move to the new login. Called only
      * by [CallIceSelector]. A [relayOnly] engine gets only relay servers,
      * or an empty list when a discovered relay is dropped, clearing its login.
      */
@@ -1512,11 +1513,31 @@ class WebRtcEngine(
             if (!started && continuation.isActive) continuation.resume(null)
         }
 
+        @Volatile private var loginMove: Job? = null
+
         fun refreshIce(servers: List<PeerConnection.IceServer>) {
-            synchronized(statsLock) {
+            val installed = synchronized(statsLock) {
                 if (closed) return
                 val peer = connection ?: return
-                if (peer.setConfiguration(rtcConfiguration(servers))) peer.restartIce()
+                if (!peer.setConfiguration(rtcConfiguration(servers))) return
+                if (!profileTwo) { peer.restartIce(); return }
+                localUfrag(peer.localDescription?.description)
+            }
+            // Without a relay in the new list there is nothing to move to.
+            if (!CallIceServers.hasRelay(servers)) return
+            loginMove?.cancel()
+            loginMove = engineScope.launch(MediaDispatcher) {
+                // The web client staggers a pair the same way round.
+                if (session.identity.devicePubkey < device) delay(2 * ROTATION_POLL_MS)
+                moveToRelayLogin(installed, android.os.SystemClock::elapsedRealtime,
+                    current = { !closed && callActive && links.isCurrent(device, this@ManagedLink) },
+                    selected = { withTimeoutOrNull(ROTATION_POLL_MS) { selectedLocalCandidate() } },
+                    currentUfrag = { localUfrag(handle?.localDescription()?.sdp) },
+                ) {
+                    try { link.restartIce() }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { /* Asked again while the call has not moved. */ }
+                }
             }
         }
 
@@ -2129,7 +2150,7 @@ class WebRtcEngine(
         fun close() {
             synchronized(statsLock) { if (closed) return; closed = true }
             cipher?.close()
-            rotation?.cancel()
+            rotation?.cancel(); loginMove?.cancel()
             activity.close()
             gathering?.close()
             senders.clear()
