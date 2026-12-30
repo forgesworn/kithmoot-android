@@ -1523,9 +1523,10 @@ class WebRtcEngine(
                 if (!profileTwo) { peer.restartIce(); return }
                 localUfrag(peer.localDescription?.description)
             }
-            // Without a relay in the new list there is nothing to move to.
-            if (!CallIceServers.hasRelay(servers)) return
+            // A withdrawal supersedes the last renewal too. A pending
+            // restart must not keep trying to move to a removed relay.
             loginMove?.cancel()
+            if (!CallIceServers.hasRelay(servers)) return
             loginMove = engineScope.launch(MediaDispatcher) {
                 // The web client staggers a pair the same way round.
                 if (session.identity.devicePubkey < device) delay(2 * ROTATION_POLL_MS)

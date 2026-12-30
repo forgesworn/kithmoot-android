@@ -31,7 +31,11 @@ class RelayLoginRenewalCallTest {
             .filter { it.flow == RtpFlow.INBOUND }.maxOfOrNull { it.counter } ?: 0L
     }
 
-    @Test fun aCallCarriesOnPastTheEndOfItsFirstRelayLogin() = runBlocking<Unit> {
+    @Test fun aCallCarriesOnPastTheEndOfItsFirstRelayLogin() = call(null)
+    @Test fun signedMediaSurvivesRenewalWhenTheFirstDeviceRequiresIt() = call(0)
+    @Test fun signedMediaSurvivesRenewalWhenTheSecondDeviceRequiresIt() = call(1)
+
+    private fun call(requiredBy: Int?) = runBlocking<Unit> {
         val arguments = InstrumentationRegistry.getArguments()
         val url = arguments.getString("relayUrl")
         val secret = arguments.getString("relaySecret")
@@ -60,23 +64,38 @@ class RelayLoginRenewalCallTest {
         val now = System.currentTimeMillis() / 1000
         val started = System.nanoTime()
         fun seconds() = (System.nanoTime() - started) / 1_000_000_000
+        val membership = CallMembership("ab".repeat(16), now)
         val sides = List(2) {
             val session = RoomSession(room, PrimaryIdentity.create(room.roomId, now + 3600, now,
-                ByteArray(32) { _ -> (7 + 2 * it).toByte() }, ByteArray(32) { _ -> (8 + 2 * it).toByte() }), transport, scope)
+                ByteArray(32) { _ -> (7 + 2 * it).toByte() }, ByteArray(32) { _ -> (8 + 2 * it).toByte() }),
+                transport, scope, requireFleetwing = it == requiredBy)
             Side(session, WebRtcEngine(context, session, scope, login("side$it", FIRST_SECONDS), relayOnly = true))
         }
         try {
             for (side in sides) {
                 side.session.join()
-                side.session.claim(Roles.MIC)
+                side.engine.setCallActive(true, soundOff = true)
                 side.engine.start()
+                side.session.setCall(membership)
+                side.session.claim(Roles.MIC)
                 side.engine.audioRouting.setActive(true)
                 checkNotNull(side.engine.localMedia.startMicrophone())
             }
             withTimeout(20_000) { while (sides.any { it.heard() < 100 }) delay(200) }
             while (seconds() < RENEWALS.first().at - 2) delay(200)
             // Voice in every second, through each renewal and well past the end of every login but the last.
-            var before = sides.map { it.heard() }
+            suspend fun progress() = sides.flatMap { side ->
+                val packets = side.heard()
+                if (requiredBy == null) listOf(packets) else {
+                    check(side.session.mediaRoster.value.signed.size == 1)
+                    // The first slot carries the microphone. Both its outgoing
+                    // and verified incoming frames must keep moving on each device.
+                    listOf(packets, side.engine.fleetwingCounts(true).single().first(),
+                        side.engine.fleetwingCounts(false).single().first())
+                }
+            }
+            val start = progress()
+            var before = start
             val gaps = mutableListOf<String>()
             val due = RENEWALS.toMutableList()
             while (seconds() < END_SECONDS) {
@@ -84,12 +103,12 @@ class RelayLoginRenewalCallTest {
                     sides[next.side].engine.updateIceServers(login("side${next.side}", next.lasts))
                 }
                 delay(1_000)
-                val after = sides.map { it.heard() }
+                val after = progress()
                 val got = after.zip(before) { a, b -> a - b }
                 if (got.any { it < 25 }) gaps += "${seconds()}s:$got"
                 before = after
             }
-            instrumentation.sendStatus(0, Bundle().apply { putString("stream", "Seconds with sound missing: $gaps, states ${sides.map { it.engine.connections.value.values }}\n") })
+            instrumentation.sendStatus(0, Bundle().apply { putString("stream", "Media counters $start to $before. Seconds with sound missing: $gaps, states ${sides.map { it.engine.connections.value.values }}\n") })
             assertTrue("Sound was missing at $gaps", gaps.isEmpty())
         } finally {
             for (side in sides) { side.engine.stop(); side.session.leave() }
