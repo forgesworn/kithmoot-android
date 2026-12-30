@@ -126,11 +126,14 @@ class NativeRoomMeshLink internal constructor(
                                 catch (_: Exception) { fail(command.generation, "Bluetooth receiver failed") }
                             }
                         }
+                        // An open radio never stops by itself: only this owner stops
+                        // it. "Not running" is a report taken while it was starting,
+                        // which Android sends when a phone is still connected from
+                        // before. A radio that has really gone refuses the next offer.
                         is RoomBleEvent.Status -> synchronized(lock) {
-                            if (!closed && generation == command.generation &&
+                            if (!closed && event.running && generation == command.generation &&
                                 mutableState.value.phase == RoomBlePhase.READY) {
                                 mutableState.value = mutableState.value.copy(
-                                    phase = if (event.running) RoomBlePhase.READY else RoomBlePhase.FAILED,
                                     writablePeers = event.peers.coerceIn(0, 32), error = event.error,
                                 )
                             }

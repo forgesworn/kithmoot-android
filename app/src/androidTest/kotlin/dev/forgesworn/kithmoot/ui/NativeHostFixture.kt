@@ -67,6 +67,8 @@ internal class NativeHostFixture(relayPort: Int = 0, loseGrant: Boolean = false)
     /** The view the room is drawn in, which says if the display may time out. */
     @Volatile var view: android.view.View? = null
     @Volatile private var nearbyAvailable = true
+    /** How long a radio that starts again takes to find the other phone. Real ones take seconds, and lose what is sent before. */
+    @Volatile var reconnectMs = 0L
     val server = MockWebServer().also {
         it.serverSocketFactory = object : ServerSocketFactory() {
             override fun createServerSocket() = object : ServerSocket() {
@@ -269,10 +271,19 @@ internal class NativeHostFixture(relayPort: Int = 0, loseGrant: Boolean = false)
 
     inner class Radio(private val receive: (RoomBleEvent) -> Unit) : RoomBleRadio {
         @Volatile var closed = false
-        override fun start(config: RoomBleConfig) { phone = receive; status() }
-        fun status() { if (!closed) receive(RoomBleEvent.Status(true, if (nearbyAvailable) 1 else 0)) }
+        @Volatile private var connected = false
+        override fun start(config: RoomBleConfig) {
+            // A phone still connected from before makes the real engine report itself stopped as it starts.
+            if (radios.size > 1) receive(RoomBleEvent.Status(false, 0))
+            val wait = reconnectMs
+            if (wait == 0L) return connect()
+            status()
+            scope.launch { delay(wait); main { if (!closed) connect() } }
+        }
+        private fun connect() { connected = true; phone = receive; status() }
+        fun status() { if (!closed) receive(RoomBleEvent.Status(true, if (nearbyAvailable && connected) 1 else 0)) }
         override fun offer(bytes: ByteArray, to: String?): Int {
-            if (!nearbyAvailable) return 0
+            if (!nearbyAvailable || !connected) return 0
             val e = RoomMeshWire.decode(bytes)?.takeIf { it.first == RoomMeshWire.EVENT }
                 ?.second?.get("event")?.jsonObject?.let(NostrEvent::fromJson)
             if (e != null) phoneEvents += e

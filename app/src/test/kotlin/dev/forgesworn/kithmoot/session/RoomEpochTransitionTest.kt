@@ -23,6 +23,7 @@ import kotlin.test.assertFalse
 import kotlinx.coroutines.launch
 import dev.forgesworn.kithmoot.support.FakeRelay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -320,6 +321,27 @@ class RoomEpochTransitionTest {
         assertTrue(relay.publicationBlocked)
         assertFailsWith<IllegalStateException> { live.sendChat("cannot return") }
         assertEquals(listOf("begin"), relay.transitionCalls)
+    }
+
+    @Test fun `the notice that ended this device's time in the room changes nothing when it is heard again`() = runTest {
+        for (closed in listOf(true, false)) {
+            val stable = Fixtures.room(); val identity = Fixtures.primary(stable, 1, 2); val relay = FakeRelay()
+            var asked = 0; val states = mutableListOf<RoomEpochState>()
+            val live = session(stable, identity, relay, authority = authority, epochGate = { _, _ -> asked++; EpochGateResult.COMMITTED })
+            live.join()
+            val watching = launch(UnconfinedTestDispatcher(testScheduler)) { live.epochState.collect { states += it } }
+            val event = encodeRekeyEvent(
+                stable.roomId, authoritySecret, deriveEpoch(RoomEpoch(0, ByteArray(32) { 7 })),
+                RoomEpoch(1, ByteArray(32) { 46 }), recipients = emptyList(),
+                removed = if (closed) emptyList() else listOf(identity.participant), now = 1, closed = closed,
+            )
+            repeat(2) { relay.publish(event); runCurrent() }
+            val last = if (closed) RoomEpochState.Closed(1) else RoomEpochState.Removed(1)
+            assertEquals(last, live.epochState.value)
+            assertEquals(1, states.count { it is RoomEpochState.Updating }, "It must not look open again: $states")
+            assertEquals(1, asked)
+            watching.cancel()
+        }
     }
 
     @Test fun `a device that missed a rekey catches up through the stable recovery channel`() = runTest {

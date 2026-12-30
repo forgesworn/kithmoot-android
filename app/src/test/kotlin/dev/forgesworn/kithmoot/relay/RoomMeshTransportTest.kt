@@ -167,6 +167,18 @@ class RoomMeshTransportTest {
         replacements.forEach { it.cancelAndJoin() }; mesh.close()
     }
 
+    @Test fun `a room keeps listening when the radio could not take its question`() = runTest {
+        val link = Link(); val mesh = RoomMeshTransport(meshScope, link) { 100 }; link.offerFailure = true
+        val seen = mutableListOf<String>(); val errors = mutableListOf<Exception>()
+        val collector = backgroundScope.launch {
+            try { mesh.subscribe(listOf(Filter(kinds = listOf(1460)))).collect { seen += it.content } }
+            catch (error: IllegalStateException) { errors += error }
+        }
+        runCurrent(); link.offerFailure = false; link.inbound(frame(event("later"))); runCurrent()
+        assertEquals(emptyList(), errors); assertEquals(listOf("later"), seen)
+        collector.cancelAndJoin(); mesh.close()
+    }
+
     @Test fun `a burst exceeding subscriber capacity closes its bounded queue without leaking a reader`() = runTest {
         val link = Link(); val mesh = RoomMeshTransport(meshScope, link) { 100 }
         val received = mutableListOf<NostrEvent>()

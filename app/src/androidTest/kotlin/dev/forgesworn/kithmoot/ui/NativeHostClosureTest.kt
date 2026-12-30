@@ -6,11 +6,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import dev.forgesworn.kithmoot.epoch.NativeHostingLifecycle
 import dev.forgesworn.kithmoot.epoch.NativeHostingStatus
 import dev.forgesworn.kithmoot.protocol.KIND_INVITATION_RETIREMENT
 import dev.forgesworn.kithmoot.protocol.KIND_ROOM_REKEY
 import dev.forgesworn.kithmoot.session.RoomEpochState
 import dev.forgesworn.kithmoot.ui.room.ROOM_TITLE_TAG
+import dev.forgesworn.kithmoot.ui.room.STAY_TO_TELL_MEMBERS
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -59,6 +61,46 @@ class NativeHostClosureTest {
             assertFalse(fixture.model.room.value.canShareInvitation)
             assertEquals(1, fixture.phoneEvents.filter { it.kind == KIND_INVITATION_RETIREMENT }.distinctBy { it.id }.size)
             assertEquals(1, fixture.phoneEvents.filter { it.kind == KIND_ROOM_REKEY }.distinctBy { it.id }.size)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    /** Ending the room restarts the radio, so for a few seconds there is nobody to tell. */
+    @Test fun aMemberIsToldOnceTheRadioHasFoundThemAgain() = runBlocking<Unit> {
+        val fixture = NativeHostFixture()
+        try {
+            fixture.startModel()
+            compose.showNativeHost(fixture)
+            compose.onNodeWithText("Start nearby chat").performScrollTo().performClick()
+            val saved = fixture.opened()
+            val now = System.currentTimeMillis() / 1_000
+            val identity = fixture.identity(saved, now)
+            val joining = async { fixture.join(saved, now, who = identity) }
+            NativeHostFixture.await("member requests access") {
+                fixture.model.room.value.letInAsks.any { it.participant == identity.participant }
+            }
+            compose.onNodeWithText("Let in").performClick()
+            val peer = joining.await()
+            fixture.awaitHost("keeper may end the room") {
+                fixture.model.room.value.nativeHosting?.canChangeMembers == true
+            }
+            fixture.reconnectMs = 4_000
+            compose.onNodeWithTag(ROOM_TITLE_TAG).performClick()
+            compose.onNodeWithText("End room for everyone…").performScrollTo().performClick()
+            compose.onNodeWithText("End room").performClick()
+            fixture.awaitHost("the ending waits for somebody to tell") {
+                fixture.model.room.value.nativeHosting?.let {
+                    it.status == NativeHostingStatus.RECOVERING && it.lifecycle == NativeHostingLifecycle.CLOSED } == true
+            }
+            compose.onNodeWithText(STAY_TO_TELL_MEMBERS).performScrollTo().assertIsDisplayed()
+            fixture.awaitHost("the member is told the room ended", diagnostic = {
+                "nearby=${fixture.model.room.value.nearby} peer=${peer.epochState.value} radios=${fixture.radios.size}"
+            }) {
+                fixture.model.room.value.nativeHosting?.status == NativeHostingStatus.CLOSED &&
+                    peer.epochState.value is RoomEpochState.Closed
+            }
+            compose.onNodeWithText(STAY_TO_TELL_MEMBERS).performScrollTo().assertIsDisplayed()
         } finally {
             fixture.close()
         }
