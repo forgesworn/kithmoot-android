@@ -6108,13 +6108,21 @@ class RoomViewModel @JvmOverloads constructor(
         val summary = saved.summary()
         if (!summary.canShareInvite) return@withContext null
         if (saved.nativeAuthority != null) {
-            if (nativeKeeperEntry?.binding?.pin == saved.nativeAuthority?.pin) {
+            val entry = nativeKeeperEntry
+            if (entry != null && entry.binding.pin == saved.nativeAuthority?.pin) {
                 val expected = _room.value.nativeHosting ?: return@withContext null
-                if (!canShareRoomInvitation(expected)) return@withContext null
-                saved = try { nativeKeeperEntry?.sharingRoom(expected) ?: return@withContext null }
+                val live = session ?: return@withContext null
+                val controller = nativeKeeperController ?: return@withContext null
+                fun attached() = session === live && nativeKeeperEntry === entry &&
+                    nativeKeeperController === controller && currentRoomInvitation(expected)
+                // On IO, sharingRoom waits for source inspections and verifies the
+                // saved invitation against the observed owner before and after
+                // reading it. A foreground tryLock here could discard a valid read.
+                if (!attached()) return@withContext null
+                saved = try { entry.sharingRoom(expected) ?: return@withContext null }
                 catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { return@withContext null }
-                if (!canShareRoomInvitation(expected)) return@withContext null
+                if (!controller.canReadObservedInvitation(expected) || !attached()) return@withContext null
             } else {
                 val available = runCatching {
                     NativeKeeperVault.forSavedRoom(getApplication(), saved).open().use { it.canReadStoredInvitation() }
@@ -15700,17 +15708,19 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
-    /** A stale render cannot hand out a native invitation after a source commit.
-     * Only cheap in-memory guards run here; Home storage reads stay on IO. */
-    fun canShareRoomInvitation(expected: NativeHostingState?): Boolean {
+    private fun currentRoomInvitation(expected: NativeHostingState?): Boolean {
         val state = _room.value
         if (!appVisible || !state.canShareInvitation || state.nativeHosting != expected) return false
         if (expected == null) return nativeKeeperEntry == null && nativeKeeperController == null
         val entry = nativeKeeperEntry ?: return false
-        val controller = nativeKeeperController ?: return false
-        return session != null && entry.binding.pin == expected.binding.pin &&
-            state.roomId == expected.binding.room && controller.canShareObservedInvitation(expected)
+        return session != null && nativeKeeperController != null &&
+            entry.binding.pin == expected.binding.pin && state.roomId == expected.binding.room
     }
+
+    /** A foreground handoff must still refuse immediately on contention. */
+    fun canShareRoomInvitation(expected: NativeHostingState?): Boolean =
+        currentRoomInvitation(expected) &&
+            (expected == null || nativeKeeperController?.canShareObservedInvitation(expected) == true)
 
     internal fun mayScheduleWeeklyMeeting(state: RoomState): Boolean =
         state.canShareInvitation && state.route.internet && state.endsAt == null &&

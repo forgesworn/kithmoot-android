@@ -498,11 +498,18 @@ class NativeHostEntryTest {
             val who = f.identity(saved, at)
             // Join with the link and code the room's own screen hands out, not
             // ones the test makes: that hid a code nobody could reach.
-            f.awaitHost("empty room offers its nearby code") { f.model.room.value.canShareInvitation }
+            f.awaitHost("empty room offers its nearby code") {
+                val observed = f.model.room.value.nativeHosting
+                observed != null && f.model.canShareRoomInvitation(observed)
+            }
             compose.onNodeWithText("Send nearby code").assertIsDisplayed()
             compose.onNodeWithText("Show QR code").performScrollTo().performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText("Copy join link").fetchSemanticsNodes().size == 1
+            }
             compose.onNodeWithText("Copy join link").performScrollTo().performClick()
             val link = f.clipboard()
+            assertEquals(link, f.model.inviteLinkFor(saved.id))
             compose.onNodeWithText("Copy nearby code").performScrollTo().performClick()
             val code = f.clipboard()
             compose.onNodeWithText("Done").performScrollTo().performClick()
