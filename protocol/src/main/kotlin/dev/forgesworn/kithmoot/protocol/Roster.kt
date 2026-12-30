@@ -207,6 +207,8 @@ data class RosterEntry(
     val callDeclined: String? = null,
     val fleetwing: Int? = null,
     val pqSeal: String? = null,
+    /** Ready to meet another device's requirement for this call join. */
+    val fleetwingReady: Int? = null,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("participant", participant)
@@ -241,6 +243,7 @@ data class RosterEntry(
         if (left) put("left", true)
         if (callProfile != null) put("callProfile", callProfile)
         if (callProfile == 2 && call != null && !left && sanitiseCallJoin(callJoin) != null && fleetwing == 1) put("fleetwing", 1)
+        if (callProfile == 2 && call != null && !left && sanitiseCallJoin(callJoin) != null && fleetwingReady == 1) put("fleetwingReady", 1)
         SpryKey.sanitise(spryKey)?.let { put("spryKey", it) }
         if (recordingProfile in listOf(2, 3, 4)) put("recordingProfile", recordingProfile)
         if (recordingProfile in listOf(3, 4)) liveRecording?.let { put("liveRecording", it.toJson()) }
@@ -309,6 +312,10 @@ data class RosterEntry(
                 // rather than carried around as a value nothing can read.
                 fleetwing = 1.takeIf {
                     !left && call != null && json["callProfile"] == JsonPrimitive(2) && json["fleetwing"] == JsonPrimitive(1) &&
+                        sanitiseCallJoin((json["callJoin"] as? JsonPrimitive)?.takeIf { it.isString }?.content) != null
+                },
+                fleetwingReady = 1.takeIf {
+                    !left && call != null && json["callProfile"] == JsonPrimitive(2) && json["fleetwingReady"] == JsonPrimitive(1) &&
                         sanitiseCallJoin((json["callJoin"] as? JsonPrimitive)?.takeIf { it.isString }?.content) != null
                 },
                 call = call,

@@ -1,15 +1,22 @@
 # Fleetwing in native Android calls
 
-In **Settings → Calls**, turn on **Require Fleetwing for calls (experimental)**
-on each device. Leave and reopen the room. Join with the usual call controls.
-To go back, turn it off on each device and reopen the room again. The default
-is off. The choice belongs to this installation. An open call keeps its mode.
+Join with the usual call controls. Two devices on the default setting use
+ordinary WebRTC. If someone requires Fleetwing, a compatible device uses
+signed media with that caller automatically. Other ordinary connections
+can continue.
+
+To accept **only** signed media, enable **Settings → Calls → Require
+Fleetwing for calls (experimental)** and reopen the room. The choice starts
+off and belongs to this installation. Matching another caller does not
+change it. Older versions may need the requirement enabled on both devices
+before reopening the room.
 
 - **Waiting for signed media** means the call requires Fleetwing.
 - **Received signed media** means at least one incoming frame on a current
   connection passed verification. Check each person's actual media separately.
-- **Some devices cannot exchange media** means the settings or clients differ.
-  Chat remains available. Compatible pairs can talk, so a group can split.
+- **Some devices cannot exchange media** means a required connection has
+  no compatible peer yet. If it persists, check both clients support signed
+  media. Chat remains available and compatible pairs can talk.
   A device requiring Fleetwing will never retry with ordinary media.
 
 The switch covers live Opus and VP8 on the ordinary fixed-slot WebRTC mesh.
@@ -58,7 +65,15 @@ past grants. This mode makes no forward secrecy claim and requires no MLS.
 
 Follow the [KithMoot v1 wire profile](https://github.com/forgesworn/kithmoot/blob/77cf12578127a710b095c15480cc94fb1f0bc952/docs/fleetwing-calls.md#kithmoot-wire-profile-version-1).
 The room advertises signed-frame support only with a current call join and
-profile 2. A pair binds signals to the call, active room epoch and both join
+profile 2. In the roster, `fleetwing: 1` requires signed frames and
+`fleetwingReady: 1` means a device can honour a requirement. Two devices
+that advertise only readiness use ordinary media. An older requiring peer
+recognises only the requirement flag. A compatible default device can adopt
+that requirement for the rest of the join when every other caller already
+requires it. An existing ordinary connection takes precedence over admitting
+that older peer.
+
+A pair binds signals to the call, active room epoch and both join
 tokens in device-key order. Leaving, rejoining or changing epoch invalidates
 that pair. Each connection direction has fresh keys. Only the existing
 recipient-encrypted, device-signed offers and answers carry the 352-byte
@@ -98,6 +113,29 @@ and delta frames, then check replay, scope and corruption handling. Both clients
 use Fleetwing, so these are integration tests of the same core. JVM tests cover
 presence, malformed signalling, grant handling, slot order and attendance.
 
+## Browser and emulator
+
+Use a disposable API 35 Android emulator with `-no-audio -no-snapshot` and
+`-camera-front emulated -camera-back emulated`. Build the debug probe with
+the command below. Check the emulator name and the two package names before
+installing either APK. Use the emulator’s actual serial throughout.
+
+```sh
+./gradlew -Pkithmoot.callProbe=true -Pkithmoot.defaultStun= :app:assembleDebug :app:assembleDebugAndroidTest
+adb -s emulator-5592 install -t app/build/outputs/apk/debug/app-debug.apk
+adb -s emulator-5592 install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+```
+
+Only use `dev.forgesworn.kithmoot.callprobe` and its `.test` package.
+From the web checkout run the browser test in `docs/fleetwing-calls.md`
+under **Mixed settings on desktop and Android**. The test grants the probe
+camera and microphone access, uses a local relay over ADB reverse and tests
+both choices of which caller requires signed media. The Electron variant
+uses a loopback Spry relay and verifies that both ends use TURN while only
+three of six signalling connections answer history requests. Both variants
+check two-way chat, Opus packets and decoded VP8 frames. Host audio is
+disabled. Always stop and delete the disposable emulator after the run.
+
 ## Opt-in physical test
 
 Use two explicitly selected test phones. Connect only the first to a VPN.
@@ -127,9 +165,9 @@ python3 scripts/check-fleetwing-phones.py --vpn "$VPN_SERIAL" --control "$CONTRO
 The driver creates a disposable room and forwards signed room events over
 ADB reverse. A silent Opus track and moving synthetic camera and screen tracks
 travel over relay-only WebRTC. The camera detaches and returns. A pass needs
-bidirectional chat, progress on all three tracks and, in signed mode, rising
-signed and verified counters. Mixed settings require working chat with no
-peer connection. Both probes check their default networks and compare salted
+bidirectional chat, progress on all three tracks and, in both signed and
+mixed modes, rising signed and verified counters at both ends.
+Both probes check their default networks and compare salted
 mapped addresses. To prove VPN routing, also compare those digests to both
 live TURN allocation sources using the driver's optional `observe` callback.
 The command alone cannot establish that last match.

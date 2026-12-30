@@ -119,13 +119,7 @@ class FleetwingPhysicalTest {
                     }
                     withTimeout(8_000) { session.chat.first { rows -> rows.any { it.body == if (vpn) "control" else "vpn" } } }
                     report("chat received")
-                    if (config.optBoolean("mixed")) {
-                        withTimeout(8_000) { session.mediaRoster.first { it.mismatch } }
-                        delay(4_000)
-                        check(engine.connections.value.isEmpty())
-                        report("mismatch blocked")
-                        return@runBlocking
-                    }
+                    val expectSigned = signed || config.optBoolean("mixed")
                     withTimeout(30_000) { engine.connections.first { "connected" in it.values } }
                     val route = engine.callConnections().values.single()
                     check("TURN relay" in route.route && "other end also uses a relay" in route.route)
@@ -152,7 +146,7 @@ class FleetwingPhysicalTest {
                         val tx = engine.fleetwingCounts(true).singleOrNull().orEmpty()
                         val counts = (0..2).map { mid -> incoming.find { it.mid == mid.toString() }?.counter ?: 0L }
                         report("rtp=$counts signedTx=$tx verifiedRx=$rx")
-                        if (signed) check(rx.size == 4 && tx.size == 4)
+                        if (expectSigned) check(rx.size == 4 && tx.size == 4)
                         else check(rx.isEmpty() && tx.isEmpty())
                         return counts + rx.take(3) + tx.take(3)
                     }

@@ -437,14 +437,20 @@ class WebRtcEngine(
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
             .createPeerConnectionFactory()
-        fleetwingCodecs = if (session.requireFleetwing) try {
+        fleetwingCodecs = try {
+            FleetwingNative
             FleetwingCodecs(factory)
-        } catch (failure: Exception) {
-            factory.dispose()
-            audioDevice.release()
-            eglBase.release()
-            throw failure
-        } else null
+        } catch (failure: Throwable) {
+            if (session.requireFleetwing || failure is kotlinx.coroutines.CancellationException ||
+                failure !is IllegalStateException && failure !is LinkageError) {
+                factory.dispose()
+                audioDevice.release()
+                eglBase.release()
+                throw failure
+            }
+            null
+        }
+        if (fleetwingCodecs != null) session.enableFleetwingSupport()
         localMedia = LocalMedia(context.applicationContext, factory, eglBase, playbackAudio)
         forwarded = forwarding?.let { node ->
             ForwardedCallHost(session, node, factory, localMedia, engineScope, { callActive }, ::ownMicrophone, _remoteTracks, _connections)
@@ -934,8 +940,8 @@ class WebRtcEngine(
     private fun updateFleetwingNotice() {
         _fleetwingNotice.value = when {
             !callActive -> null
-            session.mediaRoster.value.mismatch -> "Some devices cannot exchange media. Match Fleetwing settings and reopen the room."
-            !session.requireFleetwing -> null
+            session.mediaRoster.value.mismatch -> "Some devices cannot exchange media yet. If this continues, update KithMoot on those devices to use signed media."
+            !session.requireFleetwing && session.mediaRoster.value.signed.isEmpty() -> null
             fleetwingCounts(false).any { counters -> counters.any { it > 0 } } -> "Fleetwing · Received signed media"
             else -> "Fleetwing · Waiting for signed media"
         }
@@ -1097,8 +1103,8 @@ class WebRtcEngine(
         _remoteTracks.update { current -> current.filterNot { it.device == device } }
     }
 
-    private fun rtcConfiguration(servers: List<PeerConnection.IceServer>) = PeerConnection.RTCConfiguration(servers.also(::assertNodeConfiguration)).apply {
-            if (session.requireFleetwing) cryptoOptions = org.webrtc.CryptoOptions.builder()
+    private fun rtcConfiguration(servers: List<PeerConnection.IceServer>, signed: Boolean) = PeerConnection.RTCConfiguration(servers.also(::assertNodeConfiguration)).apply {
+            if (signed) cryptoOptions = org.webrtc.CryptoOptions.builder()
                 .setRequireFrameEncryption(true).createCryptoOptions()
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             // Max-bundle with required rtcp-mux means one transport for the
@@ -1125,9 +1131,9 @@ class WebRtcEngine(
         binding: String? = bindings().getValue(device),
         health: PairHealth = PairHealth(),
     ): ManagedLink {
-        check(!session.forwardsCalls && (!session.requireFleetwing || binding != null && profileTwo))
+        check(!session.forwardsCalls && (!session.requireFleetwing || binding != null) && (binding == null || profileTwo))
         val servers = nodeLease?.servers() ?: iceServers
-        val configuration = rtcConfiguration(servers)
+        val configuration = rtcConfiguration(servers, binding != null)
 
         _connections.update { it + (device to "connecting") }
         // A pair is profile 2 only when both ends say so: this build behind its
@@ -1421,7 +1427,7 @@ class WebRtcEngine(
                 if (peer.signalingState() != PeerConnection.SignalingState.STABLE
                     || localUfrag(peer.localDescription?.description) == null) return false
                 // A connection that refuses the new login is replaced, not closed.
-                if (!runCatching { peer.setConfiguration(rtcConfiguration(fresh)) }.getOrDefault(false)) return false
+                if (!runCatching { peer.setConfiguration(rtcConfiguration(fresh, cipher != null)) }.getOrDefault(false)) return false
                 // Recorded after the new login is in place: any later local ICE
                 // generation, ours or one answering the far end, gathers with it.
                 localUfrag(peer.localDescription?.description)
@@ -1509,7 +1515,7 @@ class WebRtcEngine(
             synchronized(statsLock) {
                 if (closed) return
                 val peer = connection ?: return
-                if (peer.setConfiguration(rtcConfiguration(servers))) peer.restartIce()
+                if (peer.setConfiguration(rtcConfiguration(servers, cipher != null))) peer.restartIce()
             }
         }
 
