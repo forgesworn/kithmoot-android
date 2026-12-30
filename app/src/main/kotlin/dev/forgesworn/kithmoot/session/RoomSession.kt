@@ -1399,6 +1399,7 @@ class RoomSession(
                     onRetry = { urls, force -> control?.retryRelays(urls, force) },
                     relayBacked = relays.isNotEmpty(),
                     initialLastConfirmedAt = _historyCatchUp.value.lastConfirmedAt,
+                    nodeBacked = nodeRoom != null,
                     now = now,
                 )
                 catchUpController = controller

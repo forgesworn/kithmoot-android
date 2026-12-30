@@ -589,6 +589,16 @@ fun ChatPane(
                             Text(catchUp.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
+                    if (catchUp.relayDetail.isNotBlank()) {
+                        var showDetails by remember(selfParticipant, catchUp.unfinishedRelays) { mutableStateOf(false) }
+                        TextButton(onClick = { showDetails = true }) { Text("Details") }
+                        if (showDetails) AlertDialog(
+                            onDismissRequest = { showDetails = false },
+                            title = { Text("Relay details") },
+                            text = { Text(catchUp.relayDetail, Modifier.verticalScroll(rememberScrollState())) },
+                            confirmButton = { TextButton(onClick = { showDetails = false }) { Text("Close") } },
+                        )
+                    }
                     if (catchUp.canRetry && onRetryCatchUp != null) {
                         TextButton(onClick = onRetryCatchUp) { Text("Retry") }
                     }

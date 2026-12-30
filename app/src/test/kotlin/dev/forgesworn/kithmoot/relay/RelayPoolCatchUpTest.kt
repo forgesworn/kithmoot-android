@@ -120,6 +120,46 @@ class RelayPoolCatchUpTest {
         assertTrue(received.containsAll(listOf(late, veryLate)))
     }
 
+    @Test fun `live events after a capped read do not advance the reconnect cursor`() = runTest {
+        val sockets = FakeSocketFactory()
+        val pool = pool(listOf(one), sockets)
+        sockets.openAll()
+        val filters = { listOf(Filter(kinds = listOf(KIND_CHAT), limit = 1)) }
+        backgroundScope.launch { pool.subscribeCatchingUp(filters, CHAT_CATCH_UP_SKEW_SECONDS).collect { } }
+        runCurrent()
+        val socket = sockets.opened.single()
+        val id = socket.requestedSubscriptions().single()
+        socket.deliverEvent(id, chat(nowSeconds() - 60))
+        socket.deliverRaw("[\"EOSE\",\"$id\"]")
+        socket.deliverEvent(id, chat(nowSeconds()))
+        runCurrent()
+        assertNull(reconnect(sockets, one).lastRequest(id).single().since())
+        pool.stop()
+    }
+
+    @Test fun `a socket drop cannot turn a queued capped response into a successful check`() = runTest {
+        val sockets = FakeSocketFactory()
+        val pool = pool(listOf(one), sockets)
+        sockets.openAll()
+        var completed = 0
+        backgroundScope.launch {
+            pool.subscribeCatchingUpMonitored(
+                filters = { listOf(Filter(kinds = listOf(KIND_CHAT), limit = 1)) },
+                skewSeconds = CHAT_CATCH_UP_SKEW_SECONDS,
+                onComplete = { completed++ },
+            ).collect { }
+        }
+        runCurrent()
+        val socket = sockets.opened.single()
+        val id = socket.requestedSubscriptions().single()
+        socket.deliverEvent(id, chat(nowSeconds()))
+        socket.deliverRaw("[\"EOSE\",\"$id\"]")
+        socket.drop()
+        runCurrent()
+        assertEquals(0, completed)
+        pool.stop()
+    }
+
     @Test fun `a drop before EOSE leaves the relay's cursor where it was`() = runTest {
         val sockets = FakeSocketFactory()
         val pool = pool(listOf(one), sockets)

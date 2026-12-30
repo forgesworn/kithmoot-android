@@ -978,9 +978,7 @@ class RelayPool(
                     }
                     .transform { item ->
                         item.event?.let { emit(it) }
-                        item.eose?.let { url ->
-                            if (!subscription.wasCapped(url)) replayed += url
-                        }
+                        item.eose?.let { replayed += it }
                         // Completion follows the collector's checks, and only
                         // a loss-free uncapped attempt can establish complete replay.
                         if (!subscription.lostEvents && readRelays.isNotEmpty() && replayed.containsAll(readRelays)) {
@@ -1023,7 +1021,7 @@ class RelayPool(
                 continue
             }
             if (link.isOpen) {
-                sendRequest(link, subscription, emitChecking = true)
+                sendRequest(link, subscription)
             } else {
                 subscription.emitRelay(RelayCatchUpUpdate(link.url, RelayCatchUpPhase.CHECKING, 0))
                 armRelayDeadline(subscription, link.url, disconnectedOnTimeout = true)
@@ -1061,7 +1059,7 @@ class RelayPool(
             if (deferIfHeld(link, subscription)) {
                 subscription.emitRelay(RelayCatchUpUpdate(link.url, RelayCatchUpPhase.REFUSED, 0, "rate limited", permanent = false))
             } else if (link.isOpen) {
-                sendRequest(link, subscription, emitChecking = true)
+                sendRequest(link, subscription)
             } else {
                 subscription.emitRelay(RelayCatchUpUpdate(link.url, RelayCatchUpPhase.CHECKING, 0))
                 armRelayDeadline(subscription, link.url, disconnectedOnTimeout = true)
@@ -1070,13 +1068,13 @@ class RelayPool(
     }
 
     /** Sends [subscription]'s REQ to [link], from that relay's own read cursor when it has one. */
-    private fun sendRequest(link: RelayLink, subscription: PoolSubscription, emitChecking: Boolean = false) {
+    private fun sendRequest(link: RelayLink, subscription: PoolSubscription) {
         if (!link.isOpen) return
         val filters = subscription.requestFilters(link.url, now() / 1_000)
-        if (emitChecking || !subscription.hasCompleted(link.url)) {
-            subscription.emitRelay(RelayCatchUpUpdate(link.url, RelayCatchUpPhase.CHECKING, 0))
-            armRelayDeadline(subscription, link.url, disconnectedOnTimeout = false)
-        }
+        // Every REQ starts its own history check, including an automatic
+        // reconnect after the previous socket successfully reached EOSE.
+        subscription.emitRelay(RelayCatchUpUpdate(link.url, RelayCatchUpPhase.CHECKING, 0))
+        armRelayDeadline(subscription, link.url, disconnectedOnTimeout = false)
         link.sendIfOpen(RelayCodec.requestFrame(subscription.id, filters))
     }
 
@@ -1164,8 +1162,10 @@ class RelayPool(
 
     private fun subscriptionEose(url: String, subscriptionId: String) {
         val subscription = synchronized(lock) { subscriptions[subscriptionId] } ?: return
-        subscription.endOfStored(url)
-        subscription.eose(url)
+        // Capture the result of this read before another socket can replace
+        // its status. The collector may process this marker after a reconnect.
+        val complete = subscription.endOfStored(url)
+        subscription.eose(if (complete) url else null)
         subscription.onEose(url)
     }
 
@@ -1890,12 +1890,6 @@ class RelayPool(
         }
 
         @Synchronized
-        fun hasCompleted(url: String): Boolean = settledPhase[url] == RelayCatchUpPhase.COMPLETE
-
-        @Synchronized
-        fun wasCapped(url: String): Boolean = settledPhase[url] == RelayCatchUpPhase.CAPPED
-
-        @Synchronized
         fun resetRelayCheck(url: String) {
             settledPhase.remove(url)
             deadlineJobs.remove(url)?.cancel()
@@ -1931,7 +1925,7 @@ class RelayPool(
         fun markDisconnected(url: String) {
             val update = synchronized(this) {
                 deadlineJobs.remove(url)?.cancel()
-                if (stopped || settledPhase[url] == RelayCatchUpPhase.COMPLETE || settledPhase[url] == RelayCatchUpPhase.REFUSED) {
+                if (stopped || (only != null && url !in only) || settledPhase[url] == RelayCatchUpPhase.REFUSED) {
                     return@synchronized null
                 }
                 settledPhase[url] = RelayCatchUpPhase.DISCONNECTED
@@ -1962,7 +1956,7 @@ class RelayPool(
             cappedFilters[url] = capped
             beforeEoseCounts[url] = IntArray(capped.size)
             eventsSeen[url] = 0
-            if (settledPhase[url] != RelayCatchUpPhase.COMPLETE) settledPhase.remove(url)
+            settledPhase.remove(url)
             val skew = catchUpSkewSeconds ?: return base
             replaying[url] = null
             val cursor = readTo[url] ?: return base
@@ -1992,10 +1986,12 @@ class RelayPool(
             if (catchUpSkewSeconds == null) return
             val at = minOf(event.createdAt, nowSeconds)
             if (url in replaying) replaying[url] = maxOf(replaying[url] ?: at, at)
-            else readTo[url] = maxOf(readTo[url] ?: at, at)
+            // A live event after a capped replay cannot prove that we read
+            // the gap. Keep the last confirmed cursor until a full read.
+            else if (settledPhase[url] == RelayCatchUpPhase.COMPLETE) readTo[url] = maxOf(readTo[url] ?: at, at)
         }
 
-        fun endOfStored(url: String) {
+        fun endOfStored(url: String): Boolean {
             val update = synchronized(this) {
                 deadlineJobs.remove(url)?.cancel()
                 val capped = cappedFilters[url]?.let { list ->
@@ -2026,6 +2022,7 @@ class RelayPool(
                 )
             }
             if (update != null) emitRelay(update)
+            return update?.phase == RelayCatchUpPhase.COMPLETE
         }
 
         /** Relays that refused this subscription for good (`blocked:`, `restricted:`, `pow:`,
@@ -2073,7 +2070,7 @@ class RelayPool(
         }
 
         @Synchronized
-        fun eose(url: String) {
+        fun eose(url: String?) {
             if (stopped) return
             queued++
             if (!_events.tryEmit(SubscriptionItem(eose = url))) { queued--; lostEvents = true }
