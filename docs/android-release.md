@@ -1,3 +1,15 @@
+## 0.6.285 (308) — Changing and ending a room over Bluetooth
+
+In a room started with "Start nearby chat", changing the key, removing somebody or ending the room could leave a phone unable to reach anybody until it reopened the room. Changing the key could also crash KithMoot. Both are fixed.
+
+When you end one of these rooms, people who are connected are now told. Before, their phones could go on showing the room as open.
+
+After you end one, KithMoot asks you to stay until the others' phones say it was closed. An ended room can't be reopened, so somebody who's out of range when you leave won't be told.
+
+Once the phones have reconnected, the room no longer shows an old Bluetooth error.
+
+Update every phone in the room, not only the one that keeps it.
+
 ## 0.6.284 (307) — Joining a room over Bluetooth
 
 If your phone keeps a room started with "Start nearby chat" or "Start nearby + Internet chat", you can now send or copy its nearby code. It's under the link when you invite people. Joining over Bluetooth needs both, and until now KithMoot never showed the code in these rooms.
