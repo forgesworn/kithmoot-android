@@ -53,14 +53,15 @@ class CallStunConfigTest {
 
     @Test fun `the dialog names who answers by default, and that it sees the IP address`() {
         val words = stunServerExplanation()
-        assertTrue("Google (stun.l.google.com:19302) and Cloudflare (stun.cloudflare.com:3478)" in words)
+        assertTrue("The default is Cloudflare (stun.cloudflare.com:3478)." in words)
+        assertTrue("Google" !in words)
         assertTrue("The server sees your public IP address and when you connect to it." in words)
         assertTrue("It carries no call audio or video." in words)
         assertTrue("This build has no default STUN server." in stunServerExplanation(emptyList()))
     }
 
     @Test fun `the Connections row shows your own servers once set`() {
-        assertEquals("Google’s and Cloudflare’s unless you set your own", stunServerSummary())
+        assertEquals("Cloudflare’s unless you set your own", stunServerSummary())
         val own = CallStunConfig.parse("stun:stun.example.org:3478, stun:[2001:db8::7]:3478, stun:192.0.2.7")!!
         assertEquals("Your own: stun.example.org, [2001:db8::7], 192.0.2.7", stunServerSummary(own.urls))
     }

@@ -115,7 +115,7 @@ internal object CallPathWords {
     const val PUBLIC_ONE_CHOSEN = "On · one chosen"
     const val PUBLIC_ANONYMOUS = "Not available in anonymous mode"
     const val PUBLIC_UNREADABLE = "Can't be read"
-    const val STUN_DEFAULT = "STUN server: Google, Cloudflare"
+    const val STUN_DEFAULT = "STUN server: Cloudflare"
     const val STUN_UNREADABLE = "Can't be read · save it again"
 
     fun serverSet(host: String?) = if (host.isNullOrEmpty()) "Set up" else "Set up · $host"
@@ -171,7 +171,7 @@ internal object CallPathWords {
     const val ADV_STUN = "Your STUN server"
     const val ADV_SAVE = "Save"
     const val ADV_USE_DEFAULT = "Use default STUN"
-    const val ADV_USING_DEFAULT = "Default STUN servers are Google and Cloudflare."
+    const val ADV_USING_DEFAULT = "The default STUN server is Cloudflare."
     fun advUsing(host: String) = "Using your STUN server: $host."
     const val ADV_UNREADABLE = "The saved STUN server can't be read. Save it again or use the default."
 

@@ -36,12 +36,11 @@ internal fun stunServerSummary(own: List<String>? = null): String =
     else if (own.isEmpty()) "Off"
     else "Your own: " + own.joinToString(", ") { it.substringAfter(':').replace(Regex(":[0-9]+$"), "") }
 
-/** The explanation for a build whose default is not the stock Google and Cloudflare pair. Words for the default come from the build, so a build that names another server says so. */
+/** The explanation for a build whose default is not the stock Cloudflare server. Words for the default come from the build, so a build that names another server says so. */
 internal fun stunServerExplanation(defaults: List<String> = CallIceServers.DEFAULT_STUN_URLS): String {
     val fallback = when {
         defaults.isEmpty() -> "This build has no default STUN server."
-        defaults == CallIceServers.STOCK_STUN -> "The defaults are Google (stun.l.google.com:19302) and Cloudflare (stun.cloudflare.com:3478)."
-        defaults == listOf(CallIceServers.CLOUDFLARE_STUN) -> "The default is Cloudflare (stun.cloudflare.com:3478)."
+        defaults == CallIceServers.STOCK_STUN -> "The default is Cloudflare (stun.cloudflare.com:3478)."
         else -> "The default servers are " + defaults.joinToString(", ") + "."
     }
     return "STUN helps calls connect directly. The server sees your public IP address and when you connect to it. " +
