@@ -30,11 +30,16 @@ internal class CallIceSelector(
     private val ownStun: CallStunConfig?,
     private val defaults: List<String> = CallIceServers.DEFAULT_STUN_URLS,
 ) {
+    // A device's saved relay stays primary. The temporary alternative is
+    // scoped to this engine and never enters settings or a new room.
+    val savedFallback = handEntered?.let { SavedRelayFallback(servers(it), ::servers) }
     private var spry: CallRelayConfig? = null
     private var discovered: PinnedPublicRelay? = null
     private var defaultTurn: CallRelayConfig? = null
     /** Spry has supplied a relay during this call, so a discovered one may not start or return. */
     private var spryTookOver = false
+    // A refusal can arrive after initial() but before the engine attaches.
+    private var discardSpry = false
     private var sink: ((List<PeerConnection.IceServer>) -> Unit)? = null
     /** The source and config object the engine last received, compared by identity. */
     private var appliedKey: Pair<CallRelaySource, Any?>? = null
@@ -45,6 +50,9 @@ internal class CallIceSelector(
     @Volatile var onDiscoveredSuperseded: () -> Unit = {}
 
     @get:Synchronized val source: CallRelaySource get() = choose().source
+
+    /** Keep other members' hosts out of a working hand-entered call. */
+    fun mayUseMemberRelay(): Boolean = savedFallback?.requested != false
 
     /** Whether the default relay may be asked for: the person has no relay of their own and no Spry node. */
     @Synchronized fun defaultTurnMayStart(): Boolean = handEntered == null && spry == null && !spryTookOver
@@ -88,10 +96,12 @@ internal class CallIceSelector(
     @Synchronized fun detach() { sink = null }
 
     /** A Spry credential arrived, or (null) the last one lapsed. */
-    fun updateSpry(relay: CallRelayConfig?) {
+    fun updateSpry(relay: CallRelayConfig?, revoked: Boolean = false) {
         var superseded = false
         synchronized(this) {
             spry = relay
+            if (relay != null || revoked) discardSpry = relay == null
+            savedFallback?.update(relay)
             if (relay != null && handEntered == null) {
                 spryTookOver = true
                 if (discovered != null) { discovered = null; superseded = true }
@@ -115,6 +125,7 @@ internal class CallIceSelector(
     fun callEnded() {
         synchronized(this) {
             discovered = null
+            savedFallback?.callEnded()
             if (spry == null) spryTookOver = false
         }
         publish()
@@ -135,11 +146,14 @@ internal class CallIceSelector(
                 // A discovered relay gone from a relay-only engine: an empty list, so the engine holds no
                 // stranger's pinned server or login after the call. No candidates, so nothing leaks either.
                 appliedKey?.first == CallRelaySource.DISCOVERED -> emptyList()
-                // A Spry credential that lapsed: the engine keeps its last list (the design names an empty
-                // push here a bug). That server is the person's own node or the room's, not a stranger's.
+                // An explicit refusal removes the old login, even in a relay-only call.
+                // A transient renewal failure leaves the existing allocation alone.
+                discardSpry && appliedKey?.first == CallRelaySource.SPRY -> emptyList()
                 else -> null
             }
-            if (push != null || choice.servers == null) appliedKey = next
+            // Keep the actual key on transient expiry. A later revocation
+            // must still be able to remove the login the engine kept.
+            if (push != null) appliedKey = next
             // Apply in the same order as the choices. A leave or detach cannot overtake this push.
             if (push != null) target?.invoke(push)
         }

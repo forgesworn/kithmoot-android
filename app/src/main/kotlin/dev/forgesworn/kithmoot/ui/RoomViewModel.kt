@@ -613,9 +613,6 @@ data class StartState(
     val files: FileChoice = FileChoice(),
 )
 
-/** How often ForgeSworn's default relay login is renewed: well inside its hour, as the web's ICE_REFRESH_MS. */
-internal const val DEFAULT_TURN_REFRESH_MS = 40 * 60 * 1000L
-
 private const val REQUIRE_FLEETWING = "requireFleetwingV1"
 private const val FLEETWING_REOPEN = "Leave and reopen the room to use the new Fleetwing setting. An open call keeps its current setting."
 /** The display preference behind [StartState.hideIpOnCalls]. */
@@ -750,7 +747,7 @@ data class RoomState(
     /** "Share my call relay here": null where it is not offered (no Spry
      *  pairing, or a room this device made), else whether it is on. */
     val spryShare: Boolean? = null,
-    /** Under that switch: a request to stop sharing here waits for Spry (S5) or was withheld (S6). */
+    /** Which relay is shared, or the status of a request to stop sharing. */
     val spryShareNote: String? = null,
     /** Public source observation; never a root key or permission to sign. */
     val nativeHosting: NativeHostingState? = null,
@@ -828,6 +825,8 @@ data class RoomState(
     val mediaStuck: Set<String> = emptySet(),
     /** Whether this room's call engine has a relay (TURN). None is known today, so a call that cannot connect directly says so. */
     val callHasRelay: Boolean = false,
+    /** An ordinary internet room with no device or room relay taking priority. */
+    val canChoosePublicRelay: Boolean = false,
     /** Relay-only: a chosen public relay's login is being fetched at join, so "no relay" is not said yet. */
     val callRelayPending: Boolean = false,
     /** The one-time notice naming the default file server, waiting on the person's press. */
@@ -2606,15 +2605,13 @@ class RoomViewModel @JvmOverloads constructor(
                     catch (error: Exception) { runCatching { dev.forgesworn.kithmoot.media.SpryClient.revoke(pair) }; throw error }
                     // The open room rebuilds its access on the new pairing first; only then do the old one's
                     // expired records stop gating, so the old access never runs ungated.
-                    val live = session
-                    session = null
-                    session = live
+                    refreshSpryAccess(dropLogin = previous != null && previous != pair.id)
                     if (previous != pair.id) withContext(Dispatchers.IO) {
                         if (previous != null) runCatching { spryWithdrawals.forgetPairing(previous, expiredOnly = true) }
                         // The current pairing changed: damaged entries go with the old one's expired records.
                         runCatching { spryWithdrawals.forgetDamaged() }
                     }
-                    showNotice("Spry paired on this device. Your calls use it, and it is shared automatically in rooms you make.")
+                    showNotice("Spry paired on this device. Spry is offered automatically in your new and existing rooms outside a KithMoot node.")
                     if (account != null) {
                         val sync = spryAccountSync
                         roomBookmarkScope?.launch {
@@ -2632,25 +2629,32 @@ class RoomViewModel @JvmOverloads constructor(
             finally { _spryPairingRequest.value = null; _spryPairingBusy.value = false }
         }
     }
-    private var spryAccess: dev.forgesworn.kithmoot.media.SpryRoomAccess? = null
+    @Volatile private var spryAccess: dev.forgesworn.kithmoot.media.SpryRoomAccess? = null
     /** The open engine's ICE servers: the only caller of `updateIceServers`. */
     @Volatile private var iceSelector: dev.forgesworn.kithmoot.media.CallIceSelector? = null
     /** The open engine's use of a discovered public call relay at each join. */
     @Volatile private var publicRoute: dev.forgesworn.kithmoot.media.PublicRelayCallRoute? = null
     /** The engine was built with no servers, waiting for a discovered relay at join (relay-only). */
     @Volatile private var discoveredAtBuild = false
-    /** This engine was built able to use ForgeSworn's default relay, so its login is kept fresh. */
-    @Volatile private var defaultTurnAtBuild = false
     private val publicCallRelays get() = dev.forgesworn.kithmoot.media.PublicCallRelaysProcess.relays(getApplication())
 
     /** Never in anonymous mode or an anonymous room: TURN cannot run over Tor, and these requests would go out in the clear. */
     private fun publicRelaysRefusedHere(): Boolean = _start.value.anonymousMode || anonymousRoom
 
-    /** Whether a discovered relay could be logged in to at join: on, chosen, and nothing outranks it. */
-    private suspend fun publicRelaysMayRun(): Boolean {
-        if (publicRelaysRefusedHere()) return false
-        val paired = try { spryAccess?.paired() == true } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { true }
-        if (paired) return false
+    private fun roomBlocksPublicRelays(): Boolean = publicRelaysRefusedHere() || !networkPolicy.allowsNostr ||
+        session?.nodeRoom != null || savedRoom?.policy?.quiet == true
+
+    private suspend fun canChoosePublicRelay(): Boolean {
+        if (roomBlocksPublicRelays()) return false
+        return try { spryAccess?.paired() != true }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { false }
+    }
+
+    /** Whether a discovered relay could be logged in to at join. */
+    private suspend fun publicRelaysMayRun(): Boolean = canChoosePublicRelay() && publicRelayChosen()
+
+    private suspend fun publicRelayChosen(): Boolean {
         val relays = publicCallRelays
         return try { relays.load() == dev.forgesworn.kithmoot.media.PublicCallRelayMode.ON && relays.callCandidates().isNotEmpty() }
         catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
@@ -2682,7 +2686,7 @@ class RoomViewModel @JvmOverloads constructor(
         dev.forgesworn.kithmoot.ui.settings.PublicCallRelaysPanel(
             publicCallRelays, viewModelScope, ::searchPublicRelays,
             outranked = {
-                withContext(Dispatchers.IO) {
+                roomBlocksPublicRelays() || withContext(Dispatchers.IO) {
                     dev.forgesworn.kithmoot.media.CallRelayStore(getApplication()).read() != null ||
                         dev.forgesworn.kithmoot.media.SpryPairingStore(getApplication()).read(_start.value.account?.pubkey) != null ||
                         builtInRelay.pairingFor(_start.value.account?.pubkey) != null
@@ -2722,7 +2726,6 @@ class RoomViewModel @JvmOverloads constructor(
         val selector = iceSelector
         iceSelector = null
         discoveredAtBuild = false
-        defaultTurnAtBuild = false
         selector?.detach()
         val route = publicRoute
         publicRoute = null
@@ -2769,7 +2772,7 @@ class RoomViewModel @JvmOverloads constructor(
                     }.await()
                     // The node confirmed: nothing after this may say S11.
                     // The open room drops the pairing before its records go.
-                    runCatching { withContext(Dispatchers.Main.immediate) { refreshSpryAccess() } }
+                    runCatching { withContext(Dispatchers.Main.immediate) { refreshSpryAccess(dropLogin = true) } }
                     runCatching { withdrawals.forgetPairing(pair.id) }
                     runCatching { withdrawals.forgetDamaged() }
                     if (accountSession !== account || spryAccountSync !== sync) return@withContext
@@ -2814,7 +2817,7 @@ class RoomViewModel @JvmOverloads constructor(
                 } else {
                     // Removed: what follows cannot make that untrue. The open room drops the pairing first: the node
                     // was not told, so a grant with it would still succeed.
-                    runCatching { withContext(Dispatchers.Main.immediate) { refreshSpryAccess() } }
+                    runCatching { withContext(Dispatchers.Main.immediate) { refreshSpryAccess(dropLogin = true) } }
                     id?.let { runCatching { spryWithdrawals.forgetPairing(it) } }
                     runCatching { spryWithdrawals.forgetDamaged() }
                     null
@@ -2833,8 +2836,13 @@ class RoomViewModel @JvmOverloads constructor(
     /** Reload account pairing independently of the room and media engine.
      * An already-open room must adopt a pairing that arrives from another
      * device; normal credential renewal updates its ICE configuration. */
-    private fun refreshSpryAccess() {
-        spryAccess?.close()
+    private fun refreshSpryAccess(dropLogin: Boolean = false) {
+        val previous = spryAccess
+        spryAccess = null
+        previous?.close()
+        // A removed or replaced pairing must not supply the next ICE restart.
+        // A first pairing can take over when its own login is ready.
+        if (dropLogin) iceSelector?.updateSpry(null, revoked = true)
         spryShareWatch?.cancel(); spryShareWatch = null
         _room.update { it.copy(spryShare = null, spryShareNote = null) }
         spryAccess = session?.takeIf { it.nodeRoom == null }?.let { live ->
@@ -2848,20 +2856,18 @@ class RoomViewModel @JvmOverloads constructor(
             // address is on, even before this room's call engine exists.
             dev.forgesworn.kithmoot.media.SpryRoomAccess(getApplication(), live, viewModelScope, _start.value.account?.pubkey, madeHere,
                 relayOnly = { display.getBoolean(HIDE_IP_ON_CALLS, false) },
-                builtIn = { account -> builtInRelay.pairingFor(account) }) { relay ->
-                // The selector decides: a hand-entered relay still wins, and relay-only is never given an empty list.
-                if (session === live) iceSelector?.updateSpry(relay)
+                useMemberRelay = { session === live && iceSelector?.mayUseMemberRelay() == true },
+                builtIn = { account -> builtInRelay.pairingFor(account) }) { relay, revoked ->
+                if (session === live) iceSelector?.updateSpry(relay, revoked)
             }.also { access ->
                 spryShareWatch = viewModelScope.launch {
-                    // Hidden while a hand-entered call relay outranks Spry (an unreadable one
-                    // stops calls altogether), looked at again whenever it is saved or removed.
+                    // Sharing the paired grant is independent of which relay this phone tries first.
                     kotlinx.coroutines.flow.combine(access.shareChoice, access.withdrawal, dev.forgesworn.kithmoot.media.CallRelayStore.saves) { on, waiting, _ -> on to waiting }.collectLatest { (on, waiting) ->
                         val handEntered = on != null && withContext(Dispatchers.IO) {
                             runCatching { dev.forgesworn.kithmoot.media.CallRelayStore(getApplication<android.app.Application>()).read() != null }.getOrDefault(true)
                         }
-                        val row = dev.forgesworn.kithmoot.media.spryShareRow(on, handEntered)
-                        val note = row?.let { dev.forgesworn.kithmoot.media.SpryWithdrawalWords.shareNote(waiting) }
-                        if (session === live && spryAccess === access) _room.update { it.copy(spryShare = row, spryShareNote = note) }
+                        val row = dev.forgesworn.kithmoot.media.spryShareRow(on, handEntered, waiting)
+                        if (session === live && spryAccess === access) _room.update { it.copy(spryShare = row?.enabled, spryShareNote = row?.note) }
                     }
                 }
             }
@@ -3022,7 +3028,7 @@ class RoomViewModel @JvmOverloads constructor(
                     if (runCatching { store.readId() }.getOrNull() == pair.id) store.remove()
                     pair.id to if (answer == dev.forgesworn.kithmoot.media.SpryRevoke.REMOVED) dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S9 else dev.forgesworn.kithmoot.media.SpryWithdrawalWords.S10
                 }.await()
-                refreshSpryAccess()
+                refreshSpryAccess(dropLogin = id != null)
                 if (id != null) withContext(Dispatchers.IO) { withdrawals.forgetPairing(id); runCatching { withdrawals.forgetDamaged() } }
                 words
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -4547,7 +4553,9 @@ class RoomViewModel @JvmOverloads constructor(
                     val gone = if (pair != null) runCatching { store.readId() }.getOrNull().also { store.save(pair) }
                         else store.read(account.signer.pubkey)?.id?.also { store.remove() }
                     withContext(Dispatchers.Main.immediate) {
-                        if (networkPolicy.current(networkToken) && accountSession === account) refreshSpryAccess()
+                        if (networkPolicy.current(networkToken) && accountSession === account) {
+                            refreshSpryAccess(dropLogin = gone != null && gone != pair?.id)
+                        }
                     }
                     if (gone != null && gone != pair?.id) spryWithdrawals.forgetPairing(gone, expiredOnly = pair != null)
                     if (gone != pair?.id) runCatching { spryWithdrawals.forgetDamaged() }
@@ -9725,24 +9733,20 @@ class RoomViewModel @JvmOverloads constructor(
                     if (savedRelay == null) {
                         // A relay-only call waits a few seconds for the room's owner to
                         // register this device before it refuses; an ordinary call starts and upgrades.
-                        val spry = try { spryAccess?.prepare(patient = hideIp) }
+                        val access = spryAccess
+                        val spry = try { access?.prepare(patient = hideIp) }
                             catch (cancelled: CancellationException) { throw cancelled }
                             catch (refused: dev.forgesworn.kithmoot.media.SpryRequestException) { spryRefusal = refused.message; null }
                             catch (_: Exception) { null }
-                        if (spry != null) selector.updateSpry(spry)
+                        if (spryAccess !== access) spryRefusal = null
+                        else if (spry != null) selector.updateSpry(spry)
                     }
                     // Relay-only with nothing else but a public relay chosen: built with no servers, logged in at join.
-                    val publicChosen = selector.discoveredMayStart() && publicRelaysMayRun()
-                    val discoveredChosen = hideIp && publicChosen
+                    // The former shared credential service has closed. A call can
+                    // use only a public operator the person has chosen.
+                    val canChoose = selector.discoveredMayStart() && canChoosePublicRelay()
+                    val discoveredChosen = canChoose && hideIp && publicRelayChosen()
                     discoveredAtBuild = discoveredChosen
-                    // No relay of the person's own, no Spry node and no public relay chosen: ForgeSworn's default
-                    // relay, from a login asked for within four seconds. Any failure leaves STUN alone.
-                    defaultTurnAtBuild = !publicChosen && selector.defaultTurnMayStart()
-                    if (defaultTurnAtBuild) {
-                        val login = dev.forgesworn.kithmoot.media.DefaultTurn.obtain()
-                        Log.i(JOIN_LOG, "default turn ${if (login != null) "ok" else "none"} afterMs=${android.os.SystemClock.elapsedRealtime() - begun}")
-                        if (login != null) selector.updateDefaultTurn(login.relay)
-                    }
                     val ice = selector.initial(discoveredChosen)
                     if (ice == null) {
                         iceSelector = null
@@ -9750,12 +9754,14 @@ class RoomViewModel @JvmOverloads constructor(
                         relayMissingFor = live
                         val pending = _room.value
                         askForJoin = pending.pendingCallAudio?.let { it to joinRevision.get() }
-                        _room.update { it.copy(mediaStarting = false, pendingCallAudio = null, mediaFault = spryRefusal ?: HIDE_IP_NO_RELAY) }
+                        _room.update { if (session === live) it.copy(mediaStarting = false, pendingCallAudio = null,
+                            mediaFault = spryRefusal ?: HIDE_IP_NO_RELAY, canChoosePublicRelay = canChoose && spryRefusal == null) else it }
                         return@make null
                     }
                     Log.i(JOIN_LOG, "ice resolved servers=${ice.size} turn=${ice.count { server -> server.urls.any { it.startsWith("turn") } }} relayOnly=$hideIp afterMs=${android.os.SystemClock.elapsedRealtime() - begun} ioWaitMs=${spent[0]} readMs=${spent[1]} resumeMs=${spent[2]}")
                     _room.update { if (session === live) it.copy(
                         callHasRelay = dev.forgesworn.kithmoot.media.CallIceServers.hasRelay(ice), callRelayOnly = hideIp,
+                        canChoosePublicRelay = canChoose,
                     ) else it }
                     withContext(Dispatchers.Default) {
                         runCatching { WebRtcEngine(getApplication(), live, this@launch, ice, relayOnly = hideIp) }
@@ -9778,7 +9784,28 @@ class RoomViewModel @JvmOverloads constructor(
                         media.microphoneGate = microphoneGate
                         media.prioritiseSpeech(display.getBoolean(PRIORITISE_SPEECH, true))
                         engine = media
-                        iceSelector?.attach { servers -> media.updateIceServers(servers) }
+                        iceSelector?.let { selector ->
+                            selector.attach { servers -> media.updateIceServers(servers) }
+                            selector.savedFallback?.let { backup ->
+                                media.savedRelayFallback = backup
+                                backup.request = {
+                                    val revision = joinRevision.get()
+                                    viewModelScope.launch fallback@{
+                                        if (session !== live || engine !== media || iceSelector !== selector ||
+                                            !media.callActive || revision != joinRevision.get()) return@fallback
+                                        if (selector.relayOnly && askMemberRelay(live, null, revision)) return@fallback
+                                        prepareRoomFallback(live, revision)
+                                        if (!selector.relayOnly) return@fallback
+                                        val access = spryAccess ?: return@fallback
+                                        val ask = backup.awaitNamedOffer(access.blockedHost,
+                                            _room.map { it.onCall }.distinctUntilChanged(),
+                                            media.connections.map { links -> links.values.any { it != "connected" } }.distinctUntilChanged())
+                                        if (ask && engine === media && iceSelector === selector && spryAccess === access &&
+                                            media.callActive && joinRevision.get() == revision) askMemberRelay(live, null, revision)
+                                    }
+                                }
+                            }
+                        }
                         if (media.localMedia.usesFrontCamera() != diagnosticCameraFront) media.localMedia.switchCamera()
                         media.localMedia.onScreenShareStopped = { stopScreenShare() }
                         media.localMedia.onCameraLost = { if (appVisible) cameraLost(media.localMedia) }
@@ -9814,19 +9841,6 @@ class RoomViewModel @JvmOverloads constructor(
                 return@launch
             }
             val media = engine ?: return@launch
-            // A default relay login lasts an hour and a room stays open far longer: renewed well inside its life,
-            // as the web does (ICE_REFRESH_MS). A renewal that fails keeps the last good login.
-            if (live.nodeRoom == null && defaultTurnAtBuild) iceSelector?.let { selector ->
-                launch {
-                    while (isActive) {
-                        delay(DEFAULT_TURN_REFRESH_MS)
-                        if (session !== live || iceSelector !== selector) break
-                        val fresh = dev.forgesworn.kithmoot.media.DefaultTurn.renew()
-                        Log.i(JOIN_LOG, "default turn refresh ${if (fresh != null) "ok" else "kept last"}")
-                        if (fresh != null && session === live && iceSelector === selector) selector.updateDefaultTurn(fresh.relay)
-                    }
-                }
-            }
             // A discovered public relay belongs to this device's time on the call: applied at join, dropped at leave.
             iceSelector?.takeIf { live.nodeRoom == null }?.let { selector ->
                 launch {
@@ -10927,9 +10941,37 @@ class RoomViewModel @JvmOverloads constructor(
     }
 
     /** The member relay question on screen: whose relay and which audio choice to carry forward. */
-    private data class MemberRelayAsk(val session: RoomSession, val host: String, val audio: CallJoinAudio, val revision: Long)
+    // A missing audio choice means an existing call needs a route for a
+    // stalled pair. Approval must never join again or change the microphone.
+    private data class MemberRelayAsk(val session: RoomSession, val host: String, val audio: CallJoinAudio?, val revision: Long)
+
+    private suspend fun prepareRoomFallback(live: RoomSession, revision: Long) {
+        val selector = iceSelector ?: return
+        if (selector.savedFallback == null || session !== live || live.currentCall() == null || joinRevision.get() != revision) return
+        val access = spryAccess ?: return
+        val relay = try { access.prepare() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null } ?: return
+        // A cached login can be reused on the next call. Expiry and
+        // revocation come from the current access instance alone.
+        if (session === live && selector === iceSelector && spryAccess === access &&
+            joinRevision.get() == revision && live.currentCall() != null) selector.updateSpry(relay)
+    }
     private val joinRevision = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var memberRelayAsk: MemberRelayAsk? = null
+    /** Try again in the same room after choosing a relay in Settings or
+     *  receiving a late offer. Only a fresh press or explicit consent can
+     *  carry the audio choice into the new build. */
+    private fun retryMissingRelay(live: RoomSession, audio: CallJoinAudio, revision: Long): Boolean = synchronized(mediaControlLock) {
+        if (session !== live || relayMissingFor !== live || engine != null || _room.value.joinBusy ||
+            revision != joinRevision.get() || mediaBuild.inFlight) return@synchronized false
+        val restart = mediaRestart?.takeIf { it.first === live }?.second ?: return@synchronized false
+        relayMissingFor = null
+        _room.update { it.copy(mediaFault = null, pendingCallAudio = audio, canChoosePublicRelay = false) }
+        restart()
+        true
+    }
+
     /** The session whose media build found no relay with Hide my IP address on. */
     @Volatile private var relayMissingFor: RoomSession? = null
     /** Builds this session's media again, after a yes to the member relay question. */
@@ -10948,7 +10990,7 @@ class RoomViewModel @JvmOverloads constructor(
      * nobody; the host's own offer is waited for up to 3 seconds). Mirrors
      * `chooseMemberRelay` in the web client.
      */
-    private suspend fun askMemberRelay(live: RoomSession, audio: CallJoinAudio, revision: Long): Boolean {
+    private suspend fun askMemberRelay(live: RoomSession, audio: CallJoinAudio?, revision: Long): Boolean {
         if (session !== live || !display.getBoolean(HIDE_IP_ON_CALLS, false)) return false
         val blockedHost = suspend { try { spryAccess?.blocked() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null } }
         // A member's copy of the offer can arrive before the host's own, and
@@ -10965,6 +11007,7 @@ class RoomViewModel @JvmOverloads constructor(
             if (session !== live || memberRelayAsk != null || _room.value.joinBusy) return session === live
             // An older lookup must not turn the mic on after a quiet press.
             if (revision != joinRevision.get()) return true
+            if (audio == null && live.currentCall() == null) return false
             memberRelayAsk = MemberRelayAsk(live, host, audio, revision)
             _room.update { it.copy(memberRelayHost = personName(host)) }
         }
@@ -10980,20 +11023,25 @@ class RoomViewModel @JvmOverloads constructor(
         val live = ask.session
         if (session !== live) return
         val refusal = { note(_room.value.mediaFault ?: HIDE_IP_NO_RELAY) }
-        if (!use) return refusal()
+        if (!use) {
+            if (ask.audio != null) refusal()
+            return
+        }
         viewModelScope.launch {
+            if (ask.revision != joinRevision.get() || session !== live || ask.audio == null && live.currentCall() == null) return@launch
             val access = spryAccess
             val kept = access != null && try { access.allowHost(ask.host); true }
                 catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
+            if (ask.audio == null) {
+                if (kept) prepareRoomFallback(live, ask.revision) else refusal()
+                return@launch
+            }
             synchronized(mediaControlLock) {
                 if (session !== live || _room.value.joinBusy) return@launch
                 if (ask.revision != joinRevision.get()) return@launch
                 if (!kept) return@launch refusal()
                 if (engine != null) return@launch joinCall(ask.audio, expectedRevision = ask.revision)
-                val restart = mediaRestart?.takeIf { it.first === live }?.second ?: return@launch refusal()
-                relayMissingFor = null
-                _room.update { it.copy(mediaFault = null, pendingCallAudio = ask.audio) }
-                restart()
+                if (!retryMissingRelay(live, ask.audio, ask.revision)) refusal()
             }
         }
     }
@@ -12105,7 +12153,10 @@ class RoomViewModel @JvmOverloads constructor(
             is JoinDecision.Refuse -> {
                 // Hide my IP address with no relay, and another member's own relay on offer: ask once, naming them.
                 if (relayMissingFor === live) {
-                    viewModelScope.launch { if (!askMemberRelay(live, audio, revision)) note(decision.message) }
+                    viewModelScope.launch {
+                        if (askMemberRelay(live, audio, revision)) return@launch
+                        if (session === live && joinRevision.get() == revision && !retryMissingRelay(live, audio, revision)) note(decision.message)
+                    }
                     return@act
                 }
                 Log.i(JOIN_LOG, "call join refused reason=no-media")

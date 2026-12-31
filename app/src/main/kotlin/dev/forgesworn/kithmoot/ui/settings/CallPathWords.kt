@@ -87,8 +87,7 @@ internal object CallPathWords {
     private const val DIRECT_ONLY = "Direct only"
     private const val DIRECT_ONLY_BODY = "Calls connect device to device. Some networks block that, so a call may not connect. Set up a relay below to carry those calls."
     private const val NO_RELAY = "No relay for calls"
-    private const val NO_RELAY_BODY = "Hide my IP address is on, so a call can only start in a room that brings its own relay. " +
-        "Set up a relay below, or turn off Hide my IP address."
+    private const val NO_RELAY_BODY = "Hide my IP address is on. Calls need a relay from the room or one you set up below. You can still chat."
     private const val ALWAYS_BODY = "Hide my IP address is on, so calls never connect directly. People on the call don't see your IP address."
     private const val PUBLIC_BODY = "Calls connect device to device when they can. When they can't, they go through the public call relay you chose, unless the room brings its own."
     const val ROOT_NO_RELAY = "Hide my IP is on · no relay"
@@ -124,7 +123,7 @@ internal object CallPathWords {
 
     // Sub-pages: Your Spry node.
     const val SPRY_TITLE = "Your Spry node"
-    const val SPRY_LEAD = "Spry runs a call relay on your Archipelago node. Pair it once and your calls use it everywhere. Rooms you make share it with everyone in them."
+    const val SPRY_LEAD = "Pair a standard Spry node once so guests can get temporary call logins from it. Send guests the room invitation. Keep the pairing link private."
     /** Android has no link field: Spry hands the pairing to the app, so the existing words stay. */
     const val SPRY_HOW = "Install Spry, then choose Pair with KithMoot."
     const val SPRY_ACCT_IN = "Your pairing is shared, encrypted, with your other devices signed in to this Nostr account."
@@ -132,7 +131,7 @@ internal object CallPathWords {
     const val SPRY_EXCL = "While Spry is paired, the call relay on this phone stays off."
     const val SPRY_ON_HEAD = "Paired with your Spry node"
     fun spryHost(host: String) = "Paired with $host"
-    const val SPRY_ON = "Your calls use it everywhere. Rooms you make share it. In other rooms, turn on Share my call relay here in the room's Privacy and connection."
+    const val SPRY_ON = "New and existing rooms you own share it automatically. In other rooms, turn on Share my call relay here under Privacy and connection. Rooms hosted on a KithMoot node use that node."
     const val SPRY_SYNC = "Sync to my other devices"
     const val SPRY_UNPAIR = "Unpair…"
     const val SPRY_BAD_HEAD = "Your Spry pairing can't be read"
@@ -144,7 +143,7 @@ internal object CallPathWords {
 
     // Sub-pages: Relay server.
     const val SRV_TITLE = "Relay server"
-    const val SRV_LEAD = "A call relay you run or rent, for calls that can't connect directly. Set it on each device that needs it."
+    const val SRV_LEAD = "This device tries your saved relay first. Its password stays on this device. To offer a relay to guests, pair a standard Spry node under Your Spry node."
     const val SRV_ADDR = "Addresses"
     const val SRV_ADDR_HINT = "They start with turn: or turns:. Separate them with commas."
     const val SRV_USER = "Username"

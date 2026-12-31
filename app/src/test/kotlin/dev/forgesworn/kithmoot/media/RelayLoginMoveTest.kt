@@ -14,15 +14,33 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RelayLoginMoveTest {
+    @Test fun connectedPeersTakeDifferentTurnsEvenWhenTheirLoginsArriveAtDifferentTimes() {
+        val first = "0123".padEnd(64, '0')
+        val second = "abce".padEnd(64, '0')
+        assertEquals(6_773L, relayLoginDelayMs(first, second, true, 5_500))
+        assertEquals(2_773L, relayLoginDelayMs(second, first, true, 5_500))
+        for (split in listOf(-5_000, -2_000, 0, 2_000, 3_500, 8_000)) {
+            val a = 10_000L
+            val b = a + split
+            val left = relayLoginDelayMs(first, second, true, a)
+            val right = relayLoginDelayMs(second, first, true, b)
+            assertTrue(kotlin.math.abs((a + left) - (b + right)) >= 4_000)
+            assertTrue(left in 0L..7_999L && right in 0L..7_999L)
+        }
+        assertEquals(2_000L, relayLoginDelayMs(first, second, false, 5_500))
+        assertEquals(0L, relayLoginDelayMs(second, first, false, 5_500))
+    }
+
     /** A call on the relay whose login has just been replaced. */
     private class Call(private val scope: TestScope) {
         var ufrag = "old"
         var selected: SelectedLocal? = SelectedLocal("relay", "old")
         var current = true
+        var waiting = false
         val restarts = mutableListOf<Long>()
         var onRestart: () -> Unit = {}
         val job = scope.launch {
-            moveToRelayLogin("old", { scope.currentTime }, { current }, { selected }, { ufrag }) {
+            moveToRelayLogin("old", { scope.currentTime }, { current }, { selected }, { ufrag }, { waiting }) {
                 restarts += scope.currentTime
                 onRestart()
             }
@@ -92,6 +110,27 @@ class RelayLoginMoveTest {
             assertFalse(call.job.isActive)
             assertEquals(emptyList(), call.restarts)
         }
+    }
+
+    @Test fun `a stalled first connection gets the new relay before it has a selected candidate`() = runTest {
+        val call = Call(this)
+        call.waiting = true
+        call.selected = null
+        call.onRestart = { if (call.restarts.size == 2) call.ufrag = "new" }
+        advanceTimeBy(3_000)
+        assertEquals(listOf(0L, 1_000L), call.restarts)
+        call.move("new")
+        advanceTimeBy(1_001)
+        assertFalse(call.job.isActive)
+    }
+
+    @Test fun `a late room login leaves a direct connection that won the race alone`() = runTest {
+        val call = Call(this)
+        call.waiting = true
+        call.selected = SelectedLocal("host", "old")
+        runCurrent()
+        assertTrue(call.restarts.isEmpty())
+        assertFalse(call.job.isActive)
     }
 
     @Test fun `a call that is down is left to the health ladder until it is back`() = runTest {

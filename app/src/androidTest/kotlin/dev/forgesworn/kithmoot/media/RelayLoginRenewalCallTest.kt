@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.*
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
-import org.webrtc.PeerConnection
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -35,18 +34,22 @@ class RelayLoginRenewalCallTest {
     @Test fun signedMediaSurvivesRenewalWhenTheFirstDeviceRequiresIt() = call(0)
     @Test fun signedMediaSurvivesRenewalWhenTheSecondDeviceRequiresIt() = call(1)
 
-    private fun call(requiredBy: Int?) = runBlocking<Unit> {
+    @Test fun bothSavedRelaysFailAndTheRoomSuppliesTheCall() = call(null, savedFirst = true)
+    @Test fun signedCallStartsOnRoomLoginsAfterBothSavedRelaysFail() = call(0, savedFirst = true)
+
+    private fun call(requiredBy: Int?, savedFirst: Boolean = false) = runBlocking<Unit> {
         val arguments = InstrumentationRegistry.getArguments()
         val url = arguments.getString("relayUrl")
         val secret = arguments.getString("relaySecret")
         assumeTrue("needs a throwaway relay", url != null && secret != null)
         check(Build.HARDWARE in setOf("ranchu", "goldfish"))
-        fun login(who: String, seconds: Long): List<PeerConnection.IceServer> {
+        fun config(who: String, seconds: Long): CallRelayConfig {
             val username = "${System.currentTimeMillis() / 1000 + seconds}:$who"
             val mac = Mac.getInstance("HmacSHA1").apply { init(SecretKeySpec(secret!!.toByteArray(), "HmacSHA1")) }
-            return listOf(PeerConnection.IceServer.builder(url!!).setUsername(username)
-                .setPassword(Base64.encodeToString(mac.doFinal(username.toByteArray()), Base64.NO_WRAP)).createIceServer())
+            return requireNotNull(CallRelayConfig.parse(url!!, username,
+                Base64.encodeToString(mac.doFinal(username.toByteArray()), Base64.NO_WRAP)))
         }
+        fun login(who: String, seconds: Long) = requireNotNull(CallIceServers.resolveRelayOnly(config(who, seconds)))
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
@@ -69,7 +72,18 @@ class RelayLoginRenewalCallTest {
             val session = RoomSession(room, PrimaryIdentity.create(room.roomId, now + 3600, now,
                 ByteArray(32) { _ -> (7 + 2 * it).toByte() }, ByteArray(32) { _ -> (8 + 2 * it).toByte() }),
                 transport, scope, requireFleetwing = it == requiredBy)
-            Side(session, WebRtcEngine(context, session, scope, login("side$it", FIRST_SECONDS), relayOnly = true))
+            if (savedFirst) {
+                // Both devices have a saved relay which cannot answer. No
+                // direct path and no room relay until the link requests it.
+                val saved = requireNotNull(CallRelayConfig.parse("turn:127.0.0.1:9?transport=tcp", "saved", "unavailable"))
+                val selector = CallIceSelector(saved, relayOnly = true, ownStun = null)
+                val primary = requireNotNull(selector.initial(discoveredChosen = false))
+                val engine = WebRtcEngine(context, session, scope, primary, relayOnly = true)
+                val backup = checkNotNull(selector.savedFallback)
+                engine.savedRelayFallback = backup
+                backup.request = { selector.updateSpry(config("side$it", FIRST_SECONDS)) }
+                Side(session, engine)
+            } else Side(session, WebRtcEngine(context, session, scope, login("side$it", FIRST_SECONDS), relayOnly = true))
         }
         try {
             for (side in sides) {
@@ -82,6 +96,19 @@ class RelayLoginRenewalCallTest {
                 checkNotNull(side.engine.localMedia.startMicrophone())
             }
             withTimeout(20_000) { while (sides.any { it.heard() < 100 }) delay(200) }
+            if (savedFirst) {
+                assertTrue(sides.all { it.engine.savedRelayFallback?.requested == true })
+                val before = sides.map { it.heard() }
+                delay(2_000)
+                for ((index, side) in sides.withIndex()) {
+                    assertTrue("audio stopped after switching servers", side.heard() > before[index] + 25)
+                    if (requiredBy != null) {
+                        assertEquals(1, side.session.mediaRoster.value.signed.size)
+                        assertTrue(side.engine.fleetwingCounts(false).single().first() > 0)
+                    }
+                }
+                return@runBlocking
+            }
             while (seconds() < RENEWALS.first().at - 2) delay(200)
             // Voice in every second, through each renewal and well past the end of every login but the last.
             suspend fun progress() = sides.flatMap { side ->

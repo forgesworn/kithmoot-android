@@ -2,6 +2,7 @@ package dev.forgesworn.kithmoot.media
 
 import android.content.Context
 import dev.forgesworn.kithmoot.callrelay.BuiltInRelayPairing
+import dev.forgesworn.kithmoot.callrelay.LocalTurn
 import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.protocol.SpryControlEndpoint
 import dev.forgesworn.kithmoot.protocol.SpryKey
@@ -15,7 +16,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -25,7 +28,7 @@ import kotlinx.coroutines.sync.withLock
  * every pending request. The web's `app/src/spry-room.ts`, request for request.
  *
  * A paired device always holds its own grant in the room and registers its
- * own key, so its own calls use its own relay everywhere. It shares that
+ * own key. A saved relay server still goes first on this device. It shares that
  * relay (publishes the offer and registers the other members' keys) only in
  * a room it made ([madeHere]) or where the person chose to on this device
  * ([SpryShareStore]). Every device redeems the offer another member shared,
@@ -46,6 +49,7 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     private val madeHere: Boolean,
     /** Whether calls here are relay-only (Hide my IP address), read each time it matters. */
     private val relayOnly: () -> Boolean = { false },
+    private val useMemberRelay: () -> Boolean = { true },
     /**
      * This device's own built-in relay for an account, while it runs: used as
      * this device's pairing when no pairing was claimed by hand, exactly as a
@@ -55,7 +59,8 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     private val builtIn: (String?) -> BuiltInRelayPairing? = { null },
     /** The app-wide worker that settles requests to stop sharing. */
     private val withdrawals: SpryWithdrawals = (context.applicationContext as dev.forgesworn.kithmoot.KithMootApplication).spryWithdrawals,
-    private val apply: (CallRelayConfig?) -> Unit) {
+    private val redeem: suspend (SpryOffer, ByteArray, SpryPairing?, LocalTurn?) -> SpryCallCredential = SpryClient::credentials,
+    private val apply: (relay: CallRelayConfig?, revoked: Boolean) -> Unit) {
     private val job = SupervisorJob(parent.coroutineContext[Job])
     private val scope = CoroutineScope(parent.coroutineContext + job)
     private val lock = Mutex()
@@ -90,7 +95,14 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     /** The offer this device republishes and redeems: its own grant, or the one another member shared. */
     private var retained: SpryOffer? = null
     /** The newest offer the room's descriptors carry. */
-    private var shared: SpryOffer? = null
+    private val sharedOffer = MutableStateFlow<SpryOffer?>(null)
+    private var shared: SpryOffer?
+        get() = sharedOffer.value
+        set(value) { sharedOffer.value = value }
+
+    // The original publisher can appear after a relayed copy. Wait for both
+    // the accepted offer and the descriptor which names the host.
+    val blockedHost = combine(sharedOffer, session.spryPeers) { _, _ -> blocked()?.host }.distinctUntilChanged()
     /**
      * The room's requests to stop sharing, read before any collector starts.
      * While it has any: no `/v1/grants`, and nothing on a recorded token (or,
@@ -112,9 +124,9 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     private var credentialUntil = 0L
     private var lastPublication = 0L
     private var publication: Job? = null
-    private var registration: Job? = null
     private var retryJob: Job? = null
     private var windowStart = 0L
+    @Volatile private var joiningUntil = 0L
     private var retryStep = 0
     /** Status of the last refused redemption of another member's relay. */
     private var sharedRefusal = 0
@@ -185,36 +197,35 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
                 if (pair != null) refresh() else publish()
             } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* Call controls show a missing relay if needed. */ }
         }
-        scope.launch { seed.await(); session.participants.map { it.flatMap { person -> person.devices.map { entry -> entry.device + ":" + entry.sid } }.sorted() }.distinctUntilChanged().collect {
-            scheduleVouches()
-            // A registrar adds newcomers' keys and drops removed participants'.
-            if (pairing.await() != null && own != null && registration?.isActive != true) registration = scope.launch {
-                delay(1000)
-                refreshQuietly()
+        scope.launch {
+            seed.await()
+            // The key can arrive after the device. An epoch can also remove
+            // an offline participant without changing the visible roster.
+            combine(session.participants, session.epochState) { people, _ ->
+                people.flatMap { person ->
+                    person.devices.map { entry ->
+                        "${entry.device}:${entry.sid}:${entry.participant}:${entry.spryKey}:${entry.agent}"
+                    }
+                }.sorted() to session.removedParticipants()
+            }.distinctUntilChanged().onEach {
+                scheduleVouches()
+                if (publishable() != null && publication?.isActive != true) publication = scope.launch {
+                    delay(maxOf(0, 1000 - (System.currentTimeMillis() - lastPublication)))
+                    publish()
+                }
+            }.conflate().collect {
+                // Coalesce arrivals during the request into one more pass.
+                if (pairing.await() != null && own != null) {
+                    delay(1000)
+                    refreshQuietly()
+                }
             }
-            if (publishable() != null && publication?.isActive != true) publication = scope.launch {
-                delay(maxOf(0, 1000 - (System.currentTimeMillis() - lastPublication)))
-                publish()
-            }
-        } }
+        }
         scope.launch { seed.await(); session.spryOffer.collect { next ->
             if (next == null) return@collect
-            val pair = pairing.await()
-            // Private adverts travel to our paired node; they never open foreign
-            // sockets. Another member's standard node (a built-in relay) is the
-            // one foreign `spry:` offer a device redeems.
-            if (spryForeignControl(next, pair?.endpoint) && !next.standard) return@collect
-            // A descriptor carrying a token this device is withdrawing, its own copy included, is ignored.
-            if (next.token in withdrawn || gate.blocks(next, own?.token)) return@collect
-            val fresh = shared?.token != next.token
-            shared = next
-            if (fresh) { windowStart = System.currentTimeMillis(); retryStep = 0 }
-            if (pair != null && own != null) return@collect
-            val old = retained
-            val kept = if (old?.token == next.token && old.endpoint == next.endpoint) next.copy(expiresAt = maxOf(next.expiresAt, old.expiresAt)) else next
-            retained = kept
+            val kept = acceptOffer(next, pairing.await()) ?: return@collect
             withContext(Dispatchers.IO) { offers.save(participant, roomId, kept) }
-            if (session.currentCall() != null) refreshQuietly()
+            if (session.currentCall() != null || System.currentTimeMillis() < joiningUntil) refreshQuietly()
         } }
         scope.launch { seed.await(); session.spryPeers.collect {
             if (pairing.await()?.endpoint?.startsWith("spry:") == true) refreshQuietly()
@@ -229,6 +240,25 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
             }
         }
     }
+    /** A press on Join can see the new descriptor before its collector
+     * resumes. Both paths use exactly the same admission checks. */
+    private fun acceptOffer(next: SpryOffer, pair: SpryPairing?): SpryOffer? {
+        // Private adverts travel to our paired node; they never open foreign
+        // sockets. Another member's standard node (a built-in relay) is the
+        // one foreign `spry:` offer a device redeems.
+        if (spryForeignControl(next, pair?.endpoint) && !next.standard) return null
+        // A descriptor carrying a token this device is withdrawing, its own copy included, is ignored.
+        if (next.token in withdrawn || gate.blocks(next, own?.token)) return null
+        val fresh = shared?.token != next.token
+        shared = next
+        if (fresh) { windowStart = System.currentTimeMillis(); retryStep = 0 }
+        if (pair != null && own != null) return null
+        val old = retained
+        val kept = if (old?.token == next.token && old.endpoint == next.endpoint) next.copy(expiresAt = maxOf(next.expiresAt, old.expiresAt)) else next
+        retained = kept
+        return kept
+    }
+
     /** This device's own built-in relay's local listener, read at each
      *  credential request, when [pair] is that relay's pairing. */
     private fun localTurn(pair: SpryPairing?): dev.forgesworn.kithmoot.callrelay.LocalTurn? =
@@ -360,6 +390,7 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
      */
     suspend fun prepare(patient: Boolean = false): CallRelayConfig? {
         seed.await()
+        if (!job.isActive) return null
         // A pending request to stop sharing goes first, ignoring its backoff; a withheld one is not waited for.
         // Bounded: the removal attempt gets three seconds; the rest (a seal-out, a retry) is the worker's.
         if (gate.records.any { it.state == SpryWithdrawalState.PENDING }) {
@@ -367,8 +398,15 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
             settled(withdrawals.outcomes.value)
         }
         windowStart = System.currentTimeMillis(); retryStep = 0
-        if (pairing.await() == null && session.spryOffer.value == null && retained == null && saved.await() == null)
+        // An ordinary call can start immediately. The descriptor collector
+        // still accepts an offer between this point and call publication.
+        if (!patient) joiningUntil = windowStart + 2500
+        if (pairing.await() == null && session.spryOffer.value == null && retained == null && saved.await() == null) {
+            if (!patient) { applyCredentials(); return applied }
             withTimeoutOrNull(2500) { session.spryOffer.filterNotNull().first() }
+        }
+        val pair = pairing.await()
+        session.spryOffer.value?.takeIf { it != shared }?.let { acceptOffer(it, pair) }
         var step = 0
         while (true) {
             try { refresh(); break } catch (cancelled: CancellationException) { throw cancelled } catch (error: Exception) {
@@ -380,20 +418,22 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
                 step++
             }
         }
+        if (!job.isActive) return null
         applyCredentials()
         return applied
     }
 
     /** The relay a call uses: this device's own grant first, then the one it
      *  holds, then the one shared; any other still valid carries a call over a gap. */
-    private fun applyCredentials() = synchronized(credentials) {
+    private fun applyCredentials(revoked: Boolean = false) = synchronized(credentials) {
+        if (!job.isActive) return@synchronized
         val now = System.currentTimeMillis() / 1000
         credentials.entries.removeAll { it.value.expiresAt <= now }
         credentialUntil = credentials.values.maxOfOrNull { it.expiresAt } ?: 0
         val order = listOfNotNull(own, recorded, retained, shared).map { it.endpoint + ":" + it.token }
         val best = order.firstNotNullOfOrNull { credentials[it] } ?: credentials.values.firstOrNull()
         val relay = best?.relay
-        if (relay != applied) { applied = relay; apply(relay) }
+        if (relay != applied) { applied = relay; apply(relay, revoked) }
     }
 
     /** The registrar's pass for this device's own grant: its own key always,
@@ -409,9 +449,12 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
 
     private fun scheduleVouches() {
         if (registrar.unsupported()) return
-        for (due in voucher.due(listOf(shared, retained), own?.token, session.spryRoster()) { it.token in withdrawn || gate.blocks(it, own?.token) }) scope.launch {
+        fun blocked(offer: SpryOffer) = offer.token in withdrawn || gate.blocks(offer, own?.token)
+        for (due in voucher.due(listOf(shared, retained), own?.token, session.spryRoster(), ::blocked)) scope.launch {
             delay(due.delayMs)
-            try { SpryClient.vouch(due.offer, key, listOf(due.key)) }
+            if (registrar.unsupported() || !useMemberRelay() || !usable(due.offer, pairing.await()?.endpoint)) return@launch
+            val current = voucher.current(due, listOf(shared, retained), own?.token, session.spryRoster(), ::blocked) ?: return@launch
+            try { SpryClient.vouch(current, key, listOf(due.key)) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (error: SpryRequestException) { if (error.status == 404) registrar.markUnsupported() }
             catch (_: Exception) { /* Each newcomer is vouched for once; the owner's app registers them anyway. */ }
@@ -429,6 +472,7 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
 
     private suspend fun refresh() = lock.withLock {
         currentCoroutineContext().ensureActive()
+        if (!job.isActive) return@withLock
         val revision = generation
         val now = System.currentTimeMillis() / 1000
         val pair = pairing.await()
@@ -447,12 +491,14 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
                 publish()
             } catch (cancelled: CancellationException) { throw cancelled } catch (error: Exception) { failure = error; ownFailure = error }
         }
+        if (revision != generation) return@withLock
         // Registered before the first redemption, so a node that seals every
         // grant still serves this device from its first call.
         try { registerDevices() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* Asked again on the next pass. */ }
         if (revision != generation) return@withLock
         val seen = mutableSetOf<String>()
         for (offer in listOfNotNull(own, recorded, retained, shared)) {
+            if (spryMemberOffer(offer, pair?.endpoint) && !useMemberRelay()) continue
             if (offer.expiresAt <= now || !usable(offer, pair?.endpoint)) continue
             if (offer.token in withdrawn) continue
             val id = offer.endpoint + ":" + offer.token
@@ -462,9 +508,11 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
             // The token a stop moved aside: redeemed for this device's own calls while its record waits.
             val kept = recorded?.let { it.token == offer.token && it.endpoint == offer.endpoint } == true
             try {
-                val fresh = SpryClient.credentials(offer, key, pair, localTurn(pair))
+                val fresh = redeem(offer, key, pair, localTurn(pair))
                 currentCoroutineContext().ensureActive()
                 if (revision != generation) return@withLock
+                // Leaving or withdrawing consent can race a slow credential response.
+                if (spryMemberOffer(offer, pair?.endpoint) && (!useMemberRelay() || !usable(offer, pair?.endpoint))) continue
                 synchronized(credentials) { credentials[id] = fresh }
                 voucher.redeemed(offer)
                 val renewed = offer.copy(expiresAt = fresh.accessExpiresAt, node = fresh.node ?: offer.node)
@@ -486,7 +534,12 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
                 }
                 withContext(Dispatchers.IO) { offers.save(participant, roomId, renewed, renewedPairing) }
             } catch (cancelled: CancellationException) { throw cancelled } catch (error: Exception) {
+                if (revision != generation) return@withLock
                 failure = error
+                if (error is SpryRequestException && error.status == 403) {
+                    voucher.refused(offer)
+                    if (synchronized(credentials) { credentials.remove(id) } != null) applyCredentials(revoked = true)
+                }
                 if (mine || kept) {
                     ownFailure = error
                     // Only a call that had no relay is a real failure to report; never probed, never stored.
@@ -675,6 +728,9 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
         lock.withLock {
             withdrawn += gone
             generation++
+            if (synchronized(credentials) { credentials.keys.removeAll { it.substringAfterLast(':') in gone } }) {
+                applyCredentials(revoked = true)
+            }
             if (own?.token in withdrawn) own = null
             if (retained?.token in withdrawn) retained = null
             if (shared?.token in withdrawn) shared = null
@@ -689,6 +745,10 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     }
 
     fun close() {
+        // prepare() can be running in the caller's scope when the account
+        // pairing changes. Its replies belong to this instance alone.
+        generation++
+        registrar.reset(pairingChanged = true)
         withdrawals.detach(participant, roomId)
         outsideTests.close()
         job.cancel()

@@ -160,6 +160,13 @@ class WebRtcEngine(
     /** The ICE servers a new link is built with: replaced by [updateIceServers]. */
     @Volatile private var iceServers: List<PeerConnection.IceServer> = iceServers
 
+    /** Only set in an ordinary room with an explicitly saved relay. */
+    @Volatile internal var savedRelayFallback: SavedRelayFallback? = null
+        set(value) {
+            require(value == null || nodeLease == null && !session.forwardsCalls)
+            field = value
+        }
+
     internal fun diagnosticIceServers(): List<PeerConnection.IceServer> =
         if (nodeLease == null) iceServers else if (nodeLease.permitted()) nodeLease.servers() else emptyList()
 
@@ -1117,7 +1124,8 @@ class WebRtcEngine(
         health: PairHealth = PairHealth(),
     ): ManagedLink {
         check(!session.forwardsCalls && (!session.requireFleetwing || binding != null) && (binding == null || profileTwo))
-        val servers = nodeLease?.servers() ?: iceServers
+        val replacement = savedRelayFallback?.replacement(device)
+        val servers = nodeLease?.servers() ?: replacement?.servers ?: iceServers
 
         _connections.update { it + (device to "connecting") }
         // A pair is profile 2 only when both ends say so: this build behind its
@@ -1126,6 +1134,7 @@ class WebRtcEngine(
         // always had, which is what every client before this one speaks.
         val managed = ManagedLink(device, profileTwo, gen.coerceAtLeast(1), openGeneration, legacyRecovery, health = health,
             nodeRoute = if (nodeLease != null) servers.single().urls.single() else null,
+            fallbackRevision = replacement?.revision,
             cipher = binding?.let { Fleetwing(it, session.identity.devicePubkey, device, checkNotNull(fleetwingCodecs)) })
         synchronized(microphoneCaptureLock) {
             // Never retain a client recording request while native senders
@@ -1338,6 +1347,7 @@ class WebRtcEngine(
         val legacyRecovery: LegacyTransportRecovery = LegacyTransportRecovery(),
         val health: PairHealth,
         private val nodeRoute: String? = null,
+        private val fallbackRevision: Long? = null,
         val cipher: Fleetwing? = null,
     ) {
 
@@ -1514,6 +1524,21 @@ class WebRtcEngine(
         }
 
         @Volatile private var loginMove: Job? = null
+        @Volatile private var fallbackWatch: Job? = null
+
+        private fun watchSavedRelay() {
+            val fallback = savedRelayFallback ?: return
+            if (closed || (everConnected && fallbackRevision == null) || fallbackWatch != null) return
+            fallbackWatch = engineScope.launch(MediaDispatcher) {
+                fallback.follow(
+                    device = device,
+                    initialRevision = fallbackRevision,
+                    current = { !closed && callActive && links.isCurrent(device, this@ManagedLink) },
+                    connected = { everConnected || connected },
+                    install = ::refreshIce,
+                )
+            }
+        }
 
         fun refreshIce(servers: List<PeerConnection.IceServer>) {
             val installed = synchronized(statsLock) {
@@ -1528,12 +1553,12 @@ class WebRtcEngine(
             loginMove?.cancel()
             if (!CallIceServers.hasRelay(servers)) return
             loginMove = engineScope.launch(MediaDispatcher) {
-                // The web client staggers a pair the same way round.
-                if (session.identity.devicePubkey < device) delay(2 * ROTATION_POLL_MS)
+                delay(relayLoginDelayMs(session.identity.devicePubkey, device, connected, System.currentTimeMillis()))
                 moveToRelayLogin(installed, android.os.SystemClock::elapsedRealtime,
                     current = { !closed && callActive && links.isCurrent(device, this@ManagedLink) },
                     selected = { withTimeoutOrNull(ROTATION_POLL_MS) { selectedLocalCandidate() } },
                     currentUfrag = { localUfrag(handle?.localDescription()?.sdp) },
+                    awaitingFirstConnection = { !everConnected },
                 ) {
                     try { link.restartIce() }
                     catch (cancelled: CancellationException) { throw cancelled }
@@ -1585,6 +1610,7 @@ class WebRtcEngine(
             // refreshRemoteTracks.
             override fun onSignalingChange(state: PeerConnection.SignalingState?) {
                 if (state != null) traceNodeRepair("signalling", state.name)
+                if (state == PeerConnection.SignalingState.STABLE) watchSavedRelay()
             }
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
                 if (state != null) updateConnectionState(state.name.lowercase())
@@ -2151,7 +2177,7 @@ class WebRtcEngine(
         fun close() {
             synchronized(statsLock) { if (closed) return; closed = true }
             cipher?.close()
-            rotation?.cancel(); loginMove?.cancel()
+            rotation?.cancel(); loginMove?.cancel(); fallbackWatch?.cancel()
             activity.close()
             gathering?.close()
             senders.clear()

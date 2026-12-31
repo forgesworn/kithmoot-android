@@ -806,6 +806,25 @@ private fun RoomScreenContent(
     }
     // Joining opens the call: there is no Call tab to go to afterwards.
     fun startOrJoin(join: () -> Unit = actions.onJoinCall) { callOpen = true; workOpen = false; join() }
+    var chooseAfterLeave by remember(state.roomId) { mutableStateOf(false) }
+    val chooseRelay = actions.onOpenSettings?.takeIf {
+        callable && !actions.lockedCallOnly && !actions.inPictureInPicture && !state.quiet && state.nodeHosted == null &&
+            state.canChoosePublicRelay && state.memberRelayHost == null && !state.callHasRelay && !state.callRelayPending
+    }?.let { open -> { open(dev.forgesworn.kithmoot.ui.settings.SettingsPage.PUBLIC_RELAYS) } }
+    androidx.compose.runtime.LaunchedEffect(chooseAfterLeave, state.onCall, state.callChanging) {
+        if (chooseAfterLeave && !state.onCall && !state.callChanging) {
+            chooseAfterLeave = false
+            chooseRelay?.invoke()
+        }
+    }
+    val leaveToChooseRelay: (() -> Unit)? = chooseRelay?.let {
+        {
+            chooseAfterLeave = true
+            actions.onLeaveCall()
+            callOpen = false
+            workOpen = false
+        }
+    }
     val joinWithoutAudio = actions.onJoinWithoutAudio
         ?.takeIf { stance == CallStance.JOIN && !state.callChanging && !state.callJoinPending }
         ?.let { join -> { startOrJoin(join) } }
@@ -942,14 +961,13 @@ private fun RoomScreenContent(
                 actions.filesLine?.takeIf { !state.anonymous }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 actions.bothyFiles?.invoke()
                 // Only on a device paired with its own Spry, in a room it did not
-                // make: rooms it made share its call relay already, and its own
-                // calls use it everywhere. The web's words.
+                // make. Rooms it made share Spry automatically.
                 state.spryShare?.takeIf { !state.anonymous }?.let { on ->
                     SettingsSwitchRow("Share my call relay here",
                         if (on) "Everyone in this room can make calls through your call relay."
                         else "Rooms you make use your call relay automatically. Turn this on to let everyone here use it too.",
                         checked = on, onCheckedChange = actions.onSpryShare)
-                    // A request to stop sharing here that Spry has not confirmed (S5), or withheld (S6).
+                    // A pending withdrawal takes precedence over the saved relay explanation.
                     state.spryShareNote?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 }
                 state.sharing?.let { sharing ->
@@ -1295,8 +1313,11 @@ private fun RoomScreenContent(
             }
         } else if (!state.route.internet || state.anonymous || state.chatOnly || !showCall) {
             if (callOpen && callable) state.mediaFault?.let { fault ->
-                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
                     FaultPanel(fault, actions.onCallDiagnostics)
+                    if (fault == dev.forgesworn.kithmoot.ui.HIDE_IP_NO_RELAY && chooseRelay != null) {
+                        TextButton(chooseRelay) { Text("Choose a public call relay") }
+                    }
                 }
             }
             if (state.privateConversationBusy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -1401,7 +1422,7 @@ private fun RoomScreenContent(
                                 .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics, actions.onShowCameraAnyway) }
+                        ) { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics, leaveToChooseRelay, actions.onShowCameraAnyway) }
                     } else CallView(
                         state = state,
                         videos = videos,
@@ -1418,7 +1439,7 @@ private fun RoomScreenContent(
                         audioActivity = audioActivity,
                         audioStage = audioStage,
                         microphoneGate = microphoneGate.takeIf { state.onCall },
-                        notices = { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics, actions.onShowCameraAnyway) },
+                        notices = { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics, leaveToChooseRelay, actions.onShowCameraAnyway) },
                     )
                     AgentsAsk(Modifier.align(Alignment.BottomCenter).padding(12.dp))
 
@@ -1592,7 +1613,7 @@ private fun relayLine(state: RoomState): String = when {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CallStatusNotices(state: RoomState, onUseHere: (CallRoleChoice) -> Unit, onDiagnostics: (() -> Unit)?,
-    onShowCameraAnyway: () -> Unit = {}) {
+    onLeaveToChooseRelay: (() -> Unit)? = null, onShowCameraAnyway: () -> Unit = {}) {
     if (state.mediaRunning && state.onCall) state.fleetwingNotice?.let {
         // On a surface of its own: behind it are the call's dark stage and tiles.
         Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
@@ -1661,8 +1682,10 @@ internal fun CallStatusNotices(state: RoomState, onUseHere: (CallRoleChoice) -> 
     }
     relayMissingNote(state.onCall, state.callHasRelay || state.callRelayPending, state.mediaConnections, state.mediaStuck)?.let { note ->
         Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-            Text(note, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                style = MaterialTheme.typography.bodySmall)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text(note, style = MaterialTheme.typography.bodySmall)
+                onLeaveToChooseRelay?.let { leave -> TextButton(leave) { Text("Leave call and choose a public relay") } }
+            }
         }
     }
     if (state.mediaFault == null && state.onCall && callConnectionNeedsHelp(state.mediaConnections, state.mediaStuck)) onDiagnostics?.let { run ->
