@@ -24,6 +24,26 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
+ * The engine can keep a working allocation through a temporary lapse.
+ * Remember which grant supplied it, even after its login left the cache,
+ * until that grant is refused or a replacement takes over.
+ * Called under the room's credentials lock.
+ */
+internal class SpryLoginSelection(private val publish: (CallRelayConfig?, Boolean) -> Unit) {
+    @Volatile var current: CallRelayConfig? = null
+        private set
+    private var installed: String? = null
+
+    fun choose(id: String?, relay: CallRelayConfig?, revoked: (String) -> Boolean) {
+        val discard = relay == null && installed?.let(revoked) == true
+        if (relay != null || discard) installed = id
+        if (relay == current && !discard) return
+        current = relay
+        publish(relay, discard)
+    }
+}
+
+/**
  * One room owns its Spry grant, credentials and timers. Closing a room cancels
  * every pending request. The web's `app/src/spry-room.ts`, request for request.
  *
@@ -120,7 +140,8 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     /** The share row's note: a request to stop sharing here is pending, withheld or expired. */
     val withdrawal: StateFlow<SpryWithdrawalState?> = _withdrawal.asStateFlow()
     private val credentials = LinkedHashMap<String, SpryCallCredential>()
-    private var applied: CallRelayConfig? = null
+    private val selection = SpryLoginSelection(apply)
+    private val applied get() = selection.current
     private var credentialUntil = 0L
     private var lastPublication = 0L
     private var publication: Job? = null
@@ -425,15 +446,14 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
 
     /** The relay a call uses: this device's own grant first, then the one it
      *  holds, then the one shared; any other still valid carries a call over a gap. */
-    private fun applyCredentials(revoked: Boolean = false) = synchronized(credentials) {
+    private fun applyCredentials(revoked: (String) -> Boolean = { false }) = synchronized(credentials) {
         if (!job.isActive) return@synchronized
         val now = System.currentTimeMillis() / 1000
-        credentials.entries.removeAll { it.value.expiresAt <= now }
+        credentials.entries.removeAll { it.value.expiresAt <= now || revoked(it.key) }
         credentialUntil = credentials.values.maxOfOrNull { it.expiresAt } ?: 0
         val order = listOfNotNull(own, recorded, retained, shared).map { it.endpoint + ":" + it.token }
-        val best = order.firstNotNullOfOrNull { credentials[it] } ?: credentials.values.firstOrNull()
-        val relay = best?.relay
-        if (relay != applied) { applied = relay; apply(relay, revoked) }
+        val best = order.firstOrNull { it in credentials } ?: credentials.keys.firstOrNull()
+        selection.choose(best, best?.let { credentials.getValue(it).relay }, revoked)
     }
 
     /** The registrar's pass for this device's own grant: its own key always,
@@ -538,7 +558,7 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
                 failure = error
                 if (error is SpryRequestException && error.status == 403) {
                     voucher.refused(offer)
-                    if (synchronized(credentials) { credentials.remove(id) } != null) applyCredentials(revoked = true)
+                    applyCredentials { it == id }
                 }
                 if (mine || kept) {
                     ownFailure = error
@@ -728,9 +748,7 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
         lock.withLock {
             withdrawn += gone
             generation++
-            if (synchronized(credentials) { credentials.keys.removeAll { it.substringAfterLast(':') in gone } }) {
-                applyCredentials(revoked = true)
-            }
+            if (gone.isNotEmpty()) applyCredentials { it.substringAfterLast(':') in gone }
             if (own?.token in withdrawn) own = null
             if (retained?.token in withdrawn) retained = null
             if (shared?.token in withdrawn) shared = null

@@ -190,6 +190,26 @@ class CallIceSelectorTest {
         assertEquals(listOf("renewed-secret"), passwords(engine.pushes.last()))
     }
 
+    @Test fun aRefusalAfterExpiryClearsOnlyTheLastInstalledGrant() {
+        val (selector, engine) = selector(relayOnly = true)
+        val selection = SpryLoginSelection(selector::updateSpry)
+        selection.choose("first", spry) { false }
+        assertEquals(listOf("spry-secret"), passwords(selector.built(engine)))
+        selection.choose(null, null) { false }
+        selection.choose(null, null) { it == "other" }
+        assertTrue(engine.pushes.isEmpty())
+        selection.choose(null, null) { it == "first" }
+        assertTrue(engine.pushes.single().isEmpty())
+        selection.choose("second", spry2) { false }
+        selection.choose("second", spry2) { it == "first" }
+        selection.choose(null, null) { it == "first" }
+        assertEquals(2, engine.pushes.size)
+        assertEquals(listOf("renewed-secret"), passwords(engine.pushes.last()))
+        selection.choose(null, null) { it == "second" }
+        assertEquals(3, engine.pushes.size)
+        assertTrue(engine.pushes.last().isEmpty())
+    }
+
     @Test fun withdrawingAfterExpiryClearsTheLoginEvenWhileTheEngineIsStarting() {
         for (attached in listOf(false, true)) {
             val (selector, engine) = selector(relayOnly = true)
