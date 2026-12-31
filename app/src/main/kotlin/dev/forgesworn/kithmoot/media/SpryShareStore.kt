@@ -8,6 +8,17 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 
+/** One device can use its saved relay and offer a separate Spry grant.
+ * The person must still be able to stop sharing that grant. */
+internal data class SpryShareRow(val enabled: Boolean, val note: String?)
+
+internal fun spryShareRow(choice: Boolean?, handEnteredRelay: Boolean, withdrawal: SpryWithdrawalState? = null): SpryShareRow? =
+    choice?.let {
+        val note = SpryWithdrawalWords.shareNote(withdrawal)
+            ?: if (handEnteredRelay) "Sharing lets guests request temporary logins from a standard Spry node. Your saved relay password stays on this device." else null
+        SpryShareRow(it, note)
+    }
+
 /**
  * Rooms a person chose, on this device, to share their paired call relay in
  * although they did not make them ("Share my call relay here"). Rooms they
@@ -15,14 +26,6 @@ import kotlinx.serialization.json.jsonArray
  * synced, published or put in a link. The web keeps the same list as
  * `kithmoot.spry-share.v1`.
  */
-/**
- * The "Share my call relay here" row: null (hidden) where the room's Spry
- * access does not offer it, and where a hand-entered call relay outranks
- * Spry for this device's calls, or cannot be read, since then the relay the
- * row offers would not be used. The web creates no Spry room at all then.
- */
-internal fun spryShareRow(choice: Boolean?, handEnteredRelay: Boolean): Boolean? = choice?.takeIf { !handEnteredRelay }
-
 internal class SpryShareStore(private val storage: RoomStorage) {
     constructor(context: Context) : this(EncryptedRoomStorage(context, ALIAS, LIMIT * 140))
 

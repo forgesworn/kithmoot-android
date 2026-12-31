@@ -36,6 +36,8 @@ internal class SpryRegistrar(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private var registeredFor: String? = null
+    // A stop and a fresh pairing can overtake a suspended node request.
+    private var registration = 0L
     /** Key to the participant it was registered for. */
     private val registered = LinkedHashMap<String, String>()
     /** Every key seen per participant, so a removal can drop all of them. */
@@ -65,6 +67,7 @@ internal class SpryRegistrar(
 
     /** Forget the grant: sharing stopped or the pairing changed. */
     fun reset(pairingChanged: Boolean = false) {
+        registration++
         registeredFor = null
         registered.clear()
         sealed = false
@@ -87,6 +90,7 @@ internal class SpryRegistrar(
     ) {
         if (unsupported()) return
         if (registeredFor != token) {
+            registration++
             registeredFor = token
             registered.clear(); sealed = false; grantDevices = 0
         }
@@ -97,15 +101,18 @@ internal class SpryRegistrar(
             if (key == ownKey || isRemoved(row.participant)) continue
             seen.getOrPut(row.participant) { linkedSetOf() } += key
         }
-        val remove = mutableListOf<String>()
-        val iterator = seen.entries.iterator()
-        while (iterator.hasNext()) {
-            val (participant, keys) = iterator.next()
-            if (!isRemoved(participant)) continue
-            for (key in keys) { remove += key; registered.remove(key) }
-            iterator.remove()
+        // A refused or interrupted removal must survive to the next
+        // registration pass. Only forget a batch the node acknowledged.
+        val departed = seen.filterKeys(::isRemoved)
+        for (batch in departed.values.flatten().distinct().chunked(SPRY_KEYS_PER_REQUEST)) {
+            if (!request(SpryDevicesChange(remove = batch), send)) return
+            val confirmed = batch.toSet()
+            registered.keys.removeAll(confirmed)
+            for ((participant, keys) in departed) {
+                keys.removeAll(confirmed)
+                if (keys.isEmpty()) seen.remove(participant)
+            }
         }
-        for (batch in remove.chunked(SPRY_KEYS_PER_REQUEST)) request(SpryDevicesChange(remove = batch), send)
 
         val add = mutableListOf<Pair<String, String>>()
         if (ownKey !in registered) add += ownKey to ownParticipant
@@ -128,7 +135,7 @@ internal class SpryRegistrar(
             if (room <= 0) break
             val batch = add.take(room)
             repeat(batch.size) { add.removeAt(0) }
-            request(SpryDevicesChange(add = batch.map { it.first }), send)
+            if (!request(SpryDevicesChange(add = batch.map { it.first }), send)) return
             for ((key, participant) in batch) registered[key] = participant
         }
 
@@ -139,17 +146,20 @@ internal class SpryRegistrar(
     }
 
     /** One request, retried once with a fresh revision when the node says it
-     *  is out of date. Every answer re-decides the seal. */
-    private suspend fun request(change: SpryDevicesChange, send: suspend (SpryDevicesChange, Long) -> SpryDevicesAnswer) {
+     *  is out of date. A reset stops the remaining batches and the seal. */
+    private suspend fun request(change: SpryDevicesChange, send: suspend (SpryDevicesChange, Long) -> SpryDevicesAnswer): Boolean {
+        val started = registration
         var attempt = 0
         while (true) {
             val revision = nextRevision()
             try {
                 val answer = send(change, revision)
+                if (registration != started) return false
                 sealed = answer.sealed
                 grantDevices = answer.devices
-                return
+                return true
             } catch (error: SpryRequestException) {
+                if (registration != started) return false
                 if (error.status == 409 && attempt++ == 0) continue
                 if (error.status == 404) markUnsupported()
                 throw error
@@ -173,7 +183,7 @@ internal class SpryVoucher(
     private val clock: () -> Long = System::currentTimeMillis,
     private val jitter: () -> Long = { 1_000 + Random.nextLong(4_000) },
 ) {
-    internal data class Vouch(val offer: SpryOffer, val key: String, val delayMs: Long)
+    internal data class Vouch(val offer: SpryOffer, val device: String, val participant: String, val key: String, val delayMs: Long)
 
     private val redeemedAt = HashMap<String, Long>()
     private val vouched = HashSet<String>()
@@ -183,16 +193,37 @@ internal class SpryVoucher(
     /** This device redeemed [offer] just now. */
     @Synchronized fun redeemed(offer: SpryOffer) { redeemedAt[offer.endpoint + ":" + offer.token] = clock() }
 
+    /** A denial cancels any vouch still waiting for its turn. */
+    @Synchronized fun refused(offer: SpryOffer) { redeemedAt.remove(offer.endpoint + ":" + offer.token) }
+
+    private fun eligible(offer: SpryOffer, ownToken: String?, blocked: (SpryOffer) -> Boolean): Boolean {
+        val redeemed = redeemedAt[offer.endpoint + ":" + offer.token] ?: return false
+        val now = clock()
+        return offer.token != ownToken && offer.expiresAt > now / 1000 && now >= redeemed &&
+            now - redeemed < SPRY_VOUCH_FRESH_MS && !blocked(offer)
+    }
+
+    /** Re-read the grant and the admitted roster after the random delay.
+     * Changing calls is fine. Leaving, removal or a new device key cancels the vouch. */
+    @Synchronized fun current(
+        due: Vouch,
+        candidates: List<SpryOffer?>,
+        ownToken: String?,
+        roster: List<SpryRosterRow>,
+        blocked: (SpryOffer) -> Boolean,
+    ): SpryOffer? {
+        if (roster.none { !it.agent && it.device == due.device && it.participant == due.participant && it.spryKey == due.key }) return null
+        return candidates.firstOrNull {
+            it != null && it.endpoint == due.offer.endpoint && it.token == due.offer.token && eligible(it, ownToken, blocked)
+        }
+    }
+
     /** The vouches due now, each to be sent alone after its delay. [candidates]
      *  in order of preference: the offer another member shared, then the one
      *  this device holds; never its own grant ([ownToken]), nor one [blocked]
      *  names (a token this device is withdrawing). */
     @Synchronized fun due(candidates: List<SpryOffer?>, ownToken: String?, roster: List<SpryRosterRow>, blocked: (SpryOffer) -> Boolean = { false }): List<Vouch> {
-        val now = clock()
-        val offer = candidates.firstOrNull { candidate ->
-            candidate != null && candidate.token != ownToken && !blocked(candidate) &&
-                now - (redeemedAt[candidate.endpoint + ":" + candidate.token] ?: 0L) < SPRY_VOUCH_FRESH_MS
-        } ?: return emptyList()
+        val offer = candidates.firstOrNull { it != null && eligible(it, ownToken, blocked) } ?: return emptyList()
         val present = base ?: run { base = roster.map { it.device }.toSet(); return emptyList() }
         val out = mutableListOf<Vouch>()
         for (row in roster) {
@@ -202,7 +233,7 @@ internal class SpryVoucher(
             if (count >= SPRY_KEYS_PER_PARTICIPANT) continue
             perParticipant[row.participant] = count + 1
             vouched += row.device
-            out += Vouch(offer, key, jitter())
+            out += Vouch(offer, row.device, row.participant, key, jitter())
         }
         return out
     }

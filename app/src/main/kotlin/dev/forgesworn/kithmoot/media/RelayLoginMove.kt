@@ -2,6 +2,17 @@ package dev.forgesworn.kithmoot.media
 
 import kotlinx.coroutines.delay
 
+/** The same renewal order as the browser. Only voluntary restarts on
+ *  a connected pair wait for their turn. A late timer or a skewed clock
+ *  cannot authorise a login or replace the selected-candidate check. */
+internal fun relayLoginDelayMs(local: String, remote: String, connected: Boolean, now: Long): Long {
+    if (!connected || remote.isEmpty()) return if (local < remote) 2 * ROTATION_POLL_MS else 0L
+    val half = 4_000L
+    fun prefix(key: String) = key.take(4).toLongOrNull(16) ?: 0L
+    val offset = (prefix(local) + prefix(remote)) % half + if (local < remote) half else 0L
+    return (offset + 2 * half - now % (2 * half)) % (2 * half)
+}
+
 /** How long a restart has to move the call before it is asked for again. */
 internal const val LOGIN_MOVE_RETRY_MS = 10_000L
 /** Spry renews a login with 90 seconds left. After that the pair-health
@@ -20,9 +31,10 @@ internal const val LOGIN_MOVE_MAX_MS = 85_000L
  * installed. A restart from the far end begins one too, so whichever device
  * asks first usually does it for both.
  *
- * A call that is not using this device's relay is left alone, and one that is
- * down belongs to the pair-health ladder. Mirrors `app/src/spry-renewal.ts` in
- * the web client.
+ * Leave a working direct call alone. The pair-health ladder handles a
+ * connection that has gone down. A pair awaiting its first connection
+ * can have no selected candidate at all if its first server failed. In
+ * that case the new login has to trigger an offer to get one.
  *
  * [installed] is the local ufrag at the moment the login was installed.
  */
@@ -32,6 +44,7 @@ internal suspend fun moveToRelayLogin(
     current: () -> Boolean,
     selected: suspend () -> SelectedLocal?,
     currentUfrag: () -> String?,
+    awaitingFirstConnection: () -> Boolean = { false },
     restart: suspend () -> Unit,
 ) {
     val generations = mutableSetOf<String>()
@@ -48,6 +61,10 @@ internal suspend fun moveToRelayLogin(
             // Some engines name the candidate without its ufrag. A new local
             // generation is then the most that can be seen.
             if (seen.ufrag == null && generations.isNotEmpty()) return
+        }
+        // Before the first local description the new login will be used
+        // by the initial offer or answer without a restart.
+        if (seen != null || (installed != null && awaitingFirstConnection())) {
             val last = asked
             if (generations.isEmpty() || last == null || clock() - last >= LOGIN_MOVE_RETRY_MS) {
                 // The far end's restart gets the same time to finish as ours.

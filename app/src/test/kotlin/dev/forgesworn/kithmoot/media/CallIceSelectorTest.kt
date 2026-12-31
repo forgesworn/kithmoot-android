@@ -1,5 +1,10 @@
 package dev.forgesworn.kithmoot.media
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import org.webrtc.PeerConnection
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -66,6 +71,160 @@ class CallIceSelectorTest {
         selector.updateSpry(spry2)
         assertTrue(engine.pushes.isEmpty())
         assertEquals(CallRelaySource.HAND_ENTERED, selector.source)
+    }
+
+    @Test fun aLateRelayNeedsANamedHostAndAPairStillWaitingInThisCall() = runTest {
+        val (selector, _) = selector(hand, relayOnly = true)
+        val backup = checkNotNull(selector.savedFallback)
+        val host = MutableStateFlow<String?>(null)
+        val active = MutableStateFlow(true)
+        val stalled = MutableStateFlow(true)
+        backgroundScope.launch { backup.follow("peer", { true }, { false }) { } }
+        delay(3100)
+        val offered = async { backup.awaitNamedOffer(host, active, stalled) }
+        delay(1)
+        assertFalse(offered.isCompleted)
+        stalled.value = false
+        host.value = "host"
+        delay(1)
+        assertFalse(offered.isCompleted)
+        stalled.value = true
+        assertTrue(offered.await())
+
+        host.value = null
+        val left = async { backup.awaitNamedOffer(host, active, stalled) }
+        delay(1)
+        active.value = false
+        assertFalse(left.await())
+        active.value = true
+        val ready = async { backup.awaitNamedOffer(host, active, stalled) }
+        delay(1)
+        selector.updateSpry(spry)
+        assertFalse(ready.await())
+    }
+
+    @Test fun savedRelayFailoverIsPerLinkAndPerRoomAndKeepsTheRelayOnlyPolicy() = runTest {
+        for (hide in listOf(true, false)) {
+            val (selector, engine) = selector(hand, hide, stun)
+            selector.built(engine)
+            val fallback = checkNotNull(selector.savedFallback)
+            var requests = 0
+            fallback.request = { requests++ }
+            val changes = mutableListOf<List<PeerConnection.IceServer>>()
+            var live = true
+            var connected = false
+            val watch = backgroundScope.launch {
+                fallback.follow("stalled", { live }, { connected }) { changes += it }
+            }
+            backgroundScope.launch { fallback.follow("healthy", { true }, { true }) { fail("a working link changed") } }
+            backgroundScope.launch { fallback.follow("closed", { false }, { false }) { fail("a closed link changed") } }
+            delay(2_999)
+            assertEquals(0, requests)
+            delay(2)
+            assertEquals(1, requests)
+            assertTrue(changes.isEmpty())
+            selector.updateSpry(spry)
+            delay(1)
+            assertEquals(listOf("spry-secret"), passwords(changes.single()))
+            val replacement = checkNotNull(fallback.replacement("stalled"))
+            assertEquals(listOf("spry-secret"), passwords(replacement.servers))
+            assertNull(fallback.replacement("healthy"))
+            val renewals = mutableListOf<List<PeerConnection.IceServer>>()
+            val replacementWatch = backgroundScope.launch {
+                fallback.follow("stalled", { true }, { true }, replacement.revision) { renewals += it }
+            }
+            connected = true
+            selector.updateSpry(spry2)
+            delay(1)
+            assertEquals(listOf("renewed-secret"), passwords(changes.last()))
+            assertEquals(listOf("renewed-secret"), passwords(renewals.single()))
+            replacementWatch.cancel()
+            selector.updateSpry(null)
+            delay(1)
+            assertEquals(listOf("own-secret"), passwords(changes.last()))
+            for (servers in changes) {
+                assertEquals(!hide, servers.any { it.urls.contains("stun:stun.own.example.org:3478") })
+                assertTrue(CallIceServers.hasRelay(servers))
+            }
+            live = false
+            selector.updateSpry(spry)
+            delay(1)
+            assertTrue(watch.isCompleted)
+            selector.callEnded()
+            assertNull(fallback.replacement("stalled"))
+            assertFalse(fallback.requested)
+            assertEquals(3, changes.size)
+            assertTrue(engine.pushes.isEmpty())
+            assertFalse(selector.discoveredMayStart())
+            assertFalse(selector.defaultTurnMayStart())
+            assertEquals(CallRelaySource.HAND_ENTERED, selector.source)
+            val (another, _) = selector()
+            assertNull(another.savedFallback)
+            assertFalse(another.current().hasRelay)
+        }
+    }
+
+    @Test fun aLateLoginCannotDisplaceAWorkingSavedConnection() = runTest {
+        val (selector, _) = selector(hand)
+        val fallback = checkNotNull(selector.savedFallback)
+        var working = false
+        val watch = backgroundScope.launch {
+            fallback.follow("recovered", { true }, { working }) { fail("the original route recovered") }
+        }
+        delay(3_001)
+        working = true
+        selector.updateSpry(spry)
+        delay(1)
+        assertTrue(watch.isCompleted)
+    }
+
+    @Test fun deniedRoomGrantClearsOnlyThatLoginAndNeverEnablesDirectConnections() {
+        val (selector, engine) = selector(relayOnly = true)
+        selector.updateSpry(spry)
+        assertEquals(listOf("spry-secret"), passwords(selector.built(engine)))
+        selector.updateSpry(null, revoked = true)
+        assertTrue(engine.pushes.single().isEmpty())
+        assertTrue(selector.relayOnly)
+        assertNull(selector.current().servers)
+        selector.updateSpry(spry2)
+        assertEquals(listOf("renewed-secret"), passwords(engine.pushes.last()))
+    }
+
+    @Test fun aRefusalAfterExpiryClearsOnlyTheLastInstalledGrant() {
+        val (selector, engine) = selector(relayOnly = true)
+        val selection = SpryLoginSelection(selector::updateSpry)
+        selection.choose("first", spry) { false }
+        assertEquals(listOf("spry-secret"), passwords(selector.built(engine)))
+        selection.choose(null, null) { false }
+        selection.choose(null, null) { it == "other" }
+        assertTrue(engine.pushes.isEmpty())
+        selection.choose(null, null) { it == "first" }
+        assertTrue(engine.pushes.single().isEmpty())
+        selection.choose("second", spry2) { false }
+        selection.choose("second", spry2) { it == "first" }
+        selection.choose(null, null) { it == "first" }
+        assertEquals(2, engine.pushes.size)
+        assertEquals(listOf("renewed-secret"), passwords(engine.pushes.last()))
+        selection.choose(null, null) { it == "second" }
+        assertEquals(3, engine.pushes.size)
+        assertTrue(engine.pushes.last().isEmpty())
+    }
+
+    @Test fun withdrawingAfterExpiryClearsTheLoginEvenWhileTheEngineIsStarting() {
+        for (attached in listOf(false, true)) {
+            val (selector, engine) = selector(relayOnly = true)
+            selector.updateSpry(spry)
+            assertEquals(listOf("spry-secret"), passwords(selector.initial(false)))
+            if (attached) selector.attach { engine.pushes += it }
+            selector.updateSpry(null)
+            assertTrue(engine.pushes.isEmpty())
+            selector.updateSpry(null, revoked = true)
+            if (!attached) selector.attach { engine.pushes += it }
+            selector.updateSpry(null, revoked = true)
+            assertTrue(engine.pushes.single().isEmpty())
+            selector.updateSpry(spry2)
+            assertEquals(listOf("renewed-secret"), passwords(engine.pushes.last()))
+        }
     }
 
     @Test fun spryExpiringInRelayOnlyNeverPushesAnEmptyList() {

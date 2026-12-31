@@ -32,6 +32,28 @@ import org.junit.Test
 class CallDiagnosticsEntryTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun thePublicRelayActionNeedsAnEligibleRoomAndAStalledCall() {
+        var state by mutableStateOf(RoomState(onCall = true, mediaConnections = mapOf("peer" to "failed")))
+        var eligible by mutableStateOf(false)
+        var leaves = 0
+        compose.setContent {
+            KithMootTheme {
+                Column {
+                    CallStatusNotices(state, {}, null, onLeaveToChooseRelay = if (eligible) ({ leaves++ }) else null)
+                }
+            }
+        }
+        val action = compose.onNodeWithText("Leave call and choose a public relay")
+        action.assertDoesNotExist()
+        compose.runOnIdle { eligible = true }
+        action.assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals(1, leaves)
+            state = state.copy(callHasRelay = true)
+        }
+        action.assertDoesNotExist()
+    }
+
     @Test fun showCameraAnywayIsVisibleOnlyWhileProtectingLiveSpeech() {
         var state by mutableStateOf(RoomState(onCall = true, mediaRunning = true, micOn = true, cameraOn = true,
             speechPause = dev.forgesworn.kithmoot.media.SpeechPause.CONNECTION,

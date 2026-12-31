@@ -16,11 +16,21 @@ internal class LegacyTransportRecovery(
     private val rebuiltAt = ArrayDeque<Long>()
 
     /** Keep the rate limit when a replacement connection starts fresh. */
-    fun replaced() { failedAt = null; restartedAt = null }
+    @Synchronized fun replaced() { failedAt = null; restartedAt = null }
+
+    /** A relay login arrived while resting after repeated failures without one.
+     * End the rest now so the pair can rebuild immediately on the new relay. */
+    @Synchronized fun endRest(now: Long): Boolean {
+        if (now >= restingUntil) return false
+        restingUntil = 0L
+        rebuiltAt.clear()
+        replaced()
+        return true
+    }
 
     /** Called only for the current live link, with a monotonic clock. Native
      * CHECKING after a restart must not erase the original failure deadline. */
-    fun sample(state: String, now: Long): Action? {
+    @Synchronized fun sample(state: String, now: Long): Action? {
         while (rebuiltAt.firstOrNull()?.let { now - it >= rebuildWindowMs } == true) rebuiltAt.removeFirst()
         if (state == "connected" || state == "completed") {
             replaced(); restingUntil = 0

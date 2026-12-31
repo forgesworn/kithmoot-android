@@ -36,6 +36,21 @@ class SpryRoomRegistrarTest {
 
     private fun registrar(clock: () -> Long = { 1_000_000 }) = SpryRegistrar(own, me, clock)
 
+    @Test fun `a pairing change during a device request stops retries and sealing`() = runTest {
+        for (failure in listOf(null, 409, 404)) {
+            val node = Node(failWith = listOfNotNull(failure).toMutableList())
+            val r = registrar()
+            r.register("token", listOf(self, row(1)), emptySet(), share = true) { change, revision ->
+                r.reset(pairingChanged = true)
+                node.send(change, revision)
+            }
+            assertEquals(1, node.requests.size)
+            assertTrue(r.registered().isEmpty())
+            assertFalse(r.sealed)
+            assertFalse(r.unsupported())
+        }
+    }
+
     @Test fun `a device that does not share registers only its own key and seals once every present device announces one`() = runTest {
         val node = Node()
         val r = registrar()
@@ -112,6 +127,20 @@ class SpryRoomRegistrarTest {
         val removal = node.requests.single { it.first.remove.isNotEmpty() }.first
         assertEquals(SpryDevicesChange(remove = listOf(key(2))), removal)
         assertFalse(r.registered(key(2)))
+    }
+
+    @Test fun `a refused removal is retried until the node acknowledges it`() = runTest {
+        val node = Node()
+        val r = registrar()
+        r.register("token", listOf(self, row(1)), emptySet(), share = true, send = node::send)
+        node.failWith += 503
+        suspend fun update() = r.register("token", listOf(self), setOf(person(1)), share = true, send = node::send)
+        assertFailsWith<SpryRequestException> { update() }
+        assertTrue(r.registered(key(1)))
+        update()
+        update()
+        assertEquals(2, node.requests.count { it.first.remove == listOf(key(1)) })
+        assertFalse(key(1) in node.keys)
     }
 
     @Test fun `every answer re-decides the seal, and a new grant starts again`() = runTest {
@@ -196,6 +225,41 @@ class SpryRoomRegistrarTest {
         assertEquals(emptyList(), v.due(listOf(offer), mine.token, listOf(self, row(1))))
         now -= 1
         assertEquals(listOf(key(1)), v.due(listOf(offer), mine.token, listOf(self, row(1))).map { it.key })
+    }
+
+    @Test fun `a clock near zero does not stand in for a successful redemption`() {
+        val v = SpryVoucher("device-self", own, { 1L })
+        v.due(listOf(offer), null, listOf(self))
+        assertTrue(v.due(listOf(offer), null, listOf(self, row(1))).isEmpty())
+    }
+
+    @Test fun `recheck membership and the grant after the vouch delay, including when the guest changed calls`() {
+        var now = 5_000_000L
+        val v = SpryVoucher("device-self", own, { now }) { 1_000 }
+        v.redeemed(offer)
+        v.due(listOf(offer), null, listOf(self))
+        val guest = row(1)
+        val due = v.due(listOf(offer), null, listOf(self, guest)).single()
+        fun current(
+            newcomer: SpryRosterRow? = guest,
+            held: SpryOffer = offer,
+            blocked: Boolean = false,
+        ) = v.current(due, listOf(held), null, listOfNotNull(self, newcomer)) { blocked }
+        now += due.delayMs
+        assertEquals(offer, current(guest.copy(call = "later")))
+        assertEquals(null, current(null))
+        assertEquals(null, current(guest.copy(agent = true)))
+        assertEquals(null, current(guest.copy(participant = person(2))))
+        assertEquals(null, current(guest.copy(spryKey = key(3))))
+        assertEquals(null, current(held = mine))
+        assertEquals(null, current(blocked = true))
+        assertEquals(null, current(held = offer.copy(expiresAt = now / 1000)))
+        v.refused(offer)
+        assertEquals(null, current())
+        v.redeemed(offer)
+        assertEquals(offer, current())
+        now += SPRY_VOUCH_FRESH_MS
+        assertEquals(null, current())
     }
 
     @Test fun `the vouch delay is one to five seconds`() {

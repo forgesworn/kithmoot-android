@@ -2,7 +2,9 @@ package dev.forgesworn.kithmoot.media
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class LegacyTransportRecoveryTest {
     @Test fun `a transient disconnect and cold negotiation do not restart`() {
@@ -48,5 +50,26 @@ class LegacyTransportRecoveryTest {
         assertNull(recovery.sample("failed", 115_999))
         assertEquals(LegacyTransportRecovery.Action.RESTART_ICE, recovery.sample("failed", 116_000))
         assertEquals(LegacyTransportRecovery.Action.REBUILD, recovery.sample("checking", 124_000))
+    }
+
+    @Test fun `a late relay login ends rest without waiting out the cooldown`() {
+        val recovery = LegacyTransportRecovery()
+        assertFalse(recovery.endRest(0L))
+        for (start in listOf(0L, 14_000L, 28_000L)) {
+            assertNull(recovery.sample("failed", start))
+            assertEquals(LegacyTransportRecovery.Action.RESTART_ICE, recovery.sample("failed", start + 6_000))
+            assertEquals(LegacyTransportRecovery.Action.REBUILD, recovery.sample("checking", start + 14_000))
+            recovery.replaced()
+        }
+        assertNull(recovery.sample("failed", 42_000))
+        assertEquals(LegacyTransportRecovery.Action.RESTART_ICE, recovery.sample("failed", 48_000))
+        assertNull(recovery.sample("failed", 56_000))
+        assertNull(recovery.sample("failed", 58_000))
+
+        assertTrue(recovery.endRest(60_000))
+        assertFalse(recovery.endRest(60_000))
+        assertNull(recovery.sample("failed", 60_000))
+        assertEquals(LegacyTransportRecovery.Action.RESTART_ICE, recovery.sample("failed", 66_000))
+        assertEquals(LegacyTransportRecovery.Action.REBUILD, recovery.sample("checking", 74_000))
     }
 }
