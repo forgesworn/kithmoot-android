@@ -12055,6 +12055,12 @@ class RoomViewModel @JvmOverloads constructor(
         // Joining again asks again, if it is still being recorded.
         consentedRecording = null
         askedRecordingConsent = null
+        synchronized(mediaControlLock) {
+            if (memberRelayAsk?.audio == null) {
+                memberRelayAsk = null
+                _room.update { it.copy(memberRelayHost = null) }
+            }
+        }
         // A remembered Join must not survive a Leave; it would put the person
         // straight back on the call they just left.
         _room.update { it.copy(onCall = false, mediaRunning = false, callChanging = true, pendingCallAudio = null,

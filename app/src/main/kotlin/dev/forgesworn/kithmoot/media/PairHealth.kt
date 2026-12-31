@@ -207,6 +207,23 @@ class PairHealth(
      */
     fun adopt(now: Long) = reset(now)
 
+    /**
+     * A relay login arrived while this pair was sitting out a rest chosen
+     * when no route could connect. Cut the rest short without charging an
+     * extra step against the backoff ladder, so the pair can rebuild now.
+     * Returns false when the pair was not resting.
+     */
+    @Synchronized
+    fun endRest(): Boolean {
+        if (step != LadderStep.RESTING || restUntil == null) return false
+        restUntil = null
+        restAttempt = (restAttempt - 1).coerceAtLeast(0)
+        rebuiltAt.clear()
+        step = LadderStep.HEALTHY
+        rungSince = null
+        return true
+    }
+
     /** Start the clocks again, and stand at the bottom of the ladder. */
     @Synchronized
     fun reset(now: Long) {

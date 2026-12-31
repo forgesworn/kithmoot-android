@@ -1541,17 +1541,41 @@ class WebRtcEngine(
         }
 
         fun refreshIce(servers: List<PeerConnection.IceServer>) {
+            val hasRelay = CallIceServers.hasRelay(servers)
+            var legacy = false
             val installed = synchronized(statsLock) {
                 if (closed) return
                 val peer = connection ?: return
                 if (!peer.setConfiguration(rtcConfiguration(servers))) return
-                if (!profileTwo) { peer.restartIce(); return }
-                localUfrag(peer.localDescription?.description)
+                if (!profileTwo) {
+                    legacy = true
+                    null
+                } else localUfrag(peer.localDescription?.description)
+            }
+            if (legacy) {
+                if (hasRelay && !connected && legacyRecovery.endRest(android.os.SystemClock.elapsedRealtime())) {
+                    engineScope.launch(MediaDispatcher) {
+                        if (!closed && callActive && links.isCurrent(device, this@ManagedLink)) {
+                            rebuildLink(device, gen = 1, open = true, expected = this@ManagedLink)
+                        }
+                    }
+                } else {
+                    synchronized(statsLock) { if (!closed) connection?.restartIce() }
+                }
+                return
             }
             // A withdrawal supersedes the last renewal too. A pending
             // restart must not keep trying to move to a removed relay.
             loginMove?.cancel()
-            if (!CallIceServers.hasRelay(servers)) return
+            if (!hasRelay) return
+            if (!connected && health.endRest()) {
+                engineScope.launch(MediaDispatcher) {
+                    if (!closed && callActive && links.isCurrent(device, this@ManagedLink)) {
+                        rebuildLink(device, nextGeneration(link.generation, link.lastRemoteGeneration), open = true, expected = this@ManagedLink)
+                    }
+                }
+                return
+            }
             loginMove = engineScope.launch(MediaDispatcher) {
                 delay(relayLoginDelayMs(session.identity.devicePubkey, device, connected, System.currentTimeMillis()))
                 moveToRelayLogin(installed, android.os.SystemClock::elapsedRealtime,

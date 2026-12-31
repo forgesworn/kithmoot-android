@@ -3,6 +3,7 @@ package dev.forgesworn.kithmoot.media
 import dev.forgesworn.kithmoot.session.Roles
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -400,5 +401,22 @@ class PairHealthTest {
         assertEquals(LadderStep.RESTARTED, pair.step)
 
         assertTrue(pair.onHealth(mapOf(Roles.CAMERA to "dead"), 9_000).isEmpty())
+    }
+
+    @Test
+    fun `a relay login arriving during rest ends the rest without lengthening the next backoff`() {
+        val timing = HealthTiming(maxRebuilds = 1, restJitter = 0.0)
+        val pair = health(timing)
+        pair.reset(0)
+        assertFalse(pair.endRest())
+
+        run(pair, 0, 26_000, setOf(Roles.CAMERA)) { emptyList() }
+        assertEquals(LadderStep.RESTING, pair.step)
+        assertTrue(pair.endRest())
+        assertEquals(LadderStep.HEALTHY, pair.step)
+
+        // Immediately climbs and rebuilds on the next sample cycle rather than waiting out rest.
+        val after = run(pair, 28_000, 46_000, setOf(Roles.CAMERA)) { emptyList() }
+        assertEquals(listOf(HealthAction.RestartIce, HealthAction.Rebuild), after.map { it.second })
     }
 }
