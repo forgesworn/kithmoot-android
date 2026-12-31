@@ -2214,6 +2214,19 @@ class NativeKeeperControllerTest {
     @Test fun lanes_reopening_during_a_nearby_only_replacement_tells_the_relays_once() = runTest { reopenDuringNearbyOnlyReplacement(false) }
     @Test fun lanes_reopening_after_a_nearby_only_replacement_was_indexed_tells_the_relays_once() = runTest { reopenDuringNearbyOnlyReplacement(true) }
 
+    private fun TestScope.restoreInternet(r: Rig, outageMs: Long) {
+        advanceTimeBy(outageMs); runCurrent()
+        // After three 30 s handshake timeouts the fourth retry can start as
+        // late as 124 s with jitter. Only a live dial can receive onOpen.
+        if (r.sockets.opened.last().closedByPool) {
+            advanceTimeBy(5_000); runCurrent()
+        }
+        assertTrue(r.sockets.opened.size > 1, "The pool must redial the dropped relay")
+        val socket = r.sockets.opened.last()
+        assertFalse(socket.closedByPool, "The next relay socket must still be connecting")
+        socket.open(); runCurrent()
+    }
+
     @Test fun lanes_without_internet_the_room_keeps_working_and_the_relays_are_told_on_return() = runTest {
         val (r, relay) = openMixed()
         try {
@@ -2229,8 +2242,7 @@ class NativeKeeperControllerTest {
             controller.rekeyObservedMembers(controller.hosting.value); runCurrent()
             assertEquals(NativeKeeperController.State.Ready(1, KeeperPhase.RETIRED), controller.state.value)
             assertEquals(0, relay.notices()); assertTrue(relay.letsIn(r.invitation))
-            advanceTimeBy(120_000); runCurrent()
-            r.sockets.opened.last().open(); runCurrent(); pass(relay, 10)
+            restoreInternet(r, 120_000); pass(relay, 10)
             assertTold(r, relay, r.invitation)
         } finally { r.stop() }
     }
@@ -2240,7 +2252,7 @@ class NativeKeeperControllerTest {
             r.sockets.opened.last().drop(); runCurrent()
             val controller = r.controller!!
             controller.retireObservedInvitation(controller.hosting.value)
-            advanceTimeBy(121_000); r.sockets.opened.last().open(); runCurrent()
+            restoreInternet(r, 121_000)
             assertEquals(0, relay.offeredNotices(), "Nothing is sent by itself before the next pass")
             whileAnswering(relay) { controller.retryObservedRetirement(controller.hosting.value, controller.hosting.value.retirementOriginals.single()) }
             assertEquals(2, r.events(RekeyLane.NEARBY).count { it.kind == KIND_INVITATION_RETIREMENT })
@@ -2255,8 +2267,7 @@ class NativeKeeperControllerTest {
             r.controller!!.rekeyObservedMembers(r.controller!!.hosting.value, closed = true); runCurrent()
             assertEquals(NativeKeeperController.State.Closed(1), r.controller!!.state.value)
             assertEquals(1, r.controller!!.hosting.value.noticesOwedToRelays)
-            advanceTimeBy(120_000); runCurrent()
-            r.sockets.opened.last().open(); runCurrent(); pass(relay, 10)
+            restoreInternet(r, 120_000); pass(relay, 10)
             assertTold(r, relay, r.invitation)
         } finally { r.stop() }
     }
