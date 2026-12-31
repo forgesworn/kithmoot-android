@@ -1,3 +1,11 @@
+## 0.6.287 (310) — Calls in new and saved rooms
+
+If you pair a standard Spry node, guests in ordinary rooms you created on this device can use it for calls. They can keep using the same invitation and chat history. Give them the room invitation and keep your pairing link private.
+
+Each guest’s device requests a temporary login. If you’ve saved your own relay, KithMoot tries that first. If it can’t connect you to someone, the room’s relay can help with that connection. With Hide my IP address on, you choose whether to trust the named host.
+
+If the host pairs a node while you’re waiting to connect, the call can try again without everyone leaving and rejoining.
+
 ## 0.6.286 (309) — Rooms and calls across devices
 
 If somebody on a call requires Fleetwing, updated devices can now sign audio and video with them automatically. Your own call setting stays the same. Update both ends of the call to use this with different settings.

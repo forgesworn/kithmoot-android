@@ -1,3 +1,9 @@
+## 0.6.287 (31 December 2026)
+
+- Guests can use a room’s temporary call relay login in new and saved rooms. Your own relay password stays on this device.
+- If your saved relay can’t connect you to someone, KithMoot can try the room’s relay for that person while other connections carry on.
+- A call that stalled while waiting for a relay can now recover when the host pairs a standard Spry node.
+
 ## 0.6.286 (30 December 2026)
 
 - If one caller requires Fleetwing, compatible devices sign audio and video automatically. Your call setting stays the same.
