@@ -438,8 +438,6 @@ private fun NameLabel(
     ) {
         Row(if (audio != null) Modifier.fillMaxWidth() else Modifier, verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (!narrowThumbnail && muted) Icon(Icons.Filled.MicOff, "Muted", tint = content, modifier = Modifier.size(16.dp))
-            if (!narrowThumbnail && silenced) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Silenced for you", tint = content, modifier = Modifier.size(16.dp))
             Column(if (audio != null) Modifier.weight(1f) else Modifier) {
                 Text(
                     name,
@@ -448,9 +446,15 @@ private fun NameLabel(
                 )
                 if (detail != null) Text(detail, style = MaterialTheme.typography.labelSmall, color = content.copy(alpha = 0.85f), maxLines = 1)
             }
-            // A speaker change must not rewrap the name or move the picture.
-            // Upright thumbnails use the mic icon below for the same cue.
-            if (!narrowThumbnail || audio == null) {
+            // Keep the name the same width as speakers change. Even the narrowest
+            // gallery card has room for one status column. A muted mic and local
+            // silence can both apply, and the portrait strip has its own mic cue.
+            if (!narrowThumbnail && (muted || silenced)) {
+                Column {
+                    if (muted) Icon(Icons.Filled.MicOff, "Muted", tint = content, modifier = Modifier.size(16.dp))
+                    if (silenced) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Silenced for you", tint = content, modifier = Modifier.size(16.dp))
+                }
+            } else if (!narrowThumbnail || audio == null) {
                 if (speaking) Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = content, modifier = Modifier.size(16.dp))
                 else if (audio != null) Spacer(Modifier.size(16.dp))
             }

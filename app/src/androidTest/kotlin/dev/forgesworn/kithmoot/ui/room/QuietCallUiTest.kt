@@ -1,6 +1,7 @@
 package dev.forgesworn.kithmoot.ui.room
 
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
@@ -9,6 +10,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import dev.forgesworn.kithmoot.MainActivity
 import dev.forgesworn.kithmoot.protocol.CallStudioMixScope
@@ -62,6 +65,32 @@ class QuietCallUiTest {
 
     private fun more() = ui.onNodeWithContentDescription("More call options").performClick()
     private fun stage() = ui.onNodeWithTag("call-video-stage").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+
+    @Test fun smallestGalleryCardKeepsTheNameWhenMutedAndSilenced() {
+        val peer = room.tiles.last().copy(name = "Rowan Bailey")
+        var tile by mutableStateOf(peer.copy(micMuted = true, callVolume = 0f))
+        var speakers by mutableStateOf(emptySet<String>())
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                Box(Modifier.fillMaxSize()) {
+                    CallTile(tile, CallItem(guest), CallTileContext(
+                        emptyMap(), null, emptyMap(), emptyMap(), false, "phone", speakers,
+                        emptyMap(), showAudio = true,
+                    ), cardSize = DpSize(FITTED_GALLERY_MIN_CARD_WIDTH.dp, 180.dp), galleryCamera = true)
+                }
+            } } }
+            val name = ui.onNodeWithText("Rowan Bailey", useUnmergedTree = true)
+            fun checkName() = name.assertIsDisplayed().assertWidthIsAtLeast(36.dp)
+            checkName()
+            for (label in listOf("Muted", "Silenced for you")) {
+                ui.onNodeWithContentDescription(label, useUnmergedTree = true).assertIsDisplayed()
+            }
+            ui.runOnIdle { tile = peer }
+            val before = checkName().fetchSemanticsNode().boundsInRoot
+            ui.runOnIdle { speakers = setOf(guest) }
+            assertEquals(before, checkName().fetchSemanticsNode().boundsInRoot)
+        }
+    }
 
     @Test fun hostingAndSigningDoNotCoverOrShrinkThePictures() = onCall {
         val ordinary = stage()
