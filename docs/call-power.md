@@ -26,13 +26,50 @@ upper bounds and the phone can deliver fewer frames.
 | Camera condition | Maximum output before encoding |
 | --- | --- |
 | Severe or higher thermal status | 480 × 270 at 10 fps |
-| Background or face effect, Battery Saver or moderate thermal status | 640 × 360 at 15 fps |
-| Otherwise | Existing audience limits of 720p30, 540p24 or 360p15 |
+| Light or moderate thermal status | 480 × 270 at 12 fps |
+| Background or face effect, or Battery Saver | 640 × 360 at 15 fps |
+| Otherwise | The current audience limit, up to 1280 × 720 at 30 fps |
 
-The default plain background uses the effects path. Its compositor already
-limits the long side to 640 pixels. Camera limits are reevaluated on start,
-on effect and audience changes, and at the existing 2 s health check.
-The sender bitrate ceilings and screen-share format stay unchanged.
+The first matching condition applies. The audience limit can only reduce
+these dimensions and rates further. The default plain background already
+uses the effects path. A 640 × 360 limit at light throttling would leave
+that path unchanged.
+
+The app checks when the camera starts, when the audience or effects
+change, and at the existing two-second call health check. A warmer reading
+lowers the limit right away. To raise it again, the app must observe 90
+seconds below the relevant threshold. A failed reading or a gap longer
+than ten seconds interrupts recovery. A phone that cools from severe to
+normal can clear both limits in the same 90 seconds.
+
+Changing the output limit keeps the same camera session, media track
+and privacy effects. It leaves the microphone, screen share, incoming
+video and sender bitrate limits alone. A lower limit reduces the maximum
+number of pixels sent for processing. Actual power use and temperature
+still depend on the phone and the rest of the call.
+
+## Repeating the camera cooling check
+
+Run the following only on a disposable Android 15 emulator with an emulated
+front camera and both debug APKs installed. The test changes the virtual
+device’s reported thermal status and restores automatic reporting on exit.
+It does not heat a physical phone.
+
+```sh
+adb -s "$EMULATOR_SERIAL" shell am instrument -w \
+  -e cameraCooling true \
+  -e class dev.forgesworn.kithmoot.media.CameraCoolingDeviceTest#cameraResizesOnTheSameTrackAndWaitsForCooling \
+  dev.forgesworn.kithmoot.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Confirm that frames arrive on the same track while the device goes from
+cool to light to severe and back. The light phase covers both a plain
+camera feed and the default background effect. The camera should remain
+limited immediately after cooling and recover after sustained relief.
+The test saves counts and dimensions to `cache/camera-cooling.json` in the
+debug app. The JVM tests cover frame rate limits, smaller calls and groups,
+brief recoveries and missing readings. A virtual camera cannot measure how
+warm a handset feels.
 
 ## Local checks on 16 December 2026
 

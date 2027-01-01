@@ -6,6 +6,7 @@ import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.WindowManager
@@ -97,6 +98,8 @@ class LocalMedia(
     /** What the camera source hands the encoders; see [VideoLadder]. */
     private var cameraRung: VideoRung = VideoLadder.FULL
     private val power = context.getSystemService(PowerManager::class.java)
+    private val cooling = CameraCooling()
+    private var powerSave = false
     private var appliedFormat: CameraFormat? = null
     private var cameraTrack: VideoTrack? = null
     private var cameraHelper: SurfaceTextureHelper? = null
@@ -276,13 +279,12 @@ class LocalMedia(
 
     private fun applyCameraFormat() {
         val source = cameraSource ?: return
-        // A failed power service read must not strand the call health loop.
-        val format = runCatching {
-            cameraRung.cameraFormat(backgroundChoice.on, power?.isPowerSaveMode == true,
-                power?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE)
-        }.getOrElse {
-            cameraRung.cameraFormat(backgroundChoice.on, powerSave = false, thermalStatus = PowerManager.THERMAL_STATUS_NONE)
-        }
+        // Treat missing readings independently. A failed power query must
+        // neither stop the call health tick nor count as a cooler sample.
+        val thermalStatus = runCatching { power?.currentThermalStatus }.getOrNull()
+        powerSave = runCatching { power?.isPowerSaveMode }.getOrNull() ?: powerSave
+        val limit = cooling.update(thermalStatus, SystemClock.elapsedRealtime())
+        val format = cameraRung.cameraFormat(backgroundChoice.on, powerSave, limit)
         if (format == appliedFormat) return
         runCatching { source.adaptOutputFormat(format.width, format.height, format.fps) }
             .onSuccess { appliedFormat = format }

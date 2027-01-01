@@ -4,6 +4,8 @@ On a video call, tap the picture to show the controls. Open **More** to find **M
 
 **More → Connection details** shows whether signed media has arrived. Warnings about devices that cannot exchange media stay on the call screen. Recording notices and broadcast requests remain visible too.
 
+When Android reports that the phone is getting warm, KithMoot reduces outgoing camera detail and frame rate sooner, including with the default background. Quality returns after 90 seconds of cooler readings. Audio and screen sharing keep their usual settings.
+
 ## 0.6.287 (310) — Calls in new and saved rooms
 
 If you pair a standard Spry node, guests in ordinary rooms you created on this device can use it for calls. They can keep using the same invitation and chat history. Give them the room invitation and keep your pairing link private.
