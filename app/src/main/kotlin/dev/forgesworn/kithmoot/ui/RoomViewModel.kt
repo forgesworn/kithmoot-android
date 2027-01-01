@@ -9785,7 +9785,7 @@ class RoomViewModel @JvmOverloads constructor(
                         media.prioritiseSpeech(display.getBoolean(PRIORITISE_SPEECH, true))
                         engine = media
                         iceSelector?.let { selector ->
-                            selector.attach { servers -> media.updateIceServers(servers) }
+                            selector.attach { servers, wakeResting, withdrawn -> media.updateIceServers(servers, wakeResting, withdrawn) }
                             selector.savedFallback?.let { backup ->
                                 media.savedRelayFallback = backup
                                 backup.request = {

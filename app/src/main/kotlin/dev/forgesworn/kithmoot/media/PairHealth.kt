@@ -167,6 +167,8 @@ class PairHealth(
     internal fun replacement(): PairHealth = PairHealth(timing, random).also {
         it.rebuiltAt.addAll(rebuiltAt)
         it.restAttempt = restAttempt
+        it.lastRestAt = lastRestAt
+        it.earlyWakePending = earlyWakePending
     }
 
     var step: LadderStep = LadderStep.HEALTHY
@@ -194,6 +196,11 @@ class PairHealth(
 
     private var restAttempt: Int = 0
     private var restUntil: Long? = null
+    private var lastRestAt: Long? = null
+    private var earlyWakePending: Boolean = false
+
+    @get:Synchronized
+    val resting: Boolean get() = step == LadderStep.RESTING && restUntil != null
 
     /** Roles this side currently believes it is receiving nothing on. */
     @get:Synchronized
@@ -214,13 +221,21 @@ class PairHealth(
      * Returns false when the pair was not resting.
      */
     @Synchronized
-    fun endRest(): Boolean {
+    fun endRest(now: Long = System.currentTimeMillis()): Boolean {
         if (step != LadderStep.RESTING || restUntil == null) return false
         restUntil = null
         restAttempt = (restAttempt - 1).coerceAtLeast(0)
-        rebuiltAt.clear()
-        step = LadderStep.HEALTHY
-        rungSince = null
+        lastRestAt = now
+        rebuiltAt.removeAll { now - it >= timing.rebuildWindowMs }
+        while (rebuiltAt.size >= timing.maxRebuilds) rebuiltAt.removeAt(0)
+        rebuiltAt += now
+        earlyWakePending = true
+        step = LadderStep.REBUILT
+        rungSince = now
+        primedAt = now
+        counters.clear()
+        reported.clear()
+        disconnectedSince = null
         return true
     }
 
@@ -234,6 +249,8 @@ class PairHealth(
         disconnectedSince = null
         restUntil = null
         restAttempt = 0
+        lastRestAt = null
+        earlyWakePending = false
         primedAt = now
     }
 
@@ -252,6 +269,7 @@ class PairHealth(
                 // A delayed answer can land during a rest. Never tear down
                 // that recovered transport when the old timer falls due.
                 restUntil = null
+                earlyWakePending = false
                 step = LadderStep.HEALTHY
                 rungSince = null
             }
@@ -327,6 +345,7 @@ class PairHealth(
         if (retryAt != null) {
             if (now < retryAt) return emptyList()
             restUntil = null
+            lastRestAt = now
             step = LadderStep.HEALTHY
             rungSince = null
         }
@@ -359,6 +378,7 @@ class PairHealth(
             return if (now - since >= timing.rebuildAfterMs) rebuild(now) else emptyList()
         }
         if (transportDown || everythingDead) return climb(now)
+        if (watched.isNotEmpty() && dead.size < watched.size) earlyWakePending = false
         if (step == LadderStep.HEALTHY) rungSince = null
 
         if (dead.isNotEmpty()) {
@@ -431,17 +451,19 @@ class PairHealth(
      */
     private fun rebuild(now: Long): List<HealthAction> {
         rebuiltAt.removeAll { now - it >= timing.rebuildWindowMs }
-        if (rebuiltAt.size >= timing.maxRebuilds) {
+        if (earlyWakePending || rebuiltAt.size >= timing.maxRebuilds) {
+            earlyWakePending = false
             step = LadderStep.RESTING
             val base = timing.restMs.getOrElse(restAttempt) { timing.restCapMs }
             val spread = 1 + (random() * 2 - 1) * timing.restJitter
             restAttempt += 1
-            restUntil = maxOf(rebuiltAt.first() + timing.rebuildWindowMs,
-                now + (min(base, timing.restCapMs) * spread).toLong())
+            lastRestAt = now
+            val windowFloor = if (rebuiltAt.size >= timing.maxRebuilds) rebuiltAt.first() + timing.rebuildWindowMs else now
+            restUntil = maxOf(windowFloor, now + (min(base, timing.restCapMs) * spread).toLong())
             return emptyList()
         }
         step = LadderStep.REBUILT
-        if (rebuiltAt.isEmpty()) restAttempt = 0
+        if (rebuiltAt.isEmpty() && lastRestAt?.let { now - it >= timing.rebuildWindowMs } != false) restAttempt = 0
         rebuiltAt += now
         rungSince = now
         primedAt = now

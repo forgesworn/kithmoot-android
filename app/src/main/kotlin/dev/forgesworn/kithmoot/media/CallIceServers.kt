@@ -2,6 +2,7 @@ package dev.forgesworn.kithmoot.media
 
 import dev.forgesworn.kithmoot.BuildConfig
 import org.webrtc.PeerConnection
+import java.util.Locale
 
 /**
  * The ICE servers a call is built with.
@@ -88,6 +89,33 @@ internal object CallIceServers {
     /** True when [servers] include a relay, the only thing that gets a call through every network. */
     fun hasRelay(servers: List<PeerConnection.IceServer>): Boolean =
         servers.any { server -> server.urls.any { it.startsWith("turn:", true) || it.startsWith("turns:", true) } }
+
+    /** Normalised TURN relay URLs in [servers]. */
+    internal fun relayUrls(servers: List<PeerConnection.IceServer>?): Set<String> =
+        servers.orEmpty()
+            .flatMap { it.urls }
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.startsWith("turn:") || it.startsWith("turns:") }
+            .toSet()
+
+    /**
+     * True when [after] contains a TURN relay URL not present in [before].
+     * Credential renewals for the same relay address return false, as do
+     * withdrawals or reversions to a smaller/empty set.
+     */
+    fun gainsRelay(before: Set<String>, after: List<PeerConnection.IceServer>?): Boolean =
+        relayUrls(after).any { it !in before }
+
+    /**
+     * True when [before] contains a TURN relay URL no longer present in [after].
+     * Same-address credential renewals return false; explicit withdrawals or
+     * removed relay URLs return true.
+     */
+    fun dropsRelay(before: Set<String>, after: List<PeerConnection.IceServer>?): Boolean {
+        if (before.isEmpty()) return false
+        val current = relayUrls(after)
+        return before.any { it !in current }
+    }
 
     /** Who answers STUN for a person who has set none: words for Settings. */
     fun defaultStunWords(defaults: List<String> = DEFAULT_STUN_URLS): String = when {

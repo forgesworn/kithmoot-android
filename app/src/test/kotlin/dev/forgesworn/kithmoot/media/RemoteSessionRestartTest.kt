@@ -1,11 +1,15 @@
 package dev.forgesworn.kithmoot.media
 
 import dev.forgesworn.kithmoot.support.DescribingPeerConnection
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -290,5 +294,231 @@ class RemoteSessionRestartTest {
             "Failed to set remote offer sdp: The order of m-lines in subsequent offer doesn't match order from previous offer/answer.",
         )))
         assertFalse(isSessionMismatch(IllegalStateException("Called in wrong state: have-local-offer")))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an impolite cold profile-1 link answers a waking peer after offer retries exhaust`() = runTest {
+        val here = DescribingPeerConnection("and").apply { hasLocalAudio = true }
+        val far = DescribingPeerConnection("web").apply { hasLocalAudio = true }
+        val wire = Wire()
+        val android = PeerLink(impoliteDevice, politeDevice, here, roomId, wire::send, scope = this)
+        assertFalse(android.polite)
+
+        android.onNegotiationNeeded()
+        assertEquals(SignalingState.HAVE_LOCAL_OFFER, here.signalingState())
+
+        // Exhaust every entry of OFFER_RETRY_MS plus one final retry window (~380s worst-case jitter).
+        testScheduler.advanceTimeBy(450_000L)
+        testScheduler.runCurrent()
+
+        val wakeOffer = far.setLocalDescription().sdp
+        android.onRemoteSignal(SignalEnvelope(politeDevice, SignalType.OFFER, roomId, sdp = wakeOffer))
+
+        assertEquals(1, here.rollbacks)
+        assertEquals(SignalingState.STABLE, here.signalingState())
+        assertEquals(1, wire.count(SignalType.ANSWER))
+        far.setRemoteDescription(SdpData(SignalType.ANSWER, wire.of(SignalType.ANSWER).single().sdp!!))
+        assertEquals(SignalingState.STABLE, far.signalingState())
+        assertEquals("sendrecv", here.negotiatedAudio())
+        assertEquals("sendrecv", far.negotiatedAudio())
+        android.close()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an impolite cold profile-1 link nudges once per retry tick on collision during active retries`() = runTest {
+        val here = DescribingPeerConnection("and").apply { hasLocalAudio = true }
+        val far = DescribingPeerConnection("web").apply { hasLocalAudio = true }
+        val wire = Wire()
+        val android = PeerLink(impoliteDevice, politeDevice, here, roomId, wire::send, scope = this)
+
+        android.onNegotiationNeeded()
+        assertEquals(1, wire.count(SignalType.OFFER))
+
+        // Immediate glare before any retry tick emits no extra nudge.
+        val farOffer = far.setLocalDescription().sdp
+        android.onRemoteSignal(SignalEnvelope(politeDevice, SignalType.OFFER, roomId, sdp = farOffer))
+        assertEquals(1, android.offersIgnored)
+        assertEquals(1, wire.count(SignalType.OFFER))
+
+        // First retry fires -> offerRetryTicks = 1.
+        testScheduler.advanceTimeBy(3_000L)
+        testScheduler.runCurrent()
+        assertEquals(2, wire.count(SignalType.OFFER))
+
+        // Two collisions in the same retry tick produce only one nudge with the held offer.
+        android.onRemoteSignal(SignalEnvelope(politeDevice, SignalType.OFFER, roomId, sdp = farOffer))
+        android.onRemoteSignal(SignalEnvelope(politeDevice, SignalType.OFFER, roomId, sdp = farOffer))
+        assertEquals(3, android.offersIgnored)
+        assertEquals(3, wire.count(SignalType.OFFER))
+        assertEquals(wire.of(SignalType.OFFER)[0].sdp, wire.of(SignalType.OFFER).last().sdp)
+
+        // Second retry tick allows another single nudge; far end rolls back and answers it.
+        testScheduler.advanceTimeBy(7_000L)
+        testScheduler.runCurrent()
+        assertEquals(4, wire.count(SignalType.OFFER))
+        android.onRemoteSignal(SignalEnvelope(politeDevice, SignalType.OFFER, roomId, sdp = farOffer))
+        assertEquals(5, wire.count(SignalType.OFFER))
+
+        far.rollbackLocalDescription()
+        far.setRemoteDescription(SdpData(SignalType.OFFER, wire.of(SignalType.OFFER).last().sdp!!))
+        android.onRemoteSignal(SignalEnvelope(politeDevice, SignalType.ANSWER, roomId, sdp = far.setLocalDescription().sdp))
+        assertEquals(SignalingState.STABLE, here.signalingState())
+        assertEquals(SignalingState.STABLE, far.signalingState())
+        assertEquals("sendrecv", here.negotiatedAudio())
+        assertEquals("sendrecv", far.negotiatedAudio())
+        android.close()
+    }
+
+    @Test
+    fun `finishRemoteSessionReplacement syncs current allowed tracks after offer even if candidates or offer throw`() = runTest {
+        val candidates = listOf(
+            IceCandidateData("candidate:1 1 udp 2122 192.0.2.1 5000 typ host", "0", 0),
+            IceCandidateData("candidate:2 1 udp 2122 192.0.2.2 5001 typ host", "0", 0),
+        )
+        val events = mutableListOf<String>()
+        var current = true
+        var allowed = true
+        finishRemoteSessionReplacement(
+            offer = offer("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n"),
+            candidates = candidates,
+            stillCurrent = { current },
+            applySignal = { env ->
+                if (env.type == SignalType.OFFER) {
+                    events += "offer"
+                } else if (env.candidate?.contains("192.0.2.1") == true) {
+                    events += "cand1-fail"
+                    throw IllegalStateException("bad candidate")
+                } else {
+                    events += "cand2"
+                }
+            },
+            candidateEnvelope = { SignalEnvelope(impoliteDevice, SignalType.ICE, roomId, candidate = it.toWire()) },
+            syncTracksIfCurrent = { if (current) events += if (allowed) "sync:allowed" else "sync:empty" },
+            onOfferFailure = { events += "offer-failed" },
+            onCandidateFailure = { events += "cand-err" },
+        )
+        assertEquals(listOf("offer", "sync:allowed", "cand1-fail", "cand-err", "cand2"), events)
+
+        // Offer failure still syncs current allowed tracks when still current.
+        events.clear()
+        allowed = false
+        finishRemoteSessionReplacement(
+            offer = offer("v=0\r\n"),
+            candidates = candidates,
+            stillCurrent = { current },
+            applySignal = { throw IllegalStateException("bad offer") },
+            candidateEnvelope = { SignalEnvelope(impoliteDevice, SignalType.ICE, roomId, candidate = it.toWire()) },
+            syncTracksIfCurrent = { if (current) events += if (allowed) "sync:allowed" else "sync:empty" },
+            onOfferFailure = { events += "offer-failed" },
+        )
+        assertEquals(listOf("offer-failed", "sync:empty"), events)
+
+        // Replaced link skips sync on both offer completion and offer failure.
+        events.clear()
+        current = false
+        finishRemoteSessionReplacement(
+            offer = offer("v=0\r\n"),
+            candidates = candidates,
+            stillCurrent = { current },
+            applySignal = { events += "offer" },
+            candidateEnvelope = { SignalEnvelope(impoliteDevice, SignalType.ICE, roomId, candidate = it.toWire()) },
+            syncTracksIfCurrent = { if (current) events += "sync" },
+            onOfferFailure = { events += "offer-failed" },
+        )
+        assertEquals(listOf("offer"), events)
+
+        events.clear()
+        finishRemoteSessionReplacement(
+            offer = offer("v=0\r\n"),
+            candidates = candidates,
+            stillCurrent = { current },
+            applySignal = { throw IllegalStateException("bad offer") },
+            candidateEnvelope = { SignalEnvelope(impoliteDevice, SignalType.ICE, roomId, candidate = it.toWire()) },
+            syncTracksIfCurrent = { if (current) events += "sync" },
+            onOfferFailure = { if (current) events += "offer-failed" },
+        )
+        assertEquals(emptyList(), events)
+
+        // CancellationException propagates without syncing or marking failed.
+        events.clear()
+        current = true
+        assertFailsWith<CancellationException> {
+            finishRemoteSessionReplacement(
+                offer = offer("v=0\r\n"),
+                candidates = candidates,
+                stillCurrent = { current },
+                applySignal = { throw CancellationException("cancelled") },
+                candidateEnvelope = { SignalEnvelope(impoliteDevice, SignalType.ICE, roomId, candidate = it.toWire()) },
+                syncTracksIfCurrent = { events += "sync" },
+                onOfferFailure = { events += "offer-failed" },
+            )
+        }
+        assertEquals(emptyList(), events)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `activeLocalOfferToken tracks offer lifecycle and transient send failures do not abort retries or nudges`() = runTest {
+        val here = DescribingPeerConnection("and").apply { hasLocalAudio = true }
+        val far = DescribingPeerConnection("web").apply { hasLocalAudio = true }
+        val sent = mutableListOf<SignalEnvelope>()
+        var failNextRetry = false
+        var failNextNudge = false
+        val android = PeerLink(
+            impoliteDevice,
+            politeDevice,
+            here,
+            roomId,
+            send = { env ->
+                if (failNextRetry && env.type == SignalType.OFFER) {
+                    failNextRetry = false
+                    throw IllegalStateException("transient relay outage")
+                }
+                if (failNextNudge && env.type == SignalType.OFFER) {
+                    failNextNudge = false
+                    throw IllegalStateException("nudge failed")
+                }
+                sent += env
+            },
+            scope = this,
+        )
+
+        assertNull(android.activeLocalOfferToken())
+        android.onNegotiationNeeded()
+        val firstToken = assertNotNull(android.activeLocalOfferToken())
+
+        // Rollback clears the offer token; a subsequent offer gets a distinct token.
+        here.rollbackLocalDescription()
+        android.onNegotiationNeeded()
+        val secondToken = assertNotNull(android.activeLocalOfferToken())
+        assertNotSame(firstToken, secondToken)
+
+        // Transient send exception during OFFER_RETRY_MS and on collision nudge must not break retry exhaustion recovery.
+        failNextRetry = true
+        testScheduler.advanceTimeBy(3_000L)
+        testScheduler.runCurrent()
+
+        failNextNudge = true
+        val farOffer = far.setLocalDescription().sdp
+        android.onRemoteSignal(SignalEnvelope(politeDevice, SignalType.OFFER, roomId, sdp = farOffer))
+        assertEquals(1, android.offersIgnored)
+
+        testScheduler.advanceTimeBy(450_000L)
+        testScheduler.runCurrent()
+        assertNotNull(android.activeLocalOfferToken())
+
+        android.onRemoteSignal(SignalEnvelope(politeDevice, SignalType.OFFER, roomId, sdp = farOffer))
+        assertEquals(2, here.rollbacks)
+        assertNull(android.activeLocalOfferToken())
+        assertEquals(SignalingState.STABLE, here.signalingState())
+        assertEquals(1, sent.count { it.type == SignalType.ANSWER })
+
+        // Closing clears activeLocalOfferToken.
+        android.onNegotiationNeeded()
+        assertNotNull(android.activeLocalOfferToken())
+        android.close()
+        assertNull(android.activeLocalOfferToken())
     }
 }
