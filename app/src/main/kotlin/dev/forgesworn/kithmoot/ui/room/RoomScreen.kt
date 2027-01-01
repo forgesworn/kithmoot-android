@@ -722,8 +722,11 @@ private fun RoomScreenContent(
         ),
     )
     val chromeVisible = !callShowing || chrome.visible
-    if (connectionsOpen && callShowing) CallConnectionsSheet(actions.onReadCallConnections, state.fleetwingNotice.takeIf { state.onCall }) { connectionsOpen = false }
-    if (moreOpen && callShowing) {
+    val canShowCallSheets = callShowing && !actions.lockedCallOnly
+    if (connectionsOpen && canShowCallSheets) {
+        CallConnectionsSheet(actions.onReadCallConnections, state.fleetwingNotice.takeIf { state.onCall }) { connectionsOpen = false }
+    }
+    if (moreOpen && canShowCallSheets) {
         val others = state.tiles.count { !it.isSelf }
         MoreCallSheet(
             state = state,
@@ -1271,9 +1274,9 @@ private fun RoomScreenContent(
         // On the call itself Moderation and Mixer wait in More, and Moderation
         // joins the meeting's own line. Over the chat there is no More.
         val openMeeting: (() -> Unit)? = if (controlsAllowed && (state.meetingOn || !callShowing)) ({ meetingOpen = true }) else null
-        // Keep the producer's stop control a single tap away during a broadcast.
-        val producing = state.broadcastProducerNotice != null || state.broadcastOutput != null
-        val openMixer: (() -> Unit)? = if (mix != null && (!callShowing || producing)) ({ mixerOpen = true }) else null
+        // Keep stop and failure recovery a single tap away for the producer.
+        val showMixer = !callShowing || state.broadcastProducerNotice != null || state.broadcastOutput != null || state.broadcastError != null
+        val openMixer: (() -> Unit)? = if (mix != null && showMixer) ({ mixerOpen = true }) else null
         val showMeeting = meetingNoticeShows(state, moderation = openMeeting != null, mixer = openMixer != null)
         if (showRecording || showRecordControls || showStopRetry || showMeeting || showBroadcast) {
             // With the header hidden on a call, nothing else keeps these

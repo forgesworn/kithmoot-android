@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material3.MaterialTheme
@@ -154,6 +155,7 @@ internal fun AudioSignal(label: String, level: Double?, status: String?, modifie
                 val icon = when (state) {
                     "Off", "Muted" -> Icons.Filled.MicOff
                     "Silenced for you" -> Icons.AutoMirrored.Filled.VolumeOff
+                    "Speaking" -> Icons.AutoMirrored.Filled.VolumeUp
                     else -> Icons.Filled.Mic
                 }
                 Icon(icon, contentDescription = null, tint = textColor, modifier = Modifier.size(14.dp))

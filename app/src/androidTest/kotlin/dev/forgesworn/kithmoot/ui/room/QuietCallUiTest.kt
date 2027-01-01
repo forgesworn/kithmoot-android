@@ -14,6 +14,7 @@ import dev.forgesworn.kithmoot.MainActivity
 import dev.forgesworn.kithmoot.protocol.CallStudioMixScope
 import dev.forgesworn.kithmoot.protocol.RecordingView
 import dev.forgesworn.kithmoot.session.BroadcastGuestNotice
+import dev.forgesworn.kithmoot.session.BroadcastProducerNotice
 import dev.forgesworn.kithmoot.session.RecordingWarning
 import dev.forgesworn.kithmoot.session.Roles
 import dev.forgesworn.kithmoot.session.RoomMix
@@ -41,18 +42,20 @@ class QuietCallUiTest {
         ),
     ))
     private var handUp = false
+    private var locked by mutableStateOf(false)
 
-    private fun onCall(check: () -> Unit) {
+    private fun onCall(showVideo: Boolean = true, check: () -> Unit) {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 activity.setContent {
                     KithMootTheme {
                         RoomScreen(room, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {},
-                            modifier = Modifier.fillMaxSize(), chat = { Text("Chat") }, onRaiseHand = { handUp = it })
+                            modifier = Modifier.fillMaxSize(), chat = { Text("Chat") }, onRaiseHand = { handUp = it },
+                            lockedCallOnly = locked)
                     }
                 }
             }
-            ui.onNodeWithText("Return").performClick()
+            if (showVideo) ui.onNodeWithText("Return").performClick()
             check()
         }
     }
@@ -108,6 +111,33 @@ class QuietCallUiTest {
         }
         ui.onNodeWithText("Mixer").assertIsDisplayed().performClick()
         ui.onNodeWithText("Stop sending").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun producersCanReviewAndRecoverWithoutSearchingMore() = onCall {
+        ui.runOnIdle {
+            room = room.copy(roomMix = mix, broadcastProducerNotice = BroadcastProducerNotice("offer", 1))
+        }
+        ui.onNodeWithText("Mixer").assertIsDisplayed()
+        val error = "Broadcast stopped unexpectedly"
+        ui.runOnIdle { room = room.copy(broadcastProducerNotice = null, broadcastError = error) }
+        ui.onNodeWithText("Mixer").assertIsDisplayed().performClick()
+        ui.onNodeWithText(error).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun chatStillHasShortcutsWhileTheCallIsDocked() = onCall(showVideo = false) {
+        ui.runOnIdle { room = room.copy(meetingModerator = true, roomMix = mix) }
+        for (label in listOf("Return", "Moderation", "Mixer")) ui.onNodeWithText(label).assertIsDisplayed()
+    }
+
+    @Test fun lockingHidesOpenConnectionDetailsAndCallShortcuts() = onCall {
+        ui.runOnIdle { room = room.copy(meetingModerator = true, roomMix = mix, fleetwingNotice = received) }
+        more()
+        ui.onNodeWithText("Connection details…").performScrollTo().performClick()
+        ui.onNodeWithText(received).performScrollTo().assertIsDisplayed()
+        ui.runOnIdle { locked = true }
+        for (label in listOf(received, "Moderation", "Mixer", "Run as a meeting…", "Connection details…")) {
+            ui.onNodeWithText(label).assertDoesNotExist()
+        }
     }
 
     @Test fun mediaFailuresAndBroadcastRequestsStayVisibleWithoutOpeningMore() = onCall {

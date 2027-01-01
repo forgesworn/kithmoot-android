@@ -448,10 +448,12 @@ private fun NameLabel(
                 )
                 if (detail != null) Text(detail, style = MaterialTheme.typography.labelSmall, color = content.copy(alpha = 0.85f), maxLines = 1)
             }
-            // Reserve the speaking icon's space beside the name on audio strips.
-            // Otherwise a speaker change can wrap the name or move the picture.
-            if (speaking) Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = content, modifier = Modifier.size(16.dp))
-            else if (audio != null) Spacer(Modifier.size(16.dp))
+            // A speaker change must not rewrap the name or move the picture.
+            // Upright thumbnails use the mic icon below for the same cue.
+            if (!narrowThumbnail || audio == null) {
+                if (speaking) Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = content, modifier = Modifier.size(16.dp))
+                else if (audio != null) Spacer(Modifier.size(16.dp))
+            }
         }
         audio?.invoke()
     }
