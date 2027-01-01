@@ -50,6 +50,7 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
+import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 
@@ -313,6 +314,7 @@ class WebRtcEngine(
     private val lock = Any()
     private val links = LinkTable<ManagedLink>()
     private val legacyOffers = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
+    private val legacyVideoDeliveryBudgets = LegacyVideoDeliveryBudgets()
     private val retiring = PeerHandover<ManagedLink>(CoroutineScope(engineScope.coroutineContext + MediaDispatcher)) { peer ->
         val received = peer.receivedTracks()
         runCatching { peer.close() }
@@ -937,6 +939,7 @@ class WebRtcEngine(
         forwarded?.stop()
         _fleetwingNotice.value = null
         val closing = synchronized(lock) { links.clear() }
+        legacyVideoDeliveryBudgets.clear()
         retiring.clear()
         for (link in closing) runCatching { link.close() }
         _remoteTracks.value = emptyList()
@@ -1025,13 +1028,13 @@ class WebRtcEngine(
         graceMillis: Long = 20_000,
         expected: ManagedLink? = null,
         stillNeeded: () -> Boolean = { true },
-    ) {
+    ): ManagedLink? {
         val connected = _connections.value[device] == "connected"
         val (old, replacement) = synchronized(lock) {
             val current = links[device]
-            if (!callActive || current == null || expected != null && current !== expected) return
-            if (!stillNeeded()) return
-            if (!current.currentBinding()) return
+            if (!callActive || current == null || expected != null && current !== expected) return null
+            if (!stillNeeded()) return null
+            if (!current.currentBinding()) return null
             current.legacyRecovery.replaced()
             val next = openLink(device, gen, open, profileTwo = current.profileTwo, legacyRecovery = current.legacyRecovery,
                 binding = current.cipher?.binding, health = current.health.replacement())
@@ -1039,6 +1042,7 @@ class WebRtcEngine(
             current to next
         }
         retireLink(device, old, replacement, connected, graceMillis)
+        return replacement
     }
 
     private fun retireLink(device: String, old: ManagedLink, replacement: ManagedLink, connected: Boolean, graceMillis: Long) {
@@ -1160,6 +1164,7 @@ class WebRtcEngine(
         // Either side silent and the pair keeps the add-and-remove path it has
         // always had, which is what every client before this one speaks.
         val managed = ManagedLink(device, profileTwo, gen.coerceAtLeast(1), openGeneration, legacyRecovery, health = health,
+            videoDeliveryBudget = if (!profileTwo && binding == null) legacyVideoDeliveryBudgets.forDevice(device) else null,
             nodeRoute = if (nodeLease != null) servers.single().urls.single() else null,
             fallbackLogin = replacement,
             cipher = binding?.let { Fleetwing(it, session.identity.devicePubkey, device, checkNotNull(fleetwingCodecs)) })
@@ -1373,6 +1378,7 @@ class WebRtcEngine(
         private val openGeneration: Boolean = true,
         val legacyRecovery: LegacyTransportRecovery = LegacyTransportRecovery(),
         val health: PairHealth,
+        private val videoDeliveryBudget: LegacyVideoDeliveryBudget? = null,
         private val nodeRoute: String? = null,
         private val fallbackLogin: SavedRelayFallback.Login? = null,
         val cipher: Fleetwing? = null,
@@ -1692,6 +1698,11 @@ class WebRtcEngine(
             },
         )
         fun receivedTracks(): List<MediaStreamTrack> = received.values.toList()
+        private val videoDelivery = videoDeliveryBudget?.let(::LegacyVideoDeliveryWatch)
+        private val videoDeliverySinks = videoDelivery?.let {
+            VideoDeliverySinks<VideoTrack, VideoSink>({ onFrame -> VideoSink { _ -> onFrame() } }, { t, s -> t.addSink(s) }, { t, s -> t.removeSink(s) })
+        }
+        fun armPostRepairVideoDelivery() { videoDelivery?.arm(postRepair = true); refreshRemoteTracks() }
         private var handle: WebRtcPeerConnection? = null
         lateinit var link: PeerLink
             private set
@@ -1709,7 +1720,12 @@ class WebRtcEngine(
                 if (state == PeerConnection.SignalingState.STABLE) watchSavedRelay()
             }
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
-                if (state != null) updateConnectionState(state.name.lowercase())
+                if (state != null) {
+                    if (state in setOf(PeerConnection.IceConnectionState.DISCONNECTED, PeerConnection.IceConnectionState.FAILED, PeerConnection.IceConnectionState.CLOSED)) {
+                        videoDelivery?.onConnectionState("disconnected", 0L)
+                    }
+                    updateConnectionState(state.name.lowercase())
+                }
             }
             /**
              * The transport's own verdict, which used to be recorded and
@@ -1747,6 +1763,7 @@ class WebRtcEngine(
                     askNodeRecovery(name)
                 }
                 if (profileTwo) health.onConnectionState(name, System.currentTimeMillis())
+                else videoDelivery?.onConnectionState(name, android.os.SystemClock.elapsedRealtime())
             }
             override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
             /**
@@ -1881,6 +1898,7 @@ class WebRtcEngine(
                 },
                 onRemoteRestart = { offer, candidates -> replaceForRemoteSession(device, this@ManagedLink, offer, candidates) },
                 nextOfferSequence = { legacyOffers.computeIfAbsent(device) { java.util.concurrent.atomic.AtomicLong() }.incrementAndGet() },
+                onLegacyRollback = videoDelivery?.let { watch -> { watch.arm(); refreshRemoteTracks() } },
             )
             // Initially the polite side waits for an offer. After a route or
             // credential repair either endpoint must be able to open the next
@@ -1940,12 +1958,13 @@ class WebRtcEngine(
         suspend fun sampleHealth() {
             if (closed || !::link.isInitialized || !callActive || !links.isCurrent(device, this)) return
             if (!profileTwo) {
-                when (legacyRecovery.sample(_connections.value[device] ?: return, android.os.SystemClock.elapsedRealtime())) {
+                val state = _connections.value[device] ?: return
+                when (legacyRecovery.sample(state, android.os.SystemClock.elapsedRealtime())) {
                     LegacyTransportRecovery.Action.RESTART_ICE -> if (nodeLease != null) askNodeRecovery("legacy restart")
                         else link.restartIce()
                     LegacyTransportRecovery.Action.REBUILD -> if (nodeLease != null) askNodeRecovery("legacy rebuild")
                         else rebuildLink(device, gen = 1, open = true)
-                    null -> Unit
+                    null -> sampleLegacyVideoDelivery(state)
                 }
                 return
             }
@@ -1965,6 +1984,66 @@ class WebRtcEngine(
                 sendingCamera = !effectiveCamera().paused,
             )
             carry(actions)
+        }
+
+        private suspend fun sampleLegacyVideoDelivery(initialState: String) {
+            val watch = videoDelivery ?: return
+            val sinks = videoDeliverySinks ?: return
+            // Remove counters through the usual binding refresh. A concurrent
+            // rollback may already have armed the next watch by then.
+            if (!watch.isArmed) {
+                if (sinks.hasTracks) refreshRemoteTracks()
+                return
+            }
+            if (!connected || !isConnectedState(initialState)) { watch.onConnectionState("disconnected", 0L); return }
+            if (!sinks.hasTracks) { watch.sample(android.os.SystemClock.elapsedRealtime(), true, emptyList(), emptyMap()); return }
+            val decodedByMid = withTimeoutOrNull(1_500L) { inboundVideoFramesDecoded() }.orEmpty()
+            if (closed || !callActive || !links.isCurrent(device, this)) return
+            if (!connected || !isConnectedState(_connections.value[device])) { watch.onConnectionState("disconnected", 0L); return }
+            val adverts = session.participants.value.asSequence().flatMap { it.tracks.asSequence() }.filter { it.device == device }.toList()
+            val active = resolveActiveLegacyVideoTracks(device, sinks.snapshot(), adverts) { track ->
+                runCatching { track.state() == MediaStreamTrack.State.LIVE && track.enabled() && track.shouldReceive() }.getOrDefault(false)
+            }
+            val now = android.os.SystemClock.elapsedRealtime()
+            val fault = watch.sample(now, connected = true, activeTracks = active, decodedByMid = decodedByMid)
+            if (!watch.isArmed && sinks.hasTracks) refreshRemoteTracks()
+            if (fault != null) repairLegacyVideoDelivery(fault, now)
+        }
+
+        private fun repairLegacyVideoDelivery(fault: LegacyVideoDeliveryFault, now: Long) {
+            val watch = videoDelivery ?: return
+            val eligible = !profileTwo && cipher == null && forwarded == null && !session.forwardsCalls &&
+                callActive && !closed && links.isCurrent(device, this) && currentBinding() && connected && isConnectedState(_connections.value[device])
+            var rebuilt: ManagedLink? = null
+            val action = executeLegacyVideoRepair(
+                fault, now, watch, eligible = eligible, canOffer = tracksFor(device).isNotEmpty(),
+                nodeManaged = nodeLease != null, nodeReady = nodeLease?.permitted() == true && onNodeRecovery != null && !recoveryRequested,
+                askNodeRecovery = { askNodeRecovery("legacy video delivery") },
+                rebuildLegacy = {
+                    rebuildLink(device, gen = 1, open = true, expected = this, stillNeeded = {
+                        !closed && connected && isConnectedState(_connections.value[device]) && links.isCurrent(device, this) && tracksFor(device).isNotEmpty()
+                    })?.also { rebuilt = it } != null
+                },
+                logRepair = { path, repairs ->
+                    Log.i("KithMootMedia", "legacy video delivery repair role=${fault.role} mid=${fault.mid} decodedDelta=${fault.decodedDelta} delivered=${fault.deliveredFrames} stalledMs=${fault.stalledMs} path=$path repairs=$repairs")
+                },
+            )
+            if (action == LegacyVideoRepairAction.LEGACY_REBUILD) rebuilt?.armPostRepairVideoDelivery()
+        }
+
+        private suspend fun inboundVideoFramesDecoded(): Map<String, Long>? = suspendCancellableCoroutine { continuation ->
+            val started = synchronized(statsLock) {
+                val pc = connection
+                !closed && pc != null && runCatching {
+                    pc.getStats { report ->
+                        val decoded = if (closed) null else runCatching {
+                            inboundVideoFramesDecoded(report.statsMap.values.asSequence().map { StatsEntry(it.type, it.members) })
+                        }.getOrNull()
+                        if (continuation.isActive) continuation.resume(decoded)
+                    }
+                }.isSuccess
+            }
+            if (!started && continuation.isActive) continuation.resume(null)
         }
 
         // An operator may enable this tag on a disposable device to correlate a
@@ -2164,6 +2243,15 @@ class WebRtcEngine(
                 val slotMap = if (profileTwo && ::link.isInitialized) link.slotMap else null
                 val bindings = remoteTracksFor(device, pc, received.values.toList(), slotMap)
                 activity.setTracks(bindings.filter { it.receiving }.mapNotNull { it.track as? AudioTrack })
+                videoDeliverySinks?.sync(
+                    if (videoDelivery?.isArmed != true) emptyList()
+                    else bindings.mapNotNull { binding ->
+                        val video = binding.track as? VideoTrack ?: return@mapNotNull null
+                        val mid = binding.mid?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        if (!binding.receiving) return@mapNotNull null
+                        VideoDeliveryTrack(mid = mid, trackId = binding.trackId, track = video)
+                    },
+                )
                 _remoteTracks.update { current -> current.filterNot { it.device == device } + bindings }
                 val aliases = bindings.count { it.trackId != it.track.id() }
                 val videos = bindings.count { it.track is VideoTrack }
@@ -2278,6 +2366,8 @@ class WebRtcEngine(
             cipher?.close()
             rotation?.cancel(); loginMove?.cancel(); fallbackWatch.getAndSet(null)?.cancel()
             activity.close()
+            videoDeliverySinks?.close()
+            videoDelivery?.clear()
             gathering?.close()
             senders.clear()
             received.close()

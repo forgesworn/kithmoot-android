@@ -341,6 +341,7 @@ class PeerLink(
     private val acceptFleetwingGrant: ((String) -> Unit)? = null,
     private val wantsCamera: () -> Boolean = { true },
     private val onCameraView: (Boolean) -> Unit = {},
+    private val onLegacyRollback: (() -> Unit)? = null,
 ) {
 
     /**
@@ -1322,6 +1323,7 @@ class PeerLink(
             stopOfferRetry()
             outstandingOfferSeq = null
             collisionsResolved++
+            if (splitGuard) onLegacyRollback?.invoke()
             // We are renegotiating from `stable` now. Candidates still arriving
             // belong to the description that has not landed yet, so they go
             // back to being buffered - applying them against the previous
