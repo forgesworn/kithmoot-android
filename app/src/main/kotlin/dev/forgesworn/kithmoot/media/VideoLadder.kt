@@ -27,8 +27,10 @@ internal data class CameraFormat(val width: Int, val height: Int, val fps: Int)
 internal fun VideoRung.cameraFormat(effects: Boolean, powerSave: Boolean, thermalStatus: Int): CameraFormat {
     val limit = when {
         thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE -> CameraFormat(480, 270, 10)
-        // The compositor already reduces the long side to 640 pixels.
-        effects || powerSave || thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE -> CameraFormat(640, 360, 15)
+        // Even the default protected background already runs at 360p15.
+        // Step below it at the first sign of throttling, including in a pair.
+        thermalStatus >= PowerManager.THERMAL_STATUS_LIGHT -> CameraFormat(480, 270, 12)
+        effects || powerSave -> CameraFormat(640, 360, 15)
         else -> return CameraFormat(width, height, fps)
     }
     return CameraFormat(minOf(width, limit.width), minOf(height, limit.height), minOf(fps, limit.fps))

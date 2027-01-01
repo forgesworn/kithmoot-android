@@ -438,17 +438,27 @@ private fun NameLabel(
     ) {
         Row(if (audio != null) Modifier.fillMaxWidth() else Modifier, verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            // A shape as well as the solid label and the thick border, so nobody has to tell colours apart; TalkBack has "Speaking" on the tile.
-            if (speaking) Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = content, modifier = Modifier.size(16.dp))
-            if (!narrowThumbnail && muted) Icon(Icons.Filled.MicOff, "Muted", tint = content, modifier = Modifier.size(16.dp))
-            if (!narrowThumbnail && silenced) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Silenced for you", tint = content, modifier = Modifier.size(16.dp))
-            Column(if (audio != null) Modifier.weight(1f) else Modifier) {
+            // Measure the status icons first, even on a shared screen where
+            // the label wraps its content instead of filling the audio strip.
+            Column(Modifier.weight(1f, fill = audio != null)) {
                 Text(
                     name,
                     style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
                     color = content, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 if (detail != null) Text(detail, style = MaterialTheme.typography.labelSmall, color = content.copy(alpha = 0.85f), maxLines = 1)
+            }
+            // Keep the name the same width as speakers change. Even the narrowest
+            // gallery card has room for one status column. A muted mic and local
+            // silence can both apply, and the portrait strip has its own mic cue.
+            if (!narrowThumbnail && (muted || silenced)) {
+                Column {
+                    if (muted) Icon(Icons.Filled.MicOff, "Muted", tint = content, modifier = Modifier.size(16.dp))
+                    if (silenced) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Silenced for you", tint = content, modifier = Modifier.size(16.dp))
+                }
+            } else if (!narrowThumbnail || audio == null) {
+                if (speaking) Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = content, modifier = Modifier.size(16.dp))
+                else if (audio != null) Spacer(Modifier.size(16.dp))
             }
         }
         audio?.invoke()

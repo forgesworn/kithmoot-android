@@ -207,6 +207,10 @@ internal fun MeetingSheet(
     }
 }
 
+/** Whether [MeetingNotice] draws anything, given which of its shortcuts are offered. */
+internal fun meetingNoticeShows(state: RoomState, moderation: Boolean, mixer: Boolean): Boolean =
+    state.meetingOn || mixer || (moderation && state.onCall && state.canManageMeetingStage)
+
 /** Meeting mode, as an attendee needs it: why their controls are locked,
  *  and the hand to raise. The host is offered the list of people instead. */
 @Composable
@@ -219,7 +223,7 @@ internal fun MeetingNotice(
 ) {
     val showModeration = state.canManageMeetingStage && onOpenMeeting != null
     val line = meetingLine(state)
-    if (line == null && (!showModeration || !state.onCall) && onOpenMixer == null) return
+    if (!meetingNoticeShows(state, moderation = onOpenMeeting != null, mixer = onOpenMixer != null)) return
     val showHand = state.meetingOn && !state.meetingSpeaker
     Surface(
         modifier.fillMaxWidth(),

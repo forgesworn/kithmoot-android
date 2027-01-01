@@ -11,7 +11,11 @@ off and belongs to this installation. Matching another caller does not
 change it. Older versions may need the requirement enabled on both devices
 before reopening the room.
 
-- **Waiting for signed media** means the call requires Fleetwing.
+Open **More → Connection details** to see whether signed media has arrived.
+If devices cannot exchange media, the warning stays on the call screen.
+
+- **Waiting for signed media** means the app is waiting for a verified
+  frame on a connection that uses Fleetwing.
 - **Received signed media** means at least one incoming frame on a current
   connection passed verification. Check each person's actual media separately.
 - **Some devices cannot exchange media** means a required connection has

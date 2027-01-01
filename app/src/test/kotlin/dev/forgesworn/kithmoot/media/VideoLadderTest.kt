@@ -17,12 +17,20 @@ class VideoLadderTest {
 
     @Test fun `battery saver and rising heat cap raw video and severe heat reduces effects too`() {
         val full = VideoLadder.FULL
-        val moderate = CameraFormat(640, 360, 15)
-        assertEquals(moderate, full.cameraFormat(false, true, PowerManager.THERMAL_STATUS_NONE))
-        assertEquals(moderate, full.cameraFormat(false, false, PowerManager.THERMAL_STATUS_MODERATE))
+        assertEquals(CameraFormat(640, 360, 15), full.cameraFormat(false, true, PowerManager.THERMAL_STATUS_NONE))
+        assertEquals(CameraFormat(480, 270, 12), full.cameraFormat(false, false, PowerManager.THERMAL_STATUS_MODERATE))
         assertEquals(CameraFormat(480, 270, 10), full.cameraFormat(true, false, PowerManager.THERMAL_STATUS_SEVERE))
         assertEquals(CameraFormat(480, 270, 10), full.cameraFormat(false, true, PowerManager.THERMAL_STATUS_CRITICAL))
-        assertEquals(CameraFormat(1280, 720, 30), full.cameraFormat(false, false, PowerManager.THERMAL_STATUS_LIGHT))
+    }
+
+    @Test fun `light throttling cuts work even with effects without increasing smaller cameras`() {
+        val light = PowerManager.THERMAL_STATUS_LIGHT
+        for (effects in listOf(true, false)) for (saver in listOf(true, false)) {
+            for (rung in listOf(VideoLadder.FULL, VideoLadder.MEDIUM, VideoLadder.SMALL, VideoLadder.CONFERENCE)) {
+                assertEquals(CameraFormat(480, 270, 12), rung.cameraFormat(effects, saver, light))
+            }
+            assertEquals(CameraFormat(320, 180, 10), VideoLadder.LARGE.cameraFormat(effects, saver, light))
+        }
     }
 
     @Test fun `a one-to-one call keeps the camera as captured`() {
