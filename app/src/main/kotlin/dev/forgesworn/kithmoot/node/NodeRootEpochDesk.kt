@@ -34,9 +34,10 @@ internal class NodeRootEpochDesk(
             try {
                 if (durable.authority != node.authority || durable.phase != EpochPhase.ACTIVE || durable.pending != null
                     || request.participant in durable.removed || !allowed()) return@withLock null
-                encodeEpochGrant(node.room, key, request.device, request.request, now(),
+                val createdAt = now()
+                encodeEpochGrant(node.room, key, request.device, request.request, createdAt,
                     epoch = RoomEpoch(durable.currentEpoch, durable.currentSecret), removed = durable.removed,
-                    members = state.members, roomEnds = minOf(now() + NODE_HORIZON_SECONDS, node.endsAt ?: Long.MAX_VALUE),
+                    members = state.members, roomEnds = minOf(createdAt + NODE_HORIZON_SECONDS, node.endsAt ?: Long.MAX_VALUE),
                     credential = verified.credential(), pqSeal = request.pqSeal)
             } finally { durable.currentSecret.fill(0); durable.pending?.secret?.fill(0) }
         } finally { key.fill(0); secret.fill(0); room.roomKey.fill(0) }

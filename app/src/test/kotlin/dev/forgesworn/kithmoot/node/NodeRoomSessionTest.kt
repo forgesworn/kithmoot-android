@@ -23,6 +23,33 @@ class NodeRoomSessionTest {
     private fun TestScope.session(transport: RoomTransport, nodeRoom: NodeRoomRecord = node, probe: Boolean = false, clock: () -> Long = { now }) =
         RoomSession(room, identity(), transport, backgroundScope, timing = Fixtures.QUIET, authority = root.pubkey, now = clock,
             epochSettleMs = 0, nodeRoom = nodeRoom, epochProbe = probe)
+    @Test fun `first presence and chat keep the node horizon when the clock ticks between reads`(): Unit = runTest {
+        var clock = now
+        val sockets = FakeSocketFactory()
+        val transport = NodeRoomTransport.create(node, LocalSigner(identity().deviceSecretKey), NodeDoor.ROOM, sockets, backgroundScope, now = { clock })
+        transport.start(); runCurrent()
+        val socket = sockets.opened.single(); socket.open(); runCurrent(); socket.deliverAuth("room"); runCurrent()
+        val auth = NostrEvent.fromJson(Json.parseToJsonElement(socket.authFrames().single()).jsonArray[1])
+        socket.deliverOk(auth.id, true); runCurrent()
+        // Every session read lands in a later second, so an expiry taken from
+        // a second read while signing would exceed the node's limit.
+        val live = session(transport, clock = { clock++ })
+        try {
+            live.join(); runCurrent()
+            live.sendChat("First"); runCurrent()
+            val events = socket.publishedFrames().map { NostrEvent.fromJson(Json.parseToJsonElement(it).jsonArray[1]) }
+            fun expiry(event: NostrEvent): Long = event.tags.single { it[0] == "expiration" }[1].toLong()
+            for (kind in listOf(KIND_ROSTER, KIND_CHAT)) {
+                val signed = events.filter { it.kind == kind }
+                assertTrue(signed.isNotEmpty(), "kind $kind was not published")
+                signed.forEach { event ->
+                    assertEquals(event.createdAt + NODE_HORIZON_SECONDS, expiry(event), "kind $kind expiry must follow its own timestamp")
+                }
+            }
+            assertTrue(events.all { event -> expiry(event) <= event.createdAt + NODE_HORIZON_SECONDS })
+        } finally { live.leave(); transport.close() }
+    }
+
     @Test fun `a signed successor retires forwarded media even without a local epoch committer`(): Unit = runTest {
         val sockets = FakeSocketFactory()
         val self = identity()
