@@ -77,40 +77,55 @@ internal suspend fun moveToRelayLogin(
 }
 
 /** How [ManagedLink.refreshIce] acts on an ICE configuration update. */
-internal enum class IceRefreshAction { NONE, RESTART_ICE, MOVE_TO_RELAY, REBUILD }
+internal enum class IceRefreshAction { NONE, RESTART_ICE, MOVE_TO_RELAY, REBUILD, REBUILD_COLD_OFFER }
 
 /**
  * Decides how a profile-1 link handles updated ICE servers without waking
- * resting pairs on same-relay renewals or withdrawals, and without stranding a
+ * resting pairs on same-relay renewals, while preserving transport refresh on
+ * explicit withdrawals or reversions to saved primary and avoiding stranding a
  * cold link in `HAVE_LOCAL_OFFER` when a genuinely new relay arrives.
  */
 internal fun decideLegacyIceRefresh(
     hasRelay: Boolean,
     wakeResting: Boolean,
+    withdrawn: Boolean,
     connected: Boolean,
     coldLocalOffer: Boolean,
     legacyRecovery: LegacyTransportRecovery,
     now: Long,
 ): IceRefreshAction {
-    if (wakeResting && hasRelay && !connected && (legacyRecovery.endRest(now) || coldLocalOffer)) {
-        return IceRefreshAction.REBUILD
+    if (wakeResting && hasRelay && !connected) {
+        if (legacyRecovery.endRest(now)) return IceRefreshAction.REBUILD
+        if (coldLocalOffer) return IceRefreshAction.REBUILD_COLD_OFFER
     }
-    return if (connected || !legacyRecovery.isResting(now)) IceRefreshAction.RESTART_ICE else IceRefreshAction.NONE
+    return if (withdrawn || connected || !legacyRecovery.isResting(now)) IceRefreshAction.RESTART_ICE else IceRefreshAction.NONE
 }
 
 /**
  * Decides how a profile-2 link handles updated ICE servers without disturbing
- * resting pairs on same-relay renewals or withdrawals.
+ * resting pairs on same-relay renewals, while keeping withdrawal moves alive
+ * if a resting or late-answered pair tries to stay on a removed relay.
  */
 internal fun decideProfileTwoIceRefresh(
     hasRelay: Boolean,
     wakeResting: Boolean,
+    withdrawn: Boolean,
     connected: Boolean,
     health: PairHealth,
     now: Long,
 ): IceRefreshAction {
     if (!hasRelay) return IceRefreshAction.NONE
     if (wakeResting && !connected && health.endRest(now)) return IceRefreshAction.REBUILD
-    if (!connected && health.resting) return IceRefreshAction.NONE
+    if (!connected && health.resting && !withdrawn) return IceRefreshAction.NONE
     return IceRefreshAction.MOVE_TO_RELAY
+}
+
+/** Re-checks inside a queued rebuild coroutine whether the link still needs replacement. */
+internal fun shouldRunQueuedRebuild(
+    stillCurrent: () -> Boolean,
+    connected: () -> Boolean,
+    coldOfferStillNeedsRepair: (() -> Boolean)? = null,
+): Boolean {
+    if (!stillCurrent() || connected()) return false
+    return coldOfferStillNeedsRepair == null || coldOfferStillNeedsRepair()
 }

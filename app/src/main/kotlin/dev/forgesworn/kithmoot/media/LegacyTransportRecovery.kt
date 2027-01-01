@@ -20,6 +20,14 @@ internal class LegacyTransportRecovery(
     /** Keep the rate limit when a replacement connection starts fresh. */
     @Synchronized fun replaced() { failedAt = null; restartedAt = null }
 
+    /** A new remote session ends any old rest state while keeping the rate limit. */
+    @Synchronized fun newRemoteSession() {
+        replaced()
+        restingUntil = 0L
+        resumeRestUntil = 0L
+        earlyWakePending = false
+    }
+
     @Synchronized fun isResting(now: Long): Boolean = now < restingUntil
 
     /** A relay login arrived while resting after repeated failures without one.

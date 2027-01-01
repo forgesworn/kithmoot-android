@@ -164,7 +164,7 @@ class RelayLoginMoveTest {
         assertFalse(stuck.job.isActive)
     }
 
-    @Test fun `decideLegacyIceRefresh leaves resting pairs alone unless a new relay is gained or cold offer is stuck`() {
+    @Test fun `decideLegacyIceRefresh leaves resting pairs alone on renewal while refreshing withdrawals`() {
         fun restingRecovery(): LegacyTransportRecovery = LegacyTransportRecovery().apply {
             for (start in listOf(0L, 14_000L, 28_000L)) {
                 sample("failed", start)
@@ -180,42 +180,51 @@ class RelayLoginMoveTest {
         val restingSameRenewal = restingRecovery()
         assertEquals(
             IceRefreshAction.NONE,
-            decideLegacyIceRefresh(hasRelay = true, wakeResting = false, connected = false, coldLocalOffer = false, restingSameRenewal, 60_000),
+            decideLegacyIceRefresh(hasRelay = true, wakeResting = false, withdrawn = false, connected = false, coldLocalOffer = false, restingSameRenewal, 60_000),
         )
         assertTrue(restingSameRenewal.isResting(60_000))
 
+        // Explicit withdrawal while resting restarts ICE to drop the withdrawn allocation without ending rest.
         val restingWithdrawal = restingRecovery()
         assertEquals(
-            IceRefreshAction.NONE,
-            decideLegacyIceRefresh(hasRelay = false, wakeResting = false, connected = false, coldLocalOffer = false, restingWithdrawal, 60_000),
+            IceRefreshAction.RESTART_ICE,
+            decideLegacyIceRefresh(hasRelay = false, wakeResting = false, withdrawn = true, connected = false, coldLocalOffer = false, restingWithdrawal, 60_000),
         )
         assertTrue(restingWithdrawal.isResting(60_000))
+
+        // Return to saved primary (hasRelay = true, withdrawn = true) while resting also restarts ICE without ending rest or cold-rebuilding.
+        val restingReturnToPrimary = restingRecovery()
+        assertEquals(
+            IceRefreshAction.RESTART_ICE,
+            decideLegacyIceRefresh(hasRelay = true, wakeResting = false, withdrawn = true, connected = false, coldLocalOffer = true, restingReturnToPrimary, 60_000),
+        )
+        assertTrue(restingReturnToPrimary.isResting(60_000))
 
         val restingNewRelay = restingRecovery()
         assertEquals(
             IceRefreshAction.REBUILD,
-            decideLegacyIceRefresh(hasRelay = true, wakeResting = true, connected = false, coldLocalOffer = false, restingNewRelay, 60_000),
+            decideLegacyIceRefresh(hasRelay = true, wakeResting = true, withdrawn = false, connected = false, coldLocalOffer = false, restingNewRelay, 60_000),
         )
         assertFalse(restingNewRelay.isResting(60_000))
 
         val coldOfferNewRelay = LegacyTransportRecovery()
         assertEquals(
-            IceRefreshAction.REBUILD,
-            decideLegacyIceRefresh(hasRelay = true, wakeResting = true, connected = false, coldLocalOffer = true, coldOfferNewRelay, 5_000),
+            IceRefreshAction.REBUILD_COLD_OFFER,
+            decideLegacyIceRefresh(hasRelay = true, wakeResting = true, withdrawn = false, connected = false, coldLocalOffer = true, coldOfferNewRelay, 5_000),
         )
 
         val connectedRenewal = LegacyTransportRecovery()
         assertEquals(
             IceRefreshAction.RESTART_ICE,
-            decideLegacyIceRefresh(hasRelay = true, wakeResting = false, connected = true, coldLocalOffer = false, connectedRenewal, 5_000),
+            decideLegacyIceRefresh(hasRelay = true, wakeResting = false, withdrawn = false, connected = true, coldLocalOffer = false, connectedRenewal, 5_000),
         )
         assertEquals(
             IceRefreshAction.RESTART_ICE,
-            decideLegacyIceRefresh(hasRelay = true, wakeResting = false, connected = false, coldLocalOffer = false, connectedRenewal, 5_000),
+            decideLegacyIceRefresh(hasRelay = true, wakeResting = false, withdrawn = false, connected = false, coldLocalOffer = false, connectedRenewal, 5_000),
         )
     }
 
-    @Test fun `decideProfileTwoIceRefresh leaves resting pairs alone unless a new relay is gained`() {
+    @Test fun `decideProfileTwoIceRefresh leaves resting pairs alone on renewal while allowing withdrawn fallback moves`() {
         fun restingHealth(): PairHealth = PairHealth(HealthTiming(maxRebuilds = 1, restJitter = 0.0)) { 0.5 }.apply {
             reset(0)
             var t = 0L
@@ -229,32 +238,93 @@ class RelayLoginMoveTest {
         assertTrue(restingRenewal.resting)
         assertEquals(
             IceRefreshAction.NONE,
-            decideProfileTwoIceRefresh(hasRelay = true, wakeResting = false, connected = false, restingRenewal, 28_000),
+            decideProfileTwoIceRefresh(hasRelay = true, wakeResting = false, withdrawn = false, connected = false, restingRenewal, 28_000),
         )
         assertTrue(restingRenewal.resting)
 
         val restingWithdrawal = restingHealth()
         assertEquals(
             IceRefreshAction.NONE,
-            decideProfileTwoIceRefresh(hasRelay = false, wakeResting = false, connected = false, restingWithdrawal, 28_000),
+            decideProfileTwoIceRefresh(hasRelay = false, wakeResting = false, withdrawn = true, connected = false, restingWithdrawal, 28_000),
         )
         assertTrue(restingWithdrawal.resting)
+
+        // Return to saved primary (hasRelay = true, withdrawn = true) while resting starts moveToRelayLogin without ending rest.
+        val restingReturnToPrimary = restingHealth()
+        assertEquals(
+            IceRefreshAction.MOVE_TO_RELAY,
+            decideProfileTwoIceRefresh(hasRelay = true, wakeResting = false, withdrawn = true, connected = false, restingReturnToPrimary, 28_000),
+        )
+        assertTrue(restingReturnToPrimary.resting)
 
         val restingNewRelay = restingHealth()
         assertEquals(
             IceRefreshAction.REBUILD,
-            decideProfileTwoIceRefresh(hasRelay = true, wakeResting = true, connected = false, restingNewRelay, 28_000),
+            decideProfileTwoIceRefresh(hasRelay = true, wakeResting = true, withdrawn = false, connected = false, restingNewRelay, 28_000),
         )
         assertFalse(restingNewRelay.resting)
 
         val connectedRenewal = PairHealth()
         assertEquals(
             IceRefreshAction.MOVE_TO_RELAY,
-            decideProfileTwoIceRefresh(hasRelay = true, wakeResting = false, connected = true, connectedRenewal, 10_000),
+            decideProfileTwoIceRefresh(hasRelay = true, wakeResting = false, withdrawn = false, connected = true, connectedRenewal, 10_000),
         )
         assertEquals(
             IceRefreshAction.MOVE_TO_RELAY,
-            decideProfileTwoIceRefresh(hasRelay = true, wakeResting = true, connected = false, connectedRenewal, 10_000),
+            decideProfileTwoIceRefresh(hasRelay = true, wakeResting = true, withdrawn = false, connected = false, connectedRenewal, 10_000),
         )
+    }
+
+    @Test fun `withdrawn fallback while resting stays silent until a late answer connects on the old relay`() = runTest {
+        var resting = true
+        var connected = false
+        var ufrag = "withdrawn-ufrag"
+        var selected: SelectedLocal? = SelectedLocal("relay", "withdrawn-ufrag")
+        val restarts = mutableListOf<Long>()
+        val job = launch {
+            moveToRelayLogin(
+                installed = "withdrawn-ufrag",
+                clock = { currentTime },
+                current = { true && (true || connected || !resting) },
+                selected = { if (connected || !resting) selected else null },
+                currentUfrag = { ufrag },
+                awaitingFirstConnection = { !connected && !resting },
+            ) {
+                restarts += currentTime
+                ufrag = "primary-ufrag"
+                selected = SelectedLocal("relay", "primary-ufrag")
+            }
+        }
+        advanceTimeBy(10_000)
+        assertEquals(emptyList(), restarts, "resting pair must not wake before late answer connects")
+        assertTrue(job.isActive)
+
+        // Late answer connects on the withdrawn relay while resting -> must move off immediately.
+        connected = true
+        advanceTimeBy(1_001)
+        assertEquals(listOf(10_000L), restarts)
+        advanceTimeBy(1_001)
+        assertFalse(job.isActive)
+    }
+
+    @Test fun `shouldRunQueuedRebuild rechecks current, connected, and cold-offer state`() {
+        var current = true
+        var connected = false
+        var offerNeedsRepair = true
+        assertTrue(shouldRunQueuedRebuild({ current }, { connected }, { offerNeedsRepair }))
+        assertTrue(shouldRunQueuedRebuild({ current }, { connected }))
+
+        offerNeedsRepair = false
+        assertFalse(shouldRunQueuedRebuild({ current }, { connected }, { offerNeedsRepair }))
+        assertTrue(shouldRunQueuedRebuild({ current }, { connected }))
+
+        offerNeedsRepair = true
+        connected = true
+        assertFalse(shouldRunQueuedRebuild({ current }, { connected }, { offerNeedsRepair }))
+        assertFalse(shouldRunQueuedRebuild({ current }, { connected }))
+
+        connected = false
+        current = false
+        assertFalse(shouldRunQueuedRebuild({ current }, { connected }, { offerNeedsRepair }))
     }
 }

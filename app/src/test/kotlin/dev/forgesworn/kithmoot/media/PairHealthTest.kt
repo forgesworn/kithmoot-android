@@ -533,4 +533,33 @@ class PairHealthTest {
         val later = run(pair, 24_000, 26_000, setOf(Roles.CAMERA)) { emptyList() }
         assertEquals(listOf(HealthAction.RestartIce, HealthAction.Rebuild), later.map { it.second })
     }
+
+    @Test
+    fun `connecting after an early wake clears earlyWakePending even with no live inbound tracks`() {
+        val timing = HealthTiming(
+            deadSlotMs = 2_000,
+            graceMs = 2_000,
+            restartAfterMs = 2_000,
+            rebuildAfterMs = 2_000,
+            nextStepAfterMs = 2_000,
+            maxRebuilds = 2,
+            rebuildWindowMs = 20_000L,
+            restMs = listOf(10_000L, 20_000L),
+            restJitter = 0.0,
+        )
+        var pair = health(timing)
+        pair.reset(0)
+        run(pair, 0, 8_000, setOf(Roles.CAMERA)) { emptyList() }
+        assertEquals(LadderStep.RESTING, pair.step)
+
+        assertTrue(pair.endRest(10_000))
+        pair = pair.replacement()
+        pair.onConnectionState("connected", 11_000)
+        assertTrue(pair.sample(22_000, slots, emptySet(), emptyList()).isEmpty())
+
+        // Subsequent transport drop climbs RestartIce -> Rebuild normally instead of immediately resting.
+        pair.onConnectionState("disconnected", 23_000)
+        val later = run(pair, 24_000, 28_000, emptySet()) { emptyList() }
+        assertEquals(listOf(HealthAction.RestartIce, HealthAction.Rebuild), later.map { it.second })
+    }
 }

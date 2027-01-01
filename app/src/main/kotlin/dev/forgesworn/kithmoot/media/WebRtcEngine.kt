@@ -179,11 +179,11 @@ class WebRtcEngine(
      * by [CallIceSelector]. A [relayOnly] engine gets only relay servers,
      * or an empty list when a discovered relay is dropped, clearing its login.
      */
-    fun updateIceServers(fresh: List<PeerConnection.IceServer>, wakeResting: Boolean = false) {
+    fun updateIceServers(fresh: List<PeerConnection.IceServer>, wakeResting: Boolean = false, withdrawn: Boolean = false) {
         assertNodeConfiguration(fresh)
         iceServers = fresh
         val active = synchronized(lock) { links.values().toList() }
-        active.forEach { it.refreshIce(fresh, wakeResting) }
+        active.forEach { it.refreshIce(fresh, wakeResting, withdrawn) }
     }
 
     /** Stats are sampled only when the person opens Connection details. */
@@ -1018,11 +1018,19 @@ class WebRtcEngine(
         return next
     }
 
-    private fun rebuildLink(device: String, gen: Long, open: Boolean, graceMillis: Long = 20_000, expected: ManagedLink? = null) {
+    private fun rebuildLink(
+        device: String,
+        gen: Long,
+        open: Boolean,
+        graceMillis: Long = 20_000,
+        expected: ManagedLink? = null,
+        stillNeeded: () -> Boolean = { true },
+    ) {
         val connected = _connections.value[device] == "connected"
         val (old, replacement) = synchronized(lock) {
             val current = links[device]
             if (!callActive || current == null || expected != null && current !== expected) return
+            if (!stillNeeded()) return
             if (!current.currentBinding()) return
             current.legacyRecovery.replaced()
             val next = openLink(device, gen, open, profileTwo = current.profileTwo, legacyRecovery = current.legacyRecovery,
@@ -1074,27 +1082,37 @@ class WebRtcEngine(
             // one finishing a signal after a rebuild has nothing to replace.
             if (!callActive || !links.isCurrent(device, stale)) return
             if (!stale.currentBinding()) return
-            stale.legacyRecovery.replaced()
+            stale.legacyRecovery.newRemoteSession()
             installLink(device, openLink(device, profileTwo = stale.profileTwo, legacyRecovery = stale.legacyRecovery,
                 binding = stale.cipher?.binding, syncTracks = false))
         }
         Log.i("KithMootMedia", "peer=${device.take(8)} replaced: the far end started a new session")
         retireLink(device, stale, fresh, connected, 20_000)
-        try {
-            fresh.onRemoteSignal(offer)
-            for (candidate in candidates) {
-                fresh.onRemoteSignal(SignalEnvelope(device, SignalType.ICE, offer.roomId, candidate = candidate.toWire()))
-            }
-            if (callActive && links.isCurrent(device, fresh)) fresh.syncLocalTracks(tracksFor(device))
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) {
-            // Reported against the replacement, since the signal that failed
-            // it would otherwise be laid at the door of the link it replaced.
-            if (callActive && links.isCurrent(device, fresh)) {
-                Log.w("KithMootMedia", "signal failed peer=${device.take(8)}", failure)
-                _connections.update { it + (device to "failed") }
-            }
-        }
+        finishRemoteSessionReplacement(
+            offer = offer,
+            candidates = candidates,
+            stillCurrent = { callActive && links.isCurrent(device, fresh) },
+            applySignal = { fresh.onRemoteSignal(it) },
+            candidateEnvelope = { SignalEnvelope(device, SignalType.ICE, offer.roomId, candidate = it.toWire()) },
+            syncTracksIfCurrent = {
+                synchronized(lock) {
+                    if (callActive && links.isCurrent(device, fresh)) fresh.syncLocalTracks(tracksFor(device))
+                }
+            },
+            onOfferFailure = { failure ->
+                // Reported against the replacement, since the signal that failed
+                // it would otherwise be laid at the door of the link it replaced.
+                if (callActive && links.isCurrent(device, fresh)) {
+                    Log.w("KithMootMedia", "signal failed peer=${device.take(8)}", failure)
+                    _connections.update { it + (device to "failed") }
+                }
+            },
+            onCandidateFailure = { failure ->
+                if (callActive && links.isCurrent(device, fresh)) {
+                    Log.w("KithMootMedia", "carried candidate failed peer=${device.take(8)}", failure)
+                }
+            },
+        )
     }
 
     /**
@@ -1563,25 +1581,45 @@ class WebRtcEngine(
             }
         }
 
-        fun refreshIce(servers: List<PeerConnection.IceServer>, wakeResting: Boolean = false) {
+        fun refreshIce(servers: List<PeerConnection.IceServer>, wakeResting: Boolean = false, withdrawn: Boolean = false) {
             val hasRelay = CallIceServers.hasRelay(servers)
             var legacy = false
-            var coldLocalOffer = false
+            var coldOfferToken: Any? = null
             val installed = synchronized(statsLock) {
                 if (closed) return
                 val peer = connection ?: return
                 if (!peer.setConfiguration(rtcConfiguration(servers))) return
                 if (!profileTwo) {
                     legacy = true
-                    coldLocalOffer = !everConnected && peer.signalingState() == PeerConnection.SignalingState.HAVE_LOCAL_OFFER
+                    if (!everConnected && !connected && peer.signalingState() == PeerConnection.SignalingState.HAVE_LOCAL_OFFER && ::link.isInitialized) {
+                        coldOfferToken = link.activeLocalOfferToken()
+                    }
                     null
                 } else localUfrag(peer.localDescription?.description)
             }
             if (legacy) {
-                when (decideLegacyIceRefresh(hasRelay, wakeResting, connected, coldLocalOffer, legacyRecovery, android.os.SystemClock.elapsedRealtime())) {
+                when (decideLegacyIceRefresh(hasRelay, wakeResting, withdrawn, connected, coldOfferToken != null, legacyRecovery, android.os.SystemClock.elapsedRealtime())) {
                     IceRefreshAction.REBUILD -> engineScope.launch(MediaDispatcher) {
-                        if (!closed && callActive && links.isCurrent(device, this@ManagedLink)) {
-                            rebuildLink(device, gen = 1, open = true, expected = this@ManagedLink)
+                        if (shouldRunQueuedRebuild({ !closed && callActive && links.isCurrent(device, this@ManagedLink) }, { connected })) {
+                            rebuildLink(device, gen = 1, open = true, expected = this@ManagedLink, stillNeeded = { !closed && !connected })
+                        }
+                    }
+                    IceRefreshAction.REBUILD_COLD_OFFER -> engineScope.launch(MediaDispatcher) {
+                        val offerStillNeedsRepair = {
+                            synchronized(statsLock) {
+                                !closed && !connected && !everConnected &&
+                                    connection?.signalingState() == PeerConnection.SignalingState.HAVE_LOCAL_OFFER &&
+                                    ::link.isInitialized && link.activeLocalOfferToken() === coldOfferToken
+                            }
+                        }
+                        if (shouldRunQueuedRebuild({ !closed && callActive && links.isCurrent(device, this@ManagedLink) }, { connected }, offerStillNeedsRepair)) {
+                            rebuildLink(
+                                device,
+                                gen = 1,
+                                open = true,
+                                expected = this@ManagedLink,
+                                stillNeeded = { !closed && !connected && !everConnected && ::link.isInitialized && link.activeLocalOfferToken() === coldOfferToken },
+                            )
                         }
                     }
                     IceRefreshAction.RESTART_ICE -> synchronized(statsLock) { if (!closed) connection?.restartIce() }
@@ -1592,23 +1630,29 @@ class WebRtcEngine(
             // A withdrawal supersedes the last renewal too. A pending
             // restart must not keep trying to move to a removed relay.
             loginMove?.cancel()
-            when (decideProfileTwoIceRefresh(hasRelay, wakeResting, connected, health, System.currentTimeMillis())) {
+            when (decideProfileTwoIceRefresh(hasRelay, wakeResting, withdrawn, connected, health, System.currentTimeMillis())) {
                 IceRefreshAction.NONE -> return
                 IceRefreshAction.REBUILD -> {
                     engineScope.launch(MediaDispatcher) {
-                        if (!closed && callActive && links.isCurrent(device, this@ManagedLink)) {
-                            rebuildLink(device, nextGeneration(link.generation, link.lastRemoteGeneration), open = true, expected = this@ManagedLink)
+                        if (shouldRunQueuedRebuild({ !closed && callActive && links.isCurrent(device, this@ManagedLink) }, { connected })) {
+                            rebuildLink(
+                                device,
+                                nextGeneration(link.generation, link.lastRemoteGeneration),
+                                open = true,
+                                expected = this@ManagedLink,
+                                stillNeeded = { !closed && !connected },
+                            )
                         }
                     }
                     return
                 }
-                IceRefreshAction.MOVE_TO_RELAY, IceRefreshAction.RESTART_ICE -> Unit
+                IceRefreshAction.MOVE_TO_RELAY, IceRefreshAction.RESTART_ICE, IceRefreshAction.REBUILD_COLD_OFFER -> Unit
             }
             loginMove = engineScope.launch(MediaDispatcher) {
                 delay(relayLoginDelayMs(session.identity.devicePubkey, device, connected, System.currentTimeMillis()))
                 moveToRelayLogin(installed, android.os.SystemClock::elapsedRealtime,
-                    current = { !closed && callActive && links.isCurrent(device, this@ManagedLink) && (connected || !health.resting) },
-                    selected = { withTimeoutOrNull(ROTATION_POLL_MS) { selectedLocalCandidate() } },
+                    current = { !closed && callActive && links.isCurrent(device, this@ManagedLink) && (withdrawn || connected || !health.resting) },
+                    selected = { if (connected || !health.resting) withTimeoutOrNull(ROTATION_POLL_MS) { selectedLocalCandidate() } else null },
                     currentUfrag = { localUfrag(handle?.localDescription()?.sdp) },
                     awaitingFirstConnection = { !everConnected && !health.resting },
                 ) {
@@ -1688,10 +1732,13 @@ class WebRtcEngine(
                 }
                 if (name == "connected") {
                     everConnected = true; recoveryRequested = false
-                    if (links.isCurrent(device, this@ManagedLink)) engineScope.launch(MediaDispatcher) {
-                        if (links.isCurrent(device, this@ManagedLink)) {
-                            refreshRemoteTracksNow()
-                            retiring.connected(device, this@ManagedLink)
+                    if (links.isCurrent(device, this@ManagedLink)) {
+                        savedRelayFallback?.clearStalled(device)
+                        engineScope.launch(MediaDispatcher) {
+                            if (links.isCurrent(device, this@ManagedLink)) {
+                                refreshRemoteTracksNow()
+                                retiring.connected(device, this@ManagedLink)
+                            }
                         }
                     }
                 } else if (name in setOf("disconnected", "failed") && everConnected && !recoveryRequested &&

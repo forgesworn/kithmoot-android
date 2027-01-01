@@ -438,10 +438,16 @@ class PeerLink(
     /** A repair renegotiation is owed, as soon as this side is idle. */
     private var repairOwed = false
 
-    /** Asking again for an answer to the offer this side has outstanding.
-     *  Volatile because [close] cancels it from whatever thread closes. */
+    /**
+     * Asking again for an answer to the offer this side has outstanding.
+     * Volatile because [close] cancels it from whatever thread closes.
+     */
     @Volatile
     private var offerRetry: Job? = null
+
+    /** Identity of the profile-1 local offer currently awaiting an answer. */
+    @Volatile
+    private var localOfferToken: Any? = null
 
     /** True once [OFFER_RETRY_MS] has run out with our profile-1 offer still unanswered. */
     @Volatile
@@ -453,6 +459,9 @@ class PeerLink(
 
     /** Last [offerRetryTicks] at which an impolite collision nudged with our held offer. */
     private var nudgedAtRetryTick = 0
+
+    /** Identity of the active profile-1 local offer still awaiting its answer, or null. */
+    internal fun activeLocalOfferToken(): Any? = if (splitGuard && !closed) localOfferToken else null
 
     /** [close] runs on whatever thread tears the call down, holding no lock.
      *  Nothing after it may touch the connection. */
@@ -832,13 +841,13 @@ class PeerLink(
      * shortcut past any of that would be a second negotiation machine.
      */
     private suspend fun offerLocked() {
-        offerRetryExhausted = false
-        offerRetryTicks = 0
-        nudgedAtRetryTick = 0
+        stopOfferRetry()
+        localOfferToken = null
+        val token = if (splitGuard) Any() else null
         val seq = if (splitGuard) nextOfferSequence?.invoke() ?: ++offerSeq else null
         val sent = try {
             makingOffer = true
-            gather({ connection.setLocalDescription() }) { sdp ->
+            gather({ connection.setLocalDescription().also { localOfferToken = token } }) { sdp ->
                 outstandingOfferSeq = seq
                 Log.i(NEGOTIATION_LOG, "offer sent peer=${remoteDevice.take(8)} seq=${seq ?: "-"} profile=$callProfile")
                 send(SignalEnvelope(remoteDevice, SignalType.OFFER, roomId, sdp = sdp, seq = seq))
@@ -846,7 +855,7 @@ class PeerLink(
         } finally {
             makingOffer = false
         }
-        if (sent) armOfferRetry()
+        if (sent) armOfferRetry(token)
     }
 
     /**
@@ -952,25 +961,32 @@ class PeerLink(
      * than endless, because a pair that has gone unanswered for five minutes
      * has a problem no amount of asking will fix.
      */
-    private fun armOfferRetry() {
+    private fun armOfferRetry(token: Any?) {
         val timers = scope ?: return
         offerRetry?.cancel()
         offerRetryExhausted = false
         offerRetryTicks = 0
         nudgedAtRetryTick = 0
+        val seq = outstandingOfferSeq
         offerRetry = timers.launch {
             for (wait in OFFER_RETRY_MS) {
                 delay(jittered(wait))
-                if (closed || connection.signalingState() != SignalingState.HAVE_LOCAL_OFFER) return@launch
+                if (closed || localOfferToken !== token || connection.signalingState() != SignalingState.HAVE_LOCAL_OFFER) return@launch
                 val held = connection.localDescription()?.takeIf { it.type == SignalType.OFFER } ?: return@launch
                 offerRetryTicks++
                 // The same offer, under the same number: asking again is not a
                 // new offer, and an answer to it answers the one outstanding.
-                Log.i(NEGOTIATION_LOG, "offer retry peer=${remoteDevice.take(8)} seq=${outstandingOfferSeq ?: "-"} afterMs=$wait")
-                send(SignalEnvelope(remoteDevice, SignalType.OFFER, roomId, sdp = held.sdp, seq = outstandingOfferSeq))
+                Log.i(NEGOTIATION_LOG, "offer retry peer=${remoteDevice.take(8)} seq=${seq ?: "-"} afterMs=$wait")
+                try {
+                    send(SignalEnvelope(remoteDevice, SignalType.OFFER, roomId, sdp = held.sdp, seq = seq))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Log.w(NEGOTIATION_LOG, "offer retry failed peer=${remoteDevice.take(8)}", failure)
+                }
             }
             delay(jittered(OFFER_RETRY_MS.last()))
-            if (!closed && connection.signalingState() == SignalingState.HAVE_LOCAL_OFFER) {
+            if (!closed && localOfferToken === token && connection.signalingState() == SignalingState.HAVE_LOCAL_OFFER) {
                 offerRetryExhausted = true
             }
         }
@@ -1228,17 +1244,25 @@ class PeerLink(
         // A local, not a field: whether we ignored *this* offer governs nothing
         // beyond this call, and holding it across suspension points was one of
         // the pieces of state two overlapping coroutines used to tear.
-        val ignoreOffer = !polite && offerCollision && !(splitGuard && offerRetryExhausted)
+        val ignoreOffer = !polite && offerCollision &&
+            !(splitGuard && offerRetryExhausted && connection.signalingState() == SignalingState.HAVE_LOCAL_OFFER)
         if (ignoreOffer) {
             offersIgnored++
-            if (splitGuard && offerRetryTicks > 0 && nudgedAtRetryTick != offerRetryTicks &&
+            val tick = offerRetryTicks
+            if (splitGuard && tick > 0 && nudgedAtRetryTick != tick &&
                 connection.signalingState() == SignalingState.HAVE_LOCAL_OFFER
             ) {
                 val held = connection.localDescription()?.takeIf { it.type == SignalType.OFFER }
                 if (held != null) {
-                    nudgedAtRetryTick = offerRetryTicks
+                    nudgedAtRetryTick = tick
                     Log.i(NEGOTIATION_LOG, "offer nudge peer=${remoteDevice.take(8)} seq=${outstandingOfferSeq ?: "-"}")
-                    send(SignalEnvelope(remoteDevice, SignalType.OFFER, roomId, sdp = held.sdp, seq = outstandingOfferSeq))
+                    try {
+                        send(SignalEnvelope(remoteDevice, SignalType.OFFER, roomId, sdp = held.sdp, seq = outstandingOfferSeq))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        Log.w(NEGOTIATION_LOG, "offer nudge failed peer=${remoteDevice.take(8)}", failure)
+                    }
                 }
             }
             return
@@ -1289,11 +1313,12 @@ class PeerLink(
 
         settingRemoteAnswerPending = description.type == SignalType.ANSWER
         if (offerCollision) {
-            // Polite by construction: an impolite collision returned above.
+            // Polite, or an impolite offer whose retries exhausted.
             // Rolling back returns us to `stable` so the remote offer can be
             // applied; without it setRemoteDescription fails and the call never
             // connects.
             connection.rollbackLocalDescription()
+            localOfferToken = null
             stopOfferRetry()
             outstandingOfferSeq = null
             collisionsResolved++
@@ -1332,6 +1357,7 @@ class PeerLink(
         settingRemoteAnswerPending = false
         haveRemoteDescription = true
         if (description.type == SignalType.ANSWER) {
+            localOfferToken = null
             stopOfferRetry()
             outstandingOfferSeq = null
         }
@@ -1413,6 +1439,7 @@ class PeerLink(
         val restart = onRemoteRestart ?: return
         remoteRestarted = true
         remoteRestarts++
+        localOfferToken = null
         stopOfferRetry()
         val ufrag = body.sdp?.let { SdpSession.of(it).ufrag }
         val carried = pendingCandidates.filter { it.usernameFragment != null && it.usernameFragment == ufrag }
@@ -1594,6 +1621,7 @@ class PeerLink(
         // "A rebuild offer never reaches the old connection" is a property of
         // this order.
         closed = true
+        localOfferToken = null
         // Wakes a description waiting for candidates; it sees [closed] and
         // sends nothing.
         synchronized(holdLock) { hold?.done }?.complete(Unit)
@@ -1679,3 +1707,40 @@ data class SignalEnvelope(
  */
 internal fun randomConnectionId(): String =
     Entropy.bytes(8).joinToString("") { "%02x".format(it) }
+
+/**
+ * Applies the replacement link's initial remote offer and immediately syncs
+ * allowed local tracks (even if the offer or a carried candidate throws) while
+ * respecting cancellation and replacement.
+ */
+internal suspend fun finishRemoteSessionReplacement(
+    offer: SignalEnvelope,
+    candidates: List<IceCandidateData>,
+    stillCurrent: () -> Boolean,
+    applySignal: suspend (SignalEnvelope) -> Unit,
+    candidateEnvelope: (IceCandidateData) -> SignalEnvelope,
+    syncTracksIfCurrent: () -> Unit,
+    onOfferFailure: (Exception) -> Unit,
+    onCandidateFailure: (Exception) -> Unit = {},
+) {
+    try {
+        applySignal(offer)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        onOfferFailure(failure)
+        syncTracksIfCurrent()
+        return
+    }
+    syncTracksIfCurrent()
+    for (candidate in candidates) {
+        if (!stillCurrent()) return
+        try {
+            applySignal(candidateEnvelope(candidate))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            onCandidateFailure(failure)
+        }
+    }
+}

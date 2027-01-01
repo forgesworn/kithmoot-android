@@ -37,6 +37,8 @@ internal class SavedRelayFallback(
 
     @Synchronized fun hasStalled(device: String): Boolean = device in stalled
 
+    @Synchronized fun clearStalled(device: String) { stalled.remove(device) }
+
     @Synchronized fun callEnded() {
         requested = false
         switched.clear()
@@ -70,7 +72,7 @@ internal class SavedRelayFallback(
         current: () -> Boolean,
         connected: () -> Boolean,
         initialLogin: Login? = null,
-        install: (List<PeerConnection.IceServer>, Boolean) -> Unit,
+        install: (servers: List<PeerConnection.IceServer>, wakeResting: Boolean, withdrawn: Boolean) -> Unit,
     ) {
         if (initialLogin == null && !hasStalled(device)) {
             delay(3_000)
@@ -85,14 +87,16 @@ internal class SavedRelayFallback(
             installed = next?.revision
             if (next != null) {
                 val wakeResting = CallIceServers.gainsRelay(liveRelayUrls, next.servers)
+                val withdrawn = CallIceServers.dropsRelay(liveRelayUrls, next.servers)
                 liveRelayUrls = CallIceServers.relayUrls(next.servers)
                 synchronized(this) { if (requested) switched.add(device) }
                 usingRelay = true
-                install(next.servers, wakeResting)
+                install(next.servers, wakeResting, withdrawn)
             } else if (usingRelay) {
                 liveRelayUrls = emptySet()
-                install(primary, false)
+                install(primary, false, true)
             }
         }
+        if (!usingRelay && connected()) clearStalled(device)
     }
 }

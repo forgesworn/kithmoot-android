@@ -40,11 +40,13 @@ internal class CallIceSelector(
     private var spryTookOver = false
     // A refusal can arrive after initial() but before the engine attaches.
     private var discardSpry = false
-    private var sink: ((List<PeerConnection.IceServer>, Boolean) -> Unit)? = null
+    private var sink: ((servers: List<PeerConnection.IceServer>, wakeResting: Boolean, withdrawn: Boolean) -> Unit)? = null
     /** The source and config object the engine last received, compared by identity. */
     private var appliedKey: Pair<CallRelaySource, Any?>? = null
     /** Live TURN relay URLs currently held by the engine, used to detect genuinely new relays. */
     private var liveRelayUrls: Set<String> = emptySet()
+    /** TURN relay URLs last installed on the engine, retained across transient relayOnly expiry. */
+    private var installedRelayUrls: Set<String> = emptySet()
 
     /** Told whether the engine now has a relay. */
     @Volatile var onRelayChanged: (Boolean) -> Unit = {}
@@ -83,12 +85,13 @@ internal class CallIceSelector(
         // What the engine is built with counts as applied, so a later change is pushed on attach.
         appliedKey = key(choice)
         liveRelayUrls = CallIceServers.relayUrls(choice.servers)
+        installedRelayUrls = liveRelayUrls
         if (choice.servers == null && relayOnly && discoveredChosen && discoveredMayStart()) return emptyList()
         return choice.servers
     }
 
     /** The engine now exists and was built with [initial]; anything that changed since is pushed. */
-    fun attach(update: (List<PeerConnection.IceServer>, Boolean) -> Unit) {
+    fun attach(update: (servers: List<PeerConnection.IceServer>, wakeResting: Boolean, withdrawn: Boolean) -> Unit) {
         synchronized(this) {
             sink = update
         }
@@ -159,13 +162,17 @@ internal class CallIceSelector(
             // must still be able to remove the login the engine kept.
             if (push != null) {
                 val wakeResting = CallIceServers.gainsRelay(liveRelayUrls, push)
+                val withdrawn = CallIceServers.dropsRelay(installedRelayUrls, push)
                 appliedKey = next
-                liveRelayUrls = CallIceServers.relayUrls(push)
+                val pushedUrls = CallIceServers.relayUrls(push)
+                liveRelayUrls = pushedUrls
+                installedRelayUrls = pushedUrls
                 // Apply in the same order as the choices. A leave or detach cannot overtake this push.
-                target?.invoke(push, wakeResting)
+                target?.invoke(push, wakeResting, withdrawn)
             } else {
                 // In relayOnly mode a transient expiry pushes nothing, yet the held login
-                // lapsed so its eventual return must wake resting pairs.
+                // lapsed so its eventual return must wake resting pairs. Keep installedRelayUrls
+                // so a subsequent explicit refusal still reports withdrawn = true.
                 liveRelayUrls = liveRelayUrls intersect nextRelayUrls
             }
         }

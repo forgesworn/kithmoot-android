@@ -25,6 +25,7 @@ class CallIceSelectorTest {
     private class Engine {
         val pushes = ArrayList<List<PeerConnection.IceServer>>()
         val wakeFlags = ArrayList<Boolean>()
+        val withdrawnFlags = ArrayList<Boolean>()
     }
     private fun selector(hand: CallRelayConfig? = null, relayOnly: Boolean = false, own: CallStunConfig? = null): Pair<CallIceSelector, Engine> {
         val engine = Engine()
@@ -32,7 +33,13 @@ class CallIceSelectorTest {
         return selector to engine
     }
     private fun CallIceSelector.built(engine: Engine, discoveredChosen: Boolean = false): List<PeerConnection.IceServer>? =
-        initial(discoveredChosen).also { attach { servers, wake -> engine.pushes += servers; engine.wakeFlags += wake } }
+        initial(discoveredChosen).also {
+            attach { servers, wake, withdrawn ->
+                engine.pushes += servers
+                engine.wakeFlags += wake
+                engine.withdrawnFlags += withdrawn
+            }
+        }
     private fun turnUrls(servers: List<PeerConnection.IceServer>?) = servers.orEmpty().filter { s -> s.urls.any { it.startsWith("turn") } }.flatMap { it.urls }
     private fun passwords(servers: List<PeerConnection.IceServer>?) = servers.orEmpty().map { it.password }.filter { it.isNotEmpty() }
 
@@ -83,7 +90,7 @@ class CallIceSelectorTest {
         val host = MutableStateFlow<String?>(null)
         val active = MutableStateFlow(true)
         val stalled = MutableStateFlow(true)
-        backgroundScope.launch { backup.follow("peer", { true }, { false }) { _, _ -> } }
+        backgroundScope.launch { backup.follow("peer", { true }, { false }) { _, _, _ -> } }
         delay(3100)
         val offered = async { backup.awaitNamedOffer(host, active, stalled) }
         delay(1)
@@ -119,13 +126,13 @@ class CallIceSelectorTest {
             var live = true
             var connected = false
             val watch = backgroundScope.launch {
-                fallback.follow("stalled", { live }, { connected }) { servers, wake ->
+                fallback.follow("stalled", { live }, { connected }) { servers, wake, _ ->
                     changes += servers
                     changeWakes += wake
                 }
             }
-            backgroundScope.launch { fallback.follow("healthy", { true }, { true }) { _, _ -> fail("a working link changed") } }
-            backgroundScope.launch { fallback.follow("closed", { false }, { false }) { _, _ -> fail("a closed link changed") } }
+            backgroundScope.launch { fallback.follow("healthy", { true }, { true }) { _, _, _ -> fail("a working link changed") } }
+            backgroundScope.launch { fallback.follow("closed", { false }, { false }) { _, _, _ -> fail("a closed link changed") } }
             delay(2_999)
             assertEquals(0, requests)
             delay(2)
@@ -141,7 +148,7 @@ class CallIceSelectorTest {
             val renewals = mutableListOf<List<PeerConnection.IceServer>>()
             val renewalWakes = mutableListOf<Boolean>()
             val replacementWatch = backgroundScope.launch {
-                fallback.follow("stalled", { true }, { true }, replacement) { servers, wake ->
+                fallback.follow("stalled", { true }, { true }, replacement) { servers, wake, _ ->
                     renewals += servers
                     renewalWakes += wake
                 }
@@ -185,7 +192,7 @@ class CallIceSelectorTest {
         val fallback = checkNotNull(selector.savedFallback)
         var working = false
         val watch = backgroundScope.launch {
-            fallback.follow("recovered", { true }, { working }) { _, _ -> fail("the original route recovered") }
+            fallback.follow("recovered", { true }, { working }) { _, _, _ -> fail("the original route recovered") }
         }
         delay(3_001)
         working = true
@@ -231,11 +238,11 @@ class CallIceSelectorTest {
             val (selector, engine) = selector(relayOnly = true)
             selector.updateSpry(spry)
             assertEquals(listOf("spry-secret"), passwords(selector.initial(false)))
-            if (attached) selector.attach { servers, wake -> engine.pushes += servers; engine.wakeFlags += wake }
+            if (attached) selector.attach { servers, wake, withdrawn -> engine.pushes += servers; engine.wakeFlags += wake; engine.withdrawnFlags += withdrawn }
             selector.updateSpry(null)
             assertTrue(engine.pushes.isEmpty())
             selector.updateSpry(null, revoked = true)
-            if (!attached) selector.attach { servers, wake -> engine.pushes += servers; engine.wakeFlags += wake }
+            if (!attached) selector.attach { servers, wake, withdrawn -> engine.pushes += servers; engine.wakeFlags += wake; engine.withdrawnFlags += withdrawn }
             selector.updateSpry(null, revoked = true)
             assertTrue(engine.pushes.single().isEmpty())
             selector.updateSpry(spry2)
@@ -280,7 +287,7 @@ class CallIceSelectorTest {
         val built = selector.initial(false)
         assertFalse(CallIceServers.hasRelay(built!!))
         selector.updateSpry(spry)
-        selector.attach { servers, wake -> engine.pushes += servers; engine.wakeFlags += wake }
+        selector.attach { servers, wake, withdrawn -> engine.pushes += servers; engine.wakeFlags += wake; engine.withdrawnFlags += withdrawn }
         assertEquals(listOf(listOf("spry-secret")), engine.pushes.map(::passwords))
     }
 
@@ -417,6 +424,7 @@ class CallIceSelectorTest {
         val extraSpry = CallRelayConfig.parse("turn:spry-b.example.org:3478", "spry", "secret-3")!!
         selector.updateSpry(extraSpry)
         assertEquals(listOf(true, false, true), engine.wakeFlags)
+        assertEquals(listOf(false, false, true), engine.withdrawnFlags)
     }
 
     @Test fun `relayOnly transient spry expiry forgets live relay so recovery wakes resting pairs`() {
@@ -424,18 +432,29 @@ class CallIceSelectorTest {
         selector.built(engine)
         selector.updateSpry(spry)
         assertEquals(listOf(true), engine.wakeFlags)
+        assertEquals(listOf(false), engine.withdrawnFlags)
 
         selector.updateSpry(null)
         assertEquals(1, engine.pushes.size)
 
-        // Same URL returning after transient expiry must wake resting pairs.
+        // Same URL returning after transient expiry must wake resting pairs without claiming withdrawal.
         selector.updateSpry(spry2)
         assertEquals(listOf(true, true), engine.wakeFlags)
+        assertEquals(listOf(false, false), engine.withdrawnFlags)
 
         selector.updateSpry(null, revoked = true)
         assertEquals(listOf(true, true, false), engine.wakeFlags)
+        assertEquals(listOf(false, false, true), engine.withdrawnFlags)
         selector.updateSpry(spry)
         assertEquals(listOf(true, true, false, true), engine.wakeFlags)
+        assertEquals(listOf(false, false, true, false), engine.withdrawnFlags)
+
+        // Explicit refusal AFTER transient expiry still marks withdrawn = true so resting pairs drop the allocation.
+        selector.updateSpry(null)
+        assertEquals(4, engine.pushes.size)
+        selector.updateSpry(null, revoked = true)
+        assertEquals(listOf(true, true, false, true, false), engine.wakeFlags)
+        assertEquals(listOf(false, false, true, false, true), engine.withdrawnFlags)
     }
 
     @Test fun `default TURN and discovered public relay wake resting pairs only on new relays`() {
@@ -452,6 +471,7 @@ class CallIceSelectorTest {
         assertTrue(selector.updateDiscovered(null))
 
         assertEquals(listOf(true, false, true, false, false), engine.wakeFlags)
+        assertEquals(listOf(false, false, true, false, true), engine.withdrawnFlags)
     }
 
     @Test fun `saved relay fallback delivers late login to rebuilt link before STABLE and ignores withdrawal wakes`() = runTest {
@@ -463,7 +483,7 @@ class CallIceSelectorTest {
 
         // Link 1 stalls and is cancelled before STABLE and before any room login arrives.
         val link1 = backgroundScope.launch {
-            fallback.follow("peerA", { true }, { false }) { _, _ -> fail("link1 was cancelled before login") }
+            fallback.follow("peerA", { true }, { false }) { _, _, _ -> fail("link1 was cancelled before login") }
         }
         delay(3_001)
         assertEquals(1, requests)
@@ -474,7 +494,7 @@ class CallIceSelectorTest {
         // A freshly joined peer B still gets its own 3s grace on primary.
         var peerBConnected = false
         val peerBWatch = backgroundScope.launch {
-            fallback.follow("peerB", { true }, { peerBConnected }) { _, _ -> fail("peerB recovered on primary") }
+            fallback.follow("peerB", { true }, { peerBConnected }) { _, _, _ -> fail("peerB recovered on primary") }
         }
         delay(2_000)
         peerBConnected = true
@@ -483,17 +503,17 @@ class CallIceSelectorTest {
         assertFalse(fallback.hasStalled("peerB"))
 
         // Rebuilt Link 2 for peerA is sitting in HAVE_LOCAL_OFFER and starts watching immediately (no 3s wait).
-        val link2Events = mutableListOf<Pair<List<String>, Boolean>>()
+        val link2Events = mutableListOf<Triple<List<String>, Boolean, Boolean>>()
         backgroundScope.launch {
-            fallback.follow("peerA", { true }, { false }) { servers, wake ->
-                link2Events += passwords(servers) to wake
+            fallback.follow("peerA", { true }, { false }) { servers, wake, withdrawn ->
+                link2Events += Triple(passwords(servers), wake, withdrawn)
             }
         }
         delay(1)
         selector.updateSpry(spry)
         delay(1)
         assertNotNull(fallback.replacement("peerA"))
-        assertEquals(listOf(listOf("spry-secret") to true), link2Events)
+        assertEquals(listOf(Triple(listOf("spry-secret"), true, false)), link2Events)
 
         selector.updateSpry(spry2)
         delay(1)
@@ -503,10 +523,10 @@ class CallIceSelectorTest {
         delay(1)
         assertEquals(
             listOf(
-                listOf("spry-secret") to true,
-                listOf("renewed-secret") to false,
-                listOf("own-secret") to false,
-                listOf("spry-secret") to true,
+                Triple(listOf("spry-secret"), true, false),
+                Triple(listOf("renewed-secret"), false, false),
+                Triple(listOf("own-secret"), false, true),
+                Triple(listOf("spry-secret"), true, false),
             ),
             link2Events,
         )
@@ -517,7 +537,7 @@ class CallIceSelectorTest {
         selector.built(engine)
         val fallback = checkNotNull(selector.savedFallback)
         val link1 = backgroundScope.launch {
-            fallback.follow("peer", { true }, { false }) { _, _ -> }
+            fallback.follow("peer", { true }, { false }) { _, _, _ -> }
         }
         delay(3_001)
         selector.updateSpry(spry)
@@ -525,10 +545,10 @@ class CallIceSelectorTest {
         val rep = checkNotNull(fallback.replacement("peer"))
         link1.cancel()
 
-        val link2Events = mutableListOf<Pair<List<String>, Boolean>>()
+        val link2Events = mutableListOf<Triple<List<String>, Boolean, Boolean>>()
         backgroundScope.launch {
-            fallback.follow("peer", { true }, { false }, initialLogin = rep) { servers, wake ->
-                link2Events += passwords(servers) to wake
+            fallback.follow("peer", { true }, { false }, initialLogin = rep) { servers, wake, withdrawn ->
+                link2Events += Triple(passwords(servers), wake, withdrawn)
             }
         }
         delay(1)
@@ -540,11 +560,46 @@ class CallIceSelectorTest {
         delay(1)
         assertEquals(
             listOf(
-                listOf("renewed-secret") to false,
-                listOf("own-secret") to false,
-                listOf("spry-secret") to true,
+                Triple(listOf("renewed-secret"), false, false),
+                Triple(listOf("own-secret"), false, true),
+                Triple(listOf("spry-secret"), true, false),
             ),
             link2Events,
         )
+    }
+
+    @Test fun `recovering on saved primary clears stalled so a replacement link keeps its three-second head start`() = runTest {
+        val (selector, engine) = selector(hand, relayOnly = true)
+        selector.built(engine)
+        val fallback = checkNotNull(selector.savedFallback)
+        var connected = false
+        val firstWatch = backgroundScope.launch {
+            fallback.follow("peer", { true }, { connected }) { _, _, _ -> fail("should not install before login") }
+        }
+        delay(3_001)
+        assertTrue(fallback.hasStalled("peer"))
+        // Peer recovers on its own primary before any room login arrives; clearStalled mirrors onConnectionChange("connected").
+        connected = true
+        fallback.clearStalled("peer")
+        assertFalse(fallback.hasStalled("peer"))
+        selector.updateSpry(spry)
+        delay(1)
+        assertTrue(firstWatch.isCompleted)
+
+        // A later replacement link must wait the full 3s again before requesting fallback.
+        var requestsAfterRecovery = 0
+        fallback.request = { requestsAfterRecovery++ }
+        var secondConnected = false
+        val secondWatch = backgroundScope.launch {
+            fallback.follow("peer", { true }, { secondConnected }) { _, _, _ -> fail("should not install before 3s") }
+        }
+        delay(2_500)
+        assertEquals(0, requestsAfterRecovery)
+        assertFalse(fallback.hasStalled("peer"))
+        secondConnected = true
+        fallback.clearStalled("peer")
+        delay(501)
+        assertTrue(secondWatch.isCompleted)
+        assertEquals(0, requestsAfterRecovery)
     }
 }

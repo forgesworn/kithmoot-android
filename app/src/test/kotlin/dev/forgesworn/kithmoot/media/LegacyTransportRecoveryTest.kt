@@ -140,4 +140,28 @@ class LegacyTransportRecoveryTest {
         assertEquals(LegacyTransportRecovery.Action.RESTART_ICE, recovery.sample("failed", 176_000))
         assertEquals(LegacyTransportRecovery.Action.REBUILD, recovery.sample("checking", 184_000))
     }
+
+    @Test fun `newRemoteSession clears old rest state while keeping the rebuild rate limit`() {
+        val recovery = LegacyTransportRecovery()
+        for (start in listOf(0L, 14_000L, 28_000L)) {
+            assertNull(recovery.sample("failed", start))
+            assertEquals(LegacyTransportRecovery.Action.RESTART_ICE, recovery.sample("failed", start + 6_000))
+            assertEquals(LegacyTransportRecovery.Action.REBUILD, recovery.sample("checking", start + 14_000))
+            recovery.replaced()
+        }
+        assertNull(recovery.sample("failed", 42_000))
+        assertEquals(LegacyTransportRecovery.Action.RESTART_ICE, recovery.sample("failed", 48_000))
+        assertNull(recovery.sample("failed", 56_000)) // restingUntil = 116_000
+        assertTrue(recovery.isResting(58_000))
+
+        // Replacing for a new remote session clears old rest state (restingUntil, resumeRestUntil, earlyWakePending),
+        // so the first failure starts a fresh restart attempt instead of silently sitting out the old rest.
+        recovery.newRemoteSession()
+        assertFalse(recovery.isResting(58_000))
+        assertNull(recovery.sample("failed", 58_000))
+        assertEquals(LegacyTransportRecovery.Action.RESTART_ICE, recovery.sample("failed", 64_000))
+        // Rate limit (3 rebuilds inside 60_000 ms) is still preserved.
+        assertNull(recovery.sample("checking", 72_000))
+        assertTrue(recovery.isResting(72_000))
+    }
 }

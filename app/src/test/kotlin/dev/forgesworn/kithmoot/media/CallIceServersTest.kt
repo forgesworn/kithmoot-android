@@ -115,4 +115,19 @@ class CallIceServersTest {
         assertFalse(CallIceServers.gainsRelay(heldA, emptyList()))
         assertTrue(CallIceServers.gainsRelay(CallIceServers.relayUrls(emptyList()), CallIceServers.resolve(relayA)))
     }
+
+    @Test fun `dropsRelay detects withdrawals and removed relay URLs while ignoring renewals`() {
+        val relayA = CallRelayConfig.parse("turn:a.example:3478?transport=udp,turns:a.example:5349?transport=tcp", "u1", "p1")!!
+        val relayARenewed = CallRelayConfig.parse("TURN:A.EXAMPLE:3478?transport=udp,turns:a.example:5349?transport=tcp", "u2", "p2")!!
+        val relayASubset = CallRelayConfig.parse("turn:a.example:3478?transport=udp", "u2", "p2")!!
+        val relayB = CallRelayConfig.parse("turn:b.example:3478", "u2", "p2")!!
+
+        val heldA = CallIceServers.relayUrls(CallIceServers.resolve(relayA))
+        assertFalse(CallIceServers.dropsRelay(emptySet(), CallIceServers.resolve(relayA)))
+        assertFalse(CallIceServers.dropsRelay(heldA, CallIceServers.resolve(relayARenewed)))
+        assertTrue(CallIceServers.dropsRelay(heldA, CallIceServers.resolve(relayASubset)))
+        assertTrue(CallIceServers.dropsRelay(heldA, CallIceServers.resolve(relayB)))
+        assertTrue(CallIceServers.dropsRelay(heldA, CallIceServers.resolve(null)))
+        assertTrue(CallIceServers.dropsRelay(heldA, emptyList()))
+    }
 }

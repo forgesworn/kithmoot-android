@@ -106,6 +106,17 @@ internal object CallIceServers {
     fun gainsRelay(before: Set<String>, after: List<PeerConnection.IceServer>?): Boolean =
         relayUrls(after).any { it !in before }
 
+    /**
+     * True when [before] contains a TURN relay URL no longer present in [after].
+     * Same-address credential renewals return false; explicit withdrawals or
+     * removed relay URLs return true.
+     */
+    fun dropsRelay(before: Set<String>, after: List<PeerConnection.IceServer>?): Boolean {
+        if (before.isEmpty()) return false
+        val current = relayUrls(after)
+        return before.any { it !in current }
+    }
+
     /** Who answers STUN for a person who has set none: words for Settings. */
     fun defaultStunWords(defaults: List<String> = DEFAULT_STUN_URLS): String = when {
         defaults.isEmpty() -> "No STUN server unless you set one"
