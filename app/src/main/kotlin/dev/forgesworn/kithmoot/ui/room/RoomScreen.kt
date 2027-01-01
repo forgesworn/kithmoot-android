@@ -632,6 +632,7 @@ private fun RoomScreenContent(
     }
     androidx.compose.runtime.LaunchedEffect(state.callViewRequest, actions.lockedCallOnly) {
         if (state.callViewRequest > 0 || actions.lockedCallOnly) { callOpen = true; workOpen = false }
+        if (actions.lockedCallOnly) { moreOpen = false; connectionsOpen = false }
     }
     // Read through these, never the raw flags: while locked nothing but the
     // call shows, not even for the frame before the effect above runs.
@@ -1275,7 +1276,8 @@ private fun RoomScreenContent(
         // joins the meeting's own line. Over the chat there is no More.
         val openMeeting: (() -> Unit)? = if (controlsAllowed && (state.meetingOn || !callShowing)) ({ meetingOpen = true }) else null
         // Keep stop and failure recovery a single tap away for the producer.
-        val showMixer = !callShowing || state.broadcastProducerNotice != null || state.broadcastOutput != null || state.broadcastError != null
+        val showMixer = !callShowing || state.mixError != null || state.broadcastOutput != null ||
+            state.broadcastError != null || (state.canProduceBroadcast && state.broadcastProducerNotice != null)
         val openMixer: (() -> Unit)? = if (mix != null && showMixer) ({ mixerOpen = true }) else null
         val showMeeting = meetingNoticeShows(state, moderation = openMeeting != null, mixer = openMixer != null)
         if (showRecording || showRecordControls || showStopRetry || showMeeting || showBroadcast) {

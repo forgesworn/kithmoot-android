@@ -8,8 +8,9 @@ server name stays unavailable. A hostname identifies a server, not its operator.
 Room relay addresses are labelled as configured; their presence is not proof of
 per-message delivery. The total connected relay count is shown separately.
 On calls with signed media, the status appears above the people in the list.
-Receiving a signed frame from one device is enough to show this status.
-Check each connection separately.
+A single verified incoming frame can trigger “Received signed media”. The
+individual rows show transport and activity. They do not confirm signing by
+each device.
 
 Only the selected transport pair counts. Nominated backups and configured but
 unused TURN servers never imply that media uses a relay. Missing or ambiguous

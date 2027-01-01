@@ -87,6 +87,7 @@ class QuietCallUiTest {
         ui.onNodeWithText(waiting).performScrollTo().assertIsDisplayed()
         ui.runOnIdle { room = room.copy(fleetwingNotice = received) }
         ui.onNodeWithText(received).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("At least one incoming frame passed verification.", substring = true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText(waiting).assertDoesNotExist()
         ui.onNodeWithText("Close").performScrollTo().performClick()
         ui.onNodeWithText(received).assertDoesNotExist()
@@ -113,13 +114,19 @@ class QuietCallUiTest {
         ui.onNodeWithText("Stop sending").performScrollTo().assertIsDisplayed()
     }
 
-    @Test fun producersCanReviewAndRecoverWithoutSearchingMore() = onCall {
+    @Test fun producersCanReviewBroadcastConsentInOneTap() = onCall {
         ui.runOnIdle {
-            room = room.copy(roomMix = mix, broadcastProducerNotice = BroadcastProducerNotice("offer", 1))
+            room = room.copy(roomMix = mix, canProduceBroadcast = true, broadcastProducerNotice = BroadcastProducerNotice("offer", 1))
         }
+        ui.onNodeWithText("Mixer").assertIsDisplayed().performClick()
+        ui.onNodeWithText("1 device has allowed its media").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun failedMixAndBroadcastStillHaveAnImmediateShortcut() = onCall {
+        ui.runOnIdle { room = room.copy(roomMix = mix, mixError = "Could not save") }
         ui.onNodeWithText("Mixer").assertIsDisplayed()
         val error = "Broadcast stopped unexpectedly"
-        ui.runOnIdle { room = room.copy(broadcastProducerNotice = null, broadcastError = error) }
+        ui.runOnIdle { room = room.copy(mixError = null, broadcastError = error) }
         ui.onNodeWithText("Mixer").assertIsDisplayed().performClick()
         ui.onNodeWithText(error).performScrollTo().assertIsDisplayed()
     }
@@ -138,6 +145,11 @@ class QuietCallUiTest {
         for (label in listOf(received, "Moderation", "Mixer", "Run as a meeting…", "Connection details…")) {
             ui.onNodeWithText(label).assertDoesNotExist()
         }
+        ui.runOnIdle { locked = false }
+        ui.onNodeWithText(received).assertDoesNotExist()
+        more()
+        ui.onNodeWithText("Run as a meeting…").performScrollTo().performClick()
+        ui.onNodeWithText("Moderation").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun mediaFailuresAndBroadcastRequestsStayVisibleWithoutOpeningMore() = onCall {

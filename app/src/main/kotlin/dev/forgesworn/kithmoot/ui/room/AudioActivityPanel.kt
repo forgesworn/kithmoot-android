@@ -106,7 +106,8 @@ internal fun AudioActivityPanel(activity: StateFlow<CallAudioActivity>?, call: R
 internal fun AudioSignal(label: String, level: Double?, status: String?, modifier: Modifier = Modifier,
     reducedMotion: Boolean = !ValueAnimator.areAnimatorsEnabled(), waveform: List<Float> = emptyList(),
     showLabel: Boolean = true, textColor: Color = Color.Unspecified, describeLocalMic: Boolean = false,
-    inlineMeter: Boolean = false, compactStatus: Boolean = false, away: Boolean = false) {
+    inlineMeter: Boolean = false, compactStatus: Boolean = false, away: Boolean = false,
+    tileSpeaking: Boolean = false) {
     val value = level?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
     val state = status ?: when { value == null -> "Waiting"; value >= 0.005 -> "Speaking"; else -> "Quiet" }
     val displayState = if (!away) state else if (state == "Quiet" || state == "Waiting") "Away" else "Away · $state"
@@ -152,10 +153,11 @@ internal fun AudioSignal(label: String, level: Double?, status: String?, modifie
     }.testTag("audio-$label")) {
         if (compactStatus) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                val icon = when (state) {
-                    "Off", "Muted" -> Icons.Filled.MicOff
-                    "Silenced for you" -> Icons.AutoMirrored.Filled.VolumeOff
-                    "Speaking" -> Icons.AutoMirrored.Filled.VolumeUp
+                // Use the same speaker cue as the picture border, including its brief hold.
+                val icon = when {
+                    state == "Off" || state == "Muted" -> Icons.Filled.MicOff
+                    state == "Silenced for you" -> Icons.AutoMirrored.Filled.VolumeOff
+                    tileSpeaking -> Icons.AutoMirrored.Filled.VolumeUp
                     else -> Icons.Filled.Mic
                 }
                 Icon(icon, contentDescription = null, tint = textColor, modifier = Modifier.size(14.dp))
