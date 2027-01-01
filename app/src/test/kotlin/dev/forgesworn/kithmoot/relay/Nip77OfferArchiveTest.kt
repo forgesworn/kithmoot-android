@@ -88,6 +88,23 @@ class Nip77OfferArchiveTest {
         kotlin.test.assertContentEquals(each.value, batch.value)
     }
 
+    @Test fun longMessagesLeaveRoomForNewOffersWithoutDroppingAnotherAccountsEvents() {
+        val disk = MemoryStorage()
+        val archive = Nip77OfferArchive(disk)
+        val other = hex(7)
+        val older = chat(1_000)
+        archive.record(other, room, older)
+        val events = (0 until 42).map { chat(1_001L + it, "x".repeat(54_704)) }
+        archive.recordAll(account, room, events.dropLast(1))
+        archive.record(account, room, events.last())
+        val reopened = Nip77OfferArchive(disk)
+        val retained = reopened.available(account, room, address, 1_000, 1_050, events.map(NostrEvent::id))
+        kotlin.test.assertTrue(retained.size in 1 until events.size)
+        assertEquals(events.takeLast(retained.size), retained)
+        assertEquals(listOf(older), reopened.available(other, room, address, 1_000, 1_050, listOf(older.id)))
+        kotlin.test.assertTrue(checkNotNull(disk.value).size <= 2 * 1024 * 1024)
+    }
+
     private fun chat(createdAt: Long, content: String = "ciphertext") =
         Events.sign(key, 1460, createdAt, listOf(listOf("d", address)), content)
 

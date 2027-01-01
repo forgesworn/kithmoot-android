@@ -1,3 +1,9 @@
+## 0.6.289 (312) — Paste longer messages into chat
+
+Paste a prompt, notes or code into an ordinary room. KithMoot sends up to 32,000 UTF-8 bytes as one encrypted message without a file server. That’s about 32,000 characters of English text. Emoji, formatting and other scripts can reduce the amount that fits.
+
+Use **Read more** to open a long message or **Copy** to copy it all. Older versions show a preview and an update notice. For bigger pastes the composer tells you when it will share an encrypted text document.
+
 ## 0.6.288 (311) — More room for the people on your call
 
 On a video call, tap the picture to show the controls. Open **More** to find **Mixer** or, if you host the room, **Run as a meeting**. In a meeting you can still see raised hands and manage speakers.

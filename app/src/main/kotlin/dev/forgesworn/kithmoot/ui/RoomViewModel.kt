@@ -101,6 +101,8 @@ import dev.forgesworn.kithmoot.media.privacy.LocalAttachmentCleaner
 import dev.forgesworn.kithmoot.session.uploadFileMedia
 import dev.forgesworn.kithmoot.session.MEDIA_STORAGE_PREFERENCES
 import dev.forgesworn.kithmoot.session.chatTextNeedsDocument
+import dev.forgesworn.kithmoot.session.isConstrainedChatTransport
+import dev.forgesworn.kithmoot.session.longChatEditRefusal
 import dev.forgesworn.kithmoot.session.longChatPreviewBody
 import dev.forgesworn.kithmoot.session.longChatRefusal
 import dev.forgesworn.kithmoot.session.rememberedMediaStorage
@@ -8673,6 +8675,7 @@ class RoomViewModel @JvmOverloads constructor(
             who,
             cadenceTransport ?: quiet ?: transport,
             scope,
+            constrainedChatTransport = anonymousProfile || route.nearby || !route.internet,
             requireFleetwing = display.getBoolean(REQUIRE_FLEETWING, false),
             policy = policy,
             // The root inviter, and the only key whose rekey this client
@@ -14463,22 +14466,37 @@ class RoomViewModel @JvmOverloads constructor(
     private fun sendChat(body: String, reaction: ChatReaction?, onRetained: () -> Unit = {},
         replyTo: ChatMessage? = null, fromComposer: Boolean = false, poll: ChatPoll? = null,
         replaces: String? = null, retracts: String? = null,
-        explicitAttachments: List<ChatAttachment>? = null, explicitArtwork: List<ChatArtwork>? = null) {
+        explicitAttachments: List<ChatAttachment>? = null, explicitArtwork: List<ChatArtwork>? = null,
+        channel: String? = null) {
         val live = session ?: return
         val scope = sessionScope ?: return
         if (_room.value.mlsChatMoved || body.contains("KMM1:")) {
             showNotice("Open the MLS chat from Room details. Keep signed move codes private.")
             return
         }
+        val state = _room.value
+        val constrainedTransport = isConstrainedChatTransport(
+            anonymous = state.anonymous,
+            internet = state.route.internet,
+            quiet = state.quiet,
+            nearby = state.route.nearby,
+        )
         val isStatement = reaction != null || poll != null || replaces != null || retracts != null
-        val attachments = explicitAttachments ?: if (!isStatement) _room.value.chatAttachments else emptyList()
-        val artwork = explicitArtwork ?: if (!isStatement) _room.value.chatArtwork else emptyList()
-        // A paste over the chat limit goes as an encrypted text document with a
+        val attachments = explicitAttachments ?: if (!isStatement) state.chatAttachments else emptyList()
+        val artwork = explicitArtwork ?: if (!isStatement) state.chatArtwork else emptyList()
+        if (replaces != null && body.isNotBlank()) {
+            longChatEditRefusal(body, channel = channel, constrainedTransport = constrainedTransport)?.let { refusal ->
+                _room.update { it.copy(chatSendError = refusal) }
+                return
+            }
+        }
+        // A paste over the inline limit goes as an encrypted text document with a
         // short preview, as the web client sends it, never cut and never dropped.
-        val asDocument = !isStatement && body.isNotBlank() && chatTextNeedsDocument(body)
-        val voice = _room.value.voiceDraft.takeIf { fromComposer && !isStatement && explicitAttachments == null }
-        if (voice != null && (attachments.size >= 4 || asDocument || _room.value.mediaBusy)) {
-            _room.update { it.copy(chatSendError = "Send the voice note separately from a long document or four other files.") }
+        val asDocument = !isStatement && body.isNotBlank() &&
+            chatTextNeedsDocument(body, channel = channel, constrainedTransport = constrainedTransport)
+        val voice = state.voiceDraft.takeIf { fromComposer && !isStatement && explicitAttachments == null }
+        if (voice != null && (attachments.size >= 4 || asDocument || body.length > MAX_CHAT_TEXT_LENGTH || state.mediaBusy)) {
+            _room.update { it.copy(chatSendError = "Send the voice note separately from a long message or four other files.") }
             return
         }
         val needsFile = asDocument || voice != null
@@ -14514,9 +14532,18 @@ class RoomViewModel @JvmOverloads constructor(
         val destination = (roomFiles as? dev.forgesworn.kithmoot.session.RoomFiles.Device)?.destination.takeUnless { toBothy }
         val storage = (destination as? dev.forgesworn.kithmoot.session.FileDestination.Server)?.origin
         if (needsFile) {
-            val state = _room.value
             // Every other reason first; then where the document would go, as an image picked now would.
-            val refusal = longChatRefusal(body, state.anonymous, state.route.internet, storageChosen = true, state.mediaBusy, attachments.size)
+            val refusal = longChatRefusal(
+                body,
+                state.anonymous,
+                state.route.internet,
+                storageChosen = true,
+                state.mediaBusy,
+                attachments.size,
+                channel = channel,
+                quiet = state.quiet,
+                nearby = state.route.nearby,
+            )
             if (asDocument && refusal != null) {
                 _room.update { it.copy(chatSendError = refusal) }
                 return
@@ -14609,7 +14636,8 @@ class RoomViewModel @JvmOverloads constructor(
                         asDocument && document == null -> "Nothing was sent: the full text could not be uploaded as a document. $detail"
                         else -> detail
                     }
-                    _room.update { it.copy(chatSendError = message, notice = "$message Try again.", fileRefused = own?.let { RefusedFile(null, message) }) }
+                    val notice = if (error is IllegalArgumentException) message else "$message Try again."
+                    _room.update { it.copy(chatSendError = message, notice = notice, fileRefused = own?.let { RefusedFile(null, message) }) }
                 }
             } finally {
                 // A completed older publication must not unlock a newer draft.

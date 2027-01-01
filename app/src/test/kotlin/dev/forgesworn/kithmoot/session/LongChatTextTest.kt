@@ -6,24 +6,140 @@ import kotlin.test.*
 
 class LongChatTextTest {
     private val tooLong = "x".repeat(MAX_CHAT_TEXT_LENGTH + 1)
+    private val overInlineBytes = "x".repeat(MAX_INLINE_CHAT_BYTES + 1)
 
     private fun opened(sealed: SealedMedia) = openAttachment(sealed.envelope,
         ChatAttachment("https://files.example/${sealed.hash}", sealed.hash, sealed.key, sealed.name, sealed.type, sealed.envelope.size.toLong()))
 
-    @Test fun `the limit itself has not moved`() {
+    @Test fun `the legacy and inline limits govern document routing by size, channel and transport`() {
         assertEquals(2_000, MAX_CHAT_TEXT_LENGTH)
+        assertEquals(32_000, MAX_INLINE_CHAT_BYTES)
+
         assertFalse(chatTextNeedsDocument("x".repeat(2_000)))
-        assertTrue(chatTextNeedsDocument(tooLong))
+        assertFalse(chatTextNeedsDocument(tooLong))
+        assertFalse(chatTextNeedsDocument("x".repeat(MAX_INLINE_CHAT_BYTES)))
+        assertFalse(chatTextNeedsDocument("€".repeat(10_666))) // 31,998 UTF-8 bytes
+        assertFalse(chatTextNeedsDocument("😀".repeat(8_000))) // 32,000 UTF-8 bytes, 16,000 UTF-16 units
+        assertFalse(chatTextNeedsDocument("  \n" + "x".repeat(2_100) + "\t  "))
+        assertFalse(chatTextNeedsDocument(tooLong, channel = "general"))
+        assertFalse(chatTextNeedsDocument(tooLong, channel = "design"))
+
+        assertTrue(chatTextNeedsDocument(overInlineBytes))
+        val escaped = "\"".repeat(22_000)
+        assertTrue(chatTextNeedsDocument(escaped))
+        assertTrue("document" in assertNotNull(longChatPasteNote(escaped)))
+        assertTrue("too large after formatting" in assertNotNull(longChatEditRefusal(escaped)))
+        assertTrue(chatTextNeedsDocument("€".repeat(10_667))) // 32,001 UTF-8 bytes
+        assertTrue(chatTextNeedsDocument("😀".repeat(8_001))) // 32,004 UTF-8 bytes
+        assertTrue(chatTextNeedsDocument("a".repeat(2_000) + "\uD800"))
+
+        val excluded = listOf(
+            "control", " Control ", "assignments", "board", "boards",
+            "agents", "minutes", "transcript", "diagnostics",
+            "broadcast-preparation", "broadcast-live", "call-studio",
+        )
+        for (channel in excluded) {
+            assertFalse(chatTextNeedsDocument("x".repeat(2_000), channel = channel), channel)
+            assertTrue(chatTextNeedsDocument(tooLong, channel = channel), channel)
+        }
+
+        assertFalse(chatTextNeedsDocument("x".repeat(2_000), constrainedTransport = true))
+        assertTrue(chatTextNeedsDocument(tooLong, constrainedTransport = true))
     }
 
-    @Test fun `the paste note carries the web client's exact wording and groups the count`() {
+    @Test fun `constrained transport covers anonymous, offline, quiet and nearby rooms`() {
+        assertFalse(isConstrainedChatTransport(anonymous = false, internet = true, quiet = false, nearby = false))
+        assertTrue(isConstrainedChatTransport(anonymous = true, internet = true, quiet = false, nearby = false))
+        assertTrue(isConstrainedChatTransport(anonymous = false, internet = false, quiet = false, nearby = false))
+        assertTrue(isConstrainedChatTransport(anonymous = false, internet = true, quiet = true, nearby = false))
+        assertTrue(isConstrainedChatTransport(anonymous = false, internet = true, quiet = false, nearby = true))
+    }
+
+    @Test fun `the paste note distinguishes inline chat, encrypted documents and edits`() {
         assertNull(longChatPasteNote(""))
         assertNull(longChatPasteNote("x".repeat(2_000)))
-        assertEquals("2,001 characters pasted. Send will share a short preview and the complete encrypted text document.",
-            longChatPasteNote(tooLong))
-        assertEquals("12,345 characters pasted. Send will share a short preview and the complete encrypted text document.",
-            longChatPasteNote("x".repeat(12_345)))
+        assertNull(longChatPasteNote(" ".repeat(2_500)))
+
+        assertEquals(
+            "2,001 characters pasted. Send as one encrypted message. Older versions show a preview.",
+            longChatPasteNote(tooLong),
+        )
+        assertEquals(
+            "12,345 characters pasted. Send as one encrypted message. Older versions show a preview.",
+            longChatPasteNote("x".repeat(12_345), channel = "general"),
+        )
+        assertEquals(
+            "32,001 characters pasted. Send will share a short preview and the complete encrypted text document.",
+            longChatPasteNote(overInlineBytes),
+        )
+        assertEquals(
+            "10,667 characters pasted. Send will share a short preview and the complete encrypted text document.",
+            longChatPasteNote("€".repeat(10_667)),
+        )
+        assertEquals(
+            "2,001 characters pasted. Send will share a short preview and the complete encrypted text document.",
+            longChatPasteNote(tooLong, channel = "control"),
+        )
+        assertEquals(
+            "2,001 characters pasted. Send will share a short preview and the complete encrypted text document.",
+            longChatPasteNote(tooLong, constrainedTransport = true),
+        )
+
+        assertEquals(
+            "2,001 characters. Save the full edit in chat. Older versions show a preview.",
+            longChatPasteNote(tooLong, editing = true),
+        )
+        assertEquals(
+            longChatEditRefusal(overInlineBytes),
+            longChatPasteNote(overInlineBytes, editing = true),
+        )
+        assertEquals(
+            longChatEditRefusal(tooLong, constrainedTransport = true),
+            longChatPasteNote(tooLong, constrainedTransport = true, editing = true),
+        )
         assertEquals("1,234,567", formatCharacterCount(1_234_567))
+    }
+
+    @Test fun `edit refusals cover size, constrained transports, excluded channels and lone surrogates`() {
+        assertNull(longChatEditRefusal("x".repeat(2_000)))
+        assertNull(longChatEditRefusal(tooLong, channel = "general"))
+
+        val overBytes = assertNotNull(longChatEditRefusal(overInlineBytes))
+        assertTrue("32,000 bytes" in overBytes)
+        assertTrue("Shorten" in overBytes)
+
+        val excludedChannel = assertNotNull(longChatEditRefusal(tooLong, channel = "control"))
+        assertTrue("2,000 characters" in excludedChannel)
+
+        val constrained = assertNotNull(longChatEditRefusal(tooLong, constrainedTransport = true))
+        assertTrue("2,000 characters" in constrained)
+
+        val malformed = assertNotNull(longChatEditRefusal("a".repeat(2_000) + "\uD800"))
+        assertTrue("invalid text characters" in malformed)
+    }
+
+    @Test fun `collapsible inline messages preserve leading whitespace and never split surrogate pairs`() {
+        assertFalse(isCollapsibleLongChat("x".repeat(MAX_CHAT_TEXT_LENGTH)))
+        assertTrue(isCollapsibleLongChat(tooLong))
+        assertEquals("short", collapsedLongChatPreview("short"))
+
+        assertEquals("a\na\na\na\na…", collapsedLongChatPreview("a\n".repeat(1_100)))
+        val padded = "   " + "a".repeat(LONG_CHAT_COLLAPSED_CHARS - 3) + "tail" + "z".repeat(2_000)
+        val preview = collapsedLongChatPreview(padded)
+        assertEquals("   " + "a".repeat(LONG_CHAT_COLLAPSED_CHARS - 3) + "…", preview)
+
+        val emoji = "😀"
+        val split = "a".repeat(LONG_CHAT_COLLAPSED_CHARS - 1) + emoji + "b".repeat(2_000)
+        assertEquals("a".repeat(LONG_CHAT_COLLAPSED_CHARS - 1) + "…", collapsedLongChatPreview(split))
+        val whole = "a".repeat(LONG_CHAT_COLLAPSED_CHARS - 2) + emoji + "b".repeat(2_000)
+        assertEquals("a".repeat(LONG_CHAT_COLLAPSED_CHARS - 2) + emoji + "…", collapsedLongChatPreview(whole))
+    }
+
+    @Test fun `edit change detection trims short edits and preserves whitespace on long edits`() {
+        assertTrue(isUnchangedChatEdit("  hello  ", "hello"))
+        assertFalse(isUnchangedChatEdit("hello", "world"))
+        assertFalse(isUnchangedChatEdit("  $tooLong  ", tooLong))
+        assertTrue(isUnchangedChatEdit("  $tooLong  ", "  $tooLong  "))
     }
 
     @Test fun `the preview body is the web client's, with the count grouped by thousands`() {
@@ -131,9 +247,9 @@ class LongChatTextTest {
     }
 
     private fun refusal(
-        text: String = tooLong, anonymous: Boolean = false, internet: Boolean = true, storage: Boolean = true,
-        uploading: Boolean = false, staged: Int = 0,
-    ) = longChatRefusal(text, anonymous, internet, storage, uploading, staged)
+        text: String = overInlineBytes, anonymous: Boolean = false, internet: Boolean = true, storage: Boolean = true,
+        uploading: Boolean = false, staged: Int = 0, channel: String? = null, quiet: Boolean = false, nearby: Boolean = false,
+    ) = longChatRefusal(text, anonymous, internet, storage, uploading, staged, channel, quiet, nearby)
 
     @Test fun `a message that can go as a document is not refused`() {
         assertNull(refusal())
@@ -142,8 +258,8 @@ class LongChatTextTest {
 
     @Test fun `every reason a long message cannot go as a document is said in a sentence of its own`() {
         val reasons = mapOf(
-            "anonymous" to refusal(anonymous = true),
-            "no internet" to refusal(internet = false),
+            "anonymous" to refusal(text = tooLong, anonymous = true),
+            "no internet" to refusal(text = tooLong, internet = false),
             "uploading" to refusal(uploading = true),
             "too large" to refusal(text = "x".repeat(MAX_MEDIA_SOURCE_BYTES + 1)),
             "no free slot" to refusal(staged = MAX_CHAT_FILES),
@@ -151,7 +267,12 @@ class LongChatTextTest {
         )
         for ((why, message) in reasons) {
             assertNotNull(message, why)
-            assertTrue(message.startsWith("This message is over 2,000 characters."), "$why: $message")
+            val expectedPrefix = if (why == "anonymous" || why == "no internet") {
+                "This message is over 2,000 characters."
+            } else {
+                "This message is over 32,000 bytes."
+            }
+            assertTrue(message.startsWith(expectedPrefix), "$why: $message")
             assertFalse('\u2014' in message || '\u2013' in message, "$why: no dashes")
         }
         assertEquals(reasons.size, reasons.values.toSet().size, "each reason reads differently")
@@ -161,6 +282,15 @@ class LongChatTextTest {
         assertTrue("8 MiB" in reasons.getValue("too large")!!)
         assertTrue("file" in reasons.getValue("no free slot")!!)
         assertTrue("Where files go" in reasons.getValue("no storage")!! && "shorten" in reasons.getValue("no storage")!!.lowercase())
+
+        val quietMessage = assertNotNull(refusal(text = tooLong, storage = false, quiet = true))
+        assertTrue(quietMessage.startsWith("This message is over 2,000 characters."), quietMessage)
+        val nearbyMessage = assertNotNull(refusal(text = tooLong, storage = false, nearby = true))
+        assertTrue(nearbyMessage.startsWith("This message is over 2,000 characters."), nearbyMessage)
+        val excludedMessage = assertNotNull(refusal(text = tooLong, storage = false, channel = "control"))
+        assertTrue(excludedMessage.startsWith("This message is over 2,000 characters."), excludedMessage)
+        val invalidInline = assertNotNull(refusal(text = "a".repeat(2_000) + "\uD800", storage = false))
+        assertTrue(invalidInline.startsWith("This message cannot be sent inline because it contains invalid text characters."), invalidInline)
     }
 
     @Test fun `the first thing in the way is the one reported`() {

@@ -18,10 +18,17 @@ internal data class ChatShortcut(
 internal data class ChatCompletion(
     val start: Int, val end: Int, val options: List<ChatShortcut>, val passive: Boolean = false,
 ) {
-    fun insert(draft: TextFieldValue, row: ChatShortcut, tone: Int): TextFieldValue? {
+    fun insert(
+        draft: TextFieldValue,
+        row: ChatShortcut,
+        tone: Int,
+        channel: String? = null,
+        constrainedTransport: Boolean = false,
+    ): TextFieldValue? {
         val inserted = if (row.media == null) emojiForSkinTone(row.value, tone) else ""
-        if (draft.text.length + inserted.length - (end - start) > MAX_CHAT_TEXT_LENGTH) return null
-        return TextFieldValue(draft.text.replaceRange(start, end, inserted), TextRange(start + inserted.length))
+        val nextText = draft.text.replaceRange(start, end, inserted)
+        if (chatTextNeedsDocument(nextText, channel = channel, constrainedTransport = constrainedTransport)) return null
+        return TextFieldValue(nextText, TextRange(start + inserted.length))
     }
 }
 

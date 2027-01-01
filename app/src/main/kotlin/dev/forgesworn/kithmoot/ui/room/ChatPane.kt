@@ -235,9 +235,17 @@ fun ChatPane(
     onFetchHistory: () -> Unit = {},
     onPoll: ((ChatPoll, () -> Unit) -> Unit)? = null,
     isParticipantBlocked: (String) -> Boolean = { false },
+    channel: String? = null,
 ) {
     var expandedImage by remember { mutableStateOf<ExpandedAttachment?>(null) }
     var voice by remember { mutableStateOf<ExpandedAttachment?>(null) }
+    val constrainedTransport = isConstrainedChatTransport(
+        anonymous = torOnly,
+        internet = internetAllowed,
+        quiet = quiet,
+        nearby = nearby,
+    )
+    var expandedLongMessages by remember(selfParticipant) { mutableStateOf(emptySet<String>()) }
 
     val visit = LocalChatVisit.current ?: remember(selfParticipant) { ChatVisitState() }
     var creatingPoll by remember(visit) { mutableStateOf(false) }
@@ -441,6 +449,7 @@ fun ChatPane(
     }
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val chatClipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     // Following a quote: the original about a third of the way down, smoothly
     // unless animations are off, marked for two seconds. The latest button
     // then shows the way back.
@@ -512,7 +521,7 @@ fun ChatPane(
                 privateCodeWarning = true
                 return
             }
-            if (submitted.trim() == editing.shown.body.trim()) {
+            if (isUnchangedChatEdit(submitted, editing.shown.body)) {
                 cancelEditing()
                 replaceDraft(TextFieldValue(""))
                 return
@@ -781,13 +790,31 @@ fun ChatPane(
                                 }
                                 if (addressed) Text("Mentioned you", style = MaterialTheme.typography.labelMedium, color = if (mine) tokens.onMine else MaterialTheme.colorScheme.primary)
                                 // A link takes its own tap; anywhere else the bubble's tap and hold still open reactions.
+                                val messageKey = refOf(r.original).key
                                 val messageText = if (r.retracted) "Message retracted" else artworkMessageText(message.body, message.artwork)
+                                val collapsibleLong = !r.retracted && poll == null && isCollapsibleLongChat(messageText)
+                                val longExpanded = collapsibleLong && messageKey in expandedLongMessages
+                                val shownMessageText = if (collapsibleLong && !longExpanded) collapsedLongChatPreview(messageText) else messageText
+                                // Keep the controls reachable when the full message grows beyond the screen.
+                                if (collapsibleLong) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        OpenFileLabel(if (longExpanded) "Show less" else "Read more", ownTextBubble, enabled = true) {
+                                            expandedLongMessages = if (longExpanded) expandedLongMessages - messageKey else expandedLongMessages + messageKey
+                                        }
+                                        OpenFileLabel("Copy", ownTextBubble, enabled = true) {
+                                            copyPlainMessageText(context, chatClipboard, message.body)
+                                        }
+                                    }
+                                }
                                 if (poll != null) {
                                     InlineChatPoll(poll, mayPostPoll && !sending,
                                         onPoll?.takeIf { !historyOnly }?.let { sendPoll ->
                                             { index -> sendPoll(ChatPoll.Vote(refOf(r.original), index)) {} }
                                         })
-                                } else if (messageText.isNotEmpty()) PackMessageText(messageText, modifier = Modifier.onGloballyPositioned { dev.forgesworn.kithmoot.StartupTiming.readable() }, style = MaterialTheme.typography.bodyLarge,
+                                } else if (collapsibleLong && !longExpanded) {
+                                    // A link cut in the middle is not a safe target for a tap.
+                                    Text(shownMessageText, style = MaterialTheme.typography.bodyLarge, color = bubbleInk)
+                                } else if (shownMessageText.isNotEmpty()) PackMessageText(shownMessageText, modifier = Modifier.onGloballyPositioned { dev.forgesworn.kithmoot.StartupTiming.readable() }, style = MaterialTheme.typography.bodyLarge,
                                     color = if (r.retracted) metaInk else bubbleInk, linkColor = if (mine) tokens.onMine else MaterialTheme.colorScheme.primary,
                                     allowStandaloneEmoji = message.attachments.isEmpty() && message.artwork.isEmpty())
                                 if (!r.retracted) message.attachments.forEachIndexed { attachmentIndex, attachment ->
@@ -1095,7 +1122,7 @@ fun ChatPane(
         var shortcutIndex by remember(shortcuts) { mutableIntStateOf(0) }
         fun chooseShortcut(row: ChatShortcut) {
             if (currentDraft() != draft || shortcuts == null || row !in shortcuts.options || (row.member && !memberPackAvailable())) return
-            val next = shortcuts.insert(draft, row, emojiSkinTone) ?: return
+            val next = shortcuts.insert(draft, row, emojiSkinTone, channel = channel, constrainedTransport = constrainedTransport) ?: return
             replaceDraft(next)
             if (currentDraft().text == next.text) row.media?.let { onAddArtwork(catalogueArtwork(it)) }
         }
@@ -1119,7 +1146,7 @@ fun ChatPane(
                 val closing = next.composition == null && next.selection.collapsed && next.text.length == draft.text.length + 1 &&
                     next.text.getOrNull(next.selection.start - 1) == ':'
                 val match = if (closing) ChatShortcuts.complete(next, memberPackAvailable(), false, true) else null
-                replaceDraft(match?.insert(next, match.options.first(), emojiSkinTone) ?: next)
+                replaceDraft(match?.insert(next, match.options.first(), emojiSkinTone, channel = channel, constrainedTransport = constrainedTransport) ?: next)
             }, onAddFile = { mediaOpen = !mediaOpen },
             onCreatePoll = if (onPoll == null) null else ({
                 inputFocus.leaveField()
@@ -1145,7 +1172,21 @@ fun ChatPane(
             Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall)
         else if (sending && slowSend) Text("Sending… no need to press Send again.",
             Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall)
-        longChatPasteNote(draft.text)?.let { Text(it, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall) }
+        val editingDraft = editingTarget != null
+        longChatPasteNote(
+            draft.text,
+            channel = channel,
+            constrainedTransport = constrainedTransport,
+            editing = editingDraft,
+        )?.let { note ->
+            val editBlocked = editingDraft && chatTextNeedsDocument(draft.text, channel = channel, constrainedTransport = constrainedTransport)
+            Text(
+                note,
+                Modifier.padding(horizontal = 20.dp),
+                color = if (editBlocked) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         sendError?.let {
             Text(it, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             @OptIn(ExperimentalLayoutApi::class)
@@ -1234,7 +1275,7 @@ fun ChatPane(
         val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
         val context = androidx.compose.ui.platform.LocalContext.current
         AlertDialog(onDismissRequest = { reactionTarget = null }, title = { Text("Message") }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (target.participant == selfParticipant) "You" else target.name ?: profiles[target.participant]?.name ?: "Participant", style = MaterialTheme.typography.titleSmall)
                 Text(npubOf(target.participant), style = MaterialTheme.typography.bodySmall)
                 Text(messageTime(target.sentAt), style = MaterialTheme.typography.bodySmall)
@@ -1281,15 +1322,12 @@ fun ChatPane(
                 if (held != null && share != null && document != null && targetKey != null && internetAllowed &&
                     attachmentPresentation(document) == AttachmentPresentation.DOCUMENT) {
                     expandedImage = ExpandedAttachment(refOf(held.original), share.index, document, CopyOnOpen(share, bodyText))
-                } else {
+                } else if (share != null) {
                     clipboard.setText(androidx.compose.ui.text.AnnotatedString(bodyText))
-                    if (share != null) android.widget.Toast.makeText(context,
+                    android.widget.Toast.makeText(context,
                         "Copied the preview only. Open the attached document to copy everything.", android.widget.Toast.LENGTH_LONG).show()
-                    // Android 13+ shows its own clipboard confirmation toast; a
-                    // second one here would just be noise.
-                    else if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
-                        android.widget.Toast.makeText(context, "Copied", android.widget.Toast.LENGTH_SHORT).show()
-                    }
+                } else {
+                    copyPlainMessageText(context, clipboard, bodyText)
                 }
                 reactionTarget = null
             }) { Text("Copy text") }
@@ -1636,13 +1674,29 @@ private fun StatusLine(words: String) {
 private fun PendingRow(kept: PendingChat, internetAllowed: Boolean = true, retriesStopped: Boolean = false, retryWaiting: Boolean = false, canSend: Boolean, onRetry: () -> Unit, doomed: Boolean = false, expired: Boolean = false, heldForMove: Boolean = false, onEdit: () -> Unit, onDelete: () -> Unit, onRemove: () -> Unit) {
     val sending = kept.state == PendingChatState.SENDING
     val tokens = MaterialTheme.kithMoot
+    var expanded by remember(kept.id) { mutableStateOf(false) }
+    val pendingText = kept.text.ifEmpty { "Message kept on this phone" }
+    val collapsible = isCollapsibleLongChat(pendingText)
+    val shownText = if (collapsible && !expanded) collapsedLongChatPreview(pendingText) else pendingText
     Column(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalAlignment = Alignment.End) {
         // Mine, with a boundary: the one bubble that no relay has confirmed.
         Surface(shape = RoundedCornerShape(12.dp), color = tokens.mine, contentColor = tokens.onMine,
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier.widthIn(max = 320.dp)) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                Text(kept.text.ifEmpty { "Message kept on this phone" }, style = MaterialTheme.typography.bodyLarge, color = tokens.onMine)
+                if (collapsible) {
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OpenFileLabel(if (expanded) "Show less" else "Read more", own = true, enabled = true) {
+                            expanded = !expanded
+                        }
+                        OpenFileLabel("Copy", own = true, enabled = true) {
+                            copyPlainMessageText(context, clipboard, pendingText)
+                        }
+                    }
+                }
+                Text(shownText, style = MaterialTheme.typography.bodyLarge, color = tokens.onMine)
                 Text(messageClock(kept.sentAt), Modifier.align(Alignment.End).padding(top = 3.dp), style = MaterialTheme.typography.labelMedium,
                     color = tokens.onMine.copy(alpha = 0.85f))
             }
@@ -1738,4 +1792,22 @@ internal fun canSubmitComposer(
     val hasContent = draftText.isNotBlank() || hasStagedMedia
     if (!hasContent) return false
     return !hasStagedMedia || !mediaBusy
+}
+
+private fun copyPlainMessageText(
+    context: android.content.Context,
+    clipboard: androidx.compose.ui.platform.ClipboardManager,
+    text: String,
+) {
+    val ok = runCatching { clipboard.setText(AnnotatedString(text)) }.isSuccess
+    if (!ok) {
+        android.widget.Toast.makeText(
+            context,
+            "This text is too large to copy in one go. Select part of it instead.",
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+    } else if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
+        // Android 13+ shows its own clipboard confirmation toast; a second one here would just be noise.
+        android.widget.Toast.makeText(context, "Copied", android.widget.Toast.LENGTH_SHORT).show()
+    }
 }
