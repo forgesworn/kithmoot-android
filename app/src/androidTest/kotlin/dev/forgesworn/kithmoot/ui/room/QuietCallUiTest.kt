@@ -92,6 +92,27 @@ class QuietCallUiTest {
         }
     }
 
+    @Test fun longScreenShareNameLeavesRoomForBothStatusIcons() {
+        val share = TileTrack("laptop", "slides", Roles.SCREEN)
+        val peer = room.tiles.last().copy(name = "Rowan Bailey with a long display name",
+            videos = listOf(share), micMuted = true, callVolume = 0f)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { KithMootTheme {
+                Box(Modifier.fillMaxSize()) {
+                    CallTile(peer, CallItem(guest, share), CallTileContext(
+                        emptyMap(), null, emptyMap(), emptyMap(), false, "phone", emptySet(),
+                        emptyMap(), showAudio = true,
+                    ), cardSize = DpSize(168.dp, 180.dp), showExpand = false)
+                }
+            } } }
+            ui.onNodeWithText("Rowan Bailey", substring = true, useUnmergedTree = true).assertIsDisplayed()
+            for (label in listOf("Muted", "Silenced for you")) {
+                ui.onNodeWithContentDescription(label, useUnmergedTree = true)
+                    .assertIsDisplayed().assertWidthIsAtLeast(15.dp)
+            }
+        }
+    }
+
     @Test fun hostingAndSigningDoNotCoverOrShrinkThePictures() = onCall {
         val ordinary = stage()
         for (notice in listOf(waiting, received)) {

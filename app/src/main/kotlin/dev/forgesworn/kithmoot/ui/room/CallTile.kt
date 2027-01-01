@@ -438,7 +438,9 @@ private fun NameLabel(
     ) {
         Row(if (audio != null) Modifier.fillMaxWidth() else Modifier, verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Column(if (audio != null) Modifier.weight(1f) else Modifier) {
+            // Measure the status icons first, even on a shared screen where
+            // the label wraps its content instead of filling the audio strip.
+            Column(Modifier.weight(1f, fill = audio != null)) {
                 Text(
                     name,
                     style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
