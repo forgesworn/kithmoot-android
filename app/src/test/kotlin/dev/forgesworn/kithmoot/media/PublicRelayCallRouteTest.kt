@@ -54,7 +54,7 @@ class PublicRelayCallRouteTest {
             callEnded = { ended++; relays.dropLogins(); relays.newBudget() },
             clock = clock, random = Random(1))
 
-        init { selector.initial(builtForDiscovered); selector.attach { pushes += it } }
+        init { selector.initial(builtForDiscovered); selector.attach { servers, _ -> pushes += servers } }
 
         suspend fun ready(): String {
             relays.setEnabled(true)

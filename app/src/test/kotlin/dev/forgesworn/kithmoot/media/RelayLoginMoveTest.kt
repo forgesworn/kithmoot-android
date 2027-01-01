@@ -163,4 +163,98 @@ class RelayLoginMoveTest {
         advanceTimeBy(LOGIN_MOVE_MAX_MS + 1_001)
         assertFalse(stuck.job.isActive)
     }
+
+    @Test fun `decideLegacyIceRefresh leaves resting pairs alone unless a new relay is gained or cold offer is stuck`() {
+        fun restingRecovery(): LegacyTransportRecovery = LegacyTransportRecovery().apply {
+            for (start in listOf(0L, 14_000L, 28_000L)) {
+                sample("failed", start)
+                sample("failed", start + 6_000)
+                sample("checking", start + 14_000)
+                replaced()
+            }
+            sample("failed", 42_000)
+            sample("failed", 48_000)
+            sample("failed", 56_000)
+        }
+
+        val restingSameRenewal = restingRecovery()
+        assertEquals(
+            IceRefreshAction.NONE,
+            decideLegacyIceRefresh(hasRelay = true, wakeResting = false, connected = false, coldLocalOffer = false, restingSameRenewal, 60_000),
+        )
+        assertTrue(restingSameRenewal.isResting(60_000))
+
+        val restingWithdrawal = restingRecovery()
+        assertEquals(
+            IceRefreshAction.NONE,
+            decideLegacyIceRefresh(hasRelay = false, wakeResting = false, connected = false, coldLocalOffer = false, restingWithdrawal, 60_000),
+        )
+        assertTrue(restingWithdrawal.isResting(60_000))
+
+        val restingNewRelay = restingRecovery()
+        assertEquals(
+            IceRefreshAction.REBUILD,
+            decideLegacyIceRefresh(hasRelay = true, wakeResting = true, connected = false, coldLocalOffer = false, restingNewRelay, 60_000),
+        )
+        assertFalse(restingNewRelay.isResting(60_000))
+
+        val coldOfferNewRelay = LegacyTransportRecovery()
+        assertEquals(
+            IceRefreshAction.REBUILD,
+            decideLegacyIceRefresh(hasRelay = true, wakeResting = true, connected = false, coldLocalOffer = true, coldOfferNewRelay, 5_000),
+        )
+
+        val connectedRenewal = LegacyTransportRecovery()
+        assertEquals(
+            IceRefreshAction.RESTART_ICE,
+            decideLegacyIceRefresh(hasRelay = true, wakeResting = false, connected = true, coldLocalOffer = false, connectedRenewal, 5_000),
+        )
+        assertEquals(
+            IceRefreshAction.RESTART_ICE,
+            decideLegacyIceRefresh(hasRelay = true, wakeResting = false, connected = false, coldLocalOffer = false, connectedRenewal, 5_000),
+        )
+    }
+
+    @Test fun `decideProfileTwoIceRefresh leaves resting pairs alone unless a new relay is gained`() {
+        fun restingHealth(): PairHealth = PairHealth(HealthTiming(maxRebuilds = 1, restJitter = 0.0)) { 0.5 }.apply {
+            reset(0)
+            var t = 0L
+            while (t <= 26_000L) {
+                sample(t, mapOf("1" to "camera"), setOf("camera"), emptyList())
+                t += 2_000L
+            }
+        }
+
+        val restingRenewal = restingHealth()
+        assertTrue(restingRenewal.resting)
+        assertEquals(
+            IceRefreshAction.NONE,
+            decideProfileTwoIceRefresh(hasRelay = true, wakeResting = false, connected = false, restingRenewal, 28_000),
+        )
+        assertTrue(restingRenewal.resting)
+
+        val restingWithdrawal = restingHealth()
+        assertEquals(
+            IceRefreshAction.NONE,
+            decideProfileTwoIceRefresh(hasRelay = false, wakeResting = false, connected = false, restingWithdrawal, 28_000),
+        )
+        assertTrue(restingWithdrawal.resting)
+
+        val restingNewRelay = restingHealth()
+        assertEquals(
+            IceRefreshAction.REBUILD,
+            decideProfileTwoIceRefresh(hasRelay = true, wakeResting = true, connected = false, restingNewRelay, 28_000),
+        )
+        assertFalse(restingNewRelay.resting)
+
+        val connectedRenewal = PairHealth()
+        assertEquals(
+            IceRefreshAction.MOVE_TO_RELAY,
+            decideProfileTwoIceRefresh(hasRelay = true, wakeResting = false, connected = true, connectedRenewal, 10_000),
+        )
+        assertEquals(
+            IceRefreshAction.MOVE_TO_RELAY,
+            decideProfileTwoIceRefresh(hasRelay = true, wakeResting = true, connected = false, connectedRenewal, 10_000),
+        )
+    }
 }

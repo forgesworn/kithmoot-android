@@ -21,21 +21,26 @@ internal class SavedRelayFallback(
     class Login(val revision: Long, val servers: List<PeerConnection.IceServer>)
     private val login = MutableStateFlow<Login?>(null)
     private val switched = mutableSetOf<String>()
+    private val stalled = mutableSetOf<String>()
     private var previous: CallRelayConfig? = null
     private var revision = 0L
     @Volatile var request: () -> Unit = {}
     @Volatile var requested = false
         private set
 
-    @Synchronized private fun prepare() {
+    @Synchronized private fun prepare(device: String) {
+        stalled.add(device)
         if (requested) return
         requested = true
         request()
     }
 
+    @Synchronized fun hasStalled(device: String): Boolean = device in stalled
+
     @Synchronized fun callEnded() {
         requested = false
         switched.clear()
+        stalled.clear()
         update(null)
     }
 
@@ -64,24 +69,30 @@ internal class SavedRelayFallback(
         device: String,
         current: () -> Boolean,
         connected: () -> Boolean,
-        initialRevision: Long? = null,
-        install: (List<PeerConnection.IceServer>) -> Unit,
+        initialLogin: Login? = null,
+        install: (List<PeerConnection.IceServer>, Boolean) -> Unit,
     ) {
-        if (initialRevision == null) {
+        if (initialLogin == null && !hasStalled(device)) {
             delay(3_000)
             if (!current() || connected()) return
-            prepare()
+            prepare(device)
         }
-        var usingRelay = initialRevision != null
-        var installed = initialRevision
+        var usingRelay = initialLogin != null
+        var installed = initialLogin?.revision
+        var liveRelayUrls = if (initialLogin != null) CallIceServers.relayUrls(initialLogin.servers) else emptySet()
         login.takeWhile { current() && (usingRelay || !connected()) }.collect { next ->
             if (installed == next?.revision) return@collect
             installed = next?.revision
             if (next != null) {
+                val wakeResting = CallIceServers.gainsRelay(liveRelayUrls, next.servers)
+                liveRelayUrls = CallIceServers.relayUrls(next.servers)
                 synchronized(this) { if (requested) switched.add(device) }
                 usingRelay = true
-                install(next.servers)
-            } else if (usingRelay) install(primary)
+                install(next.servers, wakeResting)
+            } else if (usingRelay) {
+                liveRelayUrls = emptySet()
+                install(primary, false)
+            }
         }
     }
 }

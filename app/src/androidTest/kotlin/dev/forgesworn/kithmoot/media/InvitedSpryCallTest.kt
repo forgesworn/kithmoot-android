@@ -117,7 +117,7 @@ class InvitedSpryCallTest {
                     engine.savedRelayFallback = fallback
                     val asked = CompletableDeferred<Unit>()
                     fallback?.request = { asked.complete(Unit) }
-                    selector.attach { engine.updateIceServers(it) }
+                    selector.attach { servers, wakeResting -> engine.updateIceServers(servers, wakeResting) }
                     engine.setCallActive(true, soundOff = true)
                     engine.start()
                     session.setCall(CallMembership(call.id, call.since))

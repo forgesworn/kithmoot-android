@@ -443,6 +443,17 @@ class PeerLink(
     @Volatile
     private var offerRetry: Job? = null
 
+    /** True once [OFFER_RETRY_MS] has run out with our profile-1 offer still unanswered. */
+    @Volatile
+    private var offerRetryExhausted = false
+
+    /** Number of scheduled retries sent for the current profile-1 offer. */
+    @Volatile
+    private var offerRetryTicks = 0
+
+    /** Last [offerRetryTicks] at which an impolite collision nudged with our held offer. */
+    private var nudgedAtRetryTick = 0
+
     /** [close] runs on whatever thread tears the call down, holding no lock.
      *  Nothing after it may touch the connection. */
     @Volatile
@@ -821,6 +832,9 @@ class PeerLink(
      * shortcut past any of that would be a second negotiation machine.
      */
     private suspend fun offerLocked() {
+        offerRetryExhausted = false
+        offerRetryTicks = 0
+        nudgedAtRetryTick = 0
         val seq = if (splitGuard) nextOfferSequence?.invoke() ?: ++offerSeq else null
         val sent = try {
             makingOffer = true
@@ -941,15 +955,23 @@ class PeerLink(
     private fun armOfferRetry() {
         val timers = scope ?: return
         offerRetry?.cancel()
+        offerRetryExhausted = false
+        offerRetryTicks = 0
+        nudgedAtRetryTick = 0
         offerRetry = timers.launch {
             for (wait in OFFER_RETRY_MS) {
                 delay(jittered(wait))
-                if (connection.signalingState() != SignalingState.HAVE_LOCAL_OFFER) return@launch
+                if (closed || connection.signalingState() != SignalingState.HAVE_LOCAL_OFFER) return@launch
                 val held = connection.localDescription()?.takeIf { it.type == SignalType.OFFER } ?: return@launch
+                offerRetryTicks++
                 // The same offer, under the same number: asking again is not a
                 // new offer, and an answer to it answers the one outstanding.
                 Log.i(NEGOTIATION_LOG, "offer retry peer=${remoteDevice.take(8)} seq=${outstandingOfferSeq ?: "-"} afterMs=$wait")
                 send(SignalEnvelope(remoteDevice, SignalType.OFFER, roomId, sdp = held.sdp, seq = outstandingOfferSeq))
+            }
+            delay(jittered(OFFER_RETRY_MS.last()))
+            if (!closed && connection.signalingState() == SignalingState.HAVE_LOCAL_OFFER) {
+                offerRetryExhausted = true
             }
         }
     }
@@ -967,6 +989,9 @@ class PeerLink(
     private fun stopOfferRetry() {
         offerRetry?.cancel()
         offerRetry = null
+        offerRetryExhausted = false
+        offerRetryTicks = 0
+        nudgedAtRetryTick = 0
     }
 
     suspend fun onLocalCandidate(gathered: IceCandidateData) {
@@ -1203,9 +1228,19 @@ class PeerLink(
         // A local, not a field: whether we ignored *this* offer governs nothing
         // beyond this call, and holding it across suspension points was one of
         // the pieces of state two overlapping coroutines used to tear.
-        val ignoreOffer = !polite && offerCollision
+        val ignoreOffer = !polite && offerCollision && !(splitGuard && offerRetryExhausted)
         if (ignoreOffer) {
             offersIgnored++
+            if (splitGuard && offerRetryTicks > 0 && nudgedAtRetryTick != offerRetryTicks &&
+                connection.signalingState() == SignalingState.HAVE_LOCAL_OFFER
+            ) {
+                val held = connection.localDescription()?.takeIf { it.type == SignalType.OFFER }
+                if (held != null) {
+                    nudgedAtRetryTick = offerRetryTicks
+                    Log.i(NEGOTIATION_LOG, "offer nudge peer=${remoteDevice.take(8)} seq=${outstandingOfferSeq ?: "-"}")
+                    send(SignalEnvelope(remoteDevice, SignalType.OFFER, roomId, sdp = held.sdp, seq = outstandingOfferSeq))
+                }
+            }
             return
         }
 

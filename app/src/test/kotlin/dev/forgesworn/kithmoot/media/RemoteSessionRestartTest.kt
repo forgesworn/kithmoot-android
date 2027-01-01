@@ -1,6 +1,7 @@
 package dev.forgesworn.kithmoot.media
 
 import dev.forgesworn.kithmoot.support.DescribingPeerConnection
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -290,5 +291,80 @@ class RemoteSessionRestartTest {
             "Failed to set remote offer sdp: The order of m-lines in subsequent offer doesn't match order from previous offer/answer.",
         )))
         assertFalse(isSessionMismatch(IllegalStateException("Called in wrong state: have-local-offer")))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an impolite cold profile-1 link answers a waking peer after offer retries exhaust`() = runTest {
+        val here = DescribingPeerConnection("and").apply { hasLocalAudio = true }
+        val far = DescribingPeerConnection("web").apply { hasLocalAudio = true }
+        val wire = Wire()
+        val android = PeerLink(impoliteDevice, politeDevice, here, roomId, wire::send, scope = this)
+        assertFalse(android.polite)
+
+        android.onNegotiationNeeded()
+        assertEquals(SignalingState.HAVE_LOCAL_OFFER, here.signalingState())
+
+        // Exhaust every entry of OFFER_RETRY_MS plus one final retry window (~380s worst-case jitter).
+        testScheduler.advanceTimeBy(450_000L)
+        testScheduler.runCurrent()
+
+        val wakeOffer = far.setLocalDescription().sdp
+        android.onRemoteSignal(SignalEnvelope(politeDevice, SignalType.OFFER, roomId, sdp = wakeOffer))
+
+        assertEquals(1, here.rollbacks)
+        assertEquals(SignalingState.STABLE, here.signalingState())
+        assertEquals(1, wire.count(SignalType.ANSWER))
+        far.setRemoteDescription(SdpData(SignalType.ANSWER, wire.of(SignalType.ANSWER).single().sdp!!))
+        assertEquals(SignalingState.STABLE, far.signalingState())
+        assertEquals("sendrecv", here.negotiatedAudio())
+        assertEquals("sendrecv", far.negotiatedAudio())
+        android.close()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an impolite cold profile-1 link nudges once per retry tick on collision during active retries`() = runTest {
+        val here = DescribingPeerConnection("and").apply { hasLocalAudio = true }
+        val far = DescribingPeerConnection("web").apply { hasLocalAudio = true }
+        val wire = Wire()
+        val android = PeerLink(impoliteDevice, politeDevice, here, roomId, wire::send, scope = this)
+
+        android.onNegotiationNeeded()
+        assertEquals(1, wire.count(SignalType.OFFER))
+
+        // Immediate glare before any retry tick emits no extra nudge.
+        val farOffer = far.setLocalDescription().sdp
+        android.onRemoteSignal(SignalEnvelope(politeDevice, SignalType.OFFER, roomId, sdp = farOffer))
+        assertEquals(1, android.offersIgnored)
+        assertEquals(1, wire.count(SignalType.OFFER))
+
+        // First retry fires -> offerRetryTicks = 1.
+        testScheduler.advanceTimeBy(3_000L)
+        testScheduler.runCurrent()
+        assertEquals(2, wire.count(SignalType.OFFER))
+
+        // Two collisions in the same retry tick produce only one nudge with the held offer.
+        android.onRemoteSignal(SignalEnvelope(politeDevice, SignalType.OFFER, roomId, sdp = farOffer))
+        android.onRemoteSignal(SignalEnvelope(politeDevice, SignalType.OFFER, roomId, sdp = farOffer))
+        assertEquals(3, android.offersIgnored)
+        assertEquals(3, wire.count(SignalType.OFFER))
+        assertEquals(wire.of(SignalType.OFFER)[0].sdp, wire.of(SignalType.OFFER).last().sdp)
+
+        // Second retry tick allows another single nudge; far end rolls back and answers it.
+        testScheduler.advanceTimeBy(7_000L)
+        testScheduler.runCurrent()
+        assertEquals(4, wire.count(SignalType.OFFER))
+        android.onRemoteSignal(SignalEnvelope(politeDevice, SignalType.OFFER, roomId, sdp = farOffer))
+        assertEquals(5, wire.count(SignalType.OFFER))
+
+        far.rollbackLocalDescription()
+        far.setRemoteDescription(SdpData(SignalType.OFFER, wire.of(SignalType.OFFER).last().sdp!!))
+        android.onRemoteSignal(SignalEnvelope(politeDevice, SignalType.ANSWER, roomId, sdp = far.setLocalDescription().sdp))
+        assertEquals(SignalingState.STABLE, here.signalingState())
+        assertEquals(SignalingState.STABLE, far.signalingState())
+        assertEquals("sendrecv", here.negotiatedAudio())
+        assertEquals("sendrecv", far.negotiatedAudio())
+        android.close()
     }
 }

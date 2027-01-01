@@ -75,3 +75,42 @@ internal suspend fun moveToRelayLogin(
         delay(ROTATION_POLL_MS)
     }
 }
+
+/** How [ManagedLink.refreshIce] acts on an ICE configuration update. */
+internal enum class IceRefreshAction { NONE, RESTART_ICE, MOVE_TO_RELAY, REBUILD }
+
+/**
+ * Decides how a profile-1 link handles updated ICE servers without waking
+ * resting pairs on same-relay renewals or withdrawals, and without stranding a
+ * cold link in `HAVE_LOCAL_OFFER` when a genuinely new relay arrives.
+ */
+internal fun decideLegacyIceRefresh(
+    hasRelay: Boolean,
+    wakeResting: Boolean,
+    connected: Boolean,
+    coldLocalOffer: Boolean,
+    legacyRecovery: LegacyTransportRecovery,
+    now: Long,
+): IceRefreshAction {
+    if (wakeResting && hasRelay && !connected && (legacyRecovery.endRest(now) || coldLocalOffer)) {
+        return IceRefreshAction.REBUILD
+    }
+    return if (connected || !legacyRecovery.isResting(now)) IceRefreshAction.RESTART_ICE else IceRefreshAction.NONE
+}
+
+/**
+ * Decides how a profile-2 link handles updated ICE servers without disturbing
+ * resting pairs on same-relay renewals or withdrawals.
+ */
+internal fun decideProfileTwoIceRefresh(
+    hasRelay: Boolean,
+    wakeResting: Boolean,
+    connected: Boolean,
+    health: PairHealth,
+    now: Long,
+): IceRefreshAction {
+    if (!hasRelay) return IceRefreshAction.NONE
+    if (wakeResting && !connected && health.endRest(now)) return IceRefreshAction.REBUILD
+    if (!connected && health.resting) return IceRefreshAction.NONE
+    return IceRefreshAction.MOVE_TO_RELAY
+}

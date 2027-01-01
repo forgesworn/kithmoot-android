@@ -406,17 +406,131 @@ class PairHealthTest {
     @Test
     fun `a relay login arriving during rest ends the rest without lengthening the next backoff`() {
         val timing = HealthTiming(maxRebuilds = 1, restJitter = 0.0)
-        val pair = health(timing)
+        var pair = health(timing)
         pair.reset(0)
-        assertFalse(pair.endRest())
+        assertFalse(pair.endRest(0))
 
         run(pair, 0, 26_000, setOf(Roles.CAMERA)) { emptyList() }
         assertEquals(LadderStep.RESTING, pair.step)
-        assertTrue(pair.endRest())
-        assertEquals(LadderStep.HEALTHY, pair.step)
+        assertTrue(pair.resting)
+        assertTrue(pair.endRest(26_000))
+        assertFalse(pair.resting)
+        assertEquals(LadderStep.REBUILT, pair.step)
+        pair = pair.replacement()
 
-        // Immediately climbs and rebuilds on the next sample cycle rather than waiting out rest.
+        // If the immediate rebuild stays dead, it returns to RESTING without bursting extra rebuilds.
         val after = run(pair, 28_000, 46_000, setOf(Roles.CAMERA)) { emptyList() }
-        assertEquals(listOf(HealthAction.RestartIce, HealthAction.Rebuild), after.map { it.second })
+        assertEquals(listOf(HealthAction.RestartIce), after.map { it.second })
+        assertEquals(LadderStep.RESTING, pair.step)
+    }
+
+    @Test
+    fun `an early wake from rest preserves the backoff ladder and does not burst rebuilds`() {
+        val timing = HealthTiming(
+            deadSlotMs = 2_000,
+            graceMs = 2_000,
+            restartAfterMs = 2_000,
+            rebuildAfterMs = 2_000,
+            nextStepAfterMs = 2_000,
+            maxRebuilds = 3,
+            rebuildWindowMs = 15_000L,
+            restMs = listOf(10_000L, 20_000L, 40_000L),
+            restCapMs = 60_000L,
+            restJitter = 0.0,
+        )
+        var pair = health(timing)
+        pair.reset(0)
+
+        // First cycle: 3 rebuilds (4s, 6s, 8s) -> enters 10s rest at 10s until 20s.
+        val first = run(pair, 0, 10_000, setOf(Roles.CAMERA)) { emptyList() }
+        assertEquals(3, first.count { it.second == HealthAction.Rebuild })
+        assertEquals(LadderStep.RESTING, pair.step)
+
+        // Wakes at 20s, rebuilds three times (20s, 22s, 24s) -> enters 20s rest at 26s until 46s.
+        val second = run(pair, 20_000, 26_000, setOf(Roles.CAMERA)) { emptyList() }
+        assertEquals(3, second.count { it.second == HealthAction.Rebuild })
+        assertEquals(LadderStep.RESTING, pair.step)
+
+        // Early wake at 28s (Engine immediately rebuilds and swaps to replacement()).
+        assertTrue(pair.endRest(28_000))
+        pair = pair.replacement()
+
+        // The early attempt fails: must NOT burst rebuilds, and must return to the 20s rest step (from 32s until 52s).
+        val afterEarlyWake = run(pair, 28_000, 50_000, setOf(Roles.CAMERA)) { emptyList() }
+        assertEquals(0, afterEarlyWake.count { it.second == HealthAction.Rebuild }, afterEarlyWake.toString())
+        assertEquals(LadderStep.RESTING, pair.step)
+        assertTrue(
+            run(pair, 50_000, 50_000, setOf(Roles.CAMERA)) { emptyList() }.isEmpty(),
+            "20s rest from 32s must still be resting at 50s (not reset to 10s)",
+        )
+        val woke = run(pair, 52_000, 52_000, setOf(Roles.CAMERA)) { emptyList() }
+        assertEquals(listOf(HealthAction.Rebuild), woke.map { it.second })
+    }
+
+    @Test
+    fun `a full-window rest does not wipe restAttempt while offline, but healthy time does`() {
+        val timing = HealthTiming(
+            deadSlotMs = 2_000,
+            graceMs = 2_000,
+            restartAfterMs = 2_000,
+            rebuildAfterMs = 2_000,
+            nextStepAfterMs = 2_000,
+            maxRebuilds = 1,
+            rebuildWindowMs = 60_000L,
+            restMs = listOf(10_000L, 70_000L),
+            restCapMs = 70_000L,
+            restJitter = 0.0,
+        )
+        val pair = health(timing)
+        pair.reset(0)
+
+        // Rebuilds at 4s, rests at 6s until windowFloor 64s (restAttempt becomes 1).
+        run(pair, 0, 6_000, setOf(Roles.CAMERA)) { emptyList() }
+        assertEquals(LadderStep.RESTING, pair.step)
+
+        // Wakes at 64s: rebuiltAt aged out, but still offline -> must NOT reset restAttempt to 0.
+        assertEquals(listOf(64_000L to HealthAction.Rebuild), run(pair, 64_000, 64_000, setOf(Roles.CAMERA)) { emptyList() })
+        run(pair, 66_000, 66_000, setOf(Roles.CAMERA)) { emptyList() }
+        assertEquals(LadderStep.RESTING, pair.step)
+        // Next rest is restMs[1] = 70_000 (until 136_000), not windowFloor 60_000 (124_000).
+        assertTrue(run(pair, 134_000, 134_000, setOf(Roles.CAMERA)) { emptyList() }.isEmpty())
+        assertEquals(listOf(136_000L to HealthAction.Rebuild), run(pair, 136_000, 136_000, setOf(Roles.CAMERA)) { emptyList() })
+
+        // Connecting and staying healthy past rebuildWindowMs resets restAttempt back to 0.
+        pair.onConnectionState("connected", 138_000)
+        assertTrue(pair.sample(198_000, slots, setOf(Roles.CAMERA), inbound("1" to 10L)).isEmpty())
+        val afterHealthy = run(pair, 200_000, 204_000, setOf(Roles.CAMERA)) { emptyList() }
+        assertEquals(listOf(200_000L to HealthAction.RestartIce, 202_000L to HealthAction.Rebuild), afterHealthy)
+        assertEquals(LadderStep.RESTING, pair.step)
+        // Back at restMs[0] (windowFloor 262_000), not restMs[1] (204_000 + 70_000 = 274_000).
+        assertEquals(listOf(262_000L to HealthAction.Rebuild), run(pair, 262_000, 262_000, setOf(Roles.CAMERA)) { emptyList() })
+    }
+
+    @Test
+    fun `connecting after an early wake clears earlyWakePending`() {
+        val timing = HealthTiming(
+            deadSlotMs = 2_000,
+            graceMs = 2_000,
+            restartAfterMs = 2_000,
+            rebuildAfterMs = 2_000,
+            nextStepAfterMs = 2_000,
+            maxRebuilds = 2,
+            rebuildWindowMs = 20_000L,
+            restMs = listOf(10_000L, 20_000L),
+            restJitter = 0.0,
+        )
+        var pair = health(timing)
+        pair.reset(0)
+        run(pair, 0, 8_000, setOf(Roles.CAMERA)) { emptyList() }
+        assertEquals(LadderStep.RESTING, pair.step)
+
+        assertTrue(pair.endRest(10_000))
+        pair = pair.replacement()
+        pair.onConnectionState("connected", 11_000)
+        assertTrue(pair.sample(22_000, slots, setOf(Roles.CAMERA), inbound("1" to 10L)).isEmpty())
+
+        // Later failure climbs RestartIce -> Rebuild normally while 10_000 is still in rebuiltAt.
+        val later = run(pair, 24_000, 26_000, setOf(Roles.CAMERA)) { emptyList() }
+        assertEquals(listOf(HealthAction.RestartIce, HealthAction.Rebuild), later.map { it.second })
     }
 }

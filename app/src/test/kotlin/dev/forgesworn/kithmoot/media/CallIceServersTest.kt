@@ -97,4 +97,22 @@ class CallIceServersTest {
         assertNull(relayMissingNote(onCall = true, hasRelay = true, connections = mapOf("b" to "failed")))
         assertNull(relayMissingNote(onCall = false, hasRelay = false, connections = mapOf("b" to "failed")))
     }
+
+    @Test fun `gainsRelay detects new relay addresses and ignores renewals or withdrawals`() {
+        val relayA = CallRelayConfig.parse("turn:a.example:3478?transport=udp,turns:a.example:5349?transport=tcp", "u1", "p1")!!
+        val relayARenewed = CallRelayConfig.parse("TURN:A.EXAMPLE:3478?transport=udp,turns:a.example:5349?transport=tcp", "u2", "p2")!!
+        val relayASubset = CallRelayConfig.parse("turn:a.example:3478?transport=udp", "u2", "p2")!!
+        val relayAPlusB = CallRelayConfig.parse("turn:a.example:3478?transport=udp,turn:b.example:3478", "u2", "p2")!!
+        val relayB = CallRelayConfig.parse("turn:b.example:3478", "u2", "p2")!!
+
+        val heldA = CallIceServers.relayUrls(CallIceServers.resolve(relayA))
+        assertTrue(CallIceServers.gainsRelay(emptySet(), CallIceServers.resolve(relayA)))
+        assertFalse(CallIceServers.gainsRelay(heldA, CallIceServers.resolve(relayARenewed)))
+        assertFalse(CallIceServers.gainsRelay(heldA, CallIceServers.resolve(relayASubset)))
+        assertTrue(CallIceServers.gainsRelay(heldA, CallIceServers.resolve(relayAPlusB)))
+        assertTrue(CallIceServers.gainsRelay(heldA, CallIceServers.resolve(relayB)))
+        assertFalse(CallIceServers.gainsRelay(heldA, CallIceServers.resolve(null)))
+        assertFalse(CallIceServers.gainsRelay(heldA, emptyList()))
+        assertTrue(CallIceServers.gainsRelay(CallIceServers.relayUrls(emptyList()), CallIceServers.resolve(relayA)))
+    }
 }
