@@ -24,10 +24,11 @@ import dev.forgesworn.kithmoot.media.CallConnectionsSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
-/** Only this open sheet samples stats; closing cancels polling. Nothing is saved. */
+/** Closing this sheet stops polling. Nothing is saved.
+ *  [mediaStatus] applies across the call and can come from a single connection. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun CallConnectionsSheet(read: suspend () -> CallConnectionsSnapshot, close: () -> Unit) {
+internal fun CallConnectionsSheet(read: suspend () -> CallConnectionsSnapshot, mediaStatus: String? = null, close: () -> Unit) {
     var snapshot by remember { mutableStateOf<CallConnectionsSnapshot?>(null) }
     var failed by remember { mutableStateOf(false) }
     val currentRead by rememberUpdatedState(read)
@@ -45,6 +46,7 @@ internal fun CallConnectionsSheet(read: suspend () -> CallConnectionsSnapshot, c
             Text("Room messages and signalling", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
             snapshot?.room?.forEach { Text(it) }
             Text("Media from this device", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
+            mediaStatus?.let { Text(it) }
             if (snapshot == null) Text(if (failed) "Connection details unavailable. Retrying…" else "Reading connections…")
             else if (snapshot!!.people.isEmpty()) Text("No other devices on this call yet.")
             snapshot?.people?.forEach { person ->

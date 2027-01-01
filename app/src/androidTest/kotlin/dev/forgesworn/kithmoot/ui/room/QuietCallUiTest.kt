@@ -1,0 +1,123 @@
+package dev.forgesworn.kithmoot.ui.room
+
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.test.core.app.ActivityScenario
+import dev.forgesworn.kithmoot.MainActivity
+import dev.forgesworn.kithmoot.protocol.CallStudioMixScope
+import dev.forgesworn.kithmoot.protocol.RecordingView
+import dev.forgesworn.kithmoot.session.BroadcastGuestNotice
+import dev.forgesworn.kithmoot.session.RecordingWarning
+import dev.forgesworn.kithmoot.session.Roles
+import dev.forgesworn.kithmoot.session.RoomMix
+import dev.forgesworn.kithmoot.ui.BroadcastOutputState
+import dev.forgesworn.kithmoot.ui.RoomState
+import dev.forgesworn.kithmoot.ui.theme.KithMootTheme
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+
+/** Exercise the whole room so an empty notice container cannot still shrink the video. */
+class QuietCallUiTest {
+    @get:Rule val ui = createEmptyComposeRule()
+
+    private val host = "11".repeat(32)
+    private val guest = "22".repeat(32)
+    private val mix = RoomMix(CallStudioMixScope("call", 1L, false, 0L), emptyMap(), emptySet())
+    private val received = "Fleetwing · Received signed media"
+    private val waiting = "Fleetwing · Waiting for signed media"
+    private var room by mutableStateOf(RoomState(
+        roomId = "call", selfParticipant = host, selfDevice = "phone", onCall = true, micOn = true,
+        tiles = listOf(
+            ParticipantTile(host, true, 1, emptyList(), "phone", true, name = "Alex"),
+            ParticipantTile(guest, false, 1, listOf(TileTrack("laptop", "camera", Roles.CAMERA)), "laptop", false, name = "Rowan"),
+        ),
+    ))
+    private var handUp = false
+
+    private fun onCall(check: () -> Unit) {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    KithMootTheme {
+                        RoomScreen(room, emptyMap(), null, {}, {}, {}, {}, {}, {}, {}, {},
+                            modifier = Modifier.fillMaxSize(), chat = { Text("Chat") }, onRaiseHand = { handUp = it })
+                    }
+                }
+            }
+            ui.onNodeWithText("Return").performClick()
+            check()
+        }
+    }
+
+    private fun more() = ui.onNodeWithContentDescription("More call options").performClick()
+    private fun stage() = ui.onNodeWithTag("call-video-stage").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+
+    @Test fun hostingAndSigningDoNotCoverOrShrinkThePictures() = onCall {
+        val ordinary = stage()
+        for (notice in listOf(waiting, received)) {
+            ui.runOnIdle { room = room.copy(meetingModerator = true, roomMix = mix, fleetwingNotice = notice) }
+            for (label in listOf("Moderation", "Mixer", notice)) ui.onNodeWithText(label).assertDoesNotExist()
+            assertEquals(ordinary, stage())
+            ui.onNodeWithTag("call-floating-picture").assertIsDisplayed()
+        }
+        more()
+        ui.onNodeWithText("Run as a meeting…").assertExists()
+        ui.onNodeWithText("Mixer").performScrollTo().performClick()
+        ui.onNodeWithText("You can view the shared mix.", substring = true).assertIsDisplayed()
+    }
+
+    @Test fun signedMediaStatusIsAvailableOnDemandAndUpdatesWhileOpen() = onCall {
+        ui.runOnIdle { room = room.copy(fleetwingNotice = waiting) }
+        ui.onNodeWithText(waiting).assertDoesNotExist()
+        more()
+        ui.onNodeWithText("Run as a meeting…").assertDoesNotExist()
+        ui.onNodeWithText("Mixer").assertDoesNotExist()
+        ui.onNodeWithText("Connection details…").performScrollTo().performClick()
+        ui.onNodeWithText(waiting).performScrollTo().assertIsDisplayed()
+        ui.runOnIdle { room = room.copy(fleetwingNotice = received) }
+        ui.onNodeWithText(received).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText(waiting).assertDoesNotExist()
+        ui.onNodeWithText("Close").performScrollTo().performClick()
+        ui.onNodeWithText(received).assertDoesNotExist()
+    }
+
+    @Test fun activeMeetingsStillLetModeratorsManageAndListenersRaiseTheirHands() = onCall {
+        ui.runOnIdle { room = room.copy(meetingOn = true, delegatedStageRole = true) }
+        ui.onNodeWithText("Moderation").assertIsDisplayed()
+        ui.runOnIdle { room = room.copy(delegatedStageRole = false, meetingSpeaker = false) }
+        ui.onNodeWithText("Moderation").assertDoesNotExist()
+        ui.onNodeWithText("Raise your hand").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(true, handUp) }
+    }
+
+    @Test fun recordingAndLiveBroadcastControlsRemainProminent() = onCall {
+        ui.runOnIdle {
+            room = room.copy(recordingWarnings = listOf(RecordingWarning(RecordingView.On("notice", 1000L), null)))
+        }
+        ui.onNodeWithText("is being recorded", substring = true).assertIsDisplayed()
+        ui.runOnIdle {
+            room = room.copy(recordingWarnings = emptyList(), broadcastOutput = BroadcastOutputState.SENDING, roomMix = mix)
+        }
+        ui.onNodeWithText("Mixer").assertIsDisplayed().performClick()
+        ui.onNodeWithText("Stop sending").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun mediaFailuresAndBroadcastRequestsStayVisibleWithoutOpeningMore() = onCall {
+        val failure = "Some devices cannot exchange media yet. If this continues, update KithMoot on those devices to use signed media."
+        ui.runOnIdle {
+            room = room.copy(fleetwingNotice = failure, broadcastNotice = BroadcastGuestNotice(
+                "offer", guest, "https://example.org/", audioOnly = false, live = false, choice = BroadcastGuestNotice.Choice.ASK,
+            ))
+        }
+        ui.onNodeWithText(failure).assertIsDisplayed()
+        ui.onNodeWithText("Broadcast request for YouTube").assertIsDisplayed()
+    }
+}

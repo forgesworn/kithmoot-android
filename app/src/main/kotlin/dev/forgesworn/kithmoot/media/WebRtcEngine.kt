@@ -88,6 +88,10 @@ data class RemoteTrack(
     val role: String? = null,
 )
 
+/** Only these two routine notices belong in connection details. */
+internal const val SIGNED_MEDIA_RECEIVED = "Fleetwing · Received signed media"
+internal const val SIGNED_MEDIA_WAITING = "Fleetwing · Waiting for signed media"
+
 internal fun useNodeRouteWatcher(managed: Boolean, relayOnly: Boolean, watching: Boolean) =
     managed && relayOnly && watching
 
@@ -953,8 +957,8 @@ class WebRtcEngine(
             !callActive -> null
             session.mediaRoster.value.mismatch -> "Some devices cannot exchange media yet. If this continues, update KithMoot on those devices to use signed media."
             !session.requireFleetwing && session.mediaRoster.value.signed.isEmpty() -> null
-            fleetwingCounts(false).any { counters -> counters.any { it > 0 } } -> "Fleetwing · Received signed media"
-            else -> "Fleetwing · Waiting for signed media"
+            fleetwingCounts(false).any { counters -> counters.any { it > 0 } } -> SIGNED_MEDIA_RECEIVED
+            else -> SIGNED_MEDIA_WAITING
         }
     }
 

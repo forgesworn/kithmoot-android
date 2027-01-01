@@ -353,9 +353,10 @@ private fun CallControlButton(
 
 /**
  * Everything that is not in the bar, in the web's order and each only when
- * it applies (design-calm-shell 5.5): Share screen, Effects…, Layout,
- * Loudspeaker, Picture in picture, Record call…, Run as a meeting…, Mirror my view, Let
- * agents hear me, Invite people…. Rows that open something close the sheet;
+ * it applies (design-calm-shell 5.5): Share screen, Effects…, Connection
+ * details…, Layout, Loudspeaker, Picture in picture, Record call…, Run as a
+ * meeting… (Moderation during a meeting), Mixer, Mirror my view, Let agents
+ * hear me, Invite people…. Rows that open something close the sheet;
  * switches change in place. Invite by QR, Add your device and contact cards
  * live in Room info.
  */
@@ -378,8 +379,10 @@ internal fun MoreCallSheet(
     onPopOut: (() -> Unit)?,
     /** Record call…: asks first; null where this device may not record. */
     onRecord: (() -> Unit)? = null,
-    /** The host's meeting controls; null on every device but the one that made the room. */
+    /** Available to the host and authorised stage managers. */
     onOpenMeeting: (() -> Unit)? = null,
+    /** Available when this person has a shared mix. */
+    onOpenMixer: (() -> Unit)? = null,
     /** Invite people…; null where there is nobody to invite or no link to send. */
     onInvite: (() -> Unit)? = null,
     onOpenConnections: (() -> Unit)? = null,
@@ -426,6 +429,7 @@ internal fun MoreCallSheet(
                 if (state.meetingOn) "Moderation: speakers and hands" else "Run as a meeting…",
                 closing(onOpenMeeting),
             )
+            if (onOpenMixer != null) SheetRow(Icons.Filled.Tune, "Mixer", closing(onOpenMixer))
             if (state.cameraOn) SheetSwitchRow(Icons.Filled.Flip, "Mirror my view", state.mirrorSelf) { onMirrorSelf(!state.mirrorSelf) }
             // Only when there is an agent in the room: a switch that governs
             // nothing teaches the wrong thing. Off means this device's camera

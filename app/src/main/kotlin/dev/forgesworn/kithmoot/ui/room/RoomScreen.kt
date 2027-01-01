@@ -1,5 +1,7 @@
 package dev.forgesworn.kithmoot.ui.room
 
+import dev.forgesworn.kithmoot.media.SIGNED_MEDIA_RECEIVED
+import dev.forgesworn.kithmoot.media.SIGNED_MEDIA_WAITING
 import dev.forgesworn.kithmoot.media.SpeechPause
 
 import android.content.Context
@@ -720,7 +722,7 @@ private fun RoomScreenContent(
         ),
     )
     val chromeVisible = !callShowing || chrome.visible
-    if (connectionsOpen && callShowing) CallConnectionsSheet(actions.onReadCallConnections) { connectionsOpen = false }
+    if (connectionsOpen && callShowing) CallConnectionsSheet(actions.onReadCallConnections, state.fleetwingNotice.takeIf { state.onCall }) { connectionsOpen = false }
     if (moreOpen && callShowing) {
         val others = state.tiles.count { !it.isSelf }
         MoreCallSheet(
@@ -742,6 +744,7 @@ private fun RoomScreenContent(
             onRecord = if (state.onCall && state.recordingAllowed && !state.nativeRecording && !state.nativeRecordingPreparing &&
                 !state.nativeRecordingBusy && !state.recordingStopPending) ({ confirmRecording = true }) else null,
             onOpenMeeting = if (state.canManageMeetingStage) ({ meetingOpen = true }) else null,
+            onOpenMixer = if (mix != null) ({ mixerOpen = true }) else null,
             onInvite = if (canInvite && !state.privateConversation) ({ if (shareAllowed()) inviteOpen = true }) else null,
         )
     }
@@ -1258,17 +1261,28 @@ private fun RoomScreenContent(
                 }
             }
         }
-        val showModeration = state.onCall && state.canManageMeetingStage && !actions.lockedCallOnly && !actions.inPictureInPicture
-        if (state.recording != dev.forgesworn.kithmoot.protocol.RecordingView.Off || state.recordingStopPending || state.meetingOn || showModeration || mix != null ||
-            (state.onCall && state.recordingAllowed && !actions.lockedCallOnly && !actions.inPictureInPicture &&
-                (state.nativeRecording || state.nativeRecordingPreparing || state.nativeRecordingBusy))) {
+        // Skip the whole container, including its padding, when there's no notice to show.
+        val controlsAllowed = !actions.lockedCallOnly && !actions.inPictureInPicture
+        val showRecording = state.recording != dev.forgesworn.kithmoot.protocol.RecordingView.Off || state.recordingWarnings.isNotEmpty()
+        val showRecordControls = controlsAllowed && state.onCall && state.recordingAllowed &&
+            (state.nativeRecording || state.nativeRecordingPreparing || state.nativeRecordingBusy || state.recordingStopPending)
+        val showStopRetry = controlsAllowed && state.recordingStopPending
+        val showBroadcast = controlsAllowed && state.onCall && state.broadcastNotice != null
+        // On the call itself Moderation and Mixer wait in More, and Moderation
+        // joins the meeting's own line. Over the chat there is no More.
+        val openMeeting: (() -> Unit)? = if (controlsAllowed && (state.meetingOn || !callShowing)) ({ meetingOpen = true }) else null
+        // Keep the producer's stop control a single tap away during a broadcast.
+        val producing = state.broadcastProducerNotice != null || state.broadcastOutput != null
+        val openMixer: (() -> Unit)? = if (mix != null && (!callShowing || producing)) ({ mixerOpen = true }) else null
+        val showMeeting = meetingNoticeShows(state, moderation = openMeeting != null, mixer = openMixer != null)
+        if (showRecording || showRecordControls || showStopRetry || showMeeting || showBroadcast) {
             // With the header hidden on a call, nothing else keeps these
             // clear of the status bar and the camera cutout.
             val insets = if (chromeVisible && !actions.lockedCallOnly) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
             Column(Modifier.fillMaxWidth().then(insets).padding(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 // The notice and this device's record controls share one row,
                 // so recording a call does not push the picture down.
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (showRecording || showRecordControls) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (state.recordingWarnings.isEmpty()) {
                             RecordingBanner(state.recording, description = recordingCaptureDescription(state), paused = state.nativeRecordingPaused)
@@ -1278,8 +1292,7 @@ private fun RoomScreenContent(
                         }
                     }
                     // Starting one is More › Record call…; this is for the recording under way.
-                    if (state.onCall && state.recordingAllowed && !actions.lockedCallOnly && !actions.inPictureInPicture &&
-                        (state.nativeRecording || state.nativeRecordingPreparing || state.nativeRecordingBusy || state.recordingStopPending)) RecordControls(
+                    if (showRecordControls) RecordControls(
                         recording = state.nativeRecording,
                         paused = state.nativeRecordingPaused,
                         preparing = state.nativeRecordingPreparing,
@@ -1290,20 +1303,14 @@ private fun RoomScreenContent(
                         onTogglePause = actions.onToggleRecordingPause,
                     )
                 }
-                if (state.recordingStopPending && !actions.lockedCallOnly && !actions.inPictureInPicture) {
+                if (showStopRetry) {
                     Text("Capture stopped on this device. The room's stop notice needs confirmation.")
                     TextButton(onClick = actions.onRetryRecordingStop, enabled = !state.recordingStopRetrying) {
                         Text(if (state.recordingStopRetrying) "Confirming stop…" else "Retry stop notice")
                     }
                 }
-                MeetingNotice(
-                    state, actions.onRaiseHand,
-                    onOpenMeeting = if (!actions.lockedCallOnly && !actions.inPictureInPicture) ({ meetingOpen = true }) else null,
-                    onOpenMixer = mix?.let { { mixerOpen = true } },
-                )
-                if (state.onCall && !actions.lockedCallOnly && !actions.inPictureInPicture) {
-                    BroadcastNotice(state.broadcastNotice, actions.onAnswerBroadcast)
-                }
+                MeetingNotice(state, actions.onRaiseHand, onOpenMeeting = openMeeting, onOpenMixer = openMixer)
+                if (showBroadcast) BroadcastNotice(state.broadcastNotice, actions.onAnswerBroadcast)
             }
         }
 
@@ -1610,11 +1617,20 @@ private fun relayLine(state: RoomState): String = when {
     else -> "${state.relaysUp} of ${state.relaysTotal} relays up"
 }
 
+/**
+ * Whether a signed-media notice is routine: media is verified, or still
+ * starting. Those wait in More › Connection details. Only the engine's two
+ * exact lines count: anything else, such as devices that cannot exchange
+ * media or a call that is not getting through, stays over the call.
+ */
+internal fun routineSignedMediaStatus(notice: String): Boolean =
+    notice == SIGNED_MEDIA_RECEIVED || notice == SIGNED_MEDIA_WAITING
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CallStatusNotices(state: RoomState, onUseHere: (CallRoleChoice) -> Unit, onDiagnostics: (() -> Unit)?,
     onLeaveToChooseRelay: (() -> Unit)? = null, onShowCameraAnyway: () -> Unit = {}) {
-    if (state.mediaRunning && state.onCall) state.fleetwingNotice?.let {
+    if (state.mediaRunning && state.onCall) state.fleetwingNotice?.takeUnless(::routineSignedMediaStatus)?.let {
         // On a surface of its own: behind it are the call's dark stage and tiles.
         Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
             Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)

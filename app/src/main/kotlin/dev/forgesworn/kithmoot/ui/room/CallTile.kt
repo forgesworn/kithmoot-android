@@ -438,8 +438,6 @@ private fun NameLabel(
     ) {
         Row(if (audio != null) Modifier.fillMaxWidth() else Modifier, verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            // A shape as well as the solid label and the thick border, so nobody has to tell colours apart; TalkBack has "Speaking" on the tile.
-            if (speaking) Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = content, modifier = Modifier.size(16.dp))
             if (!narrowThumbnail && muted) Icon(Icons.Filled.MicOff, "Muted", tint = content, modifier = Modifier.size(16.dp))
             if (!narrowThumbnail && silenced) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Silenced for you", tint = content, modifier = Modifier.size(16.dp))
             Column(if (audio != null) Modifier.weight(1f) else Modifier) {
@@ -450,6 +448,10 @@ private fun NameLabel(
                 )
                 if (detail != null) Text(detail, style = MaterialTheme.typography.labelSmall, color = content.copy(alpha = 0.85f), maxLines = 1)
             }
+            // Reserve the speaking icon's space beside the name on audio strips.
+            // Otherwise a speaker change can wrap the name or move the picture.
+            if (speaking) Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = content, modifier = Modifier.size(16.dp))
+            else if (audio != null) Spacer(Modifier.size(16.dp))
         }
         audio?.invoke()
     }
