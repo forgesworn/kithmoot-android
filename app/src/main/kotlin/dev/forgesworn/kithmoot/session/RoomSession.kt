@@ -507,7 +507,9 @@ class RoomSession(
         is QuietTransport -> record.existing != null && policy?.quiet == true && transport.boundNode(record, identity.devicePubkey)
         else -> false
     }
-    private fun signingEnd(): Long? = if (nodeRoom == null || nodeRoom.existing != null) ends else minOf(now() + NODE_HORIZON_SECONDS, ends ?: Long.MAX_VALUE)
+    // An untimed node room limits retention from the signed event's own timestamp.
+    // A second clock read here can put a valid event one second over that limit.
+    private fun signingEnd(at: Long): Long? = if (nodeRoom == null || nodeRoom.existing != null) ends else minOf(at + NODE_HORIZON_SECONDS, ends ?: Long.MAX_VALUE)
     private fun requireFilesAllowed(attachments: List<ChatAttachment>, artwork: List<ChatArtwork>) {
         require(nodeRoom == null || nodeRoom.existing != null || attachments.all(allowNodeAttachment) && artwork.isEmpty()) { "Files are off in this node room" }
     }
@@ -1812,7 +1814,7 @@ class RoomSession(
                     now() < credentialDeadline && now() < accessDeadline && now() < (ends ?: Long.MAX_VALUE) &&
                     now() < at + timing.presenceTtlSeconds
             }
-            val event = encodeRosterEvent(entry, epoch.id, epoch.key, identity.deviceSecretKey, roomEnds = signingEnd())
+            val event = encodeRosterEvent(entry, epoch.id, epoch.key, identity.deviceSecretKey, roomEnds = signingEnd(at))
             val confirmed = transport.publishConfirmedGuarded(event, transportGeneration, allowed, RECORDING_CONFIRM_TIMEOUT_MS)
             if (!confirmed) return@withLock false
             val currentTransportGeneration = transport.publicationGeneration()
@@ -1856,7 +1858,7 @@ class RoomSession(
                 roomId = epoch.id,
                 roomKey = epoch.key,
                 deviceSecretKey = identity.deviceSecretKey,
-                roomEnds = signingEnd(),
+                roomEnds = signingEnd(entry.updatedAt),
             ),
         )
         recompute()
@@ -2123,7 +2125,7 @@ class RoomSession(
                 val credential = identity.credential
                 val credentialEnd = credential.tagValue("expiration")?.toLongOrNull() ?: 0
                 val accessEnd = policy?.takeIf { it.tier != KindredTier.OPEN }?.let { proof?.expiresAt ?: 0 } ?: Long.MAX_VALUE
-                val deadline = minOf(signingEnd() ?: Long.MAX_VALUE, at + checkNotNull(channel.ttl), credentialEnd, accessEnd)
+                val deadline = minOf(signingEnd(at) ?: Long.MAX_VALUE, at + checkNotNull(channel.ttl), credentialEnd, accessEnd)
                 val allowed = { permit() && attendance() == here && now() < deadline }
                 if (epoch.id != here.epochId || !allowed() || !transport.reachable() ||
                     verifyDeviceCredential(credential, room.roomId, at) !is CredentialCheck.Valid ||
@@ -2213,6 +2215,7 @@ class RoomSession(
         if (!callBellEnabled) return
         try {
             val epoch = epochKeys()
+            val at = now()
             val event = encodeCallBellEvent(
                 EncodeCallBellOptions(
                     roomId = room.roomId,
@@ -2220,8 +2223,8 @@ class RoomSession(
                     deviceSecretKey = identity.deviceSecretKey,
                     state = state,
                     call = call,
-                    createdAt = now(),
-                    roomEnds = signingEnd(),
+                    createdAt = at,
+                    roomEnds = signingEnd(at),
                     // As this device's roster entry carries it, so a phone
                     // with the app closed can tell whose device rang.
                     credential = identity.credential,
@@ -2350,7 +2353,7 @@ class RoomSession(
             proof = proof,
             reaction = reaction,
             credentialRoomId = room.roomId,
-            roomEnds = signingEnd(),
+            roomEnds = signingEnd(sentAt),
         )
         transport.publish(event)
         // Shown at once rather than waiting for a relay to echo it back. The id
@@ -2396,7 +2399,7 @@ class RoomSession(
             artwork = validated.artwork,
             poll = poll,
             credentialRoomId = room.roomId,
-            roomEnds = signingEnd(),
+            roomEnds = signingEnd(sentAt),
         )
         val message = decodeOwnChat(event, sentAt, epoch)
         if (mlsChatHeld() || !transport.publishConfirmed(event, CHAT_CONFIRM_TIMEOUT_MS)) return false
@@ -2443,7 +2446,7 @@ class RoomSession(
         val event = encodeChatEvent(validated.text, identity.participant, identity.credential, epoch.id, epoch.key,
             identity.deviceSecretKey, at, proof, reaction = reaction, reply = validated.refs?.first, thread = validated.refs?.second,
             replaces = replaces, retracts = retracts, mentions = validated.mentions,
-            credentialRoomId = room.roomId, roomEnds = signingEnd(),
+            credentialRoomId = room.roomId, roomEnds = signingEnd(at),
             sentAtMs = millisWithin(at), attachments = validated.attachments, artwork = validated.artwork, poll = poll)
         val own = decodeOwnChat(event, at, epoch)
         // Edit puts a kept message's words back in the composer as a new
@@ -2841,7 +2844,7 @@ class RoomSession(
         requireCurrentCredential(at)
         val event = encodeChatEvent(message.body, identity.participant, identity.credential, epoch.id, epoch.key,
             identity.deviceSecretKey, at, proof, id = message.id, reaction = message.reaction, reply = message.reply,
-            thread = message.thread, mentions = message.mentions, credentialRoomId = room.roomId, roomEnds = signingEnd(),
+            thread = message.thread, mentions = message.mentions, credentialRoomId = room.roomId, roomEnds = signingEnd(at),
             sentAtMs = millisWithin(at), attachments = message.attachments, artwork = message.artwork)
         val own = decodeOwnChat(event, at, epoch)
         check(own.id == message.id) { "A message signed again must keep its id" }
@@ -2883,7 +2886,7 @@ class RoomSession(
             proof = proof,
             invite = invite,
             credentialRoomId = room.roomId,
-            roomEnds = signingEnd(),
+            roomEnds = signingEnd(sentAt),
         )
         val message = decodeOwnChat(event, sentAt, epoch)
         if (mlsChatHeld() || !transport.publishConfirmed(event, CHAT_CONFIRM_TIMEOUT_MS)) return false
@@ -2928,6 +2931,7 @@ class RoomSession(
         // local network addresses. Idempotent, so an earlier filter is harmless.
         val outgoing = LocalAddressPrivacy.signal(body) ?: return
         val epoch = epochKeys()
+        val at = now()
         transport.publish(
             wrapSignal(
                 body = outgoing.copy(roomId = epoch.id),
@@ -2935,8 +2939,8 @@ class RoomSession(
                 recipientPubkey = toDevice,
                 // Stamped on the session's own clock, which is what the
                 // recipient's staleness check is measured against.
-                createdAt = now(),
-                roomEnds = signingEnd(),
+                createdAt = at,
+                roomEnds = signingEnd(at),
             ).wrap,
         )
     }
@@ -3320,7 +3324,7 @@ class RoomSession(
             messageIds = messageIds,
             createdAt = createdAt,
             index = index,
-            roomEnds = signingEnd(),
+            roomEnds = signingEnd(createdAt),
         ))
         return transport.publishConfirmed(event, RECEIPT_CONFIRM_TIMEOUT_MS)
     }
@@ -3611,7 +3615,7 @@ class RoomSession(
         val floor = { maxOf(epochKeys().epoch, expectedEpoch ?: 0, rekeyFloor.get()) }
         val live = liveEntryCheck != null
         val response = requestFreshRootEpoch(room, requireNotNull(authority), identity, transport,
-            floor, now, if (live) LET_IN_WAIT_MS else freshEpochTimeoutMs, proof, signingEnd(), awaitLetIn = live)
+            floor, now, if (live) LET_IN_WAIT_MS else freshEpochTimeoutMs, proof, signingEnd(now()), awaitLetIn = live)
         liveGrantExpiresAt = response.event.createdAt + EPOCH_MAX_AGE_SECONDS
         currentCoroutineContext().ensureActive()
         val grant = response.grant
@@ -3681,9 +3685,10 @@ class RoomSession(
             val settled = CompletableDeferred<EpochAnswer>()
             // Asking again while waiting to be let in: 'unknown' is the answer, and the next ask comes on a timer.
             val refusedUnknown = CompletableDeferred<Unit>()
+            val requestedAt = now()
             val request = encodeEpochRequest(
-                room.roomId, trusted, room.roomKey, identity.deviceSecretKey, identity.credential, now(), proof,
-                roomEnds = signingEnd(), pqSeal = identity.activePqSealEk,
+                room.roomId, trusted, room.roomKey, identity.deviceSecretKey, identity.credential, requestedAt, proof,
+                roomEnds = signingEnd(requestedAt), pqSeal = identity.activePqSealEk,
             )
             val listeners = mutableListOf<Job>()
             listeners += launch(start = CoroutineStart.UNDISPATCHED) {
@@ -3718,9 +3723,10 @@ class RoomSession(
             listeners += launch {
                 rekeysReplayed.await()
                 while (!settled.isCompleted) {
+                    val askedAt = now()
                     val ask = encodeMemberEpochRequest(
                         room.roomId, trusted, room.roomKey, identity.deviceSecretKey, identity.credential,
-                        epochKeys().epoch, now(), proof, roomEnds = signingEnd(), pqSeal = identity.activePqSealEk,
+                        epochKeys().epoch, askedAt, proof, roomEnds = signingEnd(askedAt), pqSeal = identity.activePqSealEk,
                     )
                     synchronized(asked) {
                         asked.addLast(ask.id)
