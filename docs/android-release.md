@@ -1,3 +1,11 @@
+## 0.6.290 (313) — Seamless invited calls across rooms and devices
+
+Invited calls through a host’s standard Spry node now register present guests before publishing a room grant and reset guest retry timers when a host joins late, so new and existing rooms connect cleanly without spurious refusals.
+
+Ordinary persistent rooms also sync and adopt root ownership across other devices signed into the same account, including already-open rooms, while keeping host relay pairings private to rooms you host.
+
+Calls extend relay renewal grace periods during staggered group rotations and let callers in ordinary rooms choose a listed public relay without leaving a stalled call.
+
 ## 0.6.289 (312) — Paste longer messages into chat
 
 Paste a prompt, notes or code into an ordinary room. KithMoot sends up to 32,000 UTF-8 bytes as one encrypted message without a file server. That’s about 32,000 characters of English text. Emoji, formatting and other scripts can reduce the amount that fits.

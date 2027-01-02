@@ -1,3 +1,9 @@
+## 0.6.290 (2 January 2027)
+
+- Register present guests before publishing sealed Spry room grants and reset guest retry windows when a host joins late, so new and existing rooms connect cleanly.
+- Share and adopt ordinary persistent room ownership across devices signed into your account, even when the room is already open.
+- Extend TURN renewal grace across group calls and let ordinary rooms switch to a listed public relay without leaving a stalled call.
+
 ## 0.6.287 (31 December 2026)
 
 - Guests can use a room’s temporary call relay login in new and saved rooms. Your own relay password stays on this device.
