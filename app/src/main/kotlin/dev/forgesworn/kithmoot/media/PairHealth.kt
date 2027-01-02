@@ -85,6 +85,9 @@ sealed interface HealthAction {
     data object Rebuild : HealthAction
 }
 
+/** Rest cap once a call has already carried a working connection. */
+internal const val CALL_RECOVERY_REST_MS = 20_000L
+
 /** The thresholds of section 3.4. Defaults are the spec's; tests shorten them. */
 data class HealthTiming(
     /** How long a slot may be advertised live with no inbound progress. */
@@ -112,6 +115,7 @@ data class HealthTiming(
     /** The rest ladder once the rungs are exhausted, and its cap. */
     val restMs: List<Long> = listOf(5_000, 10_000, 20_000, 40_000),
     val restCapMs: Long = 60_000,
+    val recoveryRestCapMs: Long = CALL_RECOVERY_REST_MS,
     val restJitter: Double = 0.25,
     /** No more rebuilds than this in [rebuildWindowMs], before the rest ladder
      *  takes over. Rebuild storms on a bad network are the risk section 9
@@ -169,6 +173,7 @@ class PairHealth(
         it.restAttempt = restAttempt
         it.lastRestAt = lastRestAt
         it.earlyWakePending = earlyWakePending
+        it.hasConnected = hasConnected
     }
 
     var step: LadderStep = LadderStep.HEALTHY
@@ -198,6 +203,7 @@ class PairHealth(
     private var restUntil: Long? = null
     private var lastRestAt: Long? = null
     private var earlyWakePending: Boolean = false
+    private var hasConnected: Boolean = false
 
     @get:Synchronized
     val resting: Boolean get() = step == LadderStep.RESTING && restUntil != null
@@ -239,6 +245,13 @@ class PairHealth(
         return true
     }
 
+    @Synchronized
+    fun extendTurnAttempt(now: Long = System.currentTimeMillis()) {
+        if (disconnectedSince != null) disconnectedSince = now
+        if (rungSince != null && step != LadderStep.RESTING) rungSince = now
+        if (primedAt != null) primedAt = now
+    }
+
     /** Start the clocks again, and stand at the bottom of the ladder. */
     @Synchronized
     fun reset(now: Long) {
@@ -259,6 +272,7 @@ class PairHealth(
     fun onConnectionState(state: String, now: Long) {
         when (state) {
             "connected" -> {
+                hasConnected = true
                 disconnectedSince = null
                 // Connecting is as good a reason to start the grace as an
                 // advert turning live: nothing was ever going to arrive before
@@ -455,11 +469,12 @@ class PairHealth(
             earlyWakePending = false
             step = LadderStep.RESTING
             val base = timing.restMs.getOrElse(restAttempt) { timing.restCapMs }
+            val cap = if (hasConnected) min(timing.restCapMs, timing.recoveryRestCapMs) else timing.restCapMs
             val spread = 1 + (random() * 2 - 1) * timing.restJitter
             restAttempt += 1
             lastRestAt = now
             val windowFloor = if (rebuiltAt.size >= timing.maxRebuilds) rebuiltAt.first() + timing.rebuildWindowMs else now
-            restUntil = maxOf(windowFloor, now + (min(base, timing.restCapMs) * spread).toLong())
+            restUntil = maxOf(windowFloor, now + (min(base, cap) * spread).toLong())
             return emptyList()
         }
         step = LadderStep.REBUILT

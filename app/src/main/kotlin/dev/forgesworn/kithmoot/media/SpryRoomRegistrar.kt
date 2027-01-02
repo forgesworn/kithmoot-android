@@ -87,8 +87,8 @@ internal class SpryRegistrar(
         removed: Set<String>,
         share: Boolean,
         send: suspend (SpryDevicesChange, Long) -> SpryDevicesAnswer,
-    ) {
-        if (unsupported()) return
+    ): Boolean {
+        if (unsupported()) return false
         if (registeredFor != token) {
             registration++
             registeredFor = token
@@ -105,7 +105,7 @@ internal class SpryRegistrar(
         // registration pass. Only forget a batch the node acknowledged.
         val departed = seen.filterKeys(::isRemoved)
         for (batch in departed.values.flatten().distinct().chunked(SPRY_KEYS_PER_REQUEST)) {
-            if (!request(SpryDevicesChange(remove = batch), send)) return
+            if (!request(SpryDevicesChange(remove = batch), send)) return false
             val confirmed = batch.toSet()
             registered.keys.removeAll(confirmed)
             for ((participant, keys) in departed) {
@@ -128,6 +128,7 @@ internal class SpryRegistrar(
             perParticipant[row.participant] = count + 1
             add += key to row.participant
         }
+        var added = false
         while (add.isNotEmpty()) {
             // This device's own key always goes; others only while the grant has room.
             val own = add.first().first == ownKey
@@ -135,7 +136,8 @@ internal class SpryRegistrar(
             if (room <= 0) break
             val batch = add.take(room)
             repeat(batch.size) { add.removeAt(0) }
-            if (!request(SpryDevicesChange(add = batch.map { it.first }), send)) return
+            if (!request(SpryDevicesChange(add = batch.map { it.first }), send)) return added
+            added = true
             for ((key, participant) in batch) registered[key] = participant
         }
 
@@ -143,6 +145,7 @@ internal class SpryRegistrar(
         // older client present keeps the grant open, as it was, until it leaves.
         val ready = roster.isNotEmpty() && roster.all { it.agent || it.spryKey != null } && ownKey in registered
         if (!sealed && ready) request(SpryDevicesChange(seal = true), send)
+        return added
     }
 
     /** One request, retried once with a fresh revision when the node says it

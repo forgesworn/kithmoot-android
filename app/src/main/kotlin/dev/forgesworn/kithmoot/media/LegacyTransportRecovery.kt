@@ -8,6 +8,7 @@ internal class LegacyTransportRecovery(
     private val rebuildWindowMs: Long = 60_000,
     private val maxRebuilds: Int = 3,
     private val restMs: Long = 60_000,
+    private val recoveryRestMs: Long = CALL_RECOVERY_REST_MS,
 ) {
     enum class Action { RESTART_ICE, REBUILD }
     private var failedAt: Long? = null
@@ -15,6 +16,7 @@ internal class LegacyTransportRecovery(
     private var restingUntil = 0L
     private var resumeRestUntil = 0L
     private var earlyWakePending = false
+    private var hasConnected = false
     private val rebuiltAt = ArrayDeque<Long>()
 
     /** Keep the rate limit when a replacement connection starts fresh. */
@@ -26,6 +28,13 @@ internal class LegacyTransportRecovery(
         restingUntil = 0L
         resumeRestUntil = 0L
         earlyWakePending = false
+        hasConnected = false
+    }
+
+    @Synchronized fun extendTurnAttempt(now: Long) {
+        if (now < restingUntil) return
+        if (failedAt != null) failedAt = now
+        if (restartedAt != null) restartedAt = now
     }
 
     @Synchronized fun isResting(now: Long): Boolean = now < restingUntil
@@ -49,6 +58,7 @@ internal class LegacyTransportRecovery(
     @Synchronized fun sample(state: String, now: Long): Action? {
         while (rebuiltAt.firstOrNull()?.let { now - it >= rebuildWindowMs } == true) rebuiltAt.removeFirst()
         if (state == "connected" || state == "completed") {
+            hasConnected = true
             replaced(); restingUntil = 0L; resumeRestUntil = 0L; earlyWakePending = false
             return null
         }
@@ -62,17 +72,18 @@ internal class LegacyTransportRecovery(
             return Action.RESTART_ICE
         }
         if (now - restart < restartGraceMs) return null
+        val effectiveRestMs = if (hasConnected) minOf(restMs, recoveryRestMs) else restMs
         if (earlyWakePending) {
             earlyWakePending = false
             val target = resumeRestUntil
             resumeRestUntil = 0L
-            restingUntil = if (now < target) target else now + (restMs - (now - target)).coerceAtLeast(0L)
+            restingUntil = if (now < target) target else now + (effectiveRestMs - (now - target)).coerceAtLeast(0L)
             restartedAt = null
             failedAt = now
             return null
         }
         if (rebuiltAt.size >= maxRebuilds) {
-            restingUntil = now + restMs
+            restingUntil = now + effectiveRestMs
             restartedAt = null
             failedAt = now
             return null

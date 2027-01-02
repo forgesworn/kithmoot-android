@@ -186,9 +186,10 @@ class WebRtcEngine(
      */
     fun updateIceServers(fresh: List<PeerConnection.IceServer>, wakeResting: Boolean = false, withdrawn: Boolean = false) {
         assertNodeConfiguration(fresh)
+        val previous = iceServers
         iceServers = fresh
         val active = synchronized(lock) { links.values().toList() }
-        active.forEach { it.refreshIce(fresh, wakeResting, withdrawn) }
+        active.forEach { it.refreshIce(fresh, wakeResting, withdrawn, previous) }
     }
 
     /** Stats are sampled only when the person opens Connection details. */
@@ -1591,7 +1592,12 @@ class WebRtcEngine(
             }
         }
 
-        fun refreshIce(servers: List<PeerConnection.IceServer>, wakeResting: Boolean = false, withdrawn: Boolean = false) {
+        fun refreshIce(
+            servers: List<PeerConnection.IceServer>,
+            wakeResting: Boolean = false,
+            withdrawn: Boolean = false,
+            previousServers: List<PeerConnection.IceServer> = emptyList(),
+        ) {
             val hasRelay = CallIceServers.hasRelay(servers)
             var legacy = false
             var coldOfferToken: Any? = null
@@ -1608,31 +1614,38 @@ class WebRtcEngine(
                 } else localUfrag(peer.localDescription?.description)
             }
             if (legacy) {
-                when (decideLegacyIceRefresh(hasRelay, wakeResting, withdrawn, connected, coldOfferToken != null, legacyRecovery, android.os.SystemClock.elapsedRealtime())) {
+                val legacyNow = android.os.SystemClock.elapsedRealtime()
+                when (decideLegacyIceRefresh(hasRelay, wakeResting, withdrawn, connected, coldOfferToken != null, legacyRecovery, legacyNow)) {
                     IceRefreshAction.REBUILD -> engineScope.launch(MediaDispatcher) {
                         if (shouldRunQueuedRebuild({ !closed && callActive && links.isCurrent(device, this@ManagedLink) }, { connected })) {
                             rebuildLink(device, gen = 1, open = true, expected = this@ManagedLink, stillNeeded = { !closed && !connected })
                         }
                     }
-                    IceRefreshAction.REBUILD_COLD_OFFER -> engineScope.launch(MediaDispatcher) {
-                        val offerStillNeedsRepair = {
-                            synchronized(statsLock) {
-                                !closed && !connected && !everConnected &&
-                                    connection?.signalingState() == PeerConnection.SignalingState.HAVE_LOCAL_OFFER &&
-                                    ::link.isInitialized && link.activeLocalOfferToken() === coldOfferToken
+                    IceRefreshAction.REBUILD_COLD_OFFER -> {
+                        legacyRecovery.extendTurnAttempt(legacyNow)
+                        engineScope.launch(MediaDispatcher) {
+                            val offerStillNeedsRepair = {
+                                synchronized(statsLock) {
+                                    !closed && !connected && !everConnected &&
+                                        connection?.signalingState() == PeerConnection.SignalingState.HAVE_LOCAL_OFFER &&
+                                        ::link.isInitialized && link.activeLocalOfferToken() === coldOfferToken
+                                }
+                            }
+                            if (shouldRunQueuedRebuild({ !closed && callActive && links.isCurrent(device, this@ManagedLink) }, { connected }, offerStillNeedsRepair)) {
+                                rebuildLink(
+                                    device,
+                                    gen = 1,
+                                    open = true,
+                                    expected = this@ManagedLink,
+                                    stillNeeded = { !closed && !connected && !everConnected && ::link.isInitialized && link.activeLocalOfferToken() === coldOfferToken },
+                                )
                             }
                         }
-                        if (shouldRunQueuedRebuild({ !closed && callActive && links.isCurrent(device, this@ManagedLink) }, { connected }, offerStillNeedsRepair)) {
-                            rebuildLink(
-                                device,
-                                gen = 1,
-                                open = true,
-                                expected = this@ManagedLink,
-                                stillNeeded = { !closed && !connected && !everConnected && ::link.isInitialized && link.activeLocalOfferToken() === coldOfferToken },
-                            )
-                        }
                     }
-                    IceRefreshAction.RESTART_ICE -> synchronized(statsLock) { if (!closed) connection?.restartIce() }
+                    IceRefreshAction.RESTART_ICE -> {
+                        if (wakeResting && hasRelay && !connected) legacyRecovery.extendTurnAttempt(legacyNow)
+                        synchronized(statsLock) { if (!closed) connection?.restartIce() }
+                    }
                     IceRefreshAction.MOVE_TO_RELAY, IceRefreshAction.NONE -> Unit
                 }
                 return
@@ -1640,7 +1653,9 @@ class WebRtcEngine(
             // A withdrawal supersedes the last renewal too. A pending
             // restart must not keep trying to move to a removed relay.
             loginMove?.cancel()
-            when (decideProfileTwoIceRefresh(hasRelay, wakeResting, withdrawn, connected, health, System.currentTimeMillis())) {
+            val nowMillis = System.currentTimeMillis()
+            val wasConnected = connected
+            when (decideProfileTwoIceRefresh(hasRelay, wakeResting, withdrawn, wasConnected, health, nowMillis)) {
                 IceRefreshAction.NONE -> return
                 IceRefreshAction.REBUILD -> {
                     engineScope.launch(MediaDispatcher) {
@@ -1658,17 +1673,34 @@ class WebRtcEngine(
                 }
                 IceRefreshAction.MOVE_TO_RELAY, IceRefreshAction.RESTART_ICE, IceRefreshAction.REBUILD_COLD_OFFER -> Unit
             }
+            if (wakeResting && hasRelay && !wasConnected) health.extendTurnAttempt(nowMillis)
+            val waitMs = relayLoginDelayMs(session.identity.devicePubkey, device, wasConnected, nowMillis)
+            val graceMs = if (wasConnected) proofGraceMs(previousServers, waitMs, nowMillis) else 0L
+            val baseWaitMs = if (wasConnected) ROTATION_PROOF_MAX_MS else LOGIN_MOVE_MAX_MS
             loginMove = engineScope.launch(MediaDispatcher) {
-                delay(relayLoginDelayMs(session.identity.devicePubkey, device, connected, System.currentTimeMillis()))
-                moveToRelayLogin(installed, android.os.SystemClock::elapsedRealtime,
+                delay(waitMs)
+                val moved = moveToRelayLogin(
+                    installed,
+                    android.os.SystemClock::elapsedRealtime,
                     current = { !closed && callActive && links.isCurrent(device, this@ManagedLink) && (withdrawn || connected || !health.resting) },
                     selected = { if (connected || !health.resting) withTimeoutOrNull(ROTATION_POLL_MS) { selectedLocalCandidate() } else null },
                     currentUfrag = { localUfrag(handle?.localDescription()?.sdp) },
                     awaitingFirstConnection = { !everConnected && !health.resting },
+                    graceMs = graceMs,
+                    baseWaitMs = baseWaitMs,
+                    connected = { connected },
                 ) {
                     try { link.restartIce() }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { /* Asked again while the call has not moved. */ }
+                }
+                if (wasConnected && !moved && !closed && callActive && links.isCurrent(device, this@ManagedLink) && CallIceServers.hasRelay(iceServers)) {
+                    rebuildLink(
+                        device,
+                        nextGeneration(link.generation, link.lastRemoteGeneration),
+                        open = true,
+                        expected = this@ManagedLink,
+                    )
                 }
             }
         }

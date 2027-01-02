@@ -80,6 +80,9 @@ internal data class PublicRelayListing(
 /** Whether finding public call relays is on, as far as this run can tell. */
 internal enum class PublicCallRelayMode { OFF, ON, UNAVAILABLE }
 
+/** How a fetched login is used: only a pre-call check keeps it cached for the next join. */
+internal enum class PublicRelayLoginUse { CHECK, START, RENEW }
+
 /**
  * The switch, the adverts found this run, the person's selection and the
  * logins held for one call. Adverts and logins stay in memory; the store
@@ -90,6 +93,7 @@ internal class PublicCallRelays(
     private val fetchLogin: suspend (PublicRelayAdvert) -> PublicRelayLoginResult,
     private val clock: () -> Long = { System.currentTimeMillis() / 1000 },
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val calling: () -> Boolean = { false },
 ) {
     private val gate = Mutex()
     private val searching = Mutex()
@@ -109,6 +113,8 @@ internal class PublicCallRelays(
     private var generation = 0L
 
     val enabled: Boolean get() = mode == PublicCallRelayMode.ON
+    /** Moves when permission is revoked or a choice forgotten so late attempts cannot apply. */
+    val permissionVersion: Long get() = synchronized(this) { generation }
     val lastGood: PublicCallRelayLastGood? get() = synchronized(this) { state?.lastGood }
 
     /** Reads the file once. An unreadable file is treated as off and never written. */
@@ -177,13 +183,14 @@ internal class PublicCallRelays(
     suspend fun discover(search: suspend (Long) -> List<NostrEvent>): List<PublicRelayListing> {
         load()
         check(enabled) { "Public call relays are off." }
+        if (calling()) return listing()
         val started = searchedAt
         searching.withLock {
-            if (searchedAt != started) return listing()
+            if (searchedAt != started || calling()) return listing()
             val asked = synchronized(this) { generation }
             val events = PublicRelayDiscovery.newest(search(clock()))
             synchronized(this) {
-                if (asked != generation) return emptyList()
+                if (asked != generation || calling()) return emptyList()
                 for (event in events) runCatching { book.accept(event, clock()) }
                 searchedAt = System.currentTimeMillis().coerceAtLeast(started + 1)
             }
@@ -233,16 +240,23 @@ internal class PublicCallRelays(
      * while it has more than two minutes left, otherwise a fresh one. A fourth
      * operator in one call's budget is refused without being contacted.
      */
-    suspend fun login(key: String, fresh: Boolean = false): PublicRelayLoginResult {
+    suspend fun login(key: String, fresh: Boolean): PublicRelayLoginResult =
+        login(key, if (fresh) PublicRelayLoginUse.RENEW else PublicRelayLoginUse.CHECK)
+
+    suspend fun login(key: String, use: PublicRelayLoginUse = PublicRelayLoginUse.CHECK): PublicRelayLoginResult {
         val asked: Long
         val askedLogins: Long
         val advert: PublicRelayAdvert
         synchronized(this) {
             if (!enabled) return PublicRelayLoginResult.Failed
-            val held = logins[key]
-            if (!fresh && held != null && held.expiresAt - clock() > LOGIN_REUSE_MARGIN_SECONDS) return PublicRelayLoginResult.Issued(held)
-            if (key !in contacted && contacted.size >= PublicRelayDiscovery.CALL_OPERATORS) return PublicRelayLoginResult.Failed
             advert = advert(key) ?: return PublicRelayLoginResult.Failed
+            val held = logins[key]
+            if (held != null && use != PublicRelayLoginUse.RENEW) {
+                val reuse = held.expiresAt - clock() > LOGIN_REUSE_MARGIN_SECONDS && matches(held, advert)
+                if (!reuse || use == PublicRelayLoginUse.START) logins.remove(key)
+                if (reuse) return PublicRelayLoginResult.Issued(held)
+            }
+            if (key !in contacted && contacted.size >= PublicRelayDiscovery.CALL_OPERATORS) return PublicRelayLoginResult.Failed
             asked = generation
             askedLogins = loginGeneration
             contacted += key
@@ -250,9 +264,22 @@ internal class PublicCallRelays(
         val result = fetchLogin(advert)
         synchronized(this) {
             if (asked != generation || askedLogins != loginGeneration) return PublicRelayLoginResult.Failed
-            if (result is PublicRelayLoginResult.Issued) logins[key] = result.login
+            if (result is PublicRelayLoginResult.Issued) {
+                if (!matches(result.login, advert(key))) return PublicRelayLoginResult.Failed
+                if (use == PublicRelayLoginUse.CHECK) logins[key] = result.login
+            }
         }
         return result
+    }
+
+    private fun matches(login: PublicRelayLogin, advert: PublicRelayAdvert?): Boolean =
+        advert?.host == login.host && login.urls.all { it in advert.offer?.urls.orEmpty() }
+
+    /** A late check must still refer to the live, chosen login. */
+    fun currentChoice(login: PublicRelayLogin): Boolean = synchronized(this) {
+        val chosen = selected ?: lastGood?.key
+        enabled && chosen == login.key && logins[chosen] === login &&
+            login.expiresAt - clock() > LOGIN_REUSE_MARGIN_SECONDS && matches(login, advert(chosen))
     }
 
     /** How many operators this budget has contacted. */
@@ -265,6 +292,8 @@ internal class PublicCallRelays(
     fun newBudget() { synchronized(this) { contacted.clear() } }
 
     fun dropLogin(key: String) { synchronized(this) { logins.remove(key) } }
+
+    fun dropLogin(login: PublicRelayLogin) { synchronized(this) { if (logins[login.key] === login) logins.remove(login.key) } }
 
     /** The call ended: every login is forgotten. */
     fun dropLogins() { synchronized(this) { logins.clear(); loginGeneration++ } }
@@ -280,6 +309,7 @@ internal class PublicCallRelays(
     /** Stop using a public relay, keeping the switch on. */
     suspend fun forgetChoice() {
         synchronized(this) {
+            generation++
             selected = null
             logins.clear()
             loginGeneration++
@@ -297,11 +327,12 @@ internal class PublicCallRelays(
 /** One set of public call relay state and one login client for the whole process, so a check in Settings and a call in any room share them. */
 internal object PublicCallRelaysProcess {
     @Volatile private var held: PublicCallRelays? = null
+    @Volatile var calling: () -> Boolean = { false }
     private val loginClient = lazy { PublicRelayLoginClient() }
     val logins: PublicRelayLoginClient by loginClient
 
     fun relays(context: android.content.Context): PublicCallRelays = held ?: synchronized(this) {
-        held ?: PublicCallRelays(PublicCallRelayStore(context.applicationContext), { advert -> logins.fetch(advert) }).also { held = it }
+        held ?: PublicCallRelays(PublicCallRelayStore(context.applicationContext), { advert -> logins.fetch(advert) }, calling = { calling() }).also { held = it }
     }
 
     /** A call ended: logins forgotten, a new budget of operators, idle connections dropped. */

@@ -20,15 +20,17 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class PublicCallRelaysPanelTest {
     private class Harness(scope: TestScope, var anonymous: Boolean = false, var outranked: Boolean = false, var inCall: Boolean = false,
-                          var checkPasses: Boolean = true) {
+                          var canRecoverCall: Boolean = false, var checkPasses: Boolean = true, var recoverPasses: Boolean = true) {
         val storage = MemoryStorage()
         var searches = 0
         var fetches = 0
         var checks = 0
+        var recovered = 0
         val relays = PublicCallRelays(PublicCallRelayStore(storage), { fetches++; Adverts.issued(it, Adverts.BASE + 3700) },
             { Adverts.BASE + 60 }, StandardTestDispatcher(scope.testScheduler))
         val panel = PublicCallRelaysPanel(relays, scope, { searches++; listOf(Adverts.signed(1), Adverts.signed(2)) },
-            outranked = { outranked }, anonymous = { anonymous }, inCall = { inCall }, check = { checks++; checkPasses })
+            outranked = { outranked }, anonymous = { anonymous }, inCall = { inCall }, check = { checks++; checkPasses },
+            canRecoverCall = { canRecoverCall }, recoverInCall = { recovered++; recoverPasses })
     }
 
     @Test fun theSwitchIsOffByDefaultAndNothingRuns() = runTest {
@@ -86,6 +88,24 @@ class PublicCallRelaysPanelTest {
         assertFalse(h.panel.view.value.canCheck)
     }
 
+    @Test fun checksListedOperatorMidCallWhenCallNeedsRecoveryWithoutSearching() = runTest {
+        val h = Harness(this)
+        h.panel.setEnabled(true); advanceUntilIdle()
+        val key = h.panel.view.value.listing.first().key
+        h.panel.select(key)
+        h.inCall = true
+        h.canRecoverCall = true
+        h.panel.lookAgain(); advanceUntilIdle()
+        assertEquals(1, h.searches)
+        assertTrue(h.panel.view.value.canRecoverInCall)
+        assertTrue(h.panel.view.value.canCheck)
+        h.panel.checkSelected(); advanceUntilIdle()
+        assertEquals(1, h.checks)
+        assertEquals(1, h.recovered)
+        assertEquals(PublicCallRelaysCopy.PASSED_IN_CALL, h.panel.view.value.status)
+        assertEquals(key, h.relays.lastGood?.key)
+    }
+
     @Test fun aPassedCheckRemembersTheRelayAndAFailedOneSaysNoRawError() = runTest {
         val h = Harness(this)
         h.panel.setEnabled(true); advanceUntilIdle()
@@ -99,8 +119,8 @@ class PublicCallRelaysPanelTest {
         h.panel.checkSelected(); advanceUntilIdle()
         assertEquals(PublicCallRelaysCopy.PASSED, h.panel.view.value.status)
         assertEquals(key, h.relays.lastGood?.key)
-        // The second check reused the first check's login.
-        assertEquals(1, h.fetches)
+        // A failed check drops its unverified login so the next check fetches fresh.
+        assertEquals(2, h.fetches)
     }
 
     @Test fun turningItOffClearsTheFile() = runTest {

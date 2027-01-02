@@ -378,4 +378,39 @@ class PublicCallRelaysTest {
         assertEquals(1, searched)
         call.end()
     }
+
+    @Test fun permissionVersionCallingBlockUseCheckedAndLoginReuseHygiene() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        var inCall = false
+        var fetched = 0
+        var now = Adverts.BASE + 60
+        val r = PublicCallRelays(PublicCallRelayStore(MemoryStorage()), { fetched++; Adverts.issued(it, now + 3600) }, { now }, io, calling = { inCall })
+        r.setEnabled(true)
+        val v0 = r.permissionVersion
+        val key = r.discover { listOf(Adverts.signed(1, at = now - 30)) }.single().key
+        r.select(key)
+
+        // discover() does not search while inCall is true, returning existing listing instead.
+        inCall = true
+        var searched = 0
+        assertEquals(1, r.discover { searched++; emptyList() }.size)
+        assertEquals(0, searched)
+        inCall = false
+
+        // CHECK caches; START consumes without leaving it cached; RENEW skips cache and does not cache.
+        val checked = (r.login(key, PublicRelayLoginUse.CHECK) as PublicRelayLoginResult.Issued).login
+        assertEquals(1, fetched)
+        assertTrue(r.currentChoice(checked))
+        val applied = ArrayList<PublicRelayLogin?>()
+        val call = PublicRelayCall(r, backgroundScope, { emptyList() }, { applied += it; true }, {}, false, { false }, { now }, Random(1))
+        assertTrue(call.useChecked(checked))
+        assertEquals(listOf<PublicRelayLogin?>(checked), applied)
+        assertFalse(r.currentChoice(checked))
+        assertIs<PublicRelayLoginResult.Issued>(r.login(key, PublicRelayLoginUse.RENEW))
+        assertEquals(2, fetched)
+        call.end()
+
+        r.forgetChoice()
+        assertTrue(r.permissionVersion > v0)
+    }
 }

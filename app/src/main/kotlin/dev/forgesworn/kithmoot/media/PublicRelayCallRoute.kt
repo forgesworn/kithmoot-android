@@ -66,6 +66,20 @@ internal class PublicRelayCallRoute(
         }
     }
 
+    private fun newCall(isCurrent: () -> Boolean, onNotice: (PublicRelayNotice) -> Unit = { said -> if (isCurrent()) notice(said) }) =
+        PublicRelayCall(relays, scope, search,
+            apply = { login ->
+                val pinned = if (login == null) null else pin(login)
+                // Checked and applied under the lock that [end] takes, so a relay never lands after the leave.
+                if (login != null && pinned == null) false
+                else synchronized(lock) { isCurrent() && selector.updateDiscovered(pinned) }
+            },
+            notice = onNotice,
+            relayOnly = selector.relayOnly,
+            superseded = { !isCurrent() || !selector.discoveredMayStart() },
+            clock = clock, random = random,
+        )
+
     private fun start() {
         val token = Any()
         if (!attempt.compareAndSet(null, token)) return
@@ -83,18 +97,7 @@ internal class PublicRelayCallRoute(
                     return@launch
                 }
                 var noticed: PublicRelayNotice? = null
-                val next = PublicRelayCall(relays, scope, search,
-                    apply = { login ->
-                        val pinned = if (login == null) null else pin(login)
-                        // Checked and applied under the lock that [end] takes, so a relay never lands after the leave.
-                        if (login != null && pinned == null) false
-                        else synchronized(lock) { current() && selector.updateDiscovered(pinned) }
-                    },
-                    notice = { said -> noticed = said; if (current()) notice(said) },
-                    relayOnly = selector.relayOnly,
-                    superseded = { !current() || !selector.discoveredMayStart() },
-                    clock = clock, random = random,
-                )
+                val next = newCall(::current) { said -> noticed = said; if (current()) notice(said) }
                 synchronized(lock) {
                     if (attempt.get() !== token) return@launch
                     call = next
@@ -109,6 +112,28 @@ internal class PublicRelayCallRoute(
                 }
             }
         }
+    }
+
+    /** Explicit mid-call recovery using a login that just passed its check while already listed. */
+    suspend fun recover(checked: PublicRelayLogin): Boolean {
+        val token = Any()
+        val next: PublicRelayCall
+        synchronized(lock) {
+            if (closed || !live() || !onCall() || !selector.discoveredMayStart() || call?.active == true) return false
+            attempt.set(token)
+            starting?.cancel()
+            starting = null
+            call?.end()
+            call = null
+            next = newCall({ attempt.get() === token && live() && onCall() })
+            call = next
+        }
+        val applied = try { next.useChecked(checked) } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            synchronized(lock) { if (call === next) call = null; attempt.compareAndSet(token, null) }
+            throw cancelled
+        }
+        if (!applied) synchronized(lock) { if (call === next) call = null; attempt.compareAndSet(token, null) }
+        return applied
     }
 
     /** Relay-only with no relay at join: "call relay lost" is always said, once, and the call is left. */

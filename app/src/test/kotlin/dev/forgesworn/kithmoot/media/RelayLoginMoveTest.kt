@@ -327,4 +327,64 @@ class RelayLoginMoveTest {
         current = false
         assertFalse(shouldRunQueuedRebuild({ current }, { connected }, { offerNeedsRepair }))
     }
+
+    @Test fun `proofGraceMs grants staggered group grace clamped to login expiry and zeroes unknown logins`() {
+        val nowMillis = 1_700_000_000_000L
+        fun spryServer(expiresAtSec: Long) = org.webrtc.PeerConnection.IceServer.builder("turns:relay.example:5349")
+            .setUsername("$expiresAtSec:${"a".repeat(24)}")
+            .setPassword("cred")
+            .createIceServer()
+
+        assertEquals(34_000L, proofGraceMs(listOf(spryServer(nowMillis / 1000 + 90)), 6_000L, nowMillis))
+        assertEquals(11_000L, proofGraceMs(listOf(spryServer(nowMillis / 1000 + 50)), 6_000L, nowMillis))
+        assertEquals(0L, proofGraceMs(listOf(org.webrtc.PeerConnection.IceServer.builder("stun:stun.example:3478").createIceServer()), 6_000L, nowMillis))
+        assertEquals(0L, proofGraceMs(listOf(
+            org.webrtc.PeerConnection.IceServer.builder("turn:coturn.example:3478").setUsername("plain-user").setPassword("p").createIceServer(),
+        ), 6_000L, nowMillis))
+    }
+
+    @Test fun `moveToRelayLogin returns true when moved and false when proof window or dropped connection expires`() = runTest {
+        var isConnected = true
+        var result: Boolean? = null
+        val job = launch {
+            result = moveToRelayLogin(
+                installed = "old",
+                clock = { currentTime },
+                current = { true },
+                selected = { SelectedLocal("relay", "old") },
+                currentUfrag = { "old" },
+                graceMs = 10_000L,
+                baseWaitMs = 5_000L,
+                connected = { isConnected },
+            ) {}
+        }
+        advanceTimeBy(6_000)
+        assertTrue(job.isActive, "grace extends while connected")
+        isConnected = false
+        advanceTimeBy(1_001)
+        assertFalse(job.isActive, "disconnection after baseWaitMs ends grace")
+        assertEquals(false, result)
+
+        var movedResult: Boolean? = null
+        var ufrag = "old"
+        var selected = SelectedLocal("relay", "old")
+        val movedJob = launch {
+            movedResult = moveToRelayLogin(
+                installed = "old",
+                clock = { currentTime },
+                current = { true },
+                selected = { selected },
+                currentUfrag = { ufrag },
+                graceMs = 10_000L,
+                baseWaitMs = 5_000L,
+                connected = { true },
+            ) {
+                ufrag = "new"
+                selected = SelectedLocal("relay", "new")
+            }
+        }
+        advanceTimeBy(1_001)
+        assertFalse(movedJob.isActive)
+        assertEquals(true, movedResult)
+    }
 }
