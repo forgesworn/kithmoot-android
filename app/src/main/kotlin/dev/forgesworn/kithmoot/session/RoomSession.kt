@@ -492,6 +492,8 @@ class RoomSession(
     /** A separate, authority-signed store may serve a node room. */
     private val allowNodeAttachment: (ChatAttachment) -> Boolean = { false },
     private val mlsChatHeld: () -> Boolean = { false },
+    /** Long messages require an ordinary internet route for this session. */
+    private val constrainedChatTransport: Boolean = false,
 ) {
 
     init {
@@ -2330,13 +2332,27 @@ class RoomSession(
     /** [sentAt] in milliseconds when the clocks agree on the second; a test's fixed [now] gets none. */
     private fun millisWithin(sentAt: Long): Long? = nowMs().takeIf { Math.floorDiv(it, 1000L) == sentAt }
 
+    // Preserve indentation and trailing newlines in pasted text. Short messages
+    // and whitespace-only drafts keep their existing behaviour.
+    private fun chatBody(body: String): String =
+        if (body.length > MAX_CHAT_TEXT_LENGTH && body.isNotBlank()) body else body.trim()
+
+    private fun routeAllowsText(text: String): Boolean =
+        text.length <= MAX_CHAT_TEXT_LENGTH || (!constrainedChatTransport && policy?.quiet != true)
+
+    private fun requireChatSize(text: String) {
+        require(fitsInlineChat(text) && routeAllowsText(text)) {
+            "This message exceeds the text limit for this conversation."
+        }
+    }
+
     fun sendChat(body: String, reaction: ChatReaction? = null) {
         check(trafficAllowed()) { "Room publication is blocked during a secure update" }
         check(!mlsChatHeld()) { "Open the verified MLS conversation to write." }
         check(!heldForMove) { dev.forgesworn.kithmoot.node.NodeFollowWords.NOT_SENT_WHILE_MOVING }
-        val text = body.trim()
+        val text = chatBody(body)
         if (text.isEmpty()) return
-        require(text.length <= MAX_CHAT_TEXT_LENGTH) { "chat message exceeds $MAX_CHAT_TEXT_LENGTH characters" }
+        requireChatSize(text)
         val sentAt = now()
         check(sentAt < (ends ?: Long.MAX_VALUE)) { "This conference room has ended" }
         requireCurrentCredential(sentAt)
@@ -2503,9 +2519,9 @@ class RoomSession(
         }
         val refs = replyRefs(reaction, replyTo)
         val text = if (retracts != null) body.trim().ifEmpty { retractionText() }
-            else body.trim().ifEmpty { artworkFallback(artwork.map { requireNotNull(normaliseArtwork(it)) }) }
+            else chatBody(body).ifEmpty { artworkFallback(artwork.map { requireNotNull(normaliseArtwork(it)) }) }
         if (text.isEmpty()) return null
-        require(text.length <= MAX_CHAT_TEXT_LENGTH) { "chat message exceeds $MAX_CHAT_TEXT_LENGTH characters" }
+        requireChatSize(text)
         return ValidatedChatSend(text, refs, attachments, artwork, mentions)
     }
 
@@ -2528,6 +2544,7 @@ class RoomSession(
         check(trafficAllowed()) { "Room publication is blocked during a secure update" }
         check(now() < (ends ?: Long.MAX_VALUE)) { "This conference room has ended" }
         check(!mlsChatHeld()) { "Open the verified MLS conversation to write." }
+        requireChatSize(prepared.pending.text)
         outbox.retainPrepared(prepared.pending, submittedDraft, submittedReply, commitGuard)
         sendTracer.enqueue(prepared.pending.event.id)
         refreshPendingChats()
@@ -2552,6 +2569,7 @@ class RoomSession(
         check(verifyDeviceCredential(identity.credential, room.roomId, at) is CredentialCheck.Valid)
         policy?.let { check(evaluateAccess(it, identity.participant, proof, at, room.roomId).admitted) }
         val own = decodeOwnChat(prepared.pending.event, prepared.pending.event.createdAt, epoch)
+        requireChatSize(own.body)
         val originalDeadline = originalChatPublicationDeadline(prepared.pending.event, epoch.id, epoch.key)
         check(at < originalDeadline) { "This recording's original signed authority has expired" }
         val credentialDeadline = identity.credential.tagValue("expiration")?.toLongOrNull() ?: 0L
@@ -2734,7 +2752,7 @@ class RoomSession(
     }
 
     /** [EXPIRED]: past its automatic offers and left alone, waiting for Retry. */
-    private enum class PendingPublication { COMPLETE, UNCONFIRMED, BLOCKED, EXPIRED }
+    private enum class PendingPublication { COMPLETE, UNCONFIRMED, BLOCKED, EXPIRED, OTHER_ROUTE }
 
     /** Scheduling progress is separate from the evidence needed to clear a record. */
     private suspend fun publishPendingChat(outbox: PendingChatOutbox, item: PendingChatOutbox.Pending,
@@ -2754,7 +2772,11 @@ class RoomSession(
         policy?.let { if (!evaluateAccess(it, identity.participant, proof, now(), room.roomId).admitted) return moved() }
         if (event.createdAt < now() - CHAT_RETENTION_SECONDS) return moved()
         if (now() >= (ends ?: Long.MAX_VALUE)) return moved()
+        // A retained message can outlive the route on which it was composed.
+        // Keep it for an internet session without blocking later short messages.
+        if (!routeAllowsText(item.text)) return PendingPublication.OTHER_ROUTE
         val message = try { decodeOwnChat(event, event.createdAt, epoch) } catch (_: IllegalStateException) { return moved() }
+        if (!routeAllowsText(message.body)) return PendingPublication.OTHER_ROUTE
         val originalDeadline = runCatching { originalChatPublicationDeadline(event, epoch.id, epoch.key) }.getOrNull() ?: return moved()
         // Never offered again after a day, or once the credential or proof inside it has run out (12 to 24 hours
         // after writing in an ordinary room): only Retry sends it then, as a new signed event. The room's current

@@ -6,15 +6,19 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * A paste over [MAX_CHAT_TEXT_LENGTH] is not cut and not dropped: the whole
- * text goes up as an encrypted text document, and the message carries a short
- * preview and the document. This is what the web client does, word for word,
- * so the two read alike in a room. Every client still drops a received body
- * over the limit, so the limit itself does not move.
+ * A paste over [MAX_CHAT_TEXT_LENGTH] (2,000 UTF-16 units) up to
+ * [MAX_INLINE_CHAT_BYTES] (32,000 UTF-8 bytes) in an ordinary conversation
+ * channel on an unconstrained transport travels inline via `longText` without
+ * uploading a file. Larger pastes, excluded channels and constrained transports
+ * still go as an encrypted text document with a short preview. Every client
+ * still enforces [MAX_CHAT_TEXT_LENGTH] on the legacy `text` field.
  */
 
-/** How much of the paste stays readable in the message itself. */
+/** How much of the paste stays readable in the message itself when sent as a document. */
 const val LONG_CHAT_PREVIEW_CHARS: Int = 600
+
+/** How much of an inline long message shows before tapping Read more. */
+const val LONG_CHAT_COLLAPSED_CHARS: Int = 180
 
 /** A message carries at most this many files; the document is one of them. */
 const val MAX_CHAT_FILES: Int = 4
@@ -33,13 +37,69 @@ fun isTextDocumentType(type: String?): Boolean = type?.substringBefore(';')?.tri
 /** 12,345 style grouping, whatever the phone's own locale. */
 fun formatCharacterCount(count: Int): String = String.format(Locale.UK, "%,d", count)
 
-/** Whether a draft is too long to send as an ordinary message. */
-fun chatTextNeedsDocument(text: String): Boolean = text.length > MAX_CHAT_TEXT_LENGTH
+fun isConstrainedChatTransport(
+    anonymous: Boolean,
+    internet: Boolean,
+    quiet: Boolean = false,
+    nearby: Boolean = false,
+): Boolean = anonymous || !internet || quiet || nearby
 
-/** The note under the composer while the draft is over the limit, or null while it is not. */
-fun longChatPasteNote(text: String): String? =
-    if (!chatTextNeedsDocument(text)) null
-    else "${formatCharacterCount(text.length)} characters pasted. Send will share a short preview and the complete encrypted text document."
+/** Whether a draft must go as an encrypted document rather than inline chat. */
+fun chatTextNeedsDocument(
+    text: String,
+    channel: String? = null,
+    constrainedTransport: Boolean = false,
+): Boolean = text.length > MAX_CHAT_TEXT_LENGTH && (constrainedTransport || !fitsInlineDraft(text, channel))
+
+fun isUnchangedChatEdit(submitted: String, existing: String): Boolean =
+    if (submitted.length > MAX_CHAT_TEXT_LENGTH || existing.length > MAX_CHAT_TEXT_LENGTH) submitted == existing
+    else submitted.trim() == existing.trim()
+
+fun longChatEditRefusal(
+    text: String,
+    channel: String? = null,
+    constrainedTransport: Boolean = false,
+): String? {
+    if (!chatTextNeedsDocument(text, channel, constrainedTransport)) return null
+    return when {
+        constrainedTransport || !channelTakesLongText(channel) ->
+            "This edit is over ${formatCharacterCount(MAX_CHAT_TEXT_LENGTH)} characters. Edits cannot be shared as an encrypted document. Shorten it to send it."
+        text.toByteArray(Charsets.UTF_8).size > MAX_INLINE_CHAT_BYTES ->
+            "This edit is over ${formatCharacterCount(MAX_INLINE_CHAT_BYTES)} bytes. Edits cannot be shared as an encrypted document. Shorten it to send it."
+        else ->
+            if (fitsInlineChat(text, channel)) "This edit is too large after formatting. Shorten it to send it."
+            else "This edit contains invalid text characters and cannot be sent as a long message. Edit or shorten it to send it."
+    }
+}
+
+/** The note under the composer while the draft is over the legacy limit, or null while it is not. */
+fun longChatPasteNote(
+    text: String,
+    channel: String? = null,
+    constrainedTransport: Boolean = false,
+    editing: Boolean = false,
+): String? {
+    if (text.length <= MAX_CHAT_TEXT_LENGTH || text.isBlank()) return null
+    if (editing) {
+        return longChatEditRefusal(text, channel, constrainedTransport)
+            ?: "${formatCharacterCount(text.length)} characters. Save the full edit in chat. Older versions show a preview."
+    }
+    return if (!chatTextNeedsDocument(text, channel, constrainedTransport)) {
+        "${formatCharacterCount(text.length)} characters pasted. Send as one encrypted message. Older versions show a preview."
+    } else {
+        "${formatCharacterCount(text.length)} characters pasted. Send will share a short preview and the complete encrypted text document."
+    }
+}
+
+fun isCollapsibleLongChat(text: String): Boolean = text.length > MAX_CHAT_TEXT_LENGTH
+
+fun collapsedLongChatPreview(text: String): String {
+    if (!isCollapsibleLongChat(text)) return text
+    // Keep short-line code snippets as compact as paragraphs on a phone.
+    val head = text.take(LONG_CHAT_COLLAPSED_CHARS).lineSequence().take(5).joinToString("\n")
+        .let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
+    return "$head…"
+}
 
 /** The message body that stands in for the document: a count, a pointer and the first lines. */
 fun longChatPreviewBody(fullText: String): String {
@@ -106,7 +166,17 @@ fun rememberedMediaStorage(origin: String?, disclosure: Int): String? {
     return if (isForgeSwornHost(valid)) null else valid
 }
 
-private val over = "This message is over ${formatCharacterCount(MAX_CHAT_TEXT_LENGTH)} characters."
+private val overLegacy = "This message is over ${formatCharacterCount(MAX_CHAT_TEXT_LENGTH)} characters."
+private val overInlineBytes = "This message is over ${formatCharacterCount(MAX_INLINE_CHAT_BYTES)} bytes."
+private val invalidInlineText = "This message cannot be sent inline because it contains invalid text characters."
+
+private fun longChatLimitReason(text: String, channel: String?, constrainedTransport: Boolean): String = when {
+    constrainedTransport || !channelTakesLongText(channel) -> overLegacy
+    text.toByteArray(Charsets.UTF_8).size > MAX_INLINE_CHAT_BYTES -> overInlineBytes
+    text.length > MAX_CHAT_TEXT_LENGTH && !fitsInlineChat(text, channel) -> invalidInlineText
+    !fitsInlineDraft(text, channel) -> "This message is too large after formatting."
+    else -> overLegacy
+}
 
 /**
  * Why a message over the limit cannot go as a document, or null when it can.
@@ -120,17 +190,24 @@ fun longChatRefusal(
     storageChosen: Boolean,
     uploading: Boolean,
     stagedFiles: Int,
-): String? = when {
-    anonymous -> "$over An anonymous room cannot upload an encrypted document. Shorten it to send it."
-    !internet -> "$over A document needs an Internet connection, and this room is not using one. Shorten it to send it."
-    uploading -> "$over A file is still uploading. Wait for it to finish, then send again."
-    text.toByteArray(Charsets.UTF_8).size > MAX_MEDIA_SOURCE_BYTES ->
-        "$over It is also too large to send as a document (8 MiB at most). Shorten it to send it."
-    stagedFiles >= MAX_CHAT_FILES ->
-        "$over A document needs a free file slot, and a message carries at most $MAX_CHAT_FILES files. Remove a file or shorten it."
-    !storageChosen ->
-        "$over $FILE_STORAGE_REQUIRED Or shorten it."
-    else -> null
+    channel: String? = null,
+    quiet: Boolean = false,
+    nearby: Boolean = false,
+): String? {
+    val constrained = isConstrainedChatTransport(anonymous, internet, quiet, nearby)
+    val over = longChatLimitReason(text, channel, constrained)
+    return when {
+        anonymous -> "$over An anonymous room cannot upload an encrypted document. Shorten it to send it."
+        !internet -> "$over A document needs an Internet connection, and this room is not using one. Shorten it to send it."
+        uploading -> "$over A file is still uploading. Wait for it to finish, then send again."
+        text.toByteArray(Charsets.UTF_8).size > MAX_MEDIA_SOURCE_BYTES ->
+            "$over It is also too large to send as a document (8 MiB at most). Shorten it to send it."
+        stagedFiles >= MAX_CHAT_FILES ->
+            "$over A document needs a free file slot, and a message carries at most $MAX_CHAT_FILES files. Remove a file or shorten it."
+        !storageChosen ->
+            "$over $FILE_STORAGE_REQUIRED Or shorten it."
+        else -> null
+    }
 }
 
 /**

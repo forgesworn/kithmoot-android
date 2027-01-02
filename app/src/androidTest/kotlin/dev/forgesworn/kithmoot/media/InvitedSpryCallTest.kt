@@ -141,6 +141,14 @@ class InvitedSpryCallTest {
                     engine.localMedia.setBackground(dev.forgesworn.kithmoot.media.effects.BackgroundChoice())
                     checkNotNull(engine.localMedia.startCamera())
                     session.sendChat("Android joined through the room relay")
+                    if (config.optBoolean("longChat")) {
+                        val prompt = "  ".padEnd(479, 'x') + "🦊\n" + "let café = \"π\"\n".repeat(1_200) + "END  \n"
+                        withTimeout(30_000) {
+                            session.chat.first { rows -> rows.any { it.body == prompt && it.attachments.isEmpty() } }
+                        }
+                        session.sendChat("Android read the full prompt\n" + prompt)
+                        report("exchanged long prompts")
+                    }
                     withTimeout(35_000) { session.chat.first { rows -> rows.any { it.body == "Sharing now" } } }
                     // These are signed fixed-slot connections. Keep counters
                     // per peer so a healthy camera cannot mask a frozen one.

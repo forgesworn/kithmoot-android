@@ -23,7 +23,7 @@ data class PreparedRoomChat internal constructor(
         // Signed by the device key, or an envelope 2 the session showed to be this device's (`Pending.outer`).
         require(pending.epochId.matches(hex) && (pending.event.pubkey == device || pending.outer))
         require(pending.state == PendingChatState.WAITING)
-        require(pending.text.length in 1..MAX_CHAT_TEXT_LENGTH && pending.messageId.matches(Regex("[0-9a-f]{32}")))
+        require(pending.text.isNotEmpty() && fitsInlineChat(pending.text) && pending.messageId.matches(Regex("[0-9a-f]{32}")))
         require(pending.event.kind == KIND_CHAT && Events.verify(pending.event))
         require(pending.event.toJson().toString().toByteArray().size <= PendingChatOutbox.MAX_EVENT_BYTES)
     }

@@ -57,7 +57,7 @@ class Nip77OfferArchive(private val storage: RoomStorage) {
         next = next.groupBy { it.account }
             .flatMap { (_, values) -> values.sortedWith(order).take(MAX_EVENTS_PER_ACCOUNT) }
             .sortedWith(compareBy<StoredEvent> { it.account }.then(order))
-        if (next != entries) write(next)
+        if (next != entries) write(next, items.first().account)
     }
 
     /** Only exact comparison IDs in one 30-day room window can be read back. */
@@ -115,12 +115,30 @@ class Nip77OfferArchive(private val storage: RoomStorage) {
         } finally { bytes.fill(0) }
     }
 
-    private fun write(entries: List<StoredEvent>) {
-        val bytes = buildJsonObject {
-            put("version", VERSION)
-            put("events", JsonArray(entries.map(StoredEvent::toJson)))
-        }.toString().encodeToByteArray()
+    private fun encode(entries: List<StoredEvent>) = buildJsonObject {
+        put("version", VERSION)
+        put("events", JsonArray(entries.map(StoredEvent::toJson)))
+    }.toString().encodeToByteArray()
+
+    private fun write(entries: List<StoredEvent>, recordingAccount: String? = null) {
+        var bytes = encode(entries)
         try {
+            if (bytes.size > MAX_SERIALIZED_BYTES && recordingAccount != null) {
+                // Long messages can fill the offer cache before the count limit.
+                // Only age out this account's oldest offers. This is a replay
+                // cache, separate from both chat history and the send queue.
+                var size = bytes.size
+                val keep = entries.toMutableList()
+                for (entry in entries.asReversed()) {
+                    if (size <= MAX_SERIALIZED_BYTES) break
+                    if (entry.account != recordingAccount) continue
+                    size -= entry.toJson().toString().encodeToByteArray().size + 1 // including its comma
+                    keep.remove(entry)
+                }
+                require(keep.any { it.account == recordingAccount })
+                bytes.fill(0)
+                bytes = encode(keep)
+            }
             require(bytes.size <= MAX_SERIALIZED_BYTES)
             storage.write(bytes)
         } finally { bytes.fill(0) }

@@ -59,14 +59,15 @@ class ChatTest {
 
     @Test
     fun `oversized chat is refused at the encrypted boundary`() {
-        assertNull(
-            decodeChatEvent(
-                message("x".repeat(MAX_CHAT_TEXT_LENGTH + 1)),
-                room.roomId,
-                room.roomKey,
-                now = 200,
-            ),
+        val original = message("short")
+        val fields = Json.parseToJsonElement(Nip44.decrypt(original.content, room.roomKey)) as kotlinx.serialization.json.JsonObject
+        val invalid = kotlinx.serialization.json.JsonObject(fields + ("text" to
+            kotlinx.serialization.json.JsonPrimitive("x".repeat(MAX_CHAT_TEXT_LENGTH + 1))))
+        val forged = Events.sign(
+            secretKey = owner.deviceSecretKey, kind = KIND_CHAT, createdAt = 100, tags = original.tags,
+            content = Nip44.encrypt(invalid.toString(), room.roomKey),
         )
+        assertNull(decodeChatEvent(forged, room.roomId, room.roomKey, now = 200))
     }
 
     @Test

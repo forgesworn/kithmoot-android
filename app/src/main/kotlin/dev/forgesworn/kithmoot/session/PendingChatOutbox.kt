@@ -251,7 +251,7 @@ class PendingChatOutbox(
             val draftBytes = draft?.toString()?.encodeToByteArray()?.let { bytes ->
                 bytes.size.also { bytes.fill(0) } + ",\"draft\":".length
             } ?: 0
-            require(value.size - draftBytes - (journal.reply?.toJson()?.toString()?.encodeToByteArray()?.size ?: 0) <= MAX_OUTBOX_BYTES + 10 && value.size <= MAX_FILE_BYTES) { "Pending messages are too large" }
+            require(value.size - draftBytes - (journal.reply?.toJson()?.toString()?.encodeToByteArray()?.size ?: 0) <= MAX_OUTBOX_BYTES + 10 && value.size <= MAX_FILE_BYTES) { "The queue on this phone is full. Let a message send or remove one, then try again." }
             storage.write(value)
         } finally { value.fill(0) }
     }

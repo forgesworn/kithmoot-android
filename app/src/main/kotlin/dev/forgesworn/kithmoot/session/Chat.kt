@@ -43,6 +43,7 @@ import kotlinx.serialization.json.put
  * can check who said it without asking a server.
  */
 const val KIND_CHAT: Int = 1460
+/** The limit of the `text` field, in UTF-16 units. A longer plain message uses `longText`; see InlineChat.kt. */
 const val MAX_CHAT_TEXT_LENGTH: Int = 2_000
 const val CHAT_RETENTION_SECONDS: Long = 30L * 24 * 60 * 60
 /**
@@ -249,7 +250,13 @@ fun encodeChatEvent(
     require(artwork.size <= MAX_CHAT_ARTWORK)
     val normalArtwork = artwork.map { requireNotNull(normaliseArtwork(it)) { "Invalid artwork reference" } }
     require(artwork.isEmpty() || listOfNotNull(reaction, retracts, invite, assignment).isEmpty())
-    val plaintext: JsonObject = buildJsonObject {
+    val text = if (body.isBlank() && normalArtwork.isNotEmpty()) artworkFallback(normalArtwork) else body
+    val plain = listOfNotNull(reaction, retracts, invite, assignment, roomLogo, board, poll).isEmpty()
+    val longText = text.takeIf { it.length > MAX_CHAT_TEXT_LENGTH }
+    require(longText == null || (plain && fitsInlineChat(text, channel))) {
+        "This message exceeds the text limit for this conversation."
+    }
+    val plaintext = buildJsonObject {
         put("id", id)
         put("participant", participant)
         put("device", Schnorr.publicKeyHex(deviceSecretKey))
@@ -257,7 +264,8 @@ fun encodeChatEvent(
         proof?.let { put("proof", it.toJson()) }
         if (attachments.isNotEmpty()) put("attachments", JsonArray(attachments.map { it.toJson() }))
         if (normalArtwork.isNotEmpty()) put("artwork", JsonArray(normalArtwork.map { it.toJson() }))
-        put("text", if (body.isBlank() && normalArtwork.isNotEmpty()) artworkFallback(normalArtwork) else body)
+        put("text", if (longText != null) longTextFallback(longText) else text)
+        longText?.let { put(LONG_TEXT_FIELD, it) }
         put("sentAt", sentAt)
         sentAtMs?.let { put("sentAtMs", it) }
         reaction?.let { put("reaction", it.toJson()) }
@@ -272,14 +280,15 @@ fun encodeChatEvent(
         board?.let { put("board", it.toJson()) }
         poll?.let { put("poll", it.toJson()) }
         disappearsAt?.let { put("disappearsAt", it) }
-    }
+    }.toString()
+    if (longText != null) requireLongChatPlaintext(plaintext)
     val effectiveExpiration = listOfNotNull(disappearsAt, roomEnds).minOrNull()
     return Events.sign(
         secretKey = deviceSecretKey,
         kind = KIND_CHAT,
         createdAt = sentAt,
         tags = withRoomExpiration(listOf(listOf("d", address.id)), effectiveExpiration),
-        content = Nip44.encrypt(plaintext.toString(), address.key, nonce),
+        content = Nip44.encrypt(plaintext, address.key, nonce),
         auxRand = auxRand,
     )
 }
@@ -449,7 +458,8 @@ fun decodeChatEvent(
         event.tagValue("d")?.hexEquals(address.id) != true -> null
         !Events.verify(event) -> null
         else -> {
-            val outer = Json.parseToJsonElement(Nip44.decrypt(event.content, address.key)).jsonObject
+            val plaintext = Nip44.decrypt(event.content, address.key)
+            val outer = Json.parseToJsonElement(plaintext).jsonObject
             val envelope2 = openChatEnvelope2(outer)
             val json = if (envelope2 != null) Json.parseToJsonElement(envelope2.body).jsonObject else outer
             val disappearsAt = if ("disappearsAt" in json) {
@@ -465,7 +475,11 @@ fun decodeChatEvent(
             val device = json.getValue("device").jsonPrimitive.content.normaliseHex()
             val credential = NostrEvent.fromJson(json.getValue("credential").jsonObject)
             val id = json.getValue("id").jsonPrimitive.content
-            val body = json.getValue("text").jsonPrimitive.content
+            val text = json.getValue("text").jsonPrimitive.content
+            val body = if (LONG_TEXT_FIELD in json) {
+                require(policy?.quiet != true)
+                readLongText(json, channel, plaintext)
+            } else text
             val sentAt = json.getValue("sentAt").jsonPrimitive.long
             // Order only, so one that is not an integer within sentAt's second is dropped and the message kept.
             val sentAtMs = (json["sentAtMs"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toLongOrNull()
@@ -526,7 +540,7 @@ fun decodeChatEvent(
                 json.containsKey("invite") && invite == null -> null
                 mentionsRaw is kotlinx.serialization.json.JsonArray && mentionsRaw.size > MAX_MENTIONS -> null
                 id.isEmpty() || id.length > 128 -> null
-                body.isEmpty() || body.length > MAX_CHAT_TEXT_LENGTH -> null
+                text.isEmpty() || text.length > MAX_CHAT_TEXT_LENGTH -> null
                 sentAt > now + MAX_CHAT_CLOCK_SKEW_SECONDS -> null
                 check !is CredentialCheck.Valid -> null
                 // The device that signed the message must be the device it names:

@@ -14,6 +14,54 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PreparedRoomChatTest {
+    @Test fun retainedLongTextWaitsForAnInternetRouteWithoutBlockingShortMessages() = runTest {
+        val room = Fixtures.room()
+        val owner = Fixtures.primary(room, 1, 2)
+        val relay = FakeRelay()
+        val outbox = PendingChatOutbox(Store(), room.roomId, owner.participant, owner.devicePubkey, io = kotlin.coroutines.EmptyCoroutineContext)
+        val first = RoomSession(room, owner, relay.transport(), backgroundScope, timing = Fixtures.QUIET, now = { 100L })
+        first.join(); advanceTimeBy(1_000); runCurrent()
+        val prompt = "Original prompt. ".repeat(1_500)
+        val prepared = requireNotNull(first.prepareChatForSend(prompt))
+        first.leave()
+        outbox.retainPrepared(prepared.pending)
+        val constrained = RoomSession(room, owner, relay.transport(), backgroundScope, timing = Fixtures.QUIET,
+            now = { 101L }, chatOutbox = outbox, constrainedChatTransport = true)
+        constrained.join(); advanceTimeBy(1_000); runCurrent()
+        assertFailsWith<IllegalArgumentException> { constrained.prepareChatForSend(prompt) }
+        assertFailsWith<IllegalArgumentException> { constrained.sendPreparedChatConfirmed(prepared) { true } }
+        assertTrue(constrained.sendChatDurable("Short message"))
+        assertEquals(prompt, outbox.items().single().text)
+        constrained.leave()
+        val reopened = RoomSession(room, owner, relay.transport(), backgroundScope, timing = Fixtures.QUIET,
+            now = { 102L }, chatOutbox = outbox)
+        reopened.join(); advanceTimeBy(1_000); runCurrent()
+        reopened.retryPendingChat(pressed = true)
+        assertTrue(outbox.items().isEmpty())
+        reopened.leave()
+    }
+
+    @Test fun aPastedPromptSurvivesSignSaveReopenAndReplayWithoutAFileServer() = runTest {
+        val room = Fixtures.room()
+        val owner = Fixtures.primary(room, 1, 2)
+        val relay = FakeRelay()
+        val live = RoomSession(room, owner, relay.transport(), backgroundScope,
+            timing = Fixtures.QUIET, now = { 100L })
+        live.join(); advanceTimeBy(1_000); runCurrent()
+        val prompt = "  " + "print('🦊')\n".repeat(2_000) + "END  \n"
+        val prepared = requireNotNull(live.prepareChatForSend(prompt))
+        val restored = preparedRoomChatFromJson(prepared.toJson())
+        assertEquals(prompt, restored.pending.text)
+        val event = restored.pending.event
+        assertEquals(prepared.pending.event.id, event.id)
+        assertTrue(event.toJson().toString().encodeToByteArray().size < 65_536)
+        val message = assertNotNull(decodeChatEvent(event, room.roomId, room.roomKey, 100))
+        assertEquals(prompt, message.body)
+        assertTrue(message.attachments.isEmpty())
+        assertFailsWith<IllegalArgumentException> { live.prepareChatForSend("a".repeat(MAX_INLINE_CHAT_BYTES + 1)) }
+        live.leave()
+    }
+
     @Test fun `recording confirmation waits for the advertised quiet cadence`() = runTest {
         val room = Fixtures.room(); val owner = Fixtures.primary(room, 1, 2)
         var observedTimeout = 0L
