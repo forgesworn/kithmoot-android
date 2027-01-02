@@ -164,4 +164,27 @@ class LegacyTransportRecoveryTest {
         assertNull(recovery.sample("checking", 72_000))
         assertTrue(recovery.isResting(72_000))
     }
+
+    @Test fun `active call recovery caps rest at CALL_RECOVERY_REST_MS and extendTurnAttempt refreshes deadlines`() {
+        val recovery = LegacyTransportRecovery(restMs = 60_000, recoveryRestMs = CALL_RECOVERY_REST_MS)
+        recovery.sample("connected", 0L)
+        for (start in listOf(1_000L, 16_000L, 31_000L)) {
+            assertNull(recovery.sample("failed", start))
+            assertEquals(LegacyTransportRecovery.Action.RESTART_ICE, recovery.sample("failed", start + 6_000))
+            assertEquals(LegacyTransportRecovery.Action.REBUILD, recovery.sample("checking", start + 14_000))
+            recovery.replaced()
+        }
+        assertNull(recovery.sample("failed", 46_000))
+        assertEquals(LegacyTransportRecovery.Action.RESTART_ICE, recovery.sample("failed", 52_000))
+        assertNull(recovery.sample("failed", 60_000)) // resting until 80_000 (20s), not 120_000 (60s)
+        assertTrue(recovery.isResting(79_999))
+        assertFalse(recovery.isResting(80_000))
+
+        // Clearing session returns initial rest cap to 60s, and extendTurnAttempt gives a late relay full attempt grace.
+        recovery.newRemoteSession()
+        assertNull(recovery.sample("failed", 90_000))
+        recovery.extendTurnAttempt(95_000)
+        assertNull(recovery.sample("failed", 98_000))
+        assertEquals(LegacyTransportRecovery.Action.RESTART_ICE, recovery.sample("failed", 101_000))
+    }
 }

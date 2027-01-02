@@ -242,6 +242,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.forgesworn.kithmoot.crypto.Digests
 import dev.forgesworn.kithmoot.crypto.Entropy
+import dev.forgesworn.kithmoot.crypto.hexToBytes
 import dev.forgesworn.kithmoot.crypto.toHex
 import dev.forgesworn.kithmoot.crypto.Schnorr
 import dev.forgesworn.kithmoot.protocol.CircleGrantStatus
@@ -829,6 +830,8 @@ data class RoomState(
     val callHasRelay: Boolean = false,
     /** An ordinary internet room with no device or room relay taking priority. */
     val canChoosePublicRelay: Boolean = false,
+    /** Listed public call operators are already held on this device and can be checked mid-call. */
+    val canRecoverPublicRelayInCall: Boolean = false,
     /** Relay-only: a chosen public relay's login is being fetched at join, so "no relay" is not said yet. */
     val callRelayPending: Boolean = false,
     /** The one-time notice naming the default file server, waiting on the person's press. */
@@ -2662,6 +2665,9 @@ class RoomViewModel @JvmOverloads constructor(
         catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
     }
 
+    private fun listedPublicRelayAvailable(): Boolean =
+        publicCallRelays.enabled && publicCallRelays.listing().isNotEmpty()
+
     /**
      * The one discovery query: this account's own read relays, over a pool of
      * its own with plain OkHttp sockets (no Link routes) and no NIP-42
@@ -2701,6 +2707,8 @@ class RoomViewModel @JvmOverloads constructor(
                 val pinned = withContext(Dispatchers.IO) { dev.forgesworn.kithmoot.media.PublicRelayPinning.pin(login) }
                 pinned != null && dev.forgesworn.kithmoot.media.PublicRelayCheck.run(getApplication(), pinned)
             },
+            canRecoverCall = { session != null && _room.value.onCall && !_room.value.callHasRelay && !_room.value.callRelayPending && _room.value.canChoosePublicRelay },
+            recoverInCall = { login -> publicRoute?.recover(login) == true },
         )
     }
 
@@ -2887,7 +2895,18 @@ class RoomViewModel @JvmOverloads constructor(
      */
     private val builtInRelay by lazy { dev.forgesworn.kithmoot.callrelay.BuiltInRelay.get(getApplication()) }
     init {
+        dev.forgesworn.kithmoot.media.PublicCallRelaysProcess.calling = { _room.value.onCall || callRoomId != null }
         viewModelScope.launch { builtInRelay.ownPairing.collect { if (session != null) refreshSpryAccess() } }
+        viewModelScope.launch {
+            publicCallRelaysPanel.view.collect { view ->
+                _room.update { state ->
+                    state.copy(
+                        canRecoverPublicRelayInCall = state.canChoosePublicRelay && !state.callHasRelay && !state.callRelayPending &&
+                            view.mode == dev.forgesworn.kithmoot.media.PublicCallRelayMode.ON && view.listing.isNotEmpty(),
+                    )
+                }
+            }
+        }
     }
 
     private val builtInRefusal = MutableStateFlow<dev.forgesworn.kithmoot.callrelay.RelayRefusal?>(null)
@@ -4730,10 +4749,24 @@ class RoomViewModel @JvmOverloads constructor(
         } }
     }
 
+    private fun ordinarySharedOwner(room: SavedRoom, account: String): AccountRoomOwner? {
+        if (!room.viaAccount || room.participant != account || room.anonymous || room.secondary ||
+            room.retired || room.movedOn || room.nodeRoom != null || room.invitation?.invitation?.persistent != true) return null
+        val host = room.host(epochSeconds()) ?: return null
+        return try {
+            if (host.delegation.isEmpty() && room.authority == Schnorr.publicKeyHex(host.inviterSecretKey)) {
+                AccountRoomOwner.of(host.inviterSecretKey.toHex(), emptyList(), emptyList())
+            } else null
+        } finally {
+            host.inviterSecretKey.fill(0)
+        }
+    }
+
     private fun accountBookmark(room: SavedRoom, account: String): AccountRoom? {
         if (!room.viaAccount || room.participant != account || room.anonymous || room.secondary || room.retired || room.movedOn) return null
         return try { RoomBookmarks.validateLink(room.joinUrl, room.id, room.openedAt)
-            AccountRoom(room.id, room.joinUrl, room.name, room.openedAt, groupAdmission(room), room.ends, room.destruct, room.startsAt, chatLabel = room.chatLabel)
+            AccountRoom(room.id, room.joinUrl, room.name, room.openedAt, groupAdmission(room), room.ends, room.destruct, room.startsAt,
+                owner = ordinarySharedOwner(room, account), chatLabel = room.chatLabel)
         } catch (_: Exception) { null }
     }
 
@@ -4752,18 +4785,22 @@ class RoomViewModel @JvmOverloads constructor(
         changeRoomBookmarks { if (it === bookmarks) it.save(listed.copy(link = mine.link, admission = mine.admission)) }
     }
 
-    /** A moved room's owner key this phone keeps goes to the account's bookmark,
-     *  with any removal the record lacks, so the person's other devices keep
+    /** A moved room's owner key or ordinary persistent room's root key this phone keeps goes to the
+     *  account's bookmark, with any removal the record lacks, so the person's other devices keep
      *  the room too. Each save is a signer request, so new members alone never
      *  send one. Never adds a room to the account on its own. */
     private suspend fun shareOwners(bookmarks: RoomBookmarks) {
         for (bookmarked in bookmarks.state.value.rooms) {
-            val mine = try { dev.forgesworn.kithmoot.node.NodeSharedOwners.export(nodeStore, bookmarks.identity, bookmarked.roomId) }
-                catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: continue
+            val nodeMine = try { dev.forgesworn.kithmoot.node.NodeSharedOwners.export(nodeStore, bookmarks.identity, bookmarked.roomId) }
+                catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            val ordinaryMine = if (nodeMine == null) {
+                savedRooms.get(bookmarked.roomId)?.let { ordinarySharedOwner(it, bookmarks.identity) }
+            } else null
+            val mine = nodeMine ?: ordinaryMine ?: continue
             val listed = bookmarked.owner
-            // A room made on this phone keeps its key here, by its native keeper's design: only a
-            // moved room, or one whose key the account already carries, sends its news.
-            if (listed?.key != mine.key && !dev.forgesworn.kithmoot.node.NodeSharedOwners.moved(nodeStore, bookmarks.identity, bookmarked.roomId)) continue
+            // A moved node room, a node room whose key the account already carries, or an ordinary
+            // persistent room this device owns sends its owner key; unmoved native keepers keep theirs locally.
+            if (ordinaryMine == null && listed?.key != mine.key && !dev.forgesworn.kithmoot.node.NodeSharedOwners.moved(nodeStore, bookmarks.identity, bookmarked.roomId)) continue
             // News is the key, a removal, or members where the record names none; not members added to a list.
             if (listed != null && listed.key == mine.key && mine.removed.all { it in listed.removed } &&
                 !(listed.members.isEmpty() && mine.members.isNotEmpty())) continue
@@ -4771,12 +4808,42 @@ class RoomViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Owner keys the account's other devices shared: a moved room this phone is a member of is
-     *  kept from here too, and their removals apply to this phone's own journal. */
+    /** Owner keys the account's other devices shared: an ordinary persistent room or a moved node room
+     *  this phone is a member of is kept from here too, and node removals apply to this phone's journal. */
     private fun adoptSharedOwners(account: String, snapshot: RoomBookmarkSnapshot) {
         val shared = snapshot.rooms.mapNotNull { room -> room.owner?.let { room.roomId to it } }
         if (shared.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
+            for ((room, owner) in shared) try {
+                val saved = savedRooms.get(room) ?: continue
+                if (saved.participant != account || saved.nodeRoom != null || saved.invitation?.invitation?.persistent != true) continue
+                val rawKey = runCatching { owner.key.hexToBytes() }.getOrNull() ?: continue
+                val promoted = try {
+                    val next = saved.withAdoptedOwnerKey(rawKey)
+                    if (next !== saved) savedRooms.update(room) { it.withAdoptedOwnerKey(rawKey) } ?: next else saved
+                } finally {
+                    rawKey.fill(0)
+                }
+                if (promoted !== saved) withContext(Dispatchers.Main) {
+                    val live = session
+                    if (live != null && live.room.roomId == room && live.nodeRoom == null &&
+                        live.identity.participant == account && savedRoom?.id == room) {
+                        savedRoom = promoted
+                        val host = promoted.host(epochSeconds())
+                        roomInvitationHost = host
+                        val adoptedSpry = spryAccess?.adoptOwnership() ?: true
+                        if (adoptedSpry) spryMadeHere = live to true
+                        _room.update { state ->
+                            if (state.roomId == room) state.copy(
+                                canRotateInvitation = promoted.ownerApprovedEpoch == null &&
+                                    promoted.route == RoomRoute.INTERNET && !promoted.anonymous &&
+                                    host?.delegation?.isEmpty() == true,
+                            ) else state
+                        }
+                        viewModelScope.launch(Dispatchers.IO) { refreshNodeMigrationAvailability() }
+                    }
+                }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { /* The next change to the account's rooms tries again. */ }
             // As the closed-room keepers are: nothing reaches a node while the account's network policy forbids it.
             val network = getApplication<KithMootApplication>().accountNetwork; val token = network.token()
             val allowed = { network.allowsNostr && network.current(token) }
@@ -4847,9 +4914,18 @@ class RoomViewModel @JvmOverloads constructor(
         }
         if (saved != null) {
             check(saved.participant == actor.pubkey) { "This room is saved under another identity. Open it with that identity first." }
-            val who = savedIdentity(saved); checkSelection()
-            open(deriveRoom(saved.secret), saved.secret, savedRoomRelays(saved, room.link), who, saved.secondary, saved.joinUrl,
-                saved.invitation, saved.host(epochSeconds()), saved.policy, saved)
+            val adopted = room.owner?.takeIf { saved.nodeRoom == null && saved.invitation?.invitation?.persistent == true }?.let { sharedOwner ->
+                val rawKey = runCatching { sharedOwner.key.hexToBytes() }.getOrNull() ?: return@let saved
+                try {
+                    val promoted = saved.withAdoptedOwnerKey(rawKey)
+                    if (promoted !== saved) savedRooms.update(saved.id) { it.withAdoptedOwnerKey(rawKey) } ?: promoted else saved
+                } finally {
+                    rawKey.fill(0)
+                }
+            } ?: saved
+            val who = savedIdentity(adopted); checkSelection()
+            open(deriveRoom(adopted.secret), adopted.secret, savedRoomRelays(adopted, room.link), who, adopted.secondary, adopted.joinUrl,
+                adopted.invitation, adopted.host(epochSeconds()), adopted.policy, adopted)
         } else {
             val invitation = decodeInvitationUrl(room.link)
             val legacy = if (invitation == null) decodeJoinUrl(room.link) else null
@@ -4864,11 +4940,21 @@ class RoomViewModel @JvmOverloads constructor(
             val derived = deriveRoom(secret)
             try { check(derived.roomId == room.roomId) { "This invitation admitted a different room." }; checkSelection() }
             catch (e: Exception) { secret.fill(0); throw e }
+            val syncedHost = room.owner?.takeIf { invitation?.invitation?.persistent == true }?.let { sharedOwner ->
+                val rawKey = runCatching { sharedOwner.key.hexToBytes() }.getOrNull() ?: return@let null
+                try {
+                    if (rawKey.size == 32 && Schnorr.publicKeyHex(rawKey) == invitation!!.invitation.roomAuthority) {
+                        RoomInvitationHost(invitation.invitation, rawKey.copyOf(), emptyList())
+                    } else null
+                } finally {
+                    rawKey.fill(0)
+                }
+            }
             val at = epochSeconds()
             val who = PrimaryIdentity.createWith(actor, derived.roomId, at + CREDENTIAL_TTL_SECONDS, at)
             checkSelection()
             val localUrl = selectedWebApp.joinBase + "#" + room.link.substringAfter('#')
-            open(derived, secret, relays + foundFurther, who, false, localUrl, invitation, admission?.delegate,
+            open(derived, secret, relays + foundFurther, who, false, localUrl, invitation, syncedHost ?: admission?.delegate,
                 invitation?.policy ?: legacy?.policy, localName = room.label, ends = admission?.endsAt, expectedEpoch = admission?.epoch,
                 destruct = admission?.destruct == true, startsAt = room.startsAt)
         }
@@ -9758,13 +9844,15 @@ class RoomViewModel @JvmOverloads constructor(
                         val pending = _room.value
                         askForJoin = pending.pendingCallAudio?.let { it to joinRevision.get() }
                         _room.update { if (session === live) it.copy(mediaStarting = false, pendingCallAudio = null,
-                            mediaFault = spryRefusal ?: HIDE_IP_NO_RELAY, canChoosePublicRelay = canChoose && spryRefusal == null) else it }
+                            mediaFault = spryRefusal ?: HIDE_IP_NO_RELAY, canChoosePublicRelay = canChoose && spryRefusal == null,
+                            canRecoverPublicRelayInCall = canChoose && spryRefusal == null && listedPublicRelayAvailable()) else it }
                         return@make null
                     }
                     Log.i(JOIN_LOG, "ice resolved servers=${ice.size} turn=${ice.count { server -> server.urls.any { it.startsWith("turn") } }} relayOnly=$hideIp afterMs=${android.os.SystemClock.elapsedRealtime() - begun} ioWaitMs=${spent[0]} readMs=${spent[1]} resumeMs=${spent[2]}")
                     _room.update { if (session === live) it.copy(
                         callHasRelay = dev.forgesworn.kithmoot.media.CallIceServers.hasRelay(ice), callRelayOnly = hideIp,
                         canChoosePublicRelay = canChoose,
+                        canRecoverPublicRelayInCall = canChoose && listedPublicRelayAvailable(),
                     ) else it }
                     withContext(Dispatchers.Default) {
                         runCatching { WebRtcEngine(getApplication(), live, this@launch, ice, relayOnly = hideIp) }
@@ -10970,7 +11058,7 @@ class RoomViewModel @JvmOverloads constructor(
             revision != joinRevision.get() || mediaBuild.inFlight) return@synchronized false
         val restart = mediaRestart?.takeIf { it.first === live }?.second ?: return@synchronized false
         relayMissingFor = null
-        _room.update { it.copy(mediaFault = null, pendingCallAudio = audio, canChoosePublicRelay = false) }
+        _room.update { it.copy(mediaFault = null, pendingCallAudio = audio, canChoosePublicRelay = false, canRecoverPublicRelayInCall = false) }
         restart()
         true
     }

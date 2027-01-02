@@ -824,14 +824,18 @@ private fun RoomScreenContent(
             chooseRelay?.invoke()
         }
     }
-    val leaveToChooseRelay: (() -> Unit)? = chooseRelay?.let {
-        {
-            chooseAfterLeave = true
-            actions.onLeaveCall()
-            callOpen = false
-            workOpen = false
+    val chooseRelayAction: (() -> Unit)? = chooseRelay?.let { open ->
+        if (state.canRecoverPublicRelayInCall) { { open() } }
+        else {
+            {
+                chooseAfterLeave = true
+                actions.onLeaveCall()
+                callOpen = false
+                workOpen = false
+            }
         }
     }
+    val chooseRelayLabel = if (state.canRecoverPublicRelayInCall) "Choose a public relay for this call" else "Leave call and choose a public relay"
     val joinWithoutAudio = actions.onJoinWithoutAudio
         ?.takeIf { stance == CallStance.JOIN && !state.callChanging && !state.callJoinPending }
         ?.let { join -> { startOrJoin(join) } }
@@ -1434,7 +1438,7 @@ private fun RoomScreenContent(
                                 .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics, leaveToChooseRelay, actions.onShowCameraAnyway) }
+                        ) { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics, chooseRelayAction, chooseRelayLabel, actions.onShowCameraAnyway) }
                     } else CallView(
                         state = state,
                         videos = videos,
@@ -1451,7 +1455,7 @@ private fun RoomScreenContent(
                         audioActivity = audioActivity,
                         audioStage = audioStage,
                         microphoneGate = microphoneGate.takeIf { state.onCall },
-                        notices = { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics, leaveToChooseRelay, actions.onShowCameraAnyway) },
+                        notices = { CallStatusNotices(state, actions.onUseHere, actions.onCallDiagnostics, chooseRelayAction, chooseRelayLabel, actions.onShowCameraAnyway) },
                     )
                     AgentsAsk(Modifier.align(Alignment.BottomCenter).padding(12.dp))
 
@@ -1634,7 +1638,8 @@ internal fun routineSignedMediaStatus(notice: String): Boolean =
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CallStatusNotices(state: RoomState, onUseHere: (CallRoleChoice) -> Unit, onDiagnostics: (() -> Unit)?,
-    onLeaveToChooseRelay: (() -> Unit)? = null, onShowCameraAnyway: () -> Unit = {}) {
+    onLeaveToChooseRelay: (() -> Unit)? = null, chooseRelayLabel: String = "Leave call and choose a public relay",
+    onShowCameraAnyway: () -> Unit = {}) {
     if (state.mediaRunning && state.onCall) state.fleetwingNotice?.takeUnless(::routineSignedMediaStatus)?.let {
         // On a surface of its own: behind it are the call's dark stage and tiles.
         Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
@@ -1705,7 +1710,7 @@ internal fun CallStatusNotices(state: RoomState, onUseHere: (CallRoleChoice) -> 
         Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Text(note, style = MaterialTheme.typography.bodySmall)
-                onLeaveToChooseRelay?.let { leave -> TextButton(leave) { Text("Leave call and choose a public relay") } }
+                onLeaveToChooseRelay?.let { leave -> TextButton(leave) { Text(chooseRelayLabel) } }
             }
         }
     }

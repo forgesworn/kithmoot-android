@@ -66,7 +66,7 @@ internal class SpryLoginSelection(private val publish: (CallRelayConfig?, Boolea
  */
 internal class SpryRoomAccess(context: Context, private val session: RoomSession, private val parent: CoroutineScope, private val account: String?,
     /** This device made the room: it holds the root inviter key itself, with no delegation. */
-    private val madeHere: Boolean,
+    madeHere: Boolean,
     /** Whether calls here are relay-only (Hide my IP address), read each time it matters. */
     private val relayOnly: () -> Boolean = { false },
     private val useMemberRelay: () -> Boolean = { true },
@@ -152,6 +152,10 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     /** Status of the last refused redemption of another member's relay. */
     private var sharedRefusal = 0
     private val appContext = context.applicationContext
+    @Volatile private var madeHere: Boolean = madeHere
+    @Volatile private var publishAfterRegistration = false
+    @Volatile private var forcePublish = false
+    @Volatile private var stoppedInVisit = false
     /** Answers a host's relay outside test; cancelled with this room's job. */
     private val outsideTests = RelayOutsideTests(
         session = object : RelayTestSession {
@@ -230,14 +234,20 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
                 }.sorted() to session.removedParticipants()
             }.distinctUntilChanged().onEach {
                 scheduleVouches()
-                if (publishable() != null && publication?.isActive != true) publication = scope.launch {
-                    delay(maxOf(0, 1000 - (System.currentTimeMillis() - lastPublication)))
-                    publish()
+                val paired = runCatching { if (pairing.isCompleted) pairing.getCompleted() else null }.getOrNull() != null
+                val deferPublish = shares() && !gate.active && paired && own != null
+                if (deferPublish) {
+                    publishAfterRegistration = true
+                } else if (publishable() != null && publication?.isActive != true) {
+                    publication = scope.launch {
+                        delay(maxOf(0, 1000 - (System.currentTimeMillis() - lastPublication)))
+                        publish()
+                    }
                 }
             }.conflate().collect {
                 // Coalesce arrivals during the request into one more pass.
                 if (pairing.await() != null && own != null) {
-                    delay(1000)
+                    delay(SPRY_REGISTRATION_COALESCE_MS)
                     refreshQuietly()
                 }
             }
@@ -272,7 +282,13 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
         if (next.token in withdrawn || gate.blocks(next, own?.token)) return null
         val fresh = shared?.token != next.token
         shared = next
-        if (fresh) { windowStart = System.currentTimeMillis(); retryStep = 0 }
+        val id = next.endpoint + ":" + next.token
+        val nowMs = System.currentTimeMillis()
+        val hasLiveCredential = (synchronized(credentials) { credentials[id]?.expiresAt } ?: 0L) > nowMs / 1000
+        if (shouldResetSpryRetryWindow(fresh, hasLiveCredential, retryJob?.isActive == true, nowMs - windowStart)) {
+            windowStart = nowMs
+            retryStep = 0
+        }
         if (pair != null && own != null) return null
         val old = retained
         val kept = if (old?.token == next.token && old.endpoint == next.endpoint) next.copy(expiresAt = maxOf(next.expiresAt, old.expiresAt)) else next
@@ -458,11 +474,11 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
 
     /** The registrar's pass for this device's own grant: its own key always,
      *  members' keys where it shares, removals and the seal each on their own. */
-    private suspend fun registerDevices() {
-        val pair = pairing.await() ?: return
-        val offer = own ?: return
-        if (gate.blocks(offer, own?.token)) return
-        registrar.register(offer.token, session.spryRoster(), session.removedParticipants(), shares()) { change, revision ->
+    private suspend fun registerDevices(): Boolean {
+        val pair = pairing.await() ?: return false
+        val offer = own ?: return false
+        if (gate.blocks(offer, own?.token)) return false
+        return registrar.register(offer.token, session.spryRoster(), session.removedParticipants(), shares()) { change, revision ->
             SpryClient.registerDevices(pair, offer, change, revision)
         }
     }
@@ -498,6 +514,7 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
         val pair = pairing.await()
         var failure: Exception? = null
         var ownFailure: Exception? = null
+        var shouldPublish = false
         sharedRefusal = 0
         // While the room has a request to stop sharing, no /v1/grants: it would renew the token being withdrawn.
         if (pair != null && gate.mayRequestGrant() && (own?.expiresAt ?: 0) - now < 360) {
@@ -508,13 +525,28 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
                 own = fresh
                 retained = fresh
                 withContext(Dispatchers.IO) { offers.save(participant, roomId, fresh, pair.id) }
-                publish()
+                if (shares()) shouldPublish = true
             } catch (cancelled: CancellationException) { throw cancelled } catch (error: Exception) { failure = error; ownFailure = error }
         }
         if (revision != generation) return@withLock
-        // Registered before the first redemption, so a node that seals every
-        // grant still serves this device from its first call.
-        try { registerDevices() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* Asked again on the next pass. */ }
+        val deferredPublish = publishAfterRegistration
+        val immediatePublish = forcePublish
+        publishAfterRegistration = false
+        forcePublish = false
+        // Registered before the first redemption and before publishing the room
+        // offer, so a node that seals every grant serves this device and present
+        // guests from their first request.
+        val registeredNew = try { registerDevices() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
+        if (revision != generation) return@withLock
+        val elapsed = System.currentTimeMillis() - lastPublication
+        when (nextSpryPublishAction(shares(), shouldPublish, registeredNew, immediatePublish, deferredPublish, elapsed, publication?.isActive == true)) {
+            DeferredPublishAction.PUBLISH_NOW -> publish()
+            DeferredPublishAction.SCHEDULE -> publication = scope.launch {
+                delay(maxOf(0L, 1000L - elapsed))
+                if (job.isActive && shares()) publish()
+            }
+            DeferredPublishAction.NONE -> Unit
+        }
         if (revision != generation) return@withLock
         val seen = mutableSetOf<String>()
         for (offer in listOfNotNull(own, recorded, retained, shared)) {
@@ -603,17 +635,41 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
      * [recorded], then the worker settles it, and this waits for that first
      * pass only.
      */
+    /** Another of this account's devices shared the room's root owner key after
+     *  this room opened: share the paired relay unless a stop/leave latched off
+     *  or a withdrawal record still gates this pairing. */
+    suspend fun adoptOwnership(): Boolean {
+        seed.await()
+        if (!job.isActive || stoppedInVisit || gate.active) return false
+        if (shares()) {
+            madeHere = true
+            _shareChoice.value = null
+            return true
+        }
+        madeHere = true
+        share = true
+        _shareChoice.value = null
+        forcePublish = true
+        scope.launch { refreshQuietly() }
+        return true
+    }
+
     suspend fun setShare(on: Boolean): SpryShareChange {
         seed.await()
         if (on == shares()) return SpryShareChange.Unchanged
         if (on) {
+            stoppedInVisit = false
             try { withContext(Dispatchers.IO) { shares.save(participant, roomId, true) } }
             catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* Kept for this visit only. */ }
             share = true
             if (pairing.await() != null && !madeHere) _shareChoice.value = true
-            if (gate.active) shareOn() else scope.launch { refreshQuietly(); publish() }
+            if (gate.active) shareOn() else {
+                forcePublish = true
+                scope.launch { refreshQuietly() }
+            }
             return SpryShareChange.On
         }
+        stoppedInVisit = true
         if (pairing.await() == null) {
             saveChoiceOff()
             return SpryShareChange.Off(SpryWithdrawalOutcome.Settled(emptySet()))
@@ -719,7 +775,8 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
             own = again
             retained = again
             recorded = null
-            scope.launch { refreshQuietly(); publish() }
+            forcePublish = true
+            scope.launch { refreshQuietly() }
         }
     }
 
@@ -782,6 +839,7 @@ internal class SpryRoomAccess(context: Context, private val session: RoomSession
     }
 
     companion object {
+        private const val SPRY_REGISTRATION_COALESCE_MS = 150L
         /** How long [prepare] waits for a pending removal before the call goes on. */
         const val PREPARE_SETTLE_MS = 3_000L
         private val _ownFailedAt = MutableStateFlow<Long?>(null)
@@ -813,4 +871,28 @@ internal sealed interface SpryWithdraw {
     data object Unsaved : SpryWithdraw
     /** Nothing was shared here, so nothing to stop. */
     data object NotShared : SpryWithdraw
+}
+
+internal enum class DeferredPublishAction { PUBLISH_NOW, SCHEDULE, NONE }
+
+internal fun shouldResetSpryRetryWindow(
+    fresh: Boolean,
+    hasLiveCredential: Boolean,
+    retryActive: Boolean,
+    elapsedMs: Long,
+): Boolean = fresh || (!hasLiveCredential && !retryActive && elapsedMs > SPRY_RETRY_WINDOW_MS)
+
+internal fun nextSpryPublishAction(
+    shares: Boolean,
+    shouldPublish: Boolean,
+    registeredNew: Boolean,
+    immediatePublish: Boolean,
+    deferredPublish: Boolean,
+    elapsedMs: Long,
+    hasScheduled: Boolean,
+): DeferredPublishAction = when {
+    !shares -> DeferredPublishAction.NONE
+    shouldPublish || registeredNew || immediatePublish || (deferredPublish && elapsedMs >= 1000L) -> DeferredPublishAction.PUBLISH_NOW
+    deferredPublish && !hasScheduled -> DeferredPublishAction.SCHEDULE
+    else -> DeferredPublishAction.NONE
 }

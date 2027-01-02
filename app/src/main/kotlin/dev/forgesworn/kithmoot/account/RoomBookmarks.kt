@@ -36,10 +36,11 @@ data class AccountRoom(val roomId: String, val link: String, val name: String?, 
 }
 
 /** A room's owner key as the account's devices share it, with the people the
- *  room counts as members and those removed from it. Wire-compatible with
- *  `owner` in app/src/room-bookmarks.ts and app/src/room-owner-share.ts. Both
- *  lists only grow, and a removal wins over membership. This phone keeps what
- *  a record carries through its own saves; nothing here reads the key. */
+ *  room counts as members and those removed from it (empty for ordinary persistent
+ *  rooms). Wire-compatible with `owner` in app/src/room-bookmarks.ts and
+ *  app/src/room-owner-share.ts. Both lists only grow, and a removal wins over
+ *  membership. This phone keeps what a record carries through its own saves;
+ *  nothing here reads the key. */
 class AccountRoomOwner private constructor(val key: String, val members: List<String>, val removed: List<String>) {
     override fun equals(other: Any?) = other is AccountRoomOwner && key == other.key && members == other.members && removed == other.removed
     override fun hashCode() = key.hashCode()

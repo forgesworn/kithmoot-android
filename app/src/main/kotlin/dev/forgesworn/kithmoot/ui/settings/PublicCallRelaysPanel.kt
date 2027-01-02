@@ -27,11 +27,13 @@ internal object PublicCallRelaysCopy {
     const val UNREADABLE = "The saved public call relay settings could not be read on this device, so nothing is looked up. Clearing them turns this off and forgets them."
     const val CLEAR_UNREADABLE = "Clear and turn off"
     const val IN_CALL = "Finish the call to look for or check public call relays."
+    const val IN_CALL_LISTED = "You can check and use an already listed public relay for this call. Finish the call to look for more."
     const val LOOK_AGAIN = "Look again"
     const val CLAIMS = "Region and notes are what each operator says about itself. Nothing here is checked."
     // Android sends no app name, so the web's "and which web app asked" is not said here.
     const val CHECK_NOTE = "Checking contacts only the relay you selected. Its operator learns your IP address and the time, and gives this phone a login for an hour. No camera or microphone is used."
     const val CHECK = "Check and use"
+    const val CHECK_IN_CALL = "Check and use for calls"
     const val FORGET = "Stop using it"
     const val SEARCHING = "Asking your Nostr relays for public call relays…"
     const val NONE_FOUND = "No public call relays were found on your Nostr relays."
@@ -40,6 +42,8 @@ internal object PublicCallRelaysCopy {
     // Android's check asks the relay for an address rather than sending test data through it.
     const val CHECKING = "Asking the selected relay for a login and a relay address…"
     const val PASSED = "The relay gave this phone a relay address with its login. Your calls will use it when nothing you set yourself or the room’s own relay comes first."
+    const val PASSED_IN_CALL = "The relay gave this phone a relay address with its login. Retrying this call with it, and keeping it for later calls without their own relay."
+    const val CALL_CHANGED = "The call changed during the check. Check again if the call still needs a relay."
     const val FAILED = "The check did not complete. The relay may be busy or unreachable from this network."
     const val STOPPED = "Relay check stopped."
     const val TURNED_OFF = "Turned off. Everything it kept on this device has been cleared."
@@ -69,6 +73,7 @@ internal data class PublicCallRelaysView(
     val anonymous: Boolean = false,
     val outranked: Boolean = false,
     val inCall: Boolean = false,
+    val canRecoverCall: Boolean = false,
     val listing: List<PublicRelayListing> = emptyList(),
     val selected: String? = null,
     val searching: Boolean = false,
@@ -79,14 +84,17 @@ internal data class PublicCallRelaysView(
     val switchOn: Boolean get() = mode == PublicCallRelayMode.ON && !anonymous
     val switchEnabled: Boolean get() = loaded && !anonymous && mode != PublicCallRelayMode.UNAVAILABLE && !checking
     val pickerShown: Boolean get() = switchOn && !outranked
-    val canCheck: Boolean get() = pickerShown && !inCall && !checking && selected != null && listing.any { it.key == selected }
+    val canRecoverInCall: Boolean get() = inCall && canRecoverCall && listing.isNotEmpty()
+    val canSelect: Boolean get() = pickerShown && (!inCall || canRecoverInCall) && !checking
+    val canCheck: Boolean get() = canSelect && selected != null && listing.any { it.key == selected }
 }
 
 /**
  * Settings' side of public call relays: the switch, one discovery query when
  * the page opens or the person asks again, the picker and the check. Nothing
- * runs in anonymous mode, with a Spry pairing or a hand-entered relay, or
- * while this device is on a call.
+ * runs in anonymous mode, with a Spry pairing or a hand-entered relay. Fresh
+ * discovery waits until a call ends; an already-listed operator can still be
+ * checked to recover an active ordinary call.
  */
 class PublicCallRelaysPanel internal constructor(
     private val relays: PublicCallRelays,
@@ -98,6 +106,8 @@ class PublicCallRelaysPanel internal constructor(
     private val inCall: () -> Boolean,
     /** Pins the login's address and runs the relay check. */
     private val check: suspend (PublicRelayLogin) -> Boolean,
+    private val canRecoverCall: () -> Boolean = { false },
+    private val recoverInCall: suspend (PublicRelayLogin) -> Boolean = { false },
 ) {
     private val _view = MutableStateFlow(PublicCallRelaysView())
     internal val view: StateFlow<PublicCallRelaysView> = _view.asStateFlow()
@@ -106,7 +116,7 @@ class PublicCallRelaysPanel internal constructor(
     private suspend fun refreshFacts() {
         val mode = try { relays.load() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { PublicCallRelayMode.UNAVAILABLE }
         val blocked = try { outranked() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { true }
-        _view.update { it.copy(loaded = true, mode = mode, anonymous = anonymous(), outranked = blocked, inCall = inCall()) }
+        _view.update { it.copy(loaded = true, mode = mode, anonymous = anonymous(), outranked = blocked, inCall = inCall(), canRecoverCall = canRecoverCall()) }
         render()
     }
 
@@ -171,6 +181,7 @@ class PublicCallRelaysPanel internal constructor(
 
     internal fun select(key: String) {
         stop(true)
+        if (!_view.value.canSelect) return
         relays.select(key)
         _view.update { it.copy(status = PublicCallRelaysCopy.SELECTED) }
         render()
@@ -190,16 +201,42 @@ class PublicCallRelaysPanel internal constructor(
         work = scope.launch {
             refreshFacts()
             val key = relays.selected ?: relays.lastGood?.key
+            val wasInCall = _view.value.inCall
             if (key == null || !_view.value.canCheck) return@launch
             _view.update { it.copy(checking = true, status = PublicCallRelaysCopy.CHECKING) }
-            val passed = try {
-                // The next call counts this check among its three operators.
-                if (!inCall()) relays.newBudget()
+            var checkedLogin: PublicRelayLogin? = null
+            var status = PublicCallRelaysCopy.FAILED
+            try {
+                // Outside a call this check starts a fresh three-operator budget.
+                if (!wasInCall) relays.newBudget()
                 val login = (relays.login(key) as? PublicRelayLoginResult.Issued)?.login
-                login != null && check(login)
-            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
-            if (passed) { relays.select(key); relays.markGood(key) }
-            _view.update { it.copy(checking = false, status = if (passed) PublicCallRelaysCopy.PASSED else PublicCallRelaysCopy.FAILED) }
+                checkedLogin = login
+                if (login != null && check(login)) {
+                    if (wasInCall && inCall()) {
+                        if (recoverInCall(login)) {
+                            relays.select(key)
+                            relays.markGood(key)
+                            checkedLogin = null
+                            status = PublicCallRelaysCopy.PASSED_IN_CALL
+                        } else {
+                            status = PublicCallRelaysCopy.CALL_CHANGED
+                        }
+                    } else if (!wasInCall && !inCall() && relays.currentChoice(login)) {
+                        relays.select(key)
+                        relays.markGood(key)
+                        checkedLogin = null
+                        status = PublicCallRelaysCopy.PASSED
+                    } else {
+                        status = PublicCallRelaysCopy.CALL_CHANGED
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                checkedLogin?.let(relays::dropLogin)
+                throw cancelled
+            } catch (_: Exception) {
+            }
+            checkedLogin?.let(relays::dropLogin)
+            _view.update { it.copy(checking = false, status = status) }
             render()
         }
     }

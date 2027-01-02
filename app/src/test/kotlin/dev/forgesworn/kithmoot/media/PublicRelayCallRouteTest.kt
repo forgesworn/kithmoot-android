@@ -243,4 +243,21 @@ class PublicRelayCallRouteTest {
         assertEquals(listOf(PublicRelayNotice.START_FAILED), h.notices)
         assertFalse(CallIceServers.hasRelay(h.selector.current().servers!!))
     }
+
+    @Test fun recoverInstallsCheckedLoginMidCallAndRefusesWhenSprySuperseded() = runTest {
+        val h = Harness(this)
+        val key = h.ready()
+        h.may = false
+        h.join(); settle()
+        assertFalse(CallIceServers.hasRelay(h.selector.current().servers!!))
+        val checked = (h.relays.login(key, PublicRelayLoginUse.CHECK) as PublicRelayLoginResult.Issued).login
+        assertTrue(h.route.recover(checked))
+        assertTrue(CallIceServers.hasRelay(h.pushes.last()))
+
+        // Spry supersedes discovered relays: further recover returns false.
+        val secondChecked = (h.relays.login(key, PublicRelayLoginUse.CHECK) as PublicRelayLoginResult.Issued).login
+        h.selector.updateSpry(CallRelayConfig.parse("turn:own.example.org:3478", "own", "secret")!!)
+        assertFalse(h.route.recover(secondChecked))
+        h.leave()
+    }
 }

@@ -415,6 +415,25 @@ class SavedRoom private constructor(internal val json: JsonObject) {
         return host.takeIf { verifyInvitationDelegation(it.invitation, it.delegation, now) != null }
     }
 
+    /** Promotes an ordinary persistent room to hold its verified root inviter key
+     *  shared by another of this account's devices. Upgrades both guest rooms
+     *  without a host entry and rooms holding a delegated host chain. */
+    fun withAdoptedOwnerKey(inviterSecretKey: ByteArray): SavedRoom {
+        if (nodeRoom != null || "nativeAuthority" in json || retired || movedOn || anonymous) return this
+        val payload = invitation ?: return this
+        if (!payload.invitation.persistent) return this
+        val expected = authority ?: payload.invitation.roomAuthority
+        if (expected != payload.invitation.roomAuthority) return this
+        if (inviterSecretKey.size != 32 || Schnorr.publicKeyHex(inviterSecretKey) != expected) return this
+        val existing = runCatching { storedHost() }.getOrNull()
+        if (existing != null && existing.delegation.isEmpty()) return this
+        val adopted = RoomInvitationHost(payload.invitation, inviterSecretKey.copyOf(), emptyList())
+        return changed {
+            put("authority", expected)
+            put("host", hostJson(adopted))
+        }.also { it.validate() }
+    }
+
     /**
      * Why this device can or cannot answer requests to join with the room's
      * link, for the log and for what the invite sheet promises. A link this

@@ -39,10 +39,32 @@ internal class PublicRelayCall(
     @Volatile private var ended = false
     @Volatile var login: PublicRelayLogin? = null
         private set
+    private val permission = relays.permissionVersion
     private var renewal: Job? = null
     private var lapse: Job? = null
 
     val active: Boolean get() = login != null
+
+    private fun permitted(): Boolean = !ended && relays.enabled && relays.permissionVersion == permission
+
+    /** Explicit recovery mid-call, using only the checked login already held. */
+    suspend fun useChecked(checked: PublicRelayLogin): Boolean {
+        if (!permitted() || login != null || superseded() || !relays.currentChoice(checked)) return false
+        relays.dropLogin(checked)
+        return install(checked)
+    }
+
+    private suspend fun install(issued: PublicRelayLogin): Boolean {
+        if (!apply(issued)) { relays.dropLogin(issued); return false }
+        if (!permitted() || superseded()) {
+            apply(null)
+            return false
+        }
+        login = issued
+        relays.markGood(issued.key)
+        schedule(issued)
+        return true
+    }
 
     /**
      * Tries the chosen relays in order. A relay whose advert is not in hand
@@ -52,27 +74,28 @@ internal class PublicRelayCall(
      */
     suspend fun start(): Boolean {
         val candidates = relays.callCandidates()
-        if (ended || candidates.isEmpty()) return false
+        val chosen = relays.selected
+        fun cancelled() = !permitted() || relays.selected != chosen || superseded()
+        if (candidates.isEmpty() || cancelled()) return false
         var searched = false
         for (key in candidates) {
-            if (ended || superseded()) return false
+            if (cancelled()) return false
             if (relays.advert(key) == null && !searched) {
                 searched = true
                 try { relays.discover(search) } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) { }
-                if (ended) return false
+                if (cancelled()) return false
             }
             if (relays.advert(key) == null) continue
-            val result = relays.login(key)
-            if (ended || superseded()) return false
+            val result = relays.login(key, PublicRelayLoginUse.START)
+            if (cancelled()) return false
             val issued = (result as? PublicRelayLoginResult.Issued)?.login ?: continue
-            if (!apply(issued)) { relays.dropLogin(key); continue }
-            if (ended || superseded()) return false
-            login = issued
-            relays.markGood(key)
-            schedule(issued)
+            if (!install(issued)) {
+                if (cancelled()) return false
+                continue
+            }
             return true
         }
-        if (!ended && !superseded()) notice(if (relayOnly) PublicRelayNotice.START_FAILED_RELAY_ONLY else PublicRelayNotice.START_FAILED)
+        if (permitted() && !superseded()) notice(if (relayOnly) PublicRelayNotice.START_FAILED_RELAY_ONLY else PublicRelayNotice.START_FAILED)
         return false
     }
 
@@ -96,10 +119,10 @@ internal class PublicRelayCall(
     private suspend fun renew(current: PublicRelayLogin) {
         var wait = FIRST_RETRY_MS
         while (true) {
-            if (ended || login !== current || superseded()) return
-            when (val result = relays.login(current.key, fresh = true)) {
+            if (!permitted() || login !== current || superseded()) return
+            when (val result = relays.login(current.key, PublicRelayLoginUse.RENEW)) {
                 is PublicRelayLoginResult.Issued -> {
-                    if (ended || login !== current || superseded()) return
+                    if (!permitted() || login !== current || superseded()) return
                     if (!apply(result.login)) { notice(PublicRelayNotice.RENEW_FAILED); return }
                     login = result.login
                     schedule(result.login)
@@ -108,14 +131,14 @@ internal class PublicRelayCall(
                 PublicRelayLoginResult.Busy -> {
                     // Retried only while a retry can still land before the login ends.
                     if (clock() + wait / 1000 >= current.expiresAt - DEADLINE_MARGIN_SECONDS) {
-                        if (!ended && login === current) notice(PublicRelayNotice.RENEW_FAILED)
+                        if (permitted() && login === current) notice(PublicRelayNotice.RENEW_FAILED)
                         return
                     }
                     delay(wait)
                     wait *= 2
                 }
                 PublicRelayLoginResult.Failed -> {
-                    if (!ended && login === current) notice(PublicRelayNotice.RENEW_FAILED)
+                    if (permitted() && login === current) notice(PublicRelayNotice.RENEW_FAILED)
                     return
                 }
             }

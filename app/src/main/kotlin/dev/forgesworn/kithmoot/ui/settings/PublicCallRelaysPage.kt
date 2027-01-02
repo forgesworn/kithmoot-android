@@ -58,18 +58,19 @@ internal fun PublicCallRelaysPage(panel: PublicCallRelaysPanel) {
 @Composable
 private fun Picker(view: PublicCallRelaysView, panel: PublicCallRelaysPanel) {
     val uriHandler = LocalUriHandler.current
-    if (view.inCall) SettingsNote(PublicCallRelaysCopy.IN_CALL)
+    if (view.canRecoverInCall) SettingsNote(PublicCallRelaysCopy.IN_CALL_LISTED)
+    else if (view.inCall) SettingsNote(PublicCallRelaysCopy.IN_CALL)
     SettingsActionRow(PublicCallRelaysCopy.LOOK_AGAIN, enabled = !view.inCall && !view.searching && !view.checking, onClick = panel::lookAgain)
     SettingsNote(PublicCallRelaysCopy.CLAIMS)
     Column(Modifier.selectableGroup().padding(horizontal = RowHorizontal), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (entry in view.listing) {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected = entry.key == view.selected, enabled = !view.inCall && !view.checking,
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected = entry.key == view.selected, enabled = view.canSelect,
                     role = Role.RadioButton, onClick = { panel.select(entry.key) }),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                RadioButton(entry.key == view.selected, onClick = null, enabled = !view.inCall && !view.checking)
+                RadioButton(entry.key == view.selected, onClick = null, enabled = view.canSelect)
                 Column(Modifier.weight(1f)) {
                     // ASCII as advertised: an internationalised name stays xn-- encoded (and is refused anyway).
                     Text(entry.host, style = MaterialTheme.typography.bodyMedium)
@@ -94,6 +95,6 @@ private fun Picker(view: PublicCallRelaysView, panel: PublicCallRelaysPanel) {
         }
     }
     SettingsNote(PublicCallRelaysCopy.CHECK_NOTE)
-    SettingsActionRow(PublicCallRelaysCopy.CHECK, enabled = view.canCheck, onClick = panel::checkSelected)
+    SettingsActionRow(if (view.canRecoverInCall) PublicCallRelaysCopy.CHECK_IN_CALL else PublicCallRelaysCopy.CHECK, enabled = view.canCheck, onClick = panel::checkSelected)
     if (view.canForget) SettingsActionRow(PublicCallRelaysCopy.FORGET, enabled = !view.checking, onClick = panel::forget)
 }

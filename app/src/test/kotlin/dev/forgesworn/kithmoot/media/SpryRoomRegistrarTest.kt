@@ -270,4 +270,26 @@ class SpryRoomRegistrarTest {
         assertTrue(delays.all { it in 1_000..4_999 })
         assertTrue(delays.distinct().size > 1)
     }
+
+    @Test fun `registrar reports true only when keys were added and late-host reset + deferred publish helpers match rules`() = runTest {
+        val node = Node()
+        val r = registrar()
+        assertTrue(r.register("token", listOf(self, row(1)), emptySet(), share = true, send = node::send))
+        assertFalse(r.register("token", listOf(self, row(1)), emptySet(), share = true, send = node::send))
+
+        // Retry reset: same token after 60s window with no live credential resets; live credential or active retry does not.
+        assertTrue(shouldResetSpryRetryWindow(fresh = true, hasLiveCredential = true, retryActive = true, elapsedMs = 0L))
+        assertFalse(shouldResetSpryRetryWindow(fresh = false, hasLiveCredential = false, retryActive = false, elapsedMs = SPRY_RETRY_WINDOW_MS))
+        assertTrue(shouldResetSpryRetryWindow(fresh = false, hasLiveCredential = false, retryActive = false, elapsedMs = SPRY_RETRY_WINDOW_MS + 1L))
+        assertFalse(shouldResetSpryRetryWindow(fresh = false, hasLiveCredential = true, retryActive = false, elapsedMs = SPRY_RETRY_WINDOW_MS + 1L))
+        assertFalse(shouldResetSpryRetryWindow(fresh = false, hasLiveCredential = false, retryActive = true, elapsedMs = SPRY_RETRY_WINDOW_MS + 1L))
+
+        // Deferred publication: schedules within 1s throttle when no new keys were added, publishes immediately once 1s passes or registeredNew.
+        assertEquals(DeferredPublishAction.PUBLISH_NOW, nextSpryPublishAction(shares = true, shouldPublish = false, registeredNew = true, immediatePublish = false, deferredPublish = true, elapsedMs = 200L, hasScheduled = false))
+        assertEquals(DeferredPublishAction.SCHEDULE, nextSpryPublishAction(shares = true, shouldPublish = false, registeredNew = false, immediatePublish = false, deferredPublish = true, elapsedMs = 200L, hasScheduled = false))
+        assertEquals(DeferredPublishAction.NONE, nextSpryPublishAction(shares = true, shouldPublish = false, registeredNew = false, immediatePublish = false, deferredPublish = true, elapsedMs = 200L, hasScheduled = true))
+        assertEquals(DeferredPublishAction.PUBLISH_NOW, nextSpryPublishAction(shares = true, shouldPublish = false, registeredNew = false, immediatePublish = false, deferredPublish = true, elapsedMs = 1000L, hasScheduled = true))
+        assertEquals(DeferredPublishAction.PUBLISH_NOW, nextSpryPublishAction(shares = true, shouldPublish = false, registeredNew = false, immediatePublish = true, deferredPublish = false, elapsedMs = 200L, hasScheduled = false))
+        assertEquals(DeferredPublishAction.NONE, nextSpryPublishAction(shares = false, shouldPublish = true, registeredNew = true, immediatePublish = true, deferredPublish = true, elapsedMs = 2000L, hasScheduled = false))
+    }
 }

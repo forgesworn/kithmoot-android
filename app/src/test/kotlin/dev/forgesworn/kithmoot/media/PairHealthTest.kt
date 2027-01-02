@@ -562,4 +562,39 @@ class PairHealthTest {
         val later = run(pair, 24_000, 28_000, emptySet()) { emptyList() }
         assertEquals(listOf(HealthAction.RestartIce, HealthAction.Rebuild), later.map { it.second })
     }
+
+    @Test
+    fun `active call recovery caps rest at CALL_RECOVERY_REST_MS across replacements and extendTurnAttempt refreshes deadlines`() {
+        val timing = HealthTiming(
+            deadSlotMs = 2_000,
+            graceMs = 2_000,
+            restartAfterMs = 2_000,
+            rebuildAfterMs = 2_000,
+            nextStepAfterMs = 2_000,
+            maxRebuilds = 1,
+            rebuildWindowMs = 15_000L,
+            restMs = listOf(40_000L, 60_000L),
+            restCapMs = 60_000L,
+            recoveryRestCapMs = CALL_RECOVERY_REST_MS,
+            restJitter = 0.0,
+        )
+        var pair = health(timing)
+        pair.reset(0)
+        pair.onConnectionState("connected", 500)
+        pair = pair.replacement()
+
+        // 1s: primed; 3s: RestartIce; 5s: Rebuild; 7s: RESTING (20s cap -> 27s vs 40s -> 47s).
+        run(pair, 1_000, 7_000, setOf(Roles.CAMERA)) { emptyList() }
+        assertEquals(LadderStep.RESTING, pair.step)
+        assertTrue(run(pair, 26_000, 26_000, setOf(Roles.CAMERA)) { emptyList() }.isEmpty())
+        assertEquals(listOf(HealthAction.Rebuild), run(pair, 27_000, 27_000, setOf(Roles.CAMERA)) { emptyList() }.map { it.second })
+
+        // extendTurnAttempt refreshes a disconnected pair's deadline so a late relay isn't cut short.
+        val cold = health(timing)
+        cold.reset(0)
+        cold.onConnectionState("disconnected", 1_000)
+        cold.extendTurnAttempt(3_000)
+        assertTrue(cold.sample(4_000, slots, emptySet(), emptyList()).isEmpty())
+        assertEquals(listOf(HealthAction.RestartIce), cold.sample(5_000, slots, emptySet(), emptyList()))
+    }
 }
